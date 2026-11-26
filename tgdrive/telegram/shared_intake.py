@@ -267,6 +267,36 @@ async def cleanup_shared(mode, record):
         return False
 
 
+async def stage_media(stream, target, size, progress):
+    fd = None
+
+    def open_target():
+        nonlocal fd
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+
+    async with aclosing(stream):
+        output = None
+        try:
+            # Keep ownership even when cancellation races the worker's open.
+            await _worker(open_target)
+            assert fd is not None
+            output = os.fdopen(fd, "wb")
+            received = 0
+            async for data in stream:
+                if received + len(data) > size:
+                    raise SharedIntakeError("The Telegram file exceeded its size.")
+                await _worker(output.write, data)
+                received += len(data)
+                await progress(received, size)
+            if received != size:
+                raise SharedIntakeError("The Telegram file ended before its full size.")
+        finally:
+            if output is not None:
+                await _worker(output.close)
+            elif fd is not None:
+                await _worker(os.close, fd)
+
+
 async def download_shared(mode, record, source, target, progress):
     try:
         copied = await _copy(mode, record, source)
@@ -294,26 +324,9 @@ async def download_shared(mode, record, source, target, progress):
             channel=plan["channel"],
             limit=(record.total + BLOCK - 1) // BLOCK,
             offset=0,
-            background=True,
+            transfer="download",
             request_id=f"bot-intake-{record.id}",
         )
-        fd = await _worker(os.open, target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        output = os.fdopen(fd, "wb")
-        try:
-            received = 0
-            async with aclosing(stream):
-                async for data in stream:
-                    await mode._yield_to_playback(record)
-                    if received + len(data) > record.total:
-                        raise SharedIntakeError("The temporary copy exceeded its size.")
-                    await _worker(output.write, data)
-                    received += len(data)
-                    await progress(received, record.total)
-            if received != record.total:
-                raise SharedIntakeError(
-                    "The temporary copy ended before its full size."
-                )
-        finally:
-            await _worker(output.close)
+        await stage_media(stream, target, record.total, progress)
     finally:
         await cleanup_shared(mode, record)

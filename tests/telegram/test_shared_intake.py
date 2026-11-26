@@ -304,9 +304,12 @@ async def test_shared_queue_runs_one_pooled_import_at_a_time_with_foreground_rea
         register_test_backend(monkeypatch, tmp_path, backend)
         register_test_backend(monkeypatch, tmp_path / "data", backend)
     receiving, gate = asyncio.Event(), asyncio.Event()
+    intake_priorities = set()
 
     async def wait_for_intake():
-        if effective_priority(media_priority.get()) == "preload":
+        priority = effective_priority(media_priority.get())
+        if priority != "playback":
+            intake_priorities.add(priority)
             receiving.set()
             await gate.wait()
 
@@ -404,7 +407,7 @@ async def test_shared_queue_runs_one_pooled_import_at_a_time_with_foreground_rea
             ]
             response = await browser.get(
                 "/file",
-                params={"path": f"{folder_path}/{stored_video['id']}"},
+                params={"path": f"{folder_path}/{stored_video['id']}", "preview": "1"},
                 headers={"Range": "bytes=0-1048575"},
             )
             assert response.status_code == 206
@@ -415,6 +418,7 @@ async def test_shared_queue_runs_one_pooled_import_at_a_time_with_foreground_rea
         await settled(mode.intake)
         await asyncio.gather(*(row.task for row in (first_row, second_row) if row.task))
         assert completed == [(first_row.id, payload), (second_row.id, payload)]
+        assert intake_priorities == {"demand", "ahead"}
         assert staging_usage(manager) == (0, 0)
         reopened = registry_for(tmp_path)
         assert all(

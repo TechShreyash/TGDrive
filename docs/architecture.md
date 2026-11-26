@@ -455,16 +455,15 @@ Bot intake persists source account/chat/message identity, destination ID and the
 chosen encryption mode in the existing transfer journal before acknowledging the
 queue. A single supervised worker runs each whole receive/publication pipeline;
 pending rows have no staging reservation. Encrypted source reads use the receiving
-main bot; encrypted publication uses the existing upload pool. Background priority
-and observed active foreground source requests make bot receipt yield to origin
-demand. This does not preempt bytes already on the network or measure every
-cache-served viewer.
+main bot with bounded document read-ahead. Private receipt yields to active
+playback reads. Encrypted publication uses the existing upload pool.
 Optional deployment-only BOT_INTAKE_CHANNEL enables a separate private plaintext
 intake copy for the active encrypted import. Its immutable channel/message
 identity and cleanup obligation are journaled; the existing pooled reader fetches
-chunks at background priority. Exact temporary cache entries and remote messages
-require cleanup, including after terminal transfer states. A dispatch without a
-confirmed message ID blocks the queue until the owner reviews the intake channel
+chunks with the adaptive attachment scheduler and gives playback heads priority.
+Exact temporary cache entries and remote messages require cleanup, including after
+terminal transfer states. A dispatch without a confirmed message ID blocks the
+queue until the owner reviews the intake channel
 and acknowledges the outcome in Transfers. The journal records the acknowledgement
 before waking the queue. The original dispatch identity is never replayed.
 Without explicit configuration, private source receipt stays on the main bot.

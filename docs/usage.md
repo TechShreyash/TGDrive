@@ -762,11 +762,11 @@ Only enable this on a channel whose membership you control. Final drive files
 still follow your encryption setting.
 
 For its active file, the queue copies the source to the intake channel and uses
-the pooled reader to receive it into staging, with foreground scheduling and
-the shared download-speed limit. Adding bots can increase
-available download capacity; it cannot guarantee a particular speed. Other files
-wait their turn. With no intake channel configured, receipt uses the main bot as
-before. Encryption-off imports keep their direct Telegram copy path.
+the same adaptive reader as ordinary downloads. Video seeks and playback get
+priority, and the shared download-speed limit still applies. Adding bots can
+increase download capacity for the active file. Other files wait their turn.
+Without an intake channel, the main bot reads several document chunks ahead.
+Encryption-off imports keep their direct Telegram copy path.
 
 Temporary messages and their exact cache entries are cleaned up when no longer
 needed. Network or permission failures can delay deletion; pending cleanup must

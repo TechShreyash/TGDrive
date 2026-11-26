@@ -7,7 +7,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from telethon import types
 
+from tests.media.test_pooled_media import account
+from tests.media.test_telegram_cache import message
 from tests.support.mongo_fixtures import register_test_backend
 from tests.telegram.test_bot_mode import (
     FakeLifecycleClient,
@@ -152,6 +155,44 @@ async def settled(queue):
             await asyncio.sleep(0.01)
 
 
+async def test_queued_private_document_uses_main_bot_block_reader(tmp_path):
+    mode, manager, client = await configured_intake(tmp_path)
+    payload = b"private document"
+    source = client.source(1, size=len(payload))
+    document = message(1, len(payload))
+    source.native = types.Message(
+        id=source.id,
+        peer_id=types.PeerUser(1),
+        date=document.date,
+        message="",
+        media=document.media,
+    )
+    reader = account(client.name, payload)
+    client.stream_media = reader.stream_media
+
+    async def upload(record, local_path, _destination, _file_name, size):
+        assert size == len(payload)
+        assert local_path.read_bytes() == payload
+        assert local_path.stat().st_mode & 0o777 == 0o600
+        local_path.unlink()
+        await manager.registry.update(record.id, status=TransferStatus.COMPLETED)
+
+    manager._upload_path = upload
+    try:
+        await mode.start()
+        await mode._file(mode.client, source)
+        assert mode.intake is not None
+        await settled(mode.intake)
+        record = manager.registry.list()[0]
+        assert record.status is TransferStatus.COMPLETED
+        assert reader.native.requests
+        assert client.downloads == []
+    finally:
+        await manager.close()
+        await mode.stop()
+        await dispose(manager)
+
+
 @pytest.mark.parametrize("encrypted", [False, True])
 async def test_live_entry_serializes_full_pipeline_and_keeps_only_active_claim(
     tmp_path, encrypted
@@ -270,9 +311,7 @@ async def test_unknown_plaintext_copy_outcome_is_not_replayed(tmp_path):
         await dispose(manager)
 
 
-async def test_private_bot_download_yields_to_existing_foreground_demand(
-    tmp_path, monkeypatch
-):
+async def test_private_bot_download_yields_to_existing_playback(tmp_path, monkeypatch):
     mode, manager, client = await configured_intake(tmp_path)
     source = client.source(1)
     busy = [True]
@@ -280,7 +319,7 @@ async def test_private_bot_download_yields_to_existing_foreground_demand(
         manager.pool,
         "performance_snapshot",
         lambda: {
-            "active_requests": [{"operation": "download", "priority": "demand"}]
+            "active_requests": [{"operation": "download", "priority": "playback"}]
             if busy[0]
             else [],
         },

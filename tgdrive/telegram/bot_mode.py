@@ -20,12 +20,13 @@ from telethon.errors import ChatForwardsRestrictedError, FloodWaitError, TimedOu
 
 from tgdrive.core.config import Settings
 from tgdrive.core.security import safe_name
+from tgdrive.media.media_reader import BLOCK
 from tgdrive.recovery.backup import BackupError
 from tgdrive.settings.bot_settings import SETTINGS_LOCATION, BotSettings
 from tgdrive.settings.managed_settings import SettingsProblem
 from tgdrive.storage.mongo_store import MongoStore
 from tgdrive.telegram.bot_intake import BotIntake
-from tgdrive.telegram.clients import Client
+from tgdrive.telegram.clients import Client, _block_identity
 from tgdrive.telegram.shared_intake import (
     CLEANUP_PENDING,
     COPY_UNCERTAIN,
@@ -33,6 +34,7 @@ from tgdrive.telegram.shared_intake import (
     cleanup_shared,
     download_shared,
     intake_plan,
+    stage_media,
 )
 from tgdrive.transfers.manager import TransferCancelled, TransferError
 from tgdrive.transfers.staging import StorageUnavailable, check_staging
@@ -482,7 +484,7 @@ class BotMode:
             if not isinstance(active, list) or not any(
                 isinstance(row, dict)
                 and row.get("operation") == "download"
-                and row.get("priority") == "demand"
+                and row.get("priority") == "playback"
                 for row in active
             ):
                 return
@@ -966,17 +968,31 @@ class BotMode:
                 )
                 return
             active_record = record
-            await self._yield_to_playback(active_record)
+            shared = active_record.context.get("bot_intake")
+            if not shared:
+                await self._yield_to_playback(active_record)
 
             async def received(current, total):
                 if current > active_record.total:
                     raise _ImportFailed("Telegram returned more bytes than advertised.")
                 await progress(current, total)
                 await report(active_record)
-                await self._yield_to_playback(active_record)
+                if not shared:
+                    await self._yield_to_playback(active_record)
 
-            if active_record.context.get("bot_intake"):
+            if shared:
                 await download_shared(self, active_record, message, target, received)
+                return
+            block = _block_identity(message, 0)
+            if block is not None and block[0][2] == "document":
+                size = active_record.total
+                stream = self.client.stream_media(
+                    message,
+                    offset=0,
+                    limit=(size + BLOCK - 1) // BLOCK,
+                    use_cache=False,
+                )
+                await stage_media(stream, target, size, received)
             else:
                 await self.client.download_media(
                     message, file_name=str(target), progress=received
