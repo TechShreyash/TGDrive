@@ -6,7 +6,7 @@ from typing import cast
 from unittest.mock import AsyncMock
 
 import pytest
-from telethon import TelegramClient, functions, types
+from telethon import functions, types
 
 from tests.core.test_runtime import FakeBackup, FakePool, FakeRemote, settings
 from tests.core.test_runtime import mongo_backend as mongo_backend_fixture
@@ -17,6 +17,7 @@ from tgdrive.settings.managed_settings import SettingsProblem
 from tgdrive.telegram.channel_state import storage_bot_rights_problem
 from tgdrive.telegram.client_pool import ClientPool
 from tgdrive.telegram.clients import Client
+from tgdrive.telegram.telethon_client import MediaTelegramClient
 from tgdrive.transfers.remote import RemoteClient
 
 mongo_backend = mongo_backend_fixture
@@ -55,7 +56,7 @@ async def test_live_adapter_checks_channel_privacy_retention_and_required_rights
 
     client = Client.__new__(Client)
     native = Native()
-    client.native = cast(TelegramClient, native)
+    client.native = cast(MediaTelegramClient, native)
     assert (
         await client.storage_channel_problem(CHANNEL, require_pin=require_pin)
     ) is None

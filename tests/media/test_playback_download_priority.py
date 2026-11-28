@@ -1,7 +1,10 @@
 import asyncio
 import time
+from typing import cast
+from unittest.mock import AsyncMock
 
 import pytest
+from starlette.responses import StreamingResponse
 
 from tests.media.test_adaptive_read_ahead import Clock
 from tests.media.test_media_scheduler import Account, wait_until
@@ -79,15 +82,15 @@ async def test_playback_promotes_a_queued_fill_and_leaves_bulk_a_turn(gate):
         await pool.stop()
 
 
-async def test_playback_prefers_recent_fast_account_and_obeys_cooldown():
+async def test_playback_prefers_recent_fast_account_and_obeys_cooldown(monkeypatch):
     slow, fast = Account(), Account()
     slow.name, fast.name = "slow", "fast"
     pool = ClientPool([slow, fast], media_per_bot=2)
     await pool.start()
     try:
         now = time.monotonic()
-        slow.download_part_sample = (now, 1.0)
-        fast.download_part_sample = (now, 0.05)
+        monkeypatch.setattr(slow, "download_part_sample", (now, 1.0), raising=False)
+        monkeypatch.setattr(fast, "download_part_sample", (now, 0.05), raising=False)
         async with (
             pool.lease(download=True),
             pool.lease(
@@ -116,8 +119,8 @@ async def test_player_joins_an_ordinary_attachment_fill_at_playback_priority(mul
     mid = 101 if multipart else 77
     if multipart:
         client.native.payloads = {9001: body}
-        client.get_messages.side_effect = lambda *args, **kwargs: TelegramMessage(
-            client, message(9001, len(body), message_id=mid)
+        cast(AsyncMock, client.get_messages).side_effect = lambda *args, **kwargs: (
+            TelegramMessage(client, message(9001, len(body), message_id=mid))
         )
     pool = ClientPool([client], media_per_bot=1)
     await pool.start()
@@ -300,6 +303,7 @@ async def test_normal_download_can_fill_fifty_healthy_accounts_with_headroom(
             request=make_request(),
             download=True,
         )
+        assert isinstance(response, StreamingResponse)
         total = 0
         async for part in response.body_iterator:
             total += len(part)

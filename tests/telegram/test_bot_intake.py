@@ -156,20 +156,26 @@ async def settled(queue):
             await asyncio.sleep(0.01)
 
 
-async def test_queued_private_document_uses_main_bot_block_reader(tmp_path):
+async def test_queued_private_document_uses_main_bot_block_reader(
+    tmp_path, monkeypatch
+):
     mode, manager, client = await configured_intake(tmp_path)
     payload = b"private document"
     source = client.source(1, size=len(payload))
     document = message(1, len(payload))
-    source.native = types.Message(
-        id=source.id,
-        peer_id=types.PeerUser(1),
-        date=document.date,
-        message="",
-        media=document.media,
+    monkeypatch.setattr(
+        source,
+        "native",
+        types.Message(
+            id=source.id,
+            peer_id=types.PeerUser(1),
+            date=document.date,
+            message="",
+            media=document.media,
+        ),
     )
     reader = account(client.name, payload)
-    client.stream_media = reader.stream_media
+    monkeypatch.setattr(client, "stream_media", reader.stream_media, raising=False)
 
     async def upload(record, local_path, _destination, _file_name, size):
         assert size == len(payload)
@@ -178,7 +184,7 @@ async def test_queued_private_document_uses_main_bot_block_reader(tmp_path):
         local_path.unlink()
         await manager.registry.update(record.id, status=TransferStatus.COMPLETED)
 
-    manager._upload_path = upload
+    monkeypatch.setattr(manager, "_upload_path", upload)
     try:
         await mode.start()
         await mode._file(mode.client, source)

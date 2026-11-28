@@ -9,13 +9,14 @@ from typing import cast
 from unittest.mock import AsyncMock
 
 import pytest
-from telethon import TelegramClient, types
+from telethon import types
 from telethon.errors import RPCError
 
 from tests.support.book_samples import png
 from tgdrive.media import generated_thumbnails as covers
 from tgdrive.media.generated_thumbnails import MAX_BYTES, generate, read, save
 from tgdrive.telegram.clients import Client
+from tgdrive.telegram.telethon_client import MediaTelegramClient
 
 
 @pytest.mark.parametrize("name", ["cover.png", "clip.mp4", "clip.mov"])
@@ -386,7 +387,7 @@ async def test_native_upload_keeps_original_and_own_cover_when_thumbnail_is_opti
 
     client = Client.__new__(Client)
     native = Native()
-    client.native = cast(TelegramClient, native)
+    client.native = cast(MediaTelegramClient, native)
     client._upload_parts = AsyncMock(side_effect=native.upload_parts)
     client._thumbnail_directory = tmp_path / "covers"
     client._sent = AsyncMock(return_value=SimpleNamespace(id=50))

@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import AsyncIterator
+from typing import cast
 from unittest.mock import AsyncMock
 
 import pytest
+from starlette.responses import StreamingResponse
 from telethon.errors import FloodPremiumWaitError, FloodWaitError
 
 from tests.media.test_streaming import make_request, response_body
@@ -295,7 +298,9 @@ async def test_first_cold_block_reuses_eligible_metadata_account():
             request=make_request(),
         )
         assert await response_body(response) == payload
-        assert sum(bot.get_messages.await_count for bot in accounts) == 1
+        assert (
+            sum(cast(AsyncMock, bot.get_messages).await_count for bot in accounts) == 1
+        )
     finally:
         await pool.stop()
 
@@ -338,7 +343,8 @@ async def test_stalled_second_block_switches_accounts_after_delivery_starts(
             request=make_request(),
             download=True,
         )
-        reader = response.body_iterator
+        assert isinstance(response, StreamingResponse)
+        reader = cast(AsyncIterator[bytes], aiter(response.body_iterator))
         assert await anext(reader) == payload[:MIB]
         await asyncio.wait_for(entered.wait(), 1)
         async with asyncio.timeout(2):
@@ -354,7 +360,9 @@ async def test_stalled_second_block_switches_accounts_after_delivery_starts(
 async def test_metadata_timeout_releases_bot_before_retrying():
     payload = b"seek payload"
     slow, ready = account("slow", payload), account("ready", payload)
-    slow.get_messages.side_effect = TimeoutError
+    slow_metadata = cast(AsyncMock, slow.get_messages)
+    ready_metadata = cast(AsyncMock, ready.get_messages)
+    slow_metadata.side_effect = TimeoutError
     pool = ClientPool([slow, ready])
     await pool.start()
     try:
@@ -367,7 +375,7 @@ async def test_metadata_timeout_releases_bot_before_retrying():
             request=make_request(),
         )
         assert await response_body(response) == payload
-        assert slow.get_messages.await_count == ready.get_messages.await_count == 1
+        assert slow_metadata.await_count == ready_metadata.await_count == 1
         assert all(row.active_leases == 0 for row in await pool.status())
     finally:
         await pool.stop()

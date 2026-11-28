@@ -9,7 +9,7 @@ from typing import cast
 
 import pytest
 from fastapi.testclient import TestClient
-from telethon import TelegramClient, types
+from telethon import types
 
 from tests.support.app_fixtures import FakeRuntime, login, make_settings
 from tests.support.mongo_fixtures import new_store, register_test_backend
@@ -22,6 +22,7 @@ from tgdrive.media.thumbnails import (
     load_thumbnail,
 )
 from tgdrive.telegram.clients import Client
+from tgdrive.telegram.telethon_client import MediaTelegramClient
 from tgdrive.web.app import create_app
 
 PNG = base64.b64decode(
@@ -443,7 +444,7 @@ def transport_message(sizes, *, photo=False):
 async def test_transport_chooses_small_explicit_thumb_and_closes_iterator(photo):
     native = NativeDownload([PNG])
     client = Client.__new__(Client)
-    client.native = cast(TelegramClient, native)
+    client.native = cast(MediaTelegramClient, native)
     message = transport_message(
         [
             types.PhotoSize(type="s", w=90, h=90, size=1024),
@@ -468,7 +469,7 @@ async def test_transport_chooses_small_explicit_thumb_and_closes_iterator(photo)
 async def test_transport_refuses_large_missing_or_vector_thumbs_without_download():
     client = Client.__new__(Client)
     native = NativeDownload([b"never"])
-    client.native = cast(TelegramClient, native)
+    client.native = cast(MediaTelegramClient, native)
     for sizes in [
         [],
         [types.PhotoSize(type="x", w=320, h=180, size=THUMBNAIL_BYTES + 1)],
@@ -484,7 +485,7 @@ async def test_transport_refuses_large_missing_or_vector_thumbs_without_download
 async def test_transport_rejects_oversized_response_and_embedded_thumb_uses_no_rpc():
     client = Client.__new__(Client)
     native = NativeDownload([b"x" * 32768] * 10)
-    client.native = cast(TelegramClient, native)
+    client.native = cast(MediaTelegramClient, native)
     message = transport_message([types.PhotoSize(type="m", w=320, h=180, size=1000)])
     assert await client.download_thumbnail(message) is None
     assert native.iterator.reads == 5
