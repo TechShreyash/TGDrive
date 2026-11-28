@@ -12,41 +12,49 @@ export default function FileThumbnail({
     item,
     auth,
     disabled = false,
+    paused = false,
     compact = false,
     progress,
 }: {
     item: DriveItem;
     auth: string;
     disabled?: boolean;
+    paused?: boolean;
     compact?: boolean;
     progress?: VideoPosition;
 }) {
     const target = useRef<HTMLDivElement>(null);
-    const [source, setSource] = useState<string | null>(null);
+    const candidate = thumbnailCandidate(item);
+    const url = thumbnailUrl(item, auth);
+    const key = JSON.stringify([url, item.name, item.size, item.upload_date]);
+    const [loaded, setLoaded] = useState<{ key: string; url: string | null }>();
+    const source = !disabled && loaded?.key === key ? loaded.url : null;
     const [loading, setLoading] = useState(false);
     useEffect(() => {
-        setSource(null);
         setLoading(false);
         const connection = (
             navigator as Navigator & { connection?: { saveData?: boolean } }
         ).connection;
-        if (disabled || !thumbnailCandidate(item) || connection?.saveData)
+        if (
+            disabled ||
+            paused ||
+            !candidate ||
+            loaded?.key === key ||
+            connection?.saveData
+        )
             return;
         const element = target.current!;
         let controller: AbortController | null = null;
         let visible = false;
-        let loaded = false;
         const load = () => {
-            if (controller || !visible || loaded) return;
+            if (controller || !visible) return;
             const work = new AbortController();
             controller = work;
             setLoading(true);
-            void fetchThumbnail(thumbnailUrl(item, auth), work.signal)
-                .then((url) => {
-                    if (!work.signal.aborted && visible) {
-                        loaded = Boolean(url);
-                        setSource(url);
-                    }
+            void fetchThumbnail(url, work.signal)
+                .then((result) => {
+                    if (result && !work.signal.aborted && visible)
+                        setLoaded({ key, url: result });
                 })
                 .catch(() => {})
                 .finally(() => {
@@ -77,15 +85,7 @@ export default function FileThumbnail({
             controller?.abort();
             controller = null;
         };
-    }, [
-        item.id,
-        item.path,
-        item.name,
-        item.size,
-        item.upload_date,
-        auth,
-        disabled,
-    ]);
+    }, [url, key, candidate, disabled, paused, loaded]);
     const fraction =
         progress && progress.duration_seconds > 0
             ? progress.position_seconds / progress.duration_seconds
@@ -113,7 +113,7 @@ export default function FileThumbnail({
                             src={source}
                             alt=""
                             decoding="async"
-                            onError={() => setSource(null)}
+                            onError={() => setLoaded({ key, url: null })}
                         />
                         {!compact && fileKind(item.name) === "video" && (
                             <span className="file-tile-play">

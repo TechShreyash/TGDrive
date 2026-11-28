@@ -2442,6 +2442,7 @@ export default function App() {
                                         ? "demo"
                                         : "server"
                             }
+                            thumbnailsPaused={dialog?.type === "preview"}
                             isTrash={view === "trash"}
                             isStarred={view === "starred"}
                             isRecent={isRecent}

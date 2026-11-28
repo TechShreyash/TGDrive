@@ -64,6 +64,10 @@ finish with the browser closed; on-demand preview decoding needs the viewer open
 
 ## Bandwidth and storage
 
+While a file preview is open, the file list pauses thumbnail requests and keeps
+covers that have already loaded. Pending covers can load again when you close
+the preview.
+
 List and Grid views lazily load nearby covers. A missing local cover can be generated from the
 file's verified saved poster, fetching only that JPEG when needed. Older local
 or Telegram-provided covers remain fallbacks, followed by cached-original repair

@@ -88,8 +88,10 @@ function initializePlayer() {
     }
 
     const fileUrl = buildDownloadUrl(path, auth);
-    player.src = fileUrl;
-    void loadVideoName(fileUrl);
+    const previewUrl = new URL(fileUrl);
+    previewUrl.searchParams.set("preview", "1");
+    player.src = previewUrl;
+    void loadVideoName(previewUrl);
     const downloadUrl = new URL(fileUrl);
     downloadUrl.searchParams.set("download", "1");
     downloadLink.href = downloadUrl;

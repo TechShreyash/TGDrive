@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from urllib.parse import urlencode
 
 import pytest
@@ -41,6 +42,9 @@ def test_standalone_video_shows_filename_and_selectable_link(server, desktop):
     url = server.url + "/stream?" + query
     page.goto(url)
     expect(page.get_by_role("heading", name=video["name"], exact=True)).to_be_visible()
+    expect(page.locator("#video-player")).to_have_attribute(
+        "src", server.url + "/file?" + query + "&preview=1"
+    )
     expect(page.get_by_role("link", name="Download original")).to_have_attribute(
         "href", server.url + "/file?" + query + "&download=1"
     )
@@ -60,6 +64,35 @@ def test_standalone_video_shows_filename_and_selectable_link(server, desktop):
     expect(page.get_by_label("File link to copy", exact=True)).to_have_value(
         server.url + "/file?" + query
     )
+
+
+def test_open_preview_cancels_pending_list_thumbnails_and_resumes_on_close(
+    server, desktop
+):
+    _, page = desktop
+    thumbnails = "**/api/v1/thumbnail?*"
+    login(page, server.url)
+    page.route(thumbnails, lambda route: None)
+    with page.expect_request(thumbnails) as pending:
+        page.get_by_role("button", name="Preview samples", exact=True).press("Enter")
+
+    with page.expect_event(
+        "requestfailed", predicate=lambda request: request.url == pending.value.url
+    ):
+        page.get_by_role("button", name="sample.png", exact=True).press("Enter")
+
+    dialog = page.get_by_role("dialog", name="sample.png", exact=True)
+    image = dialog.get_by_role("img", name="sample.png", exact=True)
+    expect(image).to_have_attribute("src", re.compile(r"[?&]preview=1(?:&|$)"))
+    expect(dialog.get_by_role("link", name="Download Original")).to_have_attribute(
+        "href", re.compile(r"[?&]download=1(?:&|$)")
+    )
+    expect(dialog.get_by_role("link", name="Download Original")).not_to_have_attribute(
+        "href", re.compile(r"[?&]preview=")
+    )
+    page.unroute(thumbnails)
+    with page.expect_request(pending.value.url):
+        dialog.get_by_role("button", name="Close Preview", exact=True).click()
 
 
 def choose_pdf_fit(page, name):

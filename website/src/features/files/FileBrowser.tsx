@@ -293,6 +293,7 @@ export default function FileBrowser({
     error,
     isPublic,
     progressMode,
+    thumbnailsPaused,
     isTrash,
     isStarred = false,
     isRecent = false,
@@ -331,6 +332,7 @@ export default function FileBrowser({
     error: string;
     isPublic: boolean;
     progressMode?: VideoProgressMode;
+    thumbnailsPaused: boolean;
     isTrash: boolean;
     isStarred?: boolean;
     isRecent?: boolean;
@@ -1804,6 +1806,9 @@ export default function FileBrowser({
                                                         )}
                                                         auth={auth}
                                                         disabled={isTrash}
+                                                        paused={
+                                                            thumbnailsPaused
+                                                        }
                                                     />
                                                 )}
                                             <Cell className="name-cell">
@@ -1844,6 +1849,9 @@ export default function FileBrowser({
                                                             )}
                                                             auth={auth}
                                                             disabled={isTrash}
+                                                            paused={
+                                                                thumbnailsPaused
+                                                            }
                                                             compact
                                                         />
                                                     ) : (
