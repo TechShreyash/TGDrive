@@ -317,6 +317,6 @@ export function batchCategory(
 ): "running" | "queued" | "error" | "completed" | "cancelled" {
     if (batch.active > 0) return "running";
     if (batch.queued > 0) return "queued";
-    if (batch.failed + batch.awaiting + batch.cleanup > 0) return "error";
+    if (batch.failed + batch.awaiting > 0) return "error";
     return batch.completed === batch.count ? "completed" : "cancelled";
 }

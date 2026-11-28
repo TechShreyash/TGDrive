@@ -56,7 +56,7 @@ describe("truthful batch work", () => {
                     error: "Cleanup pending",
                 }),
             ]);
-            expect(batchCategory(batch)).toBe("error");
+            expect(batchCategory(batch)).toBe(state);
             expect(batch.pending).toBe(true);
             expect(batch.cleanup).toBe(1);
             expect(batch.active).toBe(0);

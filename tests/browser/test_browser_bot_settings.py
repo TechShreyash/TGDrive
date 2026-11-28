@@ -69,20 +69,22 @@ def test_owner_can_confirm_uncertain_bot_intake_review(
             == 1
         )
 
-        review = page.get_by_role("button", name="Confirm intake channel reviewed")
+        review = page.get_by_role("button", name="Review temporary copy")
         expect(review).to_be_visible()
         uncertain = page.get_by_role("listitem").filter(has=review)
         expect(uncertain.get_by_role("button", name="Retry relay.bin")).to_have_count(0)
-        phase = page.get_by_text("Bot import needs review · bot queue paused")
+        phase = page.get_by_text("Bot import needs review")
         phase_bounds, review_bounds = phase.bounding_box(), review.bounding_box()
         assert phase_bounds is not None and review_bounds is not None
         assert review_bounds["y"] >= phase_bounds["y"] + phase_bounds["height"]
         activate(review)
-        dialog = page.get_by_role("dialog", name="Confirm intake channel reviewed")
-        expect(dialog.get_by_role("button", name="Keep queue paused")).to_be_focused()
+        dialog = page.get_by_role("dialog", name="Review temporary copy")
+        expect(dialog.get_by_role("button", name="Review later")).to_be_focused()
         expect(dialog.get_by_text("relay.bin", exact=False)).to_be_visible()
         expect(
-            dialog.get_by_text("This import stays failed.", exact=False)
+            dialog.get_by_text(
+                "Confirm after checking the channel to clear this notice."
+            )
         ).to_be_visible()
         dialog.press("Escape")
         expect(review).to_be_focused()
@@ -101,9 +103,12 @@ def test_owner_can_confirm_uncertain_bot_intake_review(
         repeated = page.request.post(route, data={})
         assert repeated.ok
         assert repeated.json()["updated_at"] == saved.value.json()["updated_at"]
-        expect(
-            page.get_by_text("File saved · temporary copy cleanup pending")
-        ).to_be_visible()
+        cached = page.get_by_role("listitem").filter(has_text="known-relay.bin")
+        expect(cached).to_have_attribute("data-status", "completed")
+        expect(cached).to_contain_text("File saved · temporary copy cleanup pending")
+        activate(page.get_by_role("button", name="Successful", exact=True))
+        expect(cached).to_be_visible()
+        expect(page.get_by_text("relay.bin", exact=True)).to_have_count(0)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     finally:
         page.context.close()

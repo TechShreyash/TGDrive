@@ -30,7 +30,9 @@ it.each(["completed", "cancelled", "error"] as const)(
             id: "relay",
             kind: "telegram",
             status: state,
-            phase: "bot_intake_cleanup",
+            phase: state === "completed" ? "completed" : "bot_intake_cleanup",
+            bot_intake_cleanup_pending: state === "completed" || undefined,
+            bot_intake_review_required: state === "error" || undefined,
             current: 1,
             total: 1,
             error: "Cleanup needs review",
@@ -49,7 +51,13 @@ it.each(["completed", "cancelled", "error"] as const)(
         };
         expect(item.state).toBe(state);
         expect(canCancelTransfer(item)).toBe(false);
-        expect(item.phase).toMatch(/cleanup pending|queue paused/);
+        expect(item.phase).toBe(
+            {
+                completed: "File saved · temporary copy cleanup pending",
+                cancelled: "Cancelled · temporary copy cleanup pending",
+                error: "Bot import needs review",
+            }[state],
+        );
         expect(retainTransferBatches([item])).toEqual([item]);
     },
 );

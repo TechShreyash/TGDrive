@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { historyStatus, mergeHistory, visibleHistory } from "./transferHistory";
-import { canCancelTransfer, type Transfer } from "./transfers";
+import { canCancelTransfer, fromJob, type Transfer } from "./transfers";
 import type { Job } from "../../shared/types";
 
 function local(change: Partial<Transfer> = {}): Transfer {
@@ -75,14 +75,22 @@ describe("history merged with live browser work", () => {
         const cleanup = local({
             jobId: "relay",
             state: "completed",
-            stage: "bot_intake_cleanup",
+            stage: "completed",
+            botIntakeCleanupPending: true,
             phase: "File saved · temporary copy cleanup pending",
         });
         expect(visibleHistory([], [cleanup], "all", false)).toEqual([cleanup]);
+        const saved = job({ bot_intake_cleanup_pending: true });
+        expect(mergeHistory([saved], [], "completed")[0]).toMatchObject({
+            state: "completed",
+            stage: "completed",
+            phase: cleanup.phase,
+        });
+        expect(mergeHistory([saved], [], "error")).toEqual([]);
+        const refreshed = { ...cleanup, ...fromJob(job({ id: "relay" })) };
         expect(
-            mergeHistory([job({ phase: "bot_intake_cleanup" })], [], "all")[0]
-                .phase,
-        ).toBe(cleanup.phase);
+            mergeHistory([], [refreshed], "completed", "selected")[0]?.phase,
+        ).toBe("Upload completed");
     });
     it("keeps the first server page bounded when older job-backed completions remain locally", () => {
         const rows = visibleHistory(

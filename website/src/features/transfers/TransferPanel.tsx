@@ -1693,9 +1693,11 @@ function TransferRow({
             }}
         >
             <div className="transfer-state-icon">
-                {item.state === "error" || botCleanupPending(item) ? (
+                {item.state === "completed" ? (
+                    <Check size={19} />
+                ) : item.state === "error" || botCleanupPending(item) ? (
                     <AlertCircle size={19} />
-                ) : received || item.state === "completed" ? (
+                ) : received ? (
                     <Check size={19} />
                 ) : item.state === "awaiting_file" ? (
                     <Pause size={19} />
@@ -1871,35 +1873,36 @@ function TransferRow({
                         className="text-button transfer-intake-review"
                         onClick={() => setReviewOpen(true)}
                     >
-                        Confirm intake channel reviewed
+                        Review temporary copy
                     </button>
                 )}
                 {reviewOpen && reviewJobId && (
                     <Modal
-                        title="Confirm intake channel reviewed"
-                        initialFocus="[data-keep-paused]"
+                        title="Review temporary copy"
+                        initialFocus="[data-review-later]"
                         onClose={() => {
                             if (!reviewSaving) setReviewOpen(false);
                         }}
                     >
                         <p>
-                            The bot queue is paused. Check the private intake
-                            channel in Telegram. If you can identify the
-                            temporary copy of {item.name}, remove it there.
+                            Check your private storage channel in Telegram for
+                            the temporary copy of {item.name}. Older imports may
+                            use the channel you configured for intake. If you
+                            can identify the temporary copy, remove it there.
                         </p>
                         <p>
-                            Confirm review to let the bot process the next file.
-                            This import stays failed.
+                            Confirm after checking the channel to clear this
+                            notice.
                         </p>
                         <div className="dialog-actions">
                             <button
                                 type="button"
                                 className="secondary-button"
-                                data-keep-paused
+                                data-review-later
                                 disabled={reviewSaving}
                                 onClick={() => setReviewOpen(false)}
                             >
-                                Keep queue paused
+                                Review later
                             </button>
                             <button
                                 type="button"

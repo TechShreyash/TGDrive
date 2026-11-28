@@ -1,15 +1,24 @@
 import type { Transfer } from "./transfers";
 
-export function botCleanupPending(item: Pick<Transfer, "stage">): boolean {
-    return item.stage === "bot_intake_cleanup";
+type BotIntakeState = Pick<
+    Transfer,
+    "stage" | "botIntakeCleanupPending" | "botIntakeReviewRequired"
+>;
+
+export function botCleanupPending(item: BotIntakeState): boolean {
+    return (
+        item.botIntakeCleanupPending === true ||
+        item.botIntakeReviewRequired === true ||
+        item.stage === "bot_intake_cleanup"
+    );
 }
 
-export function botIntakeBlocksRetry(item: Pick<Transfer, "stage">): boolean {
+export function botIntakeBlocksRetry(item: BotIntakeState): boolean {
     return botCleanupPending(item) || item.stage === "bot_intake_reviewed";
 }
 
 export function transferBlocksRetry(
-    item: Pick<Transfer, "stage" | "interruptedUploadRecovery">,
+    item: BotIntakeState & Pick<Transfer, "interruptedUploadRecovery">,
 ): boolean {
     return (
         botIntakeBlocksRetry(item) ||

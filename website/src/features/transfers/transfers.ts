@@ -76,6 +76,7 @@ export interface Transfer {
     progressUpdatedAt?: number | null;
     serverObservedAt?: number;
     historyOnly?: boolean;
+    botIntakeCleanupPending?: boolean;
     botIntakeReviewRequired?: boolean;
     interruptedUploadRecovery?: Job["interrupted_upload_recovery"];
     archivePasswordRequired?: boolean;
@@ -317,6 +318,14 @@ export function canCancelTransfer(item: Transfer): boolean {
         !["completed", "cancelled"].includes(item.state)
     );
 }
+function jobNeedsBotIntakeCleanup(job: Job): boolean {
+    return (
+        job.bot_intake_cleanup_pending === true ||
+        job.bot_intake_review_required === true ||
+        job.phase === "bot_intake_cleanup"
+    );
+}
+
 export function fromJob(job: Job, previousKind?: string): Partial<Transfer> {
     const state: TransferState =
         job.status === "completed"
@@ -465,13 +474,18 @@ export function fromJob(job: Job, previousKind?: string): Partial<Transfer> {
         phase = "Interrupted by restart";
     if (state === "error" && job.phase === "bot_intake_timeout")
         phase = "Bot import failed";
-    if (job.phase === "bot_intake_cleanup") {
+    if (jobNeedsBotIntakeCleanup(job)) {
+        const cleanup = job.bot_intake_review_required
+            ? "temporary copy needs review"
+            : "temporary copy cleanup pending";
         phase =
             state === "completed"
-                ? "File saved · temporary copy cleanup pending"
+                ? "File saved · " + cleanup
                 : state === "cancelled"
-                  ? "Cancelled · temporary copy cleanup pending"
-                  : "Bot import needs review · bot queue paused";
+                  ? "Cancelled · " + cleanup
+                  : job.bot_intake_review_required
+                    ? "Bot import needs review"
+                    : "Bot import failed · " + cleanup;
     }
     if (job.phase === "bot_intake_reviewed") phase = "Intake channel reviewed";
     if (job.queue && job.queue.position > 0) {
@@ -513,6 +527,7 @@ export function fromJob(job: Job, previousKind?: string): Partial<Transfer> {
         reportedPercentage: job.percentage,
         error: job.error || undefined,
         stage: job.phase,
+        botIntakeCleanupPending: job.bot_intake_cleanup_pending,
         botIntakeReviewRequired: job.bot_intake_review_required,
         interruptedUploadRecovery: job.interrupted_upload_recovery,
         archivePasswordRequired: job.archive_password_required,
@@ -2445,27 +2460,22 @@ export class TransferManager {
             const clearedKeys = new Set<string>();
             for (const job of payload.jobs) {
                 // Deletions are a single file-operation notice, never upload transfers.
+                const cleanupPending = jobNeedsBotIntakeCleanup(job);
                 if (
                     job.kind === "delete" ||
-                    (this.dismissed.has(job.id) &&
-                        job.phase !== "bot_intake_cleanup")
+                    (this.dismissed.has(job.id) && !cleanupPending)
                 )
                     continue;
                 if (
                     historyRevision !== this.historyRevision &&
-                    job.phase !== "bot_intake_cleanup" &&
+                    !cleanupPending &&
                     ["completed", "cancelled", "error"].includes(job.status)
                 )
                     continue;
                 let item = this.items.find(
                     (item) => item.jobId === job.id || item.uploadId === job.id,
                 );
-                if (
-                    job.history_cleared &&
-                    !item &&
-                    job.phase !== "bot_intake_cleanup"
-                )
-                    continue;
+                if (job.history_cleared && !item && !cleanupPending) continue;
                 if (!item) {
                     item = {
                         key: crypto.randomUUID(),
@@ -2498,7 +2508,8 @@ export class TransferManager {
                 const createdAt = item.createdAt;
                 const startedAt = item.startedAt;
                 Object.assign(item, fromJob(job, item.kind));
-                if (job.history_cleared) clearedKeys.add(item.key);
+                if (job.history_cleared && !cleanupPending)
+                    clearedKeys.add(item.key);
                 if (startedAt)
                     item.startedAt = Math.min(
                         startedAt,
