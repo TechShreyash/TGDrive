@@ -449,24 +449,35 @@ See [deviceUploadConcurrency.ts](../website/src/features/transfers/deviceUploadC
 | Destination gone before commit | Cancel/reconcile unpublished remote work |
 | Database persistence fails | Retain staged bytes and remote identities for retry |
 | URL retrieval interrupted | May fetch again from byte zero; live byte progress is advisory, while reservations and lifecycle changes are journaled |
-| Bot-mode ingestion | Journaled source metadata and one supervised receive/publish pipeline at a time |
+| Bot-mode ingestion | Journaled source metadata, adaptive stage admission and independently retried copy cleanup |
 
-Bot intake persists source account/chat/message identity, destination ID and the
-chosen encryption mode in the existing transfer journal before acknowledging the
-queue. A single supervised worker runs each whole receive/publication pipeline;
-pending rows have no staging reservation. Encrypted source reads use the receiving
-main bot with bounded document read-ahead. Private receipt yields to active
-playback reads. Encrypted publication uses the existing upload pool.
-Optional deployment-only BOT_INTAKE_CHANNEL enables a separate private plaintext
-intake copy for the active encrypted import. Its immutable channel/message
-identity and cleanup obligation are journaled; the existing pooled reader fetches
-chunks with the adaptive attachment scheduler and gives playback heads priority.
-Exact temporary cache entries and remote messages require cleanup, including after
-terminal transfer states. A dispatch without a confirmed message ID blocks the
-queue until the owner reviews the intake channel
-and acknowledges the outcome in Transfers. The journal records the acknowledgement
-before waking the queue. The original dispatch identity is never replayed.
-Without explicit configuration, private source receipt stays on the main bot.
+Bot intake persists source account/chat/message identity, destination ID and
+encryption mode before acknowledging the queue. The resource governor adjusts
+shared background admission from measured CPU use and capacity, memory
+headroom, disk reserve, Telegram lanes and preview contention. One slot starts
+available. A sustained queue with headroom increases capacity incrementally.
+Pressure shrinks new admission immediately without cancelling running work.
+Upload receipt and publication, URL and torrent downloads, preloads and
+bot pipelines share this admission. Per-operation limits and staging
+reservations still apply. Waiting bot jobs reserve staging only at admission.
+
+With multiple healthy storage accounts, an encrypted import can use a tagged
+temporary plaintext copy in the existing private storage channel. TGDrive
+journals dispatch, exact channel/message identity and the cleanup obligation.
+Pooled data uses the ordinary adaptive block window at background priority
+and skips both memory and disk media caches. The normal upload path publishes
+the encrypted file. Cleanup verifies the exact marker and media identity before
+deletion. Confirmed copies retry independently of the main queue. An
+unconfirmed dispatch is retained without guessing its message ID or replaying
+the copy. Unresolved copies cause later imports to read from the main bot's
+private source until cleanup succeeds or the owner acknowledges review.
+Legacy journaled copies remain subject to cleanup in their saved channel.
+
+Preview intent applies to origin metadata and read admission and to configured
+payload limits. Image, document and archive preview requests do not trigger
+video range warming. Background Telegram work and capped HTTP downloads yield
+at existing operation or payload boundaries. Fair turns preserve progress for
+ordinary downloads when previews keep arriving.
 
 A replay of the same incoming message reuses its transfer identity; a new forward
 is a separate import with [keep-both naming](usage.md#upload-through-your-telegram-bot).

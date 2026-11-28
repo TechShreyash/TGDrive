@@ -1402,7 +1402,9 @@ async def stream_pooled_media(
         and not background
         and effective_priority(media_priority.get()) == "playback"
     ):
-        transfer = "playback"
+        transfer = "preview"
+    preview = transfer in {"preview", "playback"}
+    intake = transfer == "intake"
     request_id = request_id or f"read-{secrets.token_urlsafe(12)}"
     media_cache_for(pool)
     cache = pool._media_read_cache
@@ -1506,7 +1508,9 @@ async def stream_pooled_media(
             media_priority.reset(token)
 
     def priority_for(index) -> MediaPriority:
-        if transfer == "playback" and index <= head_index + 1:
+        if intake:
+            return "preload"
+        if preview and index <= head_index + 1:
             return "playback"
         if transfer and index > head_index:
             return "ahead"
@@ -1516,6 +1520,10 @@ async def stream_pooled_media(
         block = _block_identity(message, index)
         if block is None:
             raise OSError("Telegram block lies outside the validated media")
+        if intake:
+            # Temporary plaintext belongs only in the private staging file.
+            with media_priority.set("preload"):
+                return await fetch_remote(index)
         key, expected = block
         return await cache.get(
             key,
@@ -1533,7 +1541,7 @@ async def stream_pooled_media(
     )
     # Long attachments can occupy the healthy account lanes on a large pool.
     # Keep ordinary preview speculation bounded independently of pool size.
-    if transfer != "download":
+    if transfer not in {"download", "intake"}:
         maximum = min(maximum, 64)
     controller = _AdaptiveReadAhead(
         min(
@@ -1542,7 +1550,7 @@ async def stream_pooled_media(
             limit,
         )
     )
-    controller.bulk = transfer == "download" and not background
+    controller.bulk = transfer in {"download", "intake"} and not background
     head_index = offset
     frames = _StreamFrames(scratch, read)
 
@@ -1585,15 +1593,15 @@ async def stream_pooled_media(
     try:
         for index in range(offset, end):
             head_index = index
-            if transfer and not background:
+            if transfer and not background and not intake:
                 # A speculative/shared fill may already be queued at either
                 # admission gate. Wake it as the next two blocks become urgent.
-                near = 2 if transfer == "playback" else 1
+                near = 2 if preview else 1
                 for upcoming in range(index, min(index + near, end)):
                     pending = frames.frames.get(upcoming)
                     if pending is not None and not pending.task.done():
-                        key, _ = _block_identity(message, upcoming)
-                        scope = cache._fill_priorities.get(key)
+                        block = _block_identity(message, upcoming)
+                        scope = cache._fill_priorities.get(block[0]) if block else None
                         if scope is not None:
                             await scope.promote(priority_for(upcoming))
             frame = frames.frames.get(index)
@@ -1605,7 +1613,7 @@ async def stream_pooled_media(
                     # client resume once memory frees up.
                     async with asyncio.timeout(HEAD_WAIT_SECONDS):
                         await scratch.acquire(
-                            foreground=not background, playback=transfer == "playback"
+                            foreground=not (background or intake), playback=preview
                         )
                 except TimeoutError:
                     raise MediaQueueFull(retry_after=2) from None

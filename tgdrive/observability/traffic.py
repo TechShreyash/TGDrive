@@ -5,8 +5,13 @@ import logging
 import time
 from collections import deque
 from typing import TypedDict
+from urllib.parse import parse_qs
 
-from tgdrive.media.media_scheduler import MediaFairScope, media_fair_scope
+from tgdrive.media.media_scheduler import (
+    MediaFairScope,
+    media_fair_scope,
+    media_priority,
+)
 
 logger = logging.getLogger(__name__)
 HISTORY_SECONDS = 300
@@ -170,27 +175,91 @@ async def checkpoint_history(counters, pool, history, *, telegram=None, force=Fa
     await asyncio.to_thread(history.flush, force=force)
 
 
+_PREVIEW_PATHS = {
+    "/api/v1/preview",
+    "/api/v1/books",
+    "/api/v1/thumbnail",
+    "/api/v1/poster",
+    "/api/v1/media",
+    "/api/v1/playback/compatibility.m3u8",
+    "/api/v1/playback/segment.ts",
+}
+
+
+def is_preview_read(scope):
+    if scope.get("method") != "GET":
+        return False
+    path = scope.get("path")
+    if path in _PREVIEW_PATHS:
+        return True
+    if path != "/file":
+        return False
+    try:
+        query = parse_qs(
+            scope.get("query_string", b"").decode("ascii"),
+            max_num_fields=64,
+        )
+    except ValueError:
+        return False
+    truthy = {"1", "true", "on", "yes", "t", "y"}
+    if query.get("download", [""])[-1].lower() in truthy:
+        return False
+    return query.get("preview", [""])[-1].lower() in truthy or any(
+        key == b"sec-fetch-dest" and value in {b"image", b"audio", b"video"}
+        for key, value in scope.get("headers", ())
+    )
+
+
 class TrafficMiddleware:
-    def __init__(self, app, counters):
-        self.app, self.counters = app, counters
+    def __init__(self, app, counters, background=None):
+        self.app, self.counters, self.background = app, counters, background
 
     async def __call__(self, scope, receive, send):
         path = scope.get("path", "")
         tracked = scope["type"] == "http" and (
             path == "/file" or path.startswith("/api/v1/uploads")
         )
+        preview = scope["type"] == "http" and is_preview_read(scope)
+        if not preview and (not tracked or path != "/file"):
+            return await self._call(scope, receive, send, tracked)
+        fair_scope = scope["tgdrive.media_fair_scope"] = MediaFairScope()
+        with media_fair_scope.set(fair_scope):
+            if not preview:
+                return await self._call(scope, receive, send, tracked)
+            with media_priority.set("playback"):
+                if self.background is not None:
+                    self.background.preview_started()
+                awaiting_body = True
+
+                def finish_preview():
+                    nonlocal awaiting_body
+                    if awaiting_body:
+                        awaiting_body = False
+                        if self.background is not None:
+                            self.background.preview_finished()
+
+                async def preview_send(message):
+                    await send(message)
+                    if message["type"] == "http.response.body" and (
+                        message.get("body") or not message.get("more_body", False)
+                    ):
+                        finish_preview()
+
+                try:
+                    return await self._call(scope, receive, preview_send, tracked)
+                finally:
+                    finish_preview()
+
+    async def _call(self, scope, receive, send, tracked):
         if not tracked:
             return await self.app(scope, receive, send)
+        path = scope.get("path", "")
         kind = "unknown_file_requests" if path == "/file" else "upload_requests"
         scope["tgdrive.workload"] = kind
         self.counters.workload[kind] += 1
         self.counters.active += 1
         self.counters.requests += 1
         failed = False
-        fair_token = None
-        if path == "/file":
-            scope["tgdrive.media_fair_scope"] = MediaFairScope()
-            fair_token = media_fair_scope.set(scope["tgdrive.media_fair_scope"])
 
         async def read():
             message = await receive()
@@ -212,8 +281,6 @@ class TrafficMiddleware:
             failed = True
             raise
         finally:
-            if fair_token is not None:
-                media_fair_scope.reset(fair_token)
             self.counters.workload[scope.pop("tgdrive.workload")] -= 1
             self.counters.active -= 1
             self.counters.errors += int(failed)

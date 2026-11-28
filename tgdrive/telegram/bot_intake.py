@@ -1,19 +1,34 @@
-"""One durable bot file pipeline at a time, using the transfer journal."""
+"""Durable, load-admitted bot jobs and independently retried copy cleanup."""
 
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
+from functools import partial
 from typing import TYPE_CHECKING
 
 from tgdrive.media.media_scheduler import media_priority
+from tgdrive.transfers.staging import StorageUnavailable, check_staging
 from tgdrive.transfers.tasks import TransferRecord, _bot_cleanup_pending, _journalled
 
 if TYPE_CHECKING:
     from tgdrive.transfers.manager import TransferManager
+
+logger = logging.getLogger(__name__)
+
+
+def _idle(record: TransferRecord) -> bool:
+    return record.task is None or record.task.done()
+
+
+def _deadline(value: object) -> float:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return value if math.isfinite(value) else 0
+    return 0
 
 
 class BotIntake:
@@ -24,9 +39,13 @@ class BotIntake:
         cleanup: Callable[[TransferRecord], Awaitable[bool]],
     ) -> None:
         self.manager, self.process, self.cleanup = manager, process, cleanup
+        self.background = getattr(getattr(manager, "pool", None), "background", None)
         self._changed = asyncio.Event()
+        self._cleanup_changed = asyncio.Event()
         self._worker: asyncio.Task | None = None
-        self._closing = False
+        self._cleaner: asyncio.Task | None = None
+        self._unsubscribe: Callable[[], None] | None = None
+        self._cleaning: str | None = None
 
     def pending(self) -> list[TransferRecord]:
         return sorted(
@@ -36,6 +55,12 @@ class BotIntake:
                 if row.context.get("bot_source") and not row.terminal
             ),
             key=lambda row: (row.created_at, row.id),
+        )
+
+    def cleanup_backlog(self) -> bool:
+        return any(
+            _idle(row) and _bot_cleanup_pending(row.committed.context)
+            for row in self.manager.registry.list()
         )
 
     @_journalled
@@ -48,79 +73,147 @@ class BotIntake:
 
     def wake(self) -> None:
         self._changed.set()
+        self._cleanup_changed.set()
 
     def start(self) -> None:
         if self._worker is None or self._worker.done():
-            self._closing = False
+            if self.background is not None and self._unsubscribe is None:
+                self._unsubscribe = self.background.subscribe(self._changed.set)
             self._worker = asyncio.create_task(self._run(), name="bot-intake")
+        if self._cleaner is None or self._cleaner.done():
+            self._cleaner = asyncio.create_task(
+                self._clean(), name="bot-intake-cleanup"
+            )
 
     async def stop(self) -> None:
-        self._closing = True
-        if self._worker is not None:
-            self._worker.cancel()
-            with suppress(asyncio.CancelledError):
-                await self._worker
-            self._worker = None
+        if self._unsubscribe is not None:
+            self._unsubscribe()
+            self._unsubscribe = None
+        workers = [task for task in (self._worker, self._cleaner) if task is not None]
+        for task in workers:
+            task.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)
+        self._worker = self._cleaner = None
+
+    def _finished(self, _):
+        if self.background is not None:
+            self.background.release()
+        self.wake()
 
     async def _run(self) -> None:
-        while not self._closing and not self.manager.registry._shutting_down:
+        while not self.manager.registry._shutting_down:
             self._changed.clear()
-            cleanup = next(
-                (
-                    row
-                    for row in reversed(self.manager.registry.list())
-                    if _bot_cleanup_pending(row.committed.context)
-                ),
-                None,
-            )
-            if cleanup is not None:
-                if not cleanup.context["bot_intake"].get("message_id"):
-                    await self._changed.wait()
-                    continue
-                deadline = cleanup.context["bot_intake"].get("retry_at", 0)
-                if type(deadline) not in (int, float) or not math.isfinite(deadline):
-                    deadline = 0
-                if deadline > time.time():
-                    with suppress(TimeoutError):
-                        await asyncio.wait_for(
-                            self._changed.wait(), deadline - time.time()
-                        )
-                    continue
-                await self.cleanup(cleanup)
-                continue
+            now = time.time()
+            next_check = None
+            rows = self.manager.registry.list()
+            cooldowns: dict[str, float] = {}
+            for row in rows:
+                source = row.context.get("bot_source")
+                if isinstance(source, dict) and isinstance(source.get("account"), str):
+                    account = source["account"]
+                    cooldowns[account] = max(
+                        cooldowns.get(account, 0),
+                        _deadline(row.context.get("bot_retry_at")),
+                    )
             pending = self.pending()
-            if not pending:
-                await self._changed.wait()
-                continue
-            record = pending[0]
-            source = record.context["bot_source"]
-            account = source.get("account") if isinstance(source, dict) else None
-            retry_at = max(
-                (
-                    row.context.get("bot_retry_at", 0)
-                    for row in self.manager.registry.list()
-                    if isinstance(row.context.get("bot_source"), dict)
-                    and row.context["bot_source"].get("account") == account
-                    and type(row.context.get("bot_retry_at", 0)) in (int, float)
-                    and math.isfinite(row.context.get("bot_retry_at", 0))
-                ),
-                default=0,
-            )
-            if retry_at > time.time():
-                with suppress(TimeoutError):
-                    await asyncio.wait_for(self._changed.wait(), retry_at - time.time())
-                continue
-            if record.task is None or record.task.done():
-                token = media_priority.set("preload")
-                try:
-                    self.manager.registry.spawn(record.id, self.process)
-                finally:
-                    media_priority.reset(token)
-            if record.task is not None:
-                try:
-                    # The registry, not a Telegram update handler, owns this job.
-                    await asyncio.shield(record.task)
-                except asyncio.CancelledError:
-                    task = asyncio.current_task()
-                    if task is not None and task.cancelling():
+            if self.background is not None or all(_idle(row) for row in pending):
+                for row in pending:
+                    if row.terminal or not _idle(row) or self._cleaning == row.id:
+                        continue
+                    source = row.context["bot_source"]
+                    account = (
+                        source.get("account") if isinstance(source, dict) else None
+                    )
+                    deadline = (
+                        cooldowns.get(account, 0) if isinstance(account, str) else 0
+                    )
+                    if deadline > now:
+                        next_check = min(next_check or deadline, deadline)
+                        continue
+                    needs_staging = False
+                    if self.background is not None:
+                        if not self.background.can_start():
+                            break
+                        if (
+                            row.context.get("bot_encrypt")
+                            and row.context.get("kind") == "receiving"
+                        ):
+                            try:
+                                check_staging(
+                                    self.manager.settings,
+                                    self.manager,
+                                    row.total,
+                                    exclude=row.id,
+                                )
+                            except StorageUnavailable:
+                                if row.phase != "waiting_for_staging":
+                                    await self.manager.registry.update(
+                                        row.id, phase="waiting_for_staging"
+                                    )
+                                next_check = min(next_check or now + 1, now + 1)
+                                continue
+                            needs_staging = True
+                        if not self.background.try_acquire():
+                            break
+                    previous_staging = row.context.get("staging_size", 0)
+                    if needs_staging:
+                        row.context["staging_size"] = row.total
+                    work = (
+                        partial(self.background.run_reserved, self.process)
+                        if self.background is not None
+                        else self.process
+                    )
+                    try:
+                        with media_priority.set("preload"):
+                            task = self.manager.registry.spawn(row.id, work)
+                    except BaseException:
+                        if needs_staging:
+                            row.context["staging_size"] = previous_staging
+                        if self.background is not None:
+                            self.background.release()
                         raise
+                    task.add_done_callback(self._finished)
+                    if self.background is None:
+                        break
+            await self._wait(self._changed, next_check)
+
+    async def _clean(self) -> None:
+        while not self.manager.registry._shutting_down:
+            self._cleanup_changed.clear()
+            next_check = None
+            now = time.time()
+            for row in reversed(self.manager.registry.list()):
+                if not _idle(row) or not _bot_cleanup_pending(row.committed.context):
+                    continue
+                plan = row.context["bot_intake"]
+                if not plan.get("message_id"):
+                    continue
+                deadline = _deadline(plan.get("retry_at"))
+                if deadline > now:
+                    next_check = min(next_check or deadline, deadline)
+                    continue
+                self._cleaning = row.id
+                try:
+                    with media_priority.set("preload"):
+                        cleaned = await self.cleanup(row)
+                except Exception:
+                    logger.exception(
+                        "Could not checkpoint temporary bot copy cleanup id=%s", row.id
+                    )
+                    cleaned = False
+                finally:
+                    self._cleaning = None
+                    self._changed.set()
+                # If even the durable retry update failed, back off in memory.
+                if not cleaned:
+                    deadline = max(now + 30, _deadline(plan.get("retry_at")))
+                    plan["retry_at"] = deadline
+                    next_check = min(next_check or deadline, deadline)
+            await self._wait(self._cleanup_changed, next_check)
+
+    @staticmethod
+    async def _wait(event, deadline):
+        delay = max(0, deadline - time.time()) if deadline is not None else None
+        with suppress(TimeoutError):
+            async with asyncio.timeout(delay):
+                await event.wait()

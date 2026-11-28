@@ -131,7 +131,6 @@ do not make a configuration file safe to publish.
 | `STRING_SESSIONS` | Empty by default, secret | Comma-separated Telethon StringSession credentials for optional Premium users; duplicates are rejected. Sessions must already be authorized and identify Premium user accounts. |
 | `PUBLIC_URL` | Omitted/empty by default | Optional HTTP(S) website origin for the bot's `/set_folder` link and **Open in TGDrive** button. Otherwise the website address is remembered when saving its bot upload folder. |
 | `TELEGRAM_ADMIN_IDS` | Required with MAIN_BOT_TOKEN | Comma-separated positive numeric Telegram user IDs allowed to use the bot in private chat; usernames are not accepted. [Find your ID](setup.md#find-your-telegram-user-id). |
-| `BOT_INTAKE_CHANNEL` | Optional; disabled when blank | Separate private channel for pooled encrypted-bot receipt. All participating bots need access; the main bot needs post/delete permissions. Temporary originals are plaintext, including in the private local media cache. Never use the storage or backup channel. Deployment-only; not restored from backups. [Setup and cleanup](usage.md#pool-bot-downloads-through-a-private-intake-channel). |
 
 After initialization, saved **Connections** are authoritative for storage
 accounts. Changing MAIN_BOT_TOKEN does not replace their saved credentials; it

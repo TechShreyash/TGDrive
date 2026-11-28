@@ -30,7 +30,9 @@ from tgdrive.telegram.shared_intake import (
     _copy,
     cleanup_shared,
     download_shared,
+    intake_plan,
 )
+from tgdrive.transfers.background import BackgroundAdmission
 from tgdrive.transfers.staging import staging_usage
 from tgdrive.transfers.tasks import TransferStatus
 from tgdrive.web.app import create_app
@@ -47,7 +49,7 @@ def mongo_backend(tmp_path, monkeypatch):
 async def shared(tmp_path, *, payload=b"relay payload", gate=None, backend=None):
     mode, manager, original = await configured_intake(tmp_path, backend=backend)
     client: Any = original
-    mode.settings.bot_intake_channel = CHANNEL
+    mode.settings.storage_channel = CHANNEL
     mode.settings.max_file_size = 16 * MIB
     mode.settings.staging_budget_bytes = 16 * MIB
     await manager.pool.stop()
@@ -60,7 +62,15 @@ async def shared(tmp_path, *, payload=b"relay payload", gate=None, backend=None)
     copied = TelegramMessage(mode.client, message(1, len(payload)))
     client.sources[(CHANNEL, copied.id)] = copied
     client.storage_channel_problem = AsyncMock(return_value=None)
-    client.copy_media = AsyncMock(return_value=copied)
+
+    async def copy(channel, original, *, caption, on_confirmed, **options):
+        assert (channel, original) == (CHANNEL, source.native)
+        copied.native.message = caption
+        client.sources[(channel, copied.id)] = copied
+        await on_confirmed(copied.id)
+        return copied
+
+    client.copy_media = AsyncMock(return_value=copied, side_effect=copy)
 
     async def delete(channel, identity):
         assert channel == CHANNEL and identity == copied.id
@@ -69,9 +79,19 @@ async def shared(tmp_path, *, payload=b"relay payload", gate=None, backend=None)
     client.delete_messages = AsyncMock(side_effect=delete)
     await mode._file(mode.client, source)
     record = manager.registry.list()[0]
+    record.context["bot_intake"] = intake_plan(
+        record.context["bot_operation_id"], CHANNEL, client.name, same_channel=True
+    )
+    await manager.registry.persist(record)
     target = Path(record.context["local_path"])
     target.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     return mode, manager, client, accounts, source, record, target
+
+
+async def cleaned(row):
+    async with asyncio.timeout(3):
+        while not row.committed.context["bot_intake"].get("cleaned"):  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
 
 
 async def test_shared_receipt_distributes_chunks_and_cleans_only_its_copy(tmp_path):
@@ -83,8 +103,9 @@ async def test_shared_receipt_distributes_chunks_and_cleans_only_its_copy(tmp_pa
     async def dispatch(*args, **kwargs):
         saved = manager.registry._durable[row.id]["context"]["bot_intake"]
         assert saved["dispatched"] and saved["random_id"] == kwargs["random_id"]
-        return client.sources[(CHANNEL, 77)]
+        return await original_dispatch(*args, **kwargs)
 
+    original_dispatch = client.copy_media.side_effect
     client.copy_media.side_effect = dispatch
     progress = AsyncMock()
     cache = media_cache_for(manager.pool)
@@ -100,6 +121,8 @@ async def test_shared_receipt_distributes_chunks_and_cleans_only_its_copy(tmp_pa
         assert target.stat().st_mode & 0o777 == 0o600
         assert sum(bool(item.native.requests) for item in accounts) >= 2
         client.copy_media.assert_awaited_once()
+        client.delete_messages.assert_not_awaited()
+        assert await cleanup_shared(mode, row)
         client.delete_messages.assert_awaited_once_with(CHANNEL, 77)
         assert client.sources[(1, source.id)] is source
         assert row.context["bot_intake"]["cleaned"]
@@ -162,11 +185,11 @@ async def test_known_copy_timeout_exposes_retry_after_cleanup(tmp_path, monkeypa
         await mode.start()
         await asyncio.wait_for(cleanup_started.wait(), timeout=3)
         assert row.status is TransferStatus.ERROR
-        assert row.as_dict()["phase"] == "bot_intake_cleanup"
+        assert row.as_dict()["phase"] == "bot_intake_timeout"
         assert row.as_dict()["error"] == "Telegram timed out. Try again."
         assert not row.bot_intake_review_required
         text = source.status.edit_text.await_args_list[-1].args[0]
-        assert "Retry after temporary cleanup finishes." in text
+        assert "Retry" in text
         release_cleanup.set()
         await asyncio.wait_for(cleaned.wait(), timeout=3)
         assert row.as_dict()["phase"] == "bot_intake_timeout"
@@ -191,7 +214,7 @@ async def test_terminal_cleanup_failure_survives_restart_and_saved_deadline(tmp_
         assert not await cleanup_shared(mode, row)
         deadline = row.context["bot_intake"]["retry_at"]
         assert deadline > time.time()
-        assert row.as_dict()["phase"] == "bot_intake_cleanup"
+        assert row.as_dict()["phase"] == "cancelled"
         assert await manager.registry.clear_history() == 0
         assert not row.history_hidden
         await manager.registry.prune(now=time.time() + 10**9)
@@ -200,7 +223,7 @@ async def test_terminal_cleanup_failure_survives_restart_and_saved_deadline(tmp_
         manager.registry = registry_for(tmp_path)
         restored = manager.registry.get(row.id)
         assert restored.context["bot_intake"]["retry_at"] == deadline
-        assert restored.as_dict()["phase"] == "bot_intake_cleanup"
+        assert restored.as_dict()["phase"] == "cancelled"
         client.delete_messages.reset_mock()
         assert mode.intake is not None
         mode.intake.start()
@@ -226,23 +249,34 @@ async def test_terminal_cleanup_failure_survives_restart_and_saved_deadline(tmp_
         await dispose(manager)
 
 
-@pytest.mark.parametrize("unsafe", ["storage", "backup", "public", "changed"])
+@pytest.mark.parametrize(
+    "unsafe", ["wrong-channel", "backup", "public", "changed", "marker"]
+)
 async def test_shared_copy_rejects_unsafe_channel_or_media(tmp_path, unsafe):
     mode, manager, client, _, source, row, _ = await shared(tmp_path)
-    if unsafe == "storage":
-        row.context["bot_intake"]["channel"] = mode.settings.storage_channel
+    if unsafe == "wrong-channel":
+        mode.settings.storage_channel = -1000000000999
     elif unsafe == "backup":
         mode.folder_settings.runtime.replica = SimpleNamespace(
             journal=SimpleNamespace(get=lambda _: {"channel": CHANNEL})
         )
     elif unsafe == "public":
         client.storage_channel_problem.return_value = ("CHANNEL_PUBLIC", "public")
-    else:
+    elif unsafe == "changed":
         client.sources[(CHANNEL, 77)].native.document.id = 999
+    else:
+        original = client.copy_media.side_effect
+
+        async def wrong_marker(*args, **kwargs):
+            result = await original(*args, **kwargs)
+            result.native.message = "Another message"
+            return result
+
+        client.copy_media.side_effect = wrong_marker
     try:
         with pytest.raises(SharedIntakeError):
             await _copy(mode, row, source)
-        if unsafe != "changed":
+        if unsafe not in {"changed", "marker"}:
             client.copy_media.assert_not_awaited()
         else:
             assert not await cleanup_shared(mode, row)
@@ -265,6 +299,7 @@ async def test_cancelled_shared_receipt_drains_readers_and_removes_owned_copy(tm
         with pytest.raises(asyncio.CancelledError):
             await task
         assert all(item.native.active == 0 for item in accounts)
+        assert await cleanup_shared(mode, row)
         assert row.context["bot_intake"]["cleaned"]
         client.delete_messages.assert_awaited_once_with(CHANNEL, 77)
     finally:
@@ -282,6 +317,17 @@ async def test_confirmed_cleanup_allows_new_attempt_without_reusing_deleted_id(
         first = row.context["bot_intake"]["random_id"]
         assert await cleanup_shared(mode, row)
         client.sources[(CHANNEL, 77)] = client.copy_media.return_value
+        row.context["bot_intake"] = intake_plan(
+            row.context["bot_operation_id"], CHANNEL, client.name, 1, same_channel=True
+        )
+        client.copy_media.return_value.native.id = 78
+        client.copy_media.return_value.id = 78
+
+        async def delete(channel, identity):
+            assert (channel, identity) == (CHANNEL, 78)
+            del client.sources[(channel, identity)]
+
+        client.delete_messages.side_effect = delete
         await _copy(mode, row, source)
         assert row.context["bot_intake"]["random_id"] != first
         assert row.context["bot_intake"]["attempt"] == 1
@@ -293,7 +339,7 @@ async def test_confirmed_cleanup_allows_new_attempt_without_reusing_deleted_id(
 @pytest.mark.parametrize(
     "live_mongo", [False, True], ids=["fixture-journal", "mongo-journal"]
 )
-async def test_shared_queue_runs_one_pooled_import_at_a_time_with_foreground_reads(
+async def test_adaptive_shared_intake_runs_two_imports_alongside_preview(
     tmp_path, monkeypatch, request, live_mongo
 ):
     backend = None
@@ -320,6 +366,11 @@ async def test_shared_queue_runs_one_pooled_import_at_a_time_with_foreground_rea
         gate=SimpleNamespace(wait=wait_for_intake),
         backend=backend,
     )
+    admission = BackgroundAdmission()
+    assert mode.intake is not None
+    mode.intake.background = manager.pool.background = admission
+    manager.settings.staging_budget_bytes = 2 * len(payload)
+    second_dispatched = asyncio.Event()
     second = client.source(2, size=first.document.file_size)
     second.native.document.id = 1
     copied = client.copy_media.return_value
@@ -348,10 +399,14 @@ async def test_shared_queue_runs_one_pooled_import_at_a_time_with_foreground_rea
         reader.native.payloads[2] = video_bytes
         monkeypatch.setattr(reader, "get_messages", AsyncMock(side_effect=lookup))
 
-    async def copy(channel, original, **_options):
+    async def copy(channel, original, *, caption, on_confirmed, **_options):
         assert original is first.native or original is second.native
         temporary = copied if original is first.native else copied_second
+        temporary.native.message = caption
         client.sources[(channel, temporary.id)] = temporary
+        await on_confirmed(temporary.id)
+        if original is second.native:
+            second_dispatched.set()
         return temporary
 
     async def delete(channel, identity):
@@ -377,6 +432,7 @@ async def test_shared_queue_runs_one_pooled_import_at_a_time_with_foreground_rea
     )
     runtime = FakeRuntime(manager.store)
     runtime.pool = manager.pool
+    monkeypatch.setattr(runtime, "background", admission, raising=False)
     monkeypatch.setattr(runtime, "transfers", manager)
     app = create_app(manager.settings, runtime=runtime)
     browser = httpx2.AsyncClient(
@@ -397,6 +453,20 @@ async def test_shared_queue_runs_one_pooled_import_at_a_time_with_foreground_rea
         assert first_row.context["staging_size"] == len(payload)
         assert second_row.context["staging_size"] == 0
         assert staging_usage(manager) == (len(payload), len(payload))
+        admission.sample(
+            {
+                "cpus": 2,
+                "stream_memory_available": 128 * MIB,
+                "disk_effective_free": 1024 * MIB,
+            },
+            lanes=9,
+            cpu_percent=20,
+            preview_waiting=False,
+            disk_reserve=0,
+        )
+        await asyncio.wait_for(second_dispatched.wait(), 3)
+        assert admission.active == 2
+        assert staging_usage(manager) == (2 * len(payload), 2 * len(payload))
         async with asyncio.timeout(3):
             listing = await browser.get(
                 "/api/v1/nodes", params={"parent_id": folder_path}
@@ -412,13 +482,14 @@ async def test_shared_queue_runs_one_pooled_import_at_a_time_with_foreground_rea
             )
             assert response.status_code == 206
             assert response.content == video_bytes[:MIB]
-        assert client.copy_media.await_count == 1
+        assert client.copy_media.await_count == 2
         assert not completed
         gate.set()
         await settled(mode.intake)
         await asyncio.gather(*(row.task for row in (first_row, second_row) if row.task))
-        assert completed == [(first_row.id, payload), (second_row.id, payload)]
-        assert intake_priorities == {"demand", "ahead"}
+        assert dict(completed) == {first_row.id: payload, second_row.id: payload}
+        await asyncio.gather(*(cleaned(row) for row in (first_row, second_row)))
+        assert intake_priorities == {"preload"}
         assert staging_usage(manager) == (0, 0)
         reopened = registry_for(tmp_path)
         assert all(
@@ -434,10 +505,10 @@ async def test_shared_queue_runs_one_pooled_import_at_a_time_with_foreground_rea
             >= 2
         )
         assert client.copy_media.await_count == 2
-        assert [call.args for call in client.delete_messages.await_args_list] == [
+        assert {call.args for call in client.delete_messages.await_args_list} == {
             (CHANNEL, copied.id),
             (CHANNEL, copied_second.id),
-        ]
+        }
         assert (CHANNEL, copied.id) not in client.sources
         assert (CHANNEL, copied_second.id) not in client.sources
         assert client.sources[(1, first.id)] is first
@@ -455,13 +526,13 @@ async def test_shared_queue_runs_one_pooled_import_at_a_time_with_foreground_rea
 async def test_copy_cancellation_drains_dispatch_and_keeps_returned_identity(tmp_path):
     mode, manager, client, _, source, row, target = await shared(tmp_path)
     entered, release = asyncio.Event(), asyncio.Event()
-    copied = client.copy_media.return_value
 
     async def copy(*args, **kwargs):
         entered.set()
         await release.wait()
-        return copied
+        return await original_copy(*args, **kwargs)
 
+    original_copy = client.copy_media.side_effect
     client.copy_media.side_effect = copy
     task = asyncio.create_task(download_shared(mode, row, source, target, AsyncMock()))
     try:
@@ -473,6 +544,7 @@ async def test_copy_cancellation_drains_dispatch_and_keeps_returned_identity(tmp
         with pytest.raises(asyncio.CancelledError):
             await task
         assert row.context["bot_intake"]["message_id"] == 77
+        assert await cleanup_shared(mode, row)
         assert row.context["bot_intake"]["cleaned"]
         client.delete_messages.assert_awaited_once_with(CHANNEL, 77)
     finally:
@@ -483,13 +555,19 @@ async def test_copy_cancellation_drains_dispatch_and_keeps_returned_identity(tmp
 
 async def test_copy_floodwait_is_definite_rejection_and_retries_after_deadline(
     tmp_path,
+    monkeypatch,
 ):
     mode, manager, client, _, _, row, _ = await shared(tmp_path)
-    copied = client.copy_media.return_value
-    client.copy_media.side_effect = [
-        FloodWaitError(request=None, capture=60),
-        copied,
-    ]
+    original = client.copy_media.side_effect
+
+    async def flood_once(*args, **kwargs):
+        if client.copy_media.await_count == 1:
+            error = FloodWaitError(request=None, capture=60)
+            monkeypatch.setattr(error, "tgdrive_channel_flood", True, raising=False)
+            raise error
+        return await original(*args, **kwargs)
+
+    client.copy_media.side_effect = flood_once
 
     async def upload(record, local_path, destination, file_name, size):
         local_path.unlink()
@@ -516,6 +594,7 @@ async def test_copy_floodwait_is_definite_rejection_and_retries_after_deadline(
                 await asyncio.sleep(0.01)
         assert row.status is TransferStatus.COMPLETED
         assert client.copy_media.await_count == 2
+        await cleaned(row)
         client.delete_messages.assert_awaited_once_with(CHANNEL, 77)
     finally:
         await manager.close()
@@ -562,116 +641,81 @@ async def test_crash_orphan_cache_blocks_are_strictly_removed_or_retained(
         await dispose(manager)
 
 
-async def test_unknown_copy_pauses_new_bot_dispatch_until_owner_review(
-    tmp_path, monkeypatch
-):
-    mode, manager, client, accounts, source, row, _ = await shared(tmp_path)
+async def test_unknown_copy_does_not_block_private_imports_or_change_success(tmp_path):
+    mode, manager, client, _, first, first_row, _ = await shared(tmp_path)
     intake = mode.intake
     assert intake is not None
-    dispatching, release, blocked = asyncio.Event(), asyncio.Event(), asyncio.Event()
-    second = client.source(2, size=source.document.file_size)
-    second.native.document.id = source.native.document.id
-    second_native = message(1, second.document.file_size)
-    second_native.id = 78
-    second_copy = TelegramMessage(mode.client, second_native)
-    for account_client in accounts:
-        monkeypatch.setattr(
-            account_client, "get_messages", AsyncMock(return_value=second_copy)
-        )
-
-    async def copy(_channel, original, **_options):
-        if original is source.native:
-            dispatching.set()
-            await release.wait()
-            raise TimeoutError("lost copy response")
-        assert original is second.native
-        client.sources[(CHANNEL, 78)] = second_copy
-        return second_copy
-
-    async def delete(channel, identity):
-        assert (channel, identity) == (CHANNEL, 78)
-        del client.sources[(channel, identity)]
+    client.copy_media.side_effect = TimeoutError("lost copy response")
 
     async def upload(record, local_path, destination, file_name, size):
+        assert local_path.read_bytes() == b"x" * size
         local_path.unlink()
         await manager.registry.update(
             record.id, status=TransferStatus.COMPLETED, phase="completed"
         )
 
-    client.copy_media.side_effect = copy
-    client.delete_messages.side_effect = delete
     manager._upload_path = upload
     try:
         await mode.start()
-        await asyncio.wait_for(dispatching.wait(), timeout=3)
-        with pytest.raises(ValueError, match="Wait for the bot import"):
-            await manager.review_bot_intake(row.id)
-        release.set()
+        await mode._file(mode.client, client.source(2))
         await settled(intake)
-        assert row.status is TransferStatus.ERROR
-        assert row.error is not None
-        original_error = row.error
-        text = source.status.edit_text.await_args_list[-1].args[0]
-        assert "The bot queue is paused" in text
-        assert "Confirm intake channel reviewed" in text
-        assert "Try again" not in text
-        await mode.stop()
-        await mode._file(mode.client, second)
+        assert client.downloads == [first.id, 2]
+        client.copy_media.assert_awaited_once()
+        client.delete_messages.assert_not_awaited()
+        assert first_row.status is TransferStatus.COMPLETED
+        assert first_row.as_dict()["phase"] == "completed"
+        assert first_row.as_dict()["bot_intake_cleanup_pending"]
+        assert first_row.bot_intake_review_required
+        assert await manager.registry.clear_history() == 1
+        assert not first_row.history_hidden
+
         await manager.close()
+        await mode.stop()
         manager.registry.close()
         manager.registry = registry_for(tmp_path)
-        restored = manager.registry.get(row.id)
-
-        wait_for_wake = intake._changed.wait
-
-        async def observe_wait():
-            blocked.set()
-            return await wait_for_wake()
-
-        monkeypatch.setattr(intake._changed, "wait", observe_wait)
-        await mode.start()
-        await asyncio.wait_for(blocked.wait(), timeout=3)
-        client.copy_media.assert_awaited_once()
-        assert await manager.registry.clear_history() == 0
-        assert not restored.history_hidden
-        assert len(intake.pending()) == 1
+        restored = manager.registry.get(first_row.id)
         assert restored.bot_intake_review_required
-        with monkeypatch.context() as patch:
-            patch.setattr(
+        assert restored.phase == "completed"
+        with pytest.raises(DatabaseUnavailable):
+            from unittest.mock import patch
+
+            with patch.object(
                 manager.registry,
                 "_write",
                 AsyncMock(side_effect=DatabaseUnavailable("offline")),
-            )
-            with pytest.raises(DatabaseUnavailable):
-                await manager.review_bot_intake(row.id)
+            ):
+                await manager.review_bot_intake(first_row.id)
         assert restored.bot_intake_review_required
-        client.copy_media.assert_awaited_once()
-        client.delete_messages.assert_not_awaited()
-
-        await manager.review_bot_intake(row.id)
+        await manager.review_bot_intake(first_row.id)
         reviewed_at = restored.context["bot_intake"]["reviewed_at"]
-        await manager.review_bot_intake(row.id)
-        await settled(intake)
-        assert restored.status is TransferStatus.ERROR
-        assert restored.error == original_error
-        assert restored.phase == "bot_intake_reviewed"
+        await manager.review_bot_intake(first_row.id)
         assert restored.context["bot_intake"]["reviewed_at"] == reviewed_at
-        assert manager.registry.list()[0].status is TransferStatus.COMPLETED
-        with pytest.raises(ValueError, match="cannot be retried"):
-            await manager.retry_job(row.id)
-        assert client.copy_media.await_count == 2
-        client.delete_messages.assert_awaited_once_with(CHANNEL, 78)
-        assert (CHANNEL, 77) in client.sources
-        assert (1, source.id) in client.sources
-        await manager.close()
-        await mode.stop()
-        manager.registry.close()
-        manager.registry = registry_for(tmp_path)
-        reopened = manager.registry.get(row.id)
-        assert not reopened.bot_intake_review_required
-        assert reopened.context["bot_intake"]["reviewed_at"] == reviewed_at
+        assert not restored.bot_intake_review_required
+        assert restored.status is TransferStatus.COMPLETED
+        assert restored.phase == "completed"
+        assert not restored.as_dict().get("bot_intake_cleanup_pending")
+        client.delete_messages.assert_not_awaited()
     finally:
-        release.set()
         await manager.close()
         await mode.stop()
+        await dispose(manager)
+
+
+async def test_confirmed_dispatch_is_retained_after_flood_on_validation(tmp_path):
+    mode, manager, client, _, source, row, _ = await shared(tmp_path)
+    original = client.copy_media.side_effect
+
+    async def flood_after_send(*args, **kwargs):
+        await original(*args, **kwargs)
+        raise FloodWaitError(request=None, capture=60)
+
+    client.copy_media.side_effect = flood_after_send
+    try:
+        with pytest.raises(SharedIntakeError, match="confirmed copy could not be read"):
+            await _copy(mode, row, source)
+        assert row.context["bot_intake"]["dispatched"]
+        assert row.context["bot_intake"]["message_id"] == 77
+        assert await cleanup_shared(mode, row)
+        client.delete_messages.assert_awaited_once_with(CHANNEL, 77)
+    finally:
         await dispose(manager)

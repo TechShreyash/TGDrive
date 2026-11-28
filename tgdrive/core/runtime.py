@@ -22,6 +22,7 @@ from tgdrive.storage.mongo_store import MongoStore
 from tgdrive.telegram.bot_mode import BotMode
 from tgdrive.telegram.client_pool import ClientPool
 from tgdrive.telegram.clients import build_bot_mode_client, build_client_pool
+from tgdrive.transfers.background import BackgroundAdmission
 from tgdrive.transfers.bandwidth import FileBandwidth
 from tgdrive.transfers.manager import TransferManager, restore_telegram_cooldowns
 from tgdrive.transfers.remote import RemoteClient, RemoteTimeouts
@@ -30,6 +31,7 @@ from tgdrive.transfers.tasks import TransferRegistry, _journalled
 if TYPE_CHECKING:
     from tgdrive.core.governor import Governor
     from tgdrive.media.preloading import PreloadManager
+    from tgdrive.observability.traffic import TrafficCounters
     from tgdrive.replication.replica import ChannelReplica
     from tgdrive.replication.replica_activation import ActivationError
     from tgdrive.transfers.uploads import ResumableUploads
@@ -64,6 +66,7 @@ class Runtime:
     preloads: PreloadManager
     replica: ChannelReplica
     governor: Governor
+    traffic: TrafficCounters | None = None
 
     def __init__(
         self,
@@ -78,6 +81,8 @@ class Runtime:
         self.pool = pool or build_client_pool(settings)
         self.bandwidth = FileBandwidth()
         self.pool.bandwidth = self.bandwidth
+        self.background = BackgroundAdmission()
+        self.pool.background = self.background
         self.pool.storage_settings = settings
         self.pool.remaining_staging_bytes = self._remaining_staging_bytes
         self.backup = MongoProtection(

@@ -10,7 +10,15 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
-from tgdrive.media.media_scheduler import current_fair_group, fair_group_ranks
+from tgdrive.media.media_scheduler import (
+    MediaAdmissionTurns,
+    MediaPriority,
+    MediaPriorityScope,
+    current_fair_group,
+    effective_priority,
+    fair_group_ranks,
+    media_priority,
+)
 from tgdrive.transfers.tasks import _journalled
 
 QUANTUM_BYTES = 64 * 1024
@@ -71,6 +79,7 @@ def provider_timeout():
 class _Waiter:
     remaining: float
     fair_group: str | None
+    priority: MediaPriority | MediaPriorityScope
     at: float | None = None
 
 
@@ -80,6 +89,7 @@ class PayloadBudget:
         self._condition = asyncio.Condition()
         self._queue: deque[_Waiter] = deque()
         self._last_group = object()
+        self._turns = MediaAdmissionTurns()
         self.admitted_bytes = 0
         self.wait_seconds = 0.0
         self._clock = clock
@@ -114,7 +124,7 @@ class PayloadBudget:
                 self.admitted_bytes += count
                 return
             started = self._clock()
-            waiter = _Waiter(size, current_fair_group())
+            waiter = _Waiter(size, current_fair_group(), media_priority.get())
             async with self._condition:
                 self._queue.append(waiter)
                 try:
@@ -123,6 +133,9 @@ class PayloadBudget:
                             self._advance()
                             if self.rate is None or waiter.remaining <= 0:
                                 self.admitted_bytes += size
+                                self._turns.admitted(
+                                    effective_priority(waiter.priority)
+                                )
                                 break
                             delay = waiter.remaining / self.rate
                         else:
@@ -149,7 +162,16 @@ class PayloadBudget:
                                 self._last_group,
                             )
                             selected = min(
-                                self._queue, key=lambda item: ranks[item.fair_group]
+                                self._queue,
+                                key=lambda item: (
+                                    self._turns.rank(
+                                        "playback"
+                                        if effective_priority(item.priority)
+                                        == "playback"
+                                        else "demand"
+                                    ),
+                                    ranks[item.fair_group],
+                                ),
                             )
                             self._queue.remove(selected)
                             self._queue.appendleft(selected)
@@ -158,6 +180,12 @@ class PayloadBudget:
                     self.wait_seconds += max(0, self._clock() - started)
                     self._condition.notify_all()
             count -= size
+
+    @property
+    def preview_waiting(self):
+        return any(
+            effective_priority(item.priority) == "playback" for item in self._queue
+        )
 
     def snapshot(self):
         return {

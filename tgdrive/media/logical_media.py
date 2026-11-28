@@ -12,6 +12,7 @@ from telethon.errors import FloodWaitError, RPCError
 
 from tgdrive.core import encryption
 from tgdrive.media.media_metadata import get_message
+from tgdrive.media.media_scheduler import media_priority
 from tgdrive.media.ranges import ByteRange, plan_telegram_chunks
 from tgdrive.media.streaming import TelegramFileNotFound, _media_from_message
 
@@ -93,6 +94,11 @@ class PartLease:
 
     async def _acquire(self, *, prefer_premium: bool = False) -> None:
         priority = {"priority": "preload", "download": True} if self.background else {}
+        if not self.background and (
+            self.transfer in {"preview", "playback"}
+            or media_priority.get() == "playback"
+        ):
+            priority["priority"] = "playback"
         lease = self.pool.lease(
             prefer_premium=prefer_premium, respect_cooldown=True, **priority
         )

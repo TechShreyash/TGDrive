@@ -11,7 +11,7 @@ import os
 import re
 import secrets
 import time
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from pathlib import Path
 from typing import Any
 from weakref import WeakValueDictionary
@@ -453,7 +453,12 @@ class ResumableUploads:
     async def append(
         self, upload_id: str, offset: int, body: bytes | bytearray
     ) -> dict[str, Any]:
-        async with self.slots, self.locks.setdefault(upload_id, asyncio.Lock()):
+        background = getattr(self.manager, "background_slot", nullcontext)
+        async with (
+            background(),
+            self.slots,
+            self.locks.setdefault(upload_id, asyncio.Lock()),
+        ):
             item = await self._owned_worker(self.get, upload_id)
             if item["state"] != "receiving":
                 raise UploadError("This upload no longer accepts chunks")
@@ -597,7 +602,8 @@ class ResumableUploads:
     @_journalled
     async def complete(self, upload_id: str) -> Any:
         started = time.monotonic()
-        async with self.locks.setdefault(upload_id, asyncio.Lock()):
+        background = getattr(self.manager, "background_slot", nullcontext)
+        async with background(), self.locks.setdefault(upload_id, asyncio.Lock()):
             item = await self._owned_worker(self.get, upload_id)
             if item["state"] in {"cancelled", "cancelling"}:
                 raise UploadError("Upload was cancelled")

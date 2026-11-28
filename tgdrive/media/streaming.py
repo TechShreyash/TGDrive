@@ -23,6 +23,7 @@ from telethon.errors import FloodWaitError, RPCError
 
 from tgdrive.core.security import safe_name
 from tgdrive.media.media_metadata import get_message
+from tgdrive.media.media_scheduler import MediaPriority, media_priority
 from tgdrive.media.ranges import (
     RangeNotSatisfiable,
     parse_byte_range,
@@ -245,9 +246,9 @@ def _response_transfer(file_name, mime_type, *, download, preview):
         mime_type.startswith(("audio/", "video/")) or player_container
     ):
         return "playback"
-    if download or not preview:
-        return "download"
-    return None
+    if not download and (preview or media_priority.get() == "playback"):
+        return "preview"
+    return "download"
 
 
 def _is_playback_request(request, mime_type, *, download=False, preview=False):
@@ -451,8 +452,11 @@ async def stream_telegram_file(
     transfer = _response_transfer(
         file_name, mime_type, download=download, preview=preview
     )
+    priority: MediaPriority = (
+        "playback" if transfer in {"preview", "playback"} else "demand"
+    )
     lease: AbstractAsyncContextManager[Any] = pool.lease(
-        prefer_premium=True, respect_cooldown=True
+        prefer_premium=True, respect_cooldown=True, priority=priority
     )
     client = await lease.__aenter__()
     release_task: asyncio.Task[Any] | None = None
@@ -506,7 +510,9 @@ async def stream_telegram_file(
                         getattr(client, "name", ""), time.time() + max(1, error.seconds)
                     )
                 elif isinstance(error, TimeoutError):
-                    await pool.defer_client(client.name, time.time() + 2)
+                    await pool.defer_client(
+                        getattr(client, "name", ""), time.time() + 2
+                    )
                 elif problem is None and pool.kind_of(client) != "user":
                     raise
                 if attempt == 2:
@@ -515,7 +521,7 @@ async def stream_telegram_file(
                     raise
                 # Switch before headers, preserving optional-user fallback.
                 await release()
-                lease = pool.lease(respect_cooldown=True)
+                lease = pool.lease(respect_cooldown=True, priority=priority)
                 client = await lease.__aenter__()
                 release_task = None
 

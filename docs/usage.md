@@ -721,13 +721,13 @@ Telegram-side copies that stay unencrypted and readable to anyone with channel
 access. If encrypted importing is unavailable, encryption-on fails instead of
 falling back to a plaintext copy. [Encryption details](reference.md#stored-file-encryption).
 
-Bot files join the website **Transfers** queue. TGDrive processes one bot file
-through its entire receive-and-save pipeline before starting the next; sending
-50 files does not start 50 downloads. Other website transfers and streams still
-use their existing schedulers and shared speed/storage limits.
+Bot files join the website **Transfers** queue. TGDrive admits imports as capacity
+becomes available and can process several files concurrently. Each staged file
+reserves space before downloading. Existing shared speed and storage limits
+apply.
 
 The bot confirms the queued file's folder and encryption mode. When temporary
-upload storage is full, the first file waits for space and appears as
+upload storage is full, the file waits for space and appears as
 **Waiting for temporary storage** in Transfers. Encrypted imports then progress
 from **Receiving from Telegram bot** to the usual Telegram upload. Cancel in Transfers, or reply **/cancel** to the original file
 message in the bot chat. Cancellation can require cleanup and does not delete
@@ -746,43 +746,36 @@ An incomplete download restarts from zero. A fully received upload retains its
 staged file for retry. Telegram must still retain the source attachment and allow
 the bot to read it.
 
-### Pool bot downloads through a private intake channel
+### Pooled bot imports and temporary copies
 
-To let available storage clients fetch different chunks of an encrypted bot
-import, configure **BOT_INTAKE_CHANNEL** with a separate private channel ID.
-Add the main bot and every participating storage bot to that channel; the main
-bot needs permission to post and delete its temporary messages. Keep this channel
-separate from the drive's storage channel and independent backup channel.
-Recreate the app after changing this deployment setting.
+With multiple healthy storage accounts, TGDrive can copy an encrypted import
+to its existing private storage channel and use several accounts to read the
+chunks. The main bot needs permission to post and delete its temporary
+messages. No additional channel is required. Encryption-off imports keep
+their direct Telegram copy path.
 
-**Temporary copies are plaintext.** Channel members can read incoming originals
-until they are deleted, even when **Encrypt bot uploads** is on. Source chunks
-also pass through the server's private local media cache and upload staging.
-Only enable this on a channel whose membership you control. Final drive files
-still follow your encryption setting.
+**Temporary copies are plaintext.** Members of the storage channel can read
+them until Telegram deletes them. The server writes the received bytes to
+private upload staging, then publishes the encrypted file. Keep storage
+channel membership restricted to accounts you trust.
 
-For its active file, the queue copies the source to the intake channel and uses
-the same adaptive reader as ordinary downloads. Video seeks and playback get
-priority, and the shared download-speed limit still applies. Adding bots can
-increase download capacity for the active file. Other files wait their turn.
-Without an intake channel, the main bot reads several document chunks ahead.
-Encryption-off imports keep their direct Telegram copy path.
+Open previews, including images, documents, thumbnails and video seeks, get
+priority over normal downloads and background transfers. Background work uses
+more concurrent slots when there is demand and the server has spare CPU,
+memory, disk and Telegram capacity. TGDrive reduces new admissions under
+pressure. Existing work can continue. The main bot reads the original private
+attachment when pooled receipt is unavailable or a temporary copy still needs
+attention.
 
-Temporary messages and their exact cache entries are cleaned up when no longer
-needed. Network or permission failures can delay deletion; pending cleanup must
-be resolved before temporary plaintext can be considered removed. An uncertain
-copy result is kept for review instead of blindly duplicating or deleting files.
-The bot queue pauses until known copies are cleaned up or the owner reviews an
-unknown copy outcome. For an unknown outcome, check the private intake channel in
-Telegram and remove the temporary copy there if you can identify it. In
-**Transfers**, choose **Confirm intake channel reviewed** on the affected row and
-confirm to let the next file proceed. TGDrive records your confirmation and keeps
-the transfer outcome. Confirming does not retry the import or delete messages.
-Website transfers and streaming keep their own scheduling.
-Pending cleanup records remain visible in Transfers even after the final file is
-saved or the import is cancelled. Clearing history preserves these records, and
-restarting preserves the next retry time for known copies.
-The sender's original private-chat message is never a cleanup target.
+TGDrive journals the identity of each temporary copy and retries confirmed
+deletions independently of the import. A saved file appears under **Successful**
+even when there is a cleanup notice. If Telegram did not confirm a copy, look
+for the tagged temporary message in the storage channel and remove it if you
+can identify it. In **Transfers**, use **Review temporary copy** to confirm that you reviewed the channel.
+TGDrive keeps the original job outcome. Confirmation does not send a new copy
+or delete any messages. The original private-chat attachment is preserved.
+Pending cleanup remains visible after a restart and when clearing history.
+
 
 If the bot says **Upload could not be confirmed**, check the drive before
 resending: its database write may have succeeded.

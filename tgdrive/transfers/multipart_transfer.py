@@ -422,6 +422,7 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
                             client_name=part.get("sender"),
                             media=True,
                             request_id=record.id,
+                            priority="preload",
                         ) as client,
                     ):
                         await manager.registry.update(record.id, error=None)

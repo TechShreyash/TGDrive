@@ -21,6 +21,7 @@ from tests.telegram.test_bot_mode import (
 from tests.transfers.test_multipart_transfers import dispose, manager_for, registry_for
 from tgdrive.settings.bot_settings import BotUploadPreferences
 from tgdrive.telegram.bot_intake import BotIntake
+from tgdrive.transfers.background import BackgroundAdmission
 from tgdrive.transfers.staging import staging_usage
 from tgdrive.transfers.tasks import TransferStatus
 
@@ -311,31 +312,29 @@ async def test_unknown_plaintext_copy_outcome_is_not_replayed(tmp_path):
         await dispose(manager)
 
 
-async def test_private_bot_download_yields_to_existing_playback(tmp_path, monkeypatch):
+async def test_private_bot_download_yields_to_waiting_previews(tmp_path, monkeypatch):
     mode, manager, client = await configured_intake(tmp_path)
     source = client.source(1)
-    busy = [True]
-    monkeypatch.setattr(
-        manager.pool,
-        "performance_snapshot",
-        lambda: {
-            "active_requests": [{"operation": "download", "priority": "playback"}]
-            if busy[0]
-            else [],
-        },
-    )
+    admission = manager.pool.background = BackgroundAdmission()
+    paused, resume = asyncio.Event(), asyncio.Event()
+
+    async def yield_once(_record):
+        paused.set()
+        await resume.wait()
+
+    monkeypatch.setattr(mode, "_background_pause", yield_once)
+    admission.preview_started()
     try:
         await mode._file(mode.client, source)
         await mode.start()
-        async with asyncio.timeout(2):
-            while manager.registry.list()[0].context["staging_size"] == 0:  # noqa: ASYNC110 - bounded journal observation.
-                await asyncio.sleep(0.01)
+        await asyncio.wait_for(paused.wait(), 2)
         assert client.downloads == []
-        busy[0] = False
+        admission.preview_finished()
+        resume.set()
         await settled(mode.intake)
         assert client.downloads == [1]
     finally:
-        busy[0] = False
+        resume.set()
         await manager.close()
         await mode.stop()
         await dispose(manager)

@@ -11,7 +11,7 @@ import shutil
 import stat
 import time
 from collections.abc import Awaitable, Callable, Iterable
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, TypeGuard
 
@@ -27,6 +27,7 @@ from tgdrive.core.errors import (
     ValidationError,
 )
 from tgdrive.core.security import safe_name
+from tgdrive.media.media_scheduler import media_priority
 from tgdrive.recovery.backup import BackupError
 from tgdrive.storage.mongo_store import MongoStore
 from tgdrive.telegram.client_pool import ClientPool, current_upload_limit
@@ -183,6 +184,10 @@ class TransferManager:
         self._pending_staging: dict[str, int] = {}
         self._archive_cleanup_pending: set[str] = set()
 
+    def background_slot(self):
+        background = getattr(self.pool, "background", None)
+        return background.slot() if background is not None else nullcontext()
+
     async def _check_capacity(self, directory, required_bytes=0):
         remaining = staging_usage(self)[1]
         await _worker(
@@ -311,7 +316,11 @@ class TransferManager:
             file_name = safe_name(upload.filename)
             upload_dir.mkdir(parents=True, exist_ok=True)
             await self._check_capacity(upload_dir)
-            async with self._semaphore, aiofiles.open(local_path, "xb") as output:
+            async with (
+                self.background_slot(),
+                self._semaphore,
+                aiofiles.open(local_path, "xb") as output,
+            ):
                 while True:
                     if record.cancel_event.is_set():
                         raise TransferCancelled("Transfer cancelled")
@@ -609,7 +618,7 @@ class TransferManager:
                         )
                     context.pop("source_retry_at", None)
                     try:
-                        async with self._torrent_slots:
+                        async with self._torrent_slots, self.background_slot():
                             if record.cancel_event.is_set():
                                 raise TransferCancelled("Transfer cancelled")
                             await self.registry.update(
@@ -1028,22 +1037,25 @@ class TransferManager:
                         )
                 record.context["download_mode"] = mode
 
-            result = await self.remote.download(
-                url,
-                download_dir,
-                filename=filename,
-                # This UUID directory belongs only to this unpublished URL job.
-                overwrite=True,
-                cancel_event=record.cancel_event,
-                progress=progress,
-                max_bytes=admission_limit,
-                single_threaded=bool(record.context.get("single_threaded", False)),
-                can_promote=can_promote,
-                mode_changed=mode_changed,
-                retry=retry_scheduled,
-                retry_not_before=retry_not_before,
-                check_capacity=check_capacity,
-            )
+            async with self.background_slot():
+                if record.cancel_event.is_set():
+                    raise TransferCancelled("Transfer cancelled")
+                result = await self.remote.download(
+                    url,
+                    download_dir,
+                    filename=filename,
+                    # This UUID directory belongs only to this unpublished URL job.
+                    overwrite=True,
+                    cancel_event=record.cancel_event,
+                    progress=progress,
+                    max_bytes=admission_limit,
+                    single_threaded=bool(record.context.get("single_threaded", False)),
+                    can_promote=can_promote,
+                    mode_changed=mode_changed,
+                    retry=retry_scheduled,
+                    retry_not_before=retry_not_before,
+                    check_capacity=check_capacity,
+                )
             record.context.pop("source_retry_at", None)
             await self._upload_path(
                 record,
@@ -1606,7 +1618,11 @@ class TransferManager:
             )
         from tgdrive.transfers.multipart_transfer import upload_multipart
 
-        await upload_multipart(self, record, local_path, destination, file_name, size)
+        async with self.background_slot():
+            with media_priority.set("preload"):
+                await upload_multipart(
+                    self, record, local_path, destination, file_name, size
+                )
 
     async def start_deletion(self, path: str) -> TransferRecord:
         return (await self.start_deletions([path]))[0]

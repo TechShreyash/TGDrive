@@ -12,7 +12,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from html import escape
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
 
 from telethon import Button
@@ -28,8 +28,8 @@ from tgdrive.storage.mongo_store import MongoStore
 from tgdrive.telegram.bot_intake import BotIntake
 from tgdrive.telegram.clients import Client, _block_identity
 from tgdrive.telegram.shared_intake import (
-    CLEANUP_PENDING,
     COPY_UNCERTAIN,
+    IntakeUnavailable,
     SharedIntakeError,
     cleanup_shared,
     download_shared,
@@ -38,7 +38,10 @@ from tgdrive.telegram.shared_intake import (
 )
 from tgdrive.transfers.manager import TransferCancelled, TransferError
 from tgdrive.transfers.staging import StorageUnavailable, check_staging
-from tgdrive.transfers.tasks import TransferStatus
+from tgdrive.transfers.tasks import TransferStatus, _bot_cleanup_pending
+
+if TYPE_CHECKING:
+    from tgdrive.telegram.client_pool import PoolHealth
 
 Message = Any
 
@@ -443,10 +446,6 @@ class BotMode:
                 account=self.client.name,
             ),
         )
-        if encrypted and self.settings.bot_intake_channel is not None:
-            context["bot_intake"] = intake_plan(
-                operation, self.settings.bot_intake_channel, self.client.name
-            )
         record = await self.intake.submit(operation[:32], size, context)
         folder = escape(record.context["bot_folder_label"])
         encryption = "On" if record.context["bot_encrypt"] else "Off"
@@ -456,7 +455,7 @@ class BotMode:
             (
                 f"<b>Queued</b>\nFolder · <code>{folder}</code>\n"
                 f"Encryption · {encryption}\n"
-                "One file at a time. Follow progress in Transfers."
+                "Follow progress in Transfers."
             )
             if not record.terminal
             else "<b>Import finished</b>\nCheck Transfers in TGDrive.",
@@ -471,26 +470,19 @@ class BotMode:
             return
         raise TransferCancelled("Transfer cancelled")
 
-    async def _yield_to_playback(self, record):
+    async def _yield_to_previews(self, record):
         pool = getattr(self.transfers, "pool", None)
-        snapshot = getattr(pool, "performance_snapshot", None)
-        if not callable(snapshot):
-            return
-        while True:
-            sample = snapshot()
-            active = (
-                sample.get("active_requests", []) if isinstance(sample, dict) else []
-            )
-            if not isinstance(active, list) or not any(
-                isinstance(row, dict)
-                and row.get("operation") == "download"
-                and row.get("priority") == "playback"
-                for row in active
-            ):
-                return
+        background = getattr(pool, "background", None)
+        if getattr(background, "pending_previews", 0) or getattr(
+            pool, "preview_waiting", False
+        ):
+            # Private receipt uses the main bot. Give waiting previews a turn,
+            # without freezing this independent source for the whole playback.
             await self._background_pause(record)
 
     async def _defer_bot(self, record, seconds):
+        if record.context.get("kind") == "receiving":
+            record.context.update(staging_size=0, staging_written=0)
         record.context["bot_retry_at"] = time.time() + max(1, seconds) + 0.25
         await self.transfers.registry.update(
             record.id,
@@ -513,11 +505,6 @@ class BotMode:
     async def _process_queued(self, record):
         try:
             await self._run_queued(record)
-            relay = record.context.get("bot_intake")
-            if relay and relay.get("message_id") and not relay.get("cleaned"):
-                await self.transfers.registry.update(
-                    record.id, error=CLEANUP_PENDING, phase="bot_intake_cleanup"
-                )
         except (_TelegramTimeout, *_TELEGRAM_TIMEOUTS):
             await self._fail_timed_out_import(record)
         except TransferCancelled:
@@ -657,31 +644,7 @@ class BotMode:
             )
         try:
             await self._execute_file(self.client, message, record)
-        except BaseException as error:
-            relay = record.context.get("bot_intake")
-            if (
-                relay
-                and relay.get("dispatched")
-                and not relay.get("cleaned")
-                and not self.transfers.registry._shutting_down
-            ):
-                await self.transfers.registry.update(
-                    record.id,
-                    status=TransferStatus.CANCELLED
-                    if relay.get("message_id") and record.cancel_event.is_set()
-                    else TransferStatus.ERROR,
-                    phase="bot_intake_timeout"
-                    if relay.get("message_id") and isinstance(error, _TelegramTimeout)
-                    else "bot_intake_cleanup",
-                    error=(
-                        _TELEGRAM_TIMEOUT_MESSAGE
-                        if isinstance(error, _TelegramTimeout)
-                        else CLEANUP_PENDING
-                    )
-                    if relay.get("message_id")
-                    else COPY_UNCERTAIN,
-                )
-                return
+        except BaseException:
             if record.status in {TransferStatus.COMPLETED, TransferStatus.CANCELLED}:
                 logger.warning("Finished bot import feedback could not be delivered")
                 return
@@ -854,15 +817,8 @@ class BotMode:
             if rolled_back and isinstance(error, _TELEGRAM_TIMEOUTS):
                 text = _TELEGRAM_TIMEOUT_FEEDBACK
                 if record is not None:
-                    relay = record.context.get("bot_intake")
-                    if relay and relay.get("message_id") and not relay.get("cleaned"):
-                        text += (
-                            "\nOpen Transfers in TGDrive. "
-                            "Retry after temporary cleanup finishes."
-                        )
-                    else:
-                        await self._fail_timed_out_import(record)
-                        text += _RETRY_IMPORT_HINT
+                    await self._fail_timed_out_import(record)
+                    text += _RETRY_IMPORT_HINT
                 try:
                     async with asyncio.timeout(5):
                         await self._feedback(message, status, text)
@@ -875,7 +831,7 @@ class BotMode:
                 text = (
                     f"<b>Bot import needs review</b>\n{COPY_UNCERTAIN}\n"
                     "Open Transfers in TGDrive and choose "
-                    "Confirm intake channel reviewed."
+                    "Review temporary copy."
                 )
             elif not rolled_back:
                 text = (
@@ -961,28 +917,60 @@ class BotMode:
         staged = directory / f"{operation_id}.part"
         report = self._reporter(status)
 
+        queued_record = record
+
         async def download(target, progress) -> None:
-            if record is None:
+            if queued_record is None:
                 await self.client.download_media(
                     message, file_name=str(target), progress=progress
                 )
                 return
-            active_record = record
-            shared = active_record.context.get("bot_intake")
-            if not shared:
-                await self._yield_to_playback(active_record)
+            active_record = queued_record
 
             async def received(current, total):
                 if current > active_record.total:
                     raise _ImportFailed("Telegram returned more bytes than advertised.")
                 await progress(current, total)
                 await report(active_record)
-                if not shared:
-                    await self._yield_to_playback(active_record)
 
-            if shared:
-                await download_shared(self, active_record, message, target, received)
-                return
+            pool = getattr(self.transfers, "pool", None)
+            health: Callable[[], Awaitable[PoolHealth]] | None = getattr(
+                pool, "health", None
+            )
+            previous = active_record.context.get("bot_intake") or {}
+            if (
+                self.intake is not None
+                and health is not None
+                and callable(getattr(self.client, "copy_media", None))
+                and (await health()).healthy_clients > 1
+                and not active_record.bot_intake_copy_uncertain
+                and not _bot_cleanup_pending(active_record.committed.context)
+                and not self.intake.cleanup_backlog()
+            ):
+                active_record.context["bot_intake"] = intake_plan(
+                    operation_id,
+                    self.settings.storage_channel,
+                    self.client.name,
+                    previous.get("attempt", -1) + 1 if previous.get("cleaned") else 0,
+                    same_channel=True,
+                )
+                try:
+                    await download_shared(
+                        self, active_record, message, target, received
+                    )
+                    return
+                except IntakeUnavailable:
+                    # The original private message remains the source of truth.
+                    # Keep any dispatch and confirmed ID in the journal.
+                    await asyncio.to_thread(target.unlink, missing_ok=True)
+                    if active_record.context.get("staging_written"):
+                        await received(0, active_record.total)
+            await self._yield_to_previews(active_record)
+
+            async def private_progress(current, total):
+                await received(current, total)
+                await self._yield_to_previews(active_record)
+
             block = _block_identity(message, 0)
             if block is not None and block[0][2] == "document":
                 size = active_record.total
@@ -992,11 +980,15 @@ class BotMode:
                     limit=(size + BLOCK - 1) // BLOCK,
                     use_cache=False,
                 )
-                await stage_media(stream, target, size, received)
+                await stage_media(stream, target, size, private_progress)
             else:
                 await self.client.download_media(
-                    message, file_name=str(target), progress=received
+                    message, file_name=str(target), progress=private_progress
                 )
+                if (
+                    await asyncio.to_thread(target.stat)
+                ).st_size != active_record.total:
+                    raise _ImportFailed("Telegram returned a partial file.")
 
         if record is not None:
             await asyncio.to_thread(staged.unlink, missing_ok=True)

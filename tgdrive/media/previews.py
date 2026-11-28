@@ -158,6 +158,8 @@ async def lease_media(
 
     # Metadata must not hold the payload slot that its pooled reader needs.
     priority = {"priority": "preload", "respect_cooldown": True} if background else {}
+    if media_priority.get() == "playback" and not background:
+        priority["priority"] = "playback"
     lease = pool.lease(prefer_premium=True, **priority)
     client = await lease.__aenter__()
 

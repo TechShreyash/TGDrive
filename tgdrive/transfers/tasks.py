@@ -308,7 +308,12 @@ class TransferRecord:
         ]
         phase, error = self.phase, self.error
         cleanup_pending = _bot_cleanup_pending(self.context)
-        if self.bot_intake_review_required or (self.terminal and cleanup_pending):
+        if (
+            cleanup_pending
+            and "marker" not in self.context["bot_intake"]
+            and (self.bot_intake_review_required or self.terminal)
+            and self.status is not TransferStatus.COMPLETED
+        ):
             phase = "bot_intake_cleanup"
         elif not cleanup_pending:
             if phase == "bot_intake_cleanup":
@@ -332,6 +337,8 @@ class TransferRecord:
             "speed_bytes_per_second": speed,
             "eta_seconds": eta,
         }
+        if self.terminal and cleanup_pending:
+            result["bot_intake_cleanup_pending"] = True
         recovery = self.context.get("interrupted_upload_recovery")
         if (
             self.status is TransferStatus.ERROR
@@ -1203,10 +1210,11 @@ class TransferRegistry:
                 raise ValueError(
                     "Wait for the bot import to finish before confirming review."
                 )
-            if not record.terminal:
-                # A restart can leave a copy attempt interrupted before it was settled.
+            if not record.terminal and "marker" not in plan:
+                # Legacy dispatches could leave a job waiting for owner review.
                 record.status = TransferStatus.ERROR
-            record.phase = "bot_intake_reviewed"
+            if record.terminal and record.status is not TransferStatus.COMPLETED:
+                record.phase = "bot_intake_reviewed"
             record.updated_at = time.time()
             plan["reviewed_at"] = record.updated_at
             await self._persist(record)
@@ -1227,7 +1235,10 @@ class TransferRegistry:
     async def retry(self, transfer_id: str) -> TransferRecord:
         async with self._journal_lock:
             record = self.get(transfer_id)
-            if record.bot_intake_copy_uncertain:
+            if (
+                record.bot_intake_copy_uncertain
+                and "marker" not in record.context["bot_intake"]
+            ):
                 raise ValueError("An uncertain intake copy cannot be retried.")
             if record.status not in {TransferStatus.ERROR, TransferStatus.QUEUED}:
                 raise ValueError("Only failed or interrupted transfers can be retried")

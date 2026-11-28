@@ -274,6 +274,12 @@ class MediaScheduler:
             ),
         )
 
+    @property
+    def preview_waiting(self) -> bool:
+        return any(
+            effective_priority(item.priority) == "playback" for item in self._waiting
+        )
+
     def snapshot(self) -> dict:
         now = time.monotonic()
         mean = sum(self._durations) / len(self._durations) if self._durations else None

@@ -1739,7 +1739,12 @@ def create_app(
     from tgdrive.observability.telemetry_history import TelemetryHistory
 
     app.state.telemetry_history = TelemetryHistory(settings.resolved_data_dir)
-    app.add_middleware(TrafficMiddleware, counters=app.state.traffic)
+    background = getattr(app_runtime, "background", None)
+    if background is not None:
+        app_runtime.traffic = app.state.traffic
+    app.add_middleware(
+        TrafficMiddleware, counters=app.state.traffic, background=background
+    )
     app.add_middleware(SameOriginMiddleware)
     app.add_middleware(ApiBodyGuardMiddleware, sessions=sessions)
     app.add_middleware(SecurityHeadersMiddleware, secure=settings.cookie_secure)

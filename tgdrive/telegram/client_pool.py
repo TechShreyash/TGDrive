@@ -30,6 +30,7 @@ from tgdrive.telegram.connection_errors import (
 if TYPE_CHECKING:
     from tgdrive.core.config import Settings
     from tgdrive.media.preloading import PreloadManager
+    from tgdrive.transfers.background import BackgroundAdmission
     from tgdrive.transfers.bandwidth import FileBandwidth
 
 logger = logging.getLogger(__name__)
@@ -192,6 +193,7 @@ class ClientPool:
 
     _preload_manager: PreloadManager
     bandwidth: FileBandwidth | None = None
+    background: BackgroundAdmission | None = None
 
     def __init__(
         self,
@@ -1058,6 +1060,17 @@ class ClientPool:
                 active[row["fair_group"]],
                 ranks[row["fair_group"]],
             ),
+        )
+
+    @property
+    def preview_waiting(self) -> bool:
+        return any(
+            row["priority"] == "playback" for row in self._origin_waiters
+        ) or any(
+            getattr(
+                getattr(slot.client, "_media_scheduler", None), "preview_waiting", False
+            )
+            for slot in self._slots
         )
 
     def performance_snapshot(self) -> dict[str, Any]:

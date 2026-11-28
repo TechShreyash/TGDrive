@@ -58,7 +58,7 @@ current values, a reason for each value and the latest measurements under
 | Disk reserves (`min_free_bytes`, `cache_min_free_bytes`) | Saved protected-free-space value, or Auto: larger of 1 GiB and 5% of the limiting measured filesystem capacity |
 | Disk cache | Up to 50% of free media-cache disk after reserve, bounded by the saved ceiling; Auto ceiling 10 GiB |
 | Total staging budget, logical file ceiling | Free staging disk after reserve plus allocated staging, bounded by the saved ceiling; Auto ceiling 16 GiB. Admission still checks other reservations and actual free space |
-| Concurrency | Preserve configured startup ceilings; preloads also stay within 4 jobs per CPU and 8 jobs total. The resource governor does not cut or raise unrelated queues from throughput, FloodWait or database latency |
+| Concurrency | Preserve configured startup ceilings. Shared background admission adapts to queued work, CPU, memory, storage and Telegram headroom. The preload-specific limit also stays within 4 jobs per CPU and 8 jobs total. |
 
 Memory uses visible cgroup limits and usage, with separately scoped kernel/VM
 readings. The effective allocation ceiling is distinct from a finite container
@@ -83,8 +83,8 @@ staging updates preserve that cooldown/recovery state.
 - cgroup v2 `memory.current` includes the page cache, so heavy file I/O lowers
   the measured available memory and shrinks the memory cache.
 - Owner ceilings are saved; live resource values are recomputed at restart
-  within those ceilings from startup values and available measurements. It does not bypass saved
-  Telegram waits or learn a new concurrency ceiling from traffic.
+  within those ceilings from startup values and available measurements. Telegram
+  cooldowns and account ceilings still apply.
 - To leave room for other apps on a shared server, set Docker `mem_limit` and
   `cpus`; the governor reads those cgroup limits.
 
@@ -288,14 +288,22 @@ still need authentication, server bandwidth, sockets, memory and proxy capacity.
 Cold misses share bounded account media/request admission and origin queues;
 uploads compete within the same account budget. Demand precedes background work.
 
-Playback gets priority for the current and next **1 MiB block** of an inline
-video or audio response, including a new seek. This applies at both the account
-pool and the native RPC queue. A player joining a queued fill promotes the
-existing work. After eight playback admissions, the next eligible ordinary
-foreground operation gets a turn. Both precede in-response look-ahead, followed
-by background preloads. The bounded origin queue leaves space for foreground
-work when its capacity permits. An ahead block declined under load can retry
-once when its download reaches that offset.
+Open previews get priority for their current and next **1 MiB blocks**.
+This covers video seeks and media, images, PDFs, book readers, thumbnails and
+posters through the file and dedicated preview routes. Priority applies at both
+the account pool and the native RPC queue. A preview joining a queued fill
+promotes the existing work. After eight preview admissions, the next eligible
+ordinary foreground operation gets a turn. Both precede in-response look-ahead
+and background work. The bounded origin queue reserves space for foreground work
+when its capacity permits. An ahead block declined under load can retry when its
+download reaches that offset.
+
+The resource governor increases shared background concurrency when queued work
+can use measured server and Telegram headroom. Under pressure, it reduces new
+admissions and lets running work finish. Configured payload caps give waiting
+previews first access to the next quantum while preserving ordinary download
+turns. Existing Telegram account limits and per-task storage reservations still
+apply.
 
 Requested payloads take turns in **1 MiB blocks**. For file responses, queued
 foreground reads and transient-buffer heads also share turns by verified session

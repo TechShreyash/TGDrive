@@ -14,6 +14,7 @@ import math
 import secrets
 import time
 from collections import OrderedDict
+from contextlib import AsyncExitStack
 
 from tgdrive.core import encryption
 from tgdrive.media.media_policy import MediaCachePolicy
@@ -555,6 +556,7 @@ class PreloadManager:
                 await original_authorize()
 
         acquired = False
+        stack = AsyncExitStack()
         try:
             async with self._condition:
                 await self._condition.wait_for(
@@ -566,6 +568,9 @@ class PreloadManager:
                     raise asyncio.CancelledError
                 self._active += 1
                 acquired = True
+            background = getattr(self.pool, "background", None)
+            if background is not None:
+                await stack.enter_async_context(background.slot())
             row["state"] = "preparing"
             previous_fill = self._clock()
             fill_bytes = 0
@@ -672,6 +677,7 @@ class PreloadManager:
                 else "Telegram preparation failed; retry later"
             )
         finally:
+            await stack.aclose()
             row["finished_at"] = time.time()
             if acquired:
                 async with self._condition:

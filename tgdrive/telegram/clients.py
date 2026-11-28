@@ -907,7 +907,9 @@ class Client:
             return [TelegramMessage(self, item) if item else None for item in result]
         return TelegramMessage(self, result) if result else None
 
-    async def _sent(self, channel: int, result: Any) -> TelegramMessage:
+    async def _sent(
+        self, channel: int, result: Any, *, on_confirmed=None
+    ) -> TelegramMessage:
         if any(
             isinstance(item, types.UpdateNewScheduledMessage)
             or getattr(
@@ -941,6 +943,8 @@ class Client:
                 "Telegram has not confirmed the storage message; "
                 "retry the same operation"
             )
+        if on_confirmed is not None:
+            await on_confirmed(message_id)
         message = await self.get_messages(channel, message_ids=message_id)
         if message is None:
             raise RuntimeError(
@@ -1208,19 +1212,25 @@ class Client:
         )
 
     async def copy_media(
-        self, channel: int, message: Any, *, random_id: int
+        self,
+        channel: int,
+        message: Any,
+        *,
+        random_id: int,
+        caption: str | None = None,
+        on_confirmed: Callable[[int], Awaitable[None]] | None = None,
     ) -> TelegramMessage:
         result = await self._publish(
             channel,
             functions.messages.SendMediaRequest(
                 peer=await self.native.get_input_entity(channel),
                 media=utils.get_input_media(message.media),
-                message=message.raw_text or "",
+                message=(message.raw_text or "") if caption is None else caption,
                 random_id=random_id,
                 silent=True,
             ),
         )
-        return await self._sent(channel, result)
+        return await self._sent(channel, result, on_confirmed=on_confirmed)
 
     async def get_pinned_message_id(self, channel: int) -> int | None:
         """Discover the channel's latest pin without bot-prohibited history/search."""
@@ -1438,7 +1448,7 @@ class Client:
         def check_progress():
             nonlocal timer, reassign
             elapsed = time.monotonic() - started
-            if deadline.expired():
+            if deadline.expired() or alternative is None:
                 return
             if effective_priority(media_priority.get()) in (
                 "demand",

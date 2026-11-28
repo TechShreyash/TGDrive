@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from tgdrive.core.system_resources import cpu_snapshot, memory_snapshot
@@ -237,6 +238,7 @@ class Governor:
 
             reserved, remaining = staging_usage(manager)
             measurements["staging_allocated_bytes"] = reserved - remaining
+            measurements["staging_remaining_bytes"] = remaining
         async with service._lock:
             previous = self.state or {
                 "values": {
@@ -288,6 +290,28 @@ class Governor:
                     "; ".join(parts),
                 )
 
+        background = getattr(self.runtime, "background", None)
+        if background is not None:
+            from tgdrive.transfers.bandwidth import FileBandwidth
+
+            traffic = getattr(self.runtime, "traffic", None)
+            bandwidth: FileBandwidth = self.runtime.bandwidth
+            cpu = traffic.resources.value.get("cpu", {}) if traffic else {}
+            preview_waiting = getattr(pool, "preview_waiting", False) or any(
+                budget.preview_waiting
+                for budget in (bandwidth.upload, bandwidth.download)
+            )
+            capacity: Callable[[], Awaitable[int]] | None = getattr(
+                pool, "download_capacity", None
+            )
+            background.sample(
+                measurements,
+                lanes=await capacity() if capacity is not None else 1,
+                cpu_percent=cpu.get("percent"),
+                preview_waiting=preview_waiting,
+                disk_reserve=report["values"]["min_free_bytes"],
+            )
+
     async def _run(self) -> None:
         while True:
             try:
@@ -308,10 +332,12 @@ class Governor:
 
     def snapshot(self) -> dict:
         state = self.state or {}
+        background = getattr(self.runtime, "background", None)
         return dict(
             running=self._task is not None,
             interval_seconds=INTERVAL_SECONDS,
             values=state.get("values", {}),
             reasons=state.get("reasons", {}),
             measurements=self.measurements,
+            **({"background": background.snapshot()} if background is not None else {}),
         )

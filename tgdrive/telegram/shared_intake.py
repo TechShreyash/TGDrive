@@ -1,25 +1,29 @@
-"""Opt-in plaintext relay for one durable encrypted bot import."""
+"""Journaled same-channel relay for encrypted bot imports."""
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
 import inspect
+import logging
 import os
 import time
 from contextlib import aclosing
+from typing import Any
 
-from telethon.errors import FloodWaitError
+from telethon.errors import ChatForwardsRestrictedError, FloodWaitError, RPCError
 
 from tgdrive.media.media_reader import BLOCK, media_cache_for, stream_pooled_media
+from tgdrive.storage.mongo import DatabaseUnavailable
+from tgdrive.telegram.client_pool import ClientPoolError
 from tgdrive.telegram.clients import _block_identity
 from tgdrive.transfers.tasks import BOT_INTAKE_CLEANUP_PENDING as CLEANUP_PENDING
 from tgdrive.transfers.tasks import _journalled
 
+logger = logging.getLogger(__name__)
 _worker = _journalled(asyncio.to_thread)
 COPY_UNCERTAIN = (
-    "Telegram did not confirm the temporary copy. The bot queue is paused. "
-    "Review the private intake channel before continuing."
+    "Telegram did not confirm the temporary copy. Review the channel in Telegram."
 )
 
 
@@ -27,7 +31,11 @@ class SharedIntakeError(RuntimeError):
     pass
 
 
-def intake_plan(operation, channel, account, attempt=0):
+class IntakeUnavailable(SharedIntakeError):
+    """Use the private source while preserving any cleanup obligation."""
+
+
+def intake_plan(operation, channel, account, attempt=0, *, same_channel=False):
     random_id = int.from_bytes(
         hashlib.blake2b(
             f"tgdrive-intake:{operation}:{channel}:{attempt}".encode(), digest_size=8
@@ -35,7 +43,12 @@ def intake_plan(operation, channel, account, attempt=0):
         "big",
         signed=True,
     )
-    return dict(channel=channel, account=account, random_id=random_id, attempt=attempt)
+    plan: dict[str, Any] = dict(
+        channel=channel, account=account, random_id=random_id, attempt=attempt
+    )
+    if same_channel:
+        plan["marker"] = f"TGDrive temporary intake {random_id & (2**64 - 1):016x}"
+    return plan
 
 
 def _plan(mode, record):
@@ -48,13 +61,15 @@ def _plan(mode, record):
         channel,
         mode.client.name,
         plan.get("attempt", 0),
+        same_channel="marker" in plan,
     )
     if (
         type(plan.get("attempt")) is not int
         or plan["attempt"] < 0
         or type(channel) is not int
         or channel >= 0
-        or channel == mode.settings.storage_channel
+        or ("marker" not in plan and channel == mode.settings.storage_channel)
+        or ("marker" in plan and plan["marker"] != expected["marker"])
         or plan.get("account") != mode.client.name
         or type(plan.get("random_id")) is not int
         or plan["random_id"] != expected["random_id"]
@@ -66,7 +81,8 @@ def _plan(mode, record):
         or (
             "message_id" in plan
             and (
-                type(plan["message_id"]) is not int
+                not plan.get("dispatched")
+                or type(plan["message_id"]) is not int
                 or not 0 < plan["message_id"] < 2**63
             )
         )
@@ -117,7 +133,7 @@ async def _channel_guard(mode, plan, *, deleting=False):
         )
     if problem:
         raise SharedIntakeError(
-            "Use a separate private intake channel with Post/Delete Messages rights."
+            "The main bot needs Post and Delete Messages rights in the storage channel."
         )
 
 
@@ -137,6 +153,7 @@ def _validate_copy(mode, record, message, *, allow_missing=False):
     if (
         getattr(message, "id", None) != plan["message_id"]
         or getattr(native, "chat_id", None) != plan["channel"]
+        or ("marker" in plan and getattr(native, "raw_text", None) != plan["marker"])
         or _media_identity(message) != record.context["bot_source"]["document_id"]
         or getattr(mode._media(message), "file_size", None) != record.total
     ):
@@ -149,55 +166,67 @@ def _validate_copy(mode, record, message, *, allow_missing=False):
 @_journalled
 async def _copy(mode, record, source):
     plan = _plan(mode, record)
-    if plan.get("cleaned"):
-        plan = intake_plan(
-            record.context["bot_operation_id"],
-            plan["channel"],
-            plan["account"],
-            plan["attempt"] + 1,
-        )
-        record.context["bot_intake"] = plan
-        await mode.transfers.registry.persist(record)
-    if plan.get("message_id"):
-        async with asyncio.timeout(45):
-            result = await mode.client.get_messages(
-                plan["channel"], message_ids=plan["message_id"]
-            )
-        _validate_copy(mode, record, result)
-        return result
-    if plan.get("dispatched"):
-        raise SharedIntakeError(COPY_UNCERTAIN)
-    if mode.settings.bot_intake_channel != plan["channel"]:
-        raise SharedIntakeError(
-            "Restore the queued intake-channel configuration before retrying."
-        )
-    await _channel_guard(mode, plan)
+    if plan.get("dispatched") and not plan.get("message_id"):
+        raise IntakeUnavailable(COPY_UNCERTAIN)
+    if (
+        "marker" not in plan
+        or plan["channel"] != mode.settings.storage_channel
+        or plan.get("dispatched")
+        or plan.get("message_id")
+    ):
+        raise IntakeUnavailable("The temporary copy cannot be dispatched again.")
+    try:
+        await _channel_guard(mode, plan)
+    except FloodWaitError:
+        raise
+    except (SharedIntakeError, OSError, RPCError) as error:
+        raise IntakeUnavailable("The storage channel could not be verified.") from error
     if record.cancel_event.is_set():
         from tgdrive.transfers.manager import TransferCancelled
 
         raise TransferCancelled("Transfer cancelled")
     plan["dispatched"] = True
     await mode.transfers.registry.persist(record)
+
+    async def confirm(identity):
+        if type(identity) is not int or not 0 < identity < 2**63:
+            raise IntakeUnavailable(COPY_UNCERTAIN)
+        plan["message_id"] = identity
+        await mode.transfers.registry.persist(record)
+
     try:
         async with asyncio.timeout(45):
             result = await mode.client.copy_media(
                 plan["channel"],
                 getattr(source, "native", source),
                 random_id=plan["random_id"],
+                caption=plan["marker"],
+                on_confirmed=confirm,
             )
-    except FloodWaitError:
-        # A provider rejection confirms that this dispatch made no copy.
-        plan.pop("dispatched", None)
-        await mode.transfers.registry.persist(record)
+    except FloodWaitError as error:
+        if plan.get("message_id"):
+            raise IntakeUnavailable("The confirmed copy could not be read.") from error
+        # Only a SendMedia rejection proves the dispatch sent nothing.
+        if getattr(error, "tgdrive_channel_flood", False):
+            plan.pop("dispatched", None)
+            await mode.transfers.registry.persist(record)
+            raise
+        raise IntakeUnavailable(COPY_UNCERTAIN) from error
+    except DatabaseUnavailable:
         raise
+    except ChatForwardsRestrictedError as error:
+        if not plan.get("message_id"):
+            plan.pop("dispatched", None)
+            await mode.transfers.registry.persist(record)
+        raise IntakeUnavailable("Copying the original is restricted.") from error
     except Exception as error:
-        raise SharedIntakeError(COPY_UNCERTAIN) from error
-    identity = getattr(result, "id", None)
-    if type(identity) is not int or identity <= 0:
-        raise SharedIntakeError("Telegram did not confirm a temporary-copy identity.")
-    plan["message_id"] = identity
-    await mode.transfers.registry.persist(record)
-    _validate_copy(mode, record, result)
+        raise IntakeUnavailable(COPY_UNCERTAIN) from error
+    if not plan.get("message_id"):
+        await confirm(getattr(result, "id", None))
+    try:
+        _validate_copy(mode, record, result)
+    except SharedIntakeError as error:
+        raise IntakeUnavailable(str(error)) from error
     return result
 
 
@@ -238,12 +267,13 @@ async def cleanup_shared(mode, record):
                     )
             plan["deleted"] = True
             await mode.transfers.registry.persist(record)
-        cache = media_cache_for(mode.transfers.pool)
-        identity = cache._file_identity(
-            plan["channel"], plan["message_id"], record.total, None
-        )
-        await cache.clear(identity)
-        await _worker(_clear_disk, cache, plan.get("cache_prefix"), record.total)
+        if plan.get("cache_prefix") is not None or "marker" not in plan:
+            cache = media_cache_for(mode.transfers.pool)
+            identity = cache._file_identity(
+                plan["channel"], plan["message_id"], record.total, None
+            )
+            await cache.clear(identity)
+            await _worker(_clear_disk, cache, plan.get("cache_prefix"), record.total)
         plan.update(cleaned=True, retry_at=0)
         await mode.transfers.registry.persist(record)
         if not record.terminal and record.error == CLEANUP_PENDING:
@@ -256,14 +286,12 @@ async def cleanup_shared(mode, record):
     except Exception as error:
         delay = max(30, getattr(error, "seconds", 0))
         record.context["bot_intake"]["retry_at"] = time.time() + delay
-        if record.terminal:
-            await mode.transfers.registry.persist(record)
-        else:
-            await mode.transfers.registry.update(
-                record.id,
-                error=CLEANUP_PENDING,
-                phase="bot_intake_cleanup",
-            )
+        await mode.transfers.registry.persist(record)
+        logger.warning(
+            "Temporary Telegram copy cleanup deferred id=%s reason=%s",
+            record.id,
+            type(error).__name__,
+        )
         return False
 
 
@@ -298,35 +326,33 @@ async def stage_media(stream, target, size, progress):
 
 
 async def download_shared(mode, record, source, target, progress):
-    try:
-        copied = await _copy(mode, record, source)
-        plan = _plan(mode, record)
-        if record.cancel_event.is_set():
-            from tgdrive.transfers.manager import TransferCancelled
+    copied = await _copy(mode, record, source)
+    plan = _plan(mode, record)
+    if record.cancel_event.is_set():
+        from tgdrive.transfers.manager import TransferCancelled
 
-            raise TransferCancelled("Transfer cancelled")
-        block = _block_identity(copied, 0)
-        if block is None:
-            raise SharedIntakeError("The temporary copy lacks a pooled media identity.")
-        plan["cache_prefix"] = list(block[0][:-1])
-        await mode.transfers.registry.persist(record)
-        cache = media_cache_for(mode.transfers.pool)
-        cache.register_file(
-            channel_id=plan["channel"],
-            message_id=plan["message_id"],
-            size=record.total,
-            name=record.context["name"],
-        )
-        stream = stream_pooled_media(
-            mode.transfers.pool,
-            mode.client,
-            copied,
-            channel=plan["channel"],
-            limit=(record.total + BLOCK - 1) // BLOCK,
-            offset=0,
-            transfer="download",
-            request_id=f"bot-intake-{record.id}",
-        )
-        await stage_media(stream, target, record.total, progress)
-    finally:
-        await cleanup_shared(mode, record)
+        raise TransferCancelled("Transfer cancelled")
+    if _block_identity(copied, 0) is None:
+        raise IntakeUnavailable("The temporary copy lacks a pooled media identity.")
+    stream = stream_pooled_media(
+        mode.transfers.pool,
+        mode.client,
+        copied,
+        channel=plan["channel"],
+        limit=(record.total + BLOCK - 1) // BLOCK,
+        offset=0,
+        transfer="intake",
+        request_id=f"bot-intake-{record.id}",
+    )
+
+    async def relay_blocks():
+        async with aclosing(stream):
+            try:
+                async for block in stream:
+                    yield block
+            except (ClientPoolError, OSError, RPCError) as error:
+                raise IntakeUnavailable(
+                    "Pooled Telegram receipt is unavailable."
+                ) from error
+
+    await stage_media(relay_blocks(), target, record.total, progress)
