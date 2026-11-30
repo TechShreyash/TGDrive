@@ -516,7 +516,9 @@ async def test_completed_finite_playback_range_warms_next_chunk_for_reuse(
         if task is not None:
             await asyncio.wait_for(asyncio.shield(task), 3)
         assert job["state"] == "ready"
-        assert job["start"] == 4 * BLOCK and job["end"] == 5 * BLOCK
+        assert job["start"] == 4 * BLOCK
+        # The measured delivery rate can extend the preparation window.
+        assert 5 * BLOCK <= job["end"] <= len(payload)
         observed = next(iter(manager._observed.values()))
         viewer = observed["viewers"]["finite-player"]
         assert viewer["active"] == 0 and viewer["warm_until"] > manager._clock()
