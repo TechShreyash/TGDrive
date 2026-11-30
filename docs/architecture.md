@@ -600,10 +600,11 @@ partially received local folders out of server-only counts.
 Numbered history reads ordered task summaries from a rebuildable MongoDB
 index. An exact archived task total is maintained in the same transactions as
 index changes. Unfiltered pages read that total and adjust it for active jobs
-that belong to archived folders. Filtered pages count matching index rows.
-The reader loads archived members for the selected page and evaluates substring
-search against archive names in MongoDB. Archived jobs remain the backup
-source of truth.
+that belong to archived folders. Filtered pages evaluate literal substring
+matches against archived file and folder names. Common page windows count
+and select tasks in one aggregation. Deep windows count before selecting the
+page so the shared aggregation stays bounded. The reader loads all archived
+members for the selected tasks. Archived jobs remain the backup source of truth.
 The first history request after an upgrade or restore starts a restartable
 backfill in fenced batches. The legacy reader serves history until the new
 index is complete. An indexed cursor API is also available. Deletion notices

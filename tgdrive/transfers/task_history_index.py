@@ -11,6 +11,7 @@ from pymongo import UpdateOne
 
 HISTORY_INDEX = "transfer_history_index"
 _BATCH = 256
+_SEARCH_WINDOW_LIMIT = 512
 _ORDER = [("created_at", -1), ("task_id", -1)]
 _STATUS = ("completed", "cancelled", "error", "queued", "cancelling", "running")
 _RANK = {status: rank for rank, status in enumerate(_STATUS)}
@@ -66,6 +67,18 @@ def _matches_rank(rank, status):
     if status == "running":
         return rank >= _RANK["cancelling"]
     return rank == _RANK[status]
+
+
+def _page_window(offset, limit, extra):
+    # Each live task can move the archived page boundary back by one.
+    return max(0, offset - len(extra)), limit + len(extra)
+
+
+def _search_window(skip, size):
+    stages = [{"$sort": dict(_ORDER)}]
+    if skip:
+        stages.append({"$skip": skip})
+    return [*stages, {"$limit": size}]
 
 
 class TaskHistoryIndex:
@@ -311,6 +324,28 @@ class TaskHistoryIndex:
             {"$match": filters},
         ]
 
+    def _count_search(self, session, search, skip, size):
+        if skip + size <= _SEARCH_WINDOW_LIMIT:
+            # Share the scan and join while keeping the facet's sort and result small.
+            stages = [
+                *search,
+                {"$project": {"_id": 0, "created_at": 1, "task_id": 1}},
+                {
+                    "$facet": {
+                        "counts": [{"$count": "total"}],
+                        "rows": _search_window(skip, size),
+                    }
+                },
+            ]
+            with self.jobs.aggregate(stages, session=session) as cursor:
+                result = next(cursor, {})
+            count = next(iter(result.get("counts", [])), {}).get("total", 0)
+            return count, result.get("rows", [])
+        with self.jobs.aggregate(
+            [*search, {"$count": "total"}], session=session
+        ) as cursor:
+            return next(cursor, {}).get("total", 0), None
+
     def numbered(self, live, *, status, page, limit, query, offset, exclude_folders):
         with self.backend.client.start_session(snapshot=True) as session:
             head = self._header(session)
@@ -407,11 +442,11 @@ class TaskHistoryIndex:
         if status != "all":
             filters["status_rank"] = _rank_filter(status)
         search = self._search_tasks(filters, query, generation) if query else None
+        requested_offset = (page - 1) * limit if offset is None else offset
+        search_rows = None
         if search is not None:
-            with self.jobs.aggregate(
-                [*search, {"$count": "total"}], session=session
-            ) as cursor:
-                count = next(cursor, {}).get("total", 0)
+            skip, size = _page_window(requested_offset, limit, extra)
+            count, search_rows = self._count_search(session, search, skip, size)
         elif status == "all" and not excluded:
             count = archived_total - archived_overlaps
         else:
@@ -423,7 +458,15 @@ class TaskHistoryIndex:
             offset = (page - 1) * limit
         selected = []
         if offset < total:
-            selected = self._page(session, filters, search, extra, offset, limit)
+            selected = self._page(
+                session,
+                filters,
+                search,
+                extra,
+                offset,
+                limit,
+                rows=search_rows if offset == requested_offset else None,
+            )
         with self.jobs.find(
             {"archived": True, "archive_task": {"$in": selected}},
             {"summary": 1},
@@ -452,24 +495,22 @@ class TaskHistoryIndex:
             "next_offset": min(total, offset + limit),
         }
 
-    def _page(self, session, filters, search, extra, offset, limit):
-        # At most len(extra) live tasks can fall before the page boundary.
-        skip = max(0, offset - len(extra))
-        size = limit + len(extra)
-        if search is not None:
-            stages = [*search, {"$sort": dict(_ORDER)}]
-            if skip:
-                stages.append({"$skip": skip})
-            cursor = self.jobs.aggregate([*stages, {"$limit": size}], session=session)
-        else:
-            cursor = (
-                self.tasks.find(filters, session=session)
-                .sort(_ORDER)
-                .skip(skip)
-                .limit(size)
-            )
-        with cursor:
-            rows = list(cursor)
+    def _page(self, session, filters, search, extra, offset, limit, *, rows=None):
+        skip, size = _page_window(offset, limit, extra)
+        if rows is None:
+            if search is not None:
+                cursor = self.jobs.aggregate(
+                    [*search, *_search_window(skip, size)], session=session
+                )
+            else:
+                cursor = (
+                    self.tasks.find(filters, session=session)
+                    .sort(_ORDER)
+                    .skip(skip)
+                    .limit(size)
+                )
+            with cursor:
+                rows = list(cursor)
 
         def key(row):
             return row["created_at"], row["task_id"]

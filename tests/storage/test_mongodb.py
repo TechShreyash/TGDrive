@@ -1160,6 +1160,26 @@ async def test_indexed_numbered_history_matches_legacy_across_rebuild_and_archiv
             )
             assert reopened_index.numbered(live, **pending) == legacy
 
+        with monkeypatch.context() as counted:
+            aggregate = Mock(wraps=reopened_index.jobs.aggregate)
+            counted.setattr(reopened_index.jobs, "aggregate", aggregate)
+            options = pending | {"query": "nested"}
+            assert reopened_index.numbered(
+                live, **options
+            ) == registry._numbered_history(live, **options)
+            archive_searches = [
+                call
+                for call in aggregate.call_args_list
+                if any("$lookup" in stage for stage in call.args[0])
+            ]
+            assert len(archive_searches) == 1
+
+        for outside in ({"page": 10**22}, {"offset": 10**22}):
+            options = pending | {"query": "nested"} | outside
+            assert reopened_index.numbered(
+                live, **options
+            ) == registry._numbered_history(live, **options)
+
         for status in ("all", "finished", "running", "completed", "error", "cancelled"):
             for query in ("", "strasse", "[*.txt]", "śummer", "nested", "no matches"):
                 for page, offset in (
