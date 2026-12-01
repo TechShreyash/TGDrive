@@ -148,20 +148,33 @@ def test_magnet_keeps_only_infohash_and_reports_trackers_separately():
     assert trackers == ["udp://tracker.example:80/announce"]
 
 
-async def test_udp_tracker_pins_dns_and_rejects_private_addresses(monkeypatch):
-    resolver = AsyncMock(return_value=[(2, 2, 17, "", ("93.184.216.34", 80))])
-    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", resolver)
+async def test_udp_trackers_skip_unsafe_hosts_and_pin_public_ipv4(monkeypatch):
+    answers = {
+        "loopback.example": ["127.0.0.1"],
+        "mixed.example": ["93.184.216.34", "10.0.0.1"],
+        "empty.example": [],
+        "public.example": ["93.184.216.34"],
+    }
+
+    async def resolve(host, port, **_kwargs):
+        if host == "missing.example":
+            raise OSError("no address")
+        return [(2, 2, 17, "", (address, port)) for address in answers[host]]
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", resolve)
 
     assert await torrent._udp_trackers(
         [
-            "https://tracker.example/announce",
-            "udp://tracker.example:80/announce",
+            "https://ignored.example/announce",
+            "udp://loopback.example:80/announce",
+            "udp://mixed.example:80/announce",
+            "udp://empty.example:80/announce",
+            "udp://missing.example:80/announce",
+            "udp://public.example:1337/announce",
+            "udp://public.example:1337/announce",
         ]
-    ) == ["udp://93.184.216.34:80/announce"]
-
-    resolver.return_value = [(2, 2, 17, "", ("127.0.0.1", 80))]
-    with pytest.raises(torrent.TorrentError, match="public"):
-        await torrent._udp_trackers(["udp://tracker.example:80/announce"])
+    ) == ["udp://93.184.216.34:1337/announce"]
+    assert await torrent._udp_trackers(["udp://loopback.example:80/announce"]) == []
 
 
 async def test_cancellation_drains_worker_before_return(monkeypatch, tmp_path):

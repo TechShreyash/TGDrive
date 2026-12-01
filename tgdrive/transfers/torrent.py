@@ -345,15 +345,13 @@ async def _udp_trackers(values: list[str]) -> list[str]:
             if not answers or any(
                 address_is_forbidden(str(item[4][0])) for item in answers
             ):
-                raise TorrentError("Torrent trackers must use public IP addresses.")
+                continue
             address = str(ipaddress.ip_address(answers[0][4][0]))
             pinned = urlunsplit(
                 ("udp", f"{address}:{port}", parsed.path, parsed.query, "")
             )
             if pinned not in result:
                 result.append(pinned)
-        except TorrentError:
-            raise
         except ValueError, OSError, TimeoutError:
             continue
     return result

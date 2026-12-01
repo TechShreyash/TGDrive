@@ -495,7 +495,7 @@ cancel and retry. Job snapshots omit the source link.
 | Sources | BitTorrent v1 (including hybrid); v2-only unsupported |
 | Metadata | `.torrent` up to 256 MiB input; decoded complexity and parser-worker limits also apply. Magnet lookup times out after 120 seconds |
 | File choice | With `select_files: true`, the job waits in `torrent_select` with `torrent_choice`; send indexes to `/torrent-files` |
-| Peers | IPv4 DHT and public UDP trackers; HTTP trackers and web seeds are ignored |
+| Peers | IPv4 DHT and public UDP trackers. TGDrive skips trackers that fail DNS or return any non-public IPv4 address. HTTP trackers and web seeds are ignored. |
 | Stall | Five minutes without progress fails with a retry option |
 | Automatic retry | Typed timeout/network interruptions only; four total attempts with 15/30/60-second waits. Waiting releases the download slot while retaining staging and file selection |
 | Terminal failures / manual retry | No-peer stalls and permanent peer, disk or input errors need owner action. Verified pieces and already uploaded files are kept; manual retry starts a fresh attempt budget |
