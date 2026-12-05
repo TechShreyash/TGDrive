@@ -40,3 +40,15 @@ lives in `tgdrive/` and the React, Mantine and Vite frontend lives in `website/`
   bumps require the owner's direction. [Release procedure](docs/release.md)
 
 Keep lockfiles. Never commit secrets, `.env`, `data/`, or `cache/`.
+
+## Agent skills
+
+### Issue tracker
+
+Track issues in GitHub Issues for `TechShreyash/TGDrive`. See
+[the issue tracker guide](docs/agents/issue-tracker.md).
+
+### Domain docs
+
+TGDrive uses a single domain context. See
+[the domain documentation guide](docs/agents/domain.md).
