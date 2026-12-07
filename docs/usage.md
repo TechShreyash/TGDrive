@@ -202,7 +202,10 @@ Starred and Trash open on the first page. Use **Next Page** to fetch more rows.
 The exact total can appear after the items. Selection carries between pages and
 through sorting. **Select All Files on This Page** selects only the visible
 page. Bulk actions include the full selection shown in the toolbar. Changing
-the search, file type, or view clears the selection.
+the search, file type, or view clears the selection. If the catalog changes
+while you browse, Next may refresh the first page and clear the selection when
+the new rows are ready. A failed refresh leaves the current page and selection
+available.
 
 ### Search
 

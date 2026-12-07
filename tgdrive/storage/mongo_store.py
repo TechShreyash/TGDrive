@@ -24,7 +24,7 @@ from collections import Counter
 from contextlib import ExitStack, closing, contextmanager
 from datetime import UTC, datetime, timedelta
 from itertools import batched, chain, islice
-from typing import Any
+from typing import Any, Literal, TypedDict
 
 from pymongo import ASCENDING, DESCENDING, UpdateOne
 
@@ -184,6 +184,26 @@ def catalog_counters(catalog):
                 totals["folders"] += 1
             stack.extend((child, hidden) for child in node["children"].values())
     return totals
+
+
+MarkedView = Literal["starred", "trash"]
+MarkedSort = Literal["name", "size", "date"]
+MarkedOrder = Literal["asc", "desc"]
+MarkedType = Literal["folder", "media", "docs", "audio", "other"]
+
+
+class MarkedPage(TypedDict):
+    contents: dict[str, dict[str, Any]]
+    next_cursor: str | None
+
+
+class MarkedCounts(TypedDict):
+    total: int
+    type_counts: dict[str, int]
+
+
+class StaleMarkedCursor(DriveError):
+    """The owner must begin a new sorted listing after a catalog change."""
 
 
 _MARKED_SORT_FIELDS = {"name": "natural_name", "size": "size", "date": "upload_date"}
@@ -442,7 +462,9 @@ class MongoStore:
         missing = nodes.find({"natural_name": {"$exists": False}}, {"name": 1})
         with closing(missing):
             for batch in batched(missing, _BATCH, strict=False):
-                nodes.bulk_write(
+                backend.write(
+                    nodes,
+                    "bulk_write",
                     [
                         UpdateOne(
                             {"_id": row["_id"], "name": row["name"]},
@@ -452,8 +474,11 @@ class MongoStore:
                     ],
                     ordered=False,
                 )
-        backend.db.catalog.update_one(
-            {"_id": "catalog"}, {"$set": {"node_fields_version": 2}}
+        backend.write(
+            backend.db.catalog,
+            "update_one",
+            {"_id": "catalog"},
+            {"$set": {"node_fields_version": 2}},
         )
 
     @staticmethod
@@ -1680,7 +1705,9 @@ class MongoStore:
                     ):
                         yield node, parents
 
-    def marked_counts(self, view, query, group):
+    def marked_counts(
+        self, view: MarkedView, query: str, group: MarkedType | None
+    ) -> MarkedCounts:
         flag = "starred" if view == "starred" else "trashed"
         with self._transaction(snapshot=True):
             deleting = self._marked_deletions(view)
@@ -1695,7 +1722,17 @@ class MongoStore:
             "type_counts": dict(counts),
         }
 
-    def sorted_marked_page(self, view, query, *, sort, order, group, limit, after):
+    def sorted_marked_page(
+        self,
+        view: MarkedView,
+        query: str,
+        *,
+        sort: MarkedSort,
+        order: MarkedOrder,
+        group: MarkedType | None,
+        limit: int,
+        after: str | None,
+    ) -> MarkedPage:
         flag = "starred" if view == "starred" else "trashed"
         needle = _fold(query.strip())
         direction = ASCENDING if order == "asc" else DESCENDING
@@ -1704,12 +1741,19 @@ class MongoStore:
             json.dumps([view, needle, sort, order, group, limit]).encode()
         ).hexdigest()
         position = None
+        cursor_revision = None
         if after is not None:
             kind, raw_key, identity = _decode_cursor(after, scope)
             try:
                 key = json.loads(raw_key)
-                if type(key) is not list or len(key) != len(ordering) - 1:
+                if type(key) is not list:
                     raise ValueError
+                if len(key) == len(ordering) - 1:
+                    # Sorted cursors issued before revision checks also need a refresh.
+                    raise StaleMarkedCursor
+                if len(key) != len(ordering) or type(key[0]) is not int:
+                    raise ValueError
+                cursor_revision = key.pop(0)
                 if type(key[-1]) is not str:
                     raise ValueError
                 key[-1] = _natural_name(_normalize_name(key[-1]))
@@ -1728,6 +1772,9 @@ class MongoStore:
         contents = {}
         last = None
         with self._transaction(snapshot=True):
+            revision = self.revision
+            if cursor_revision is not None and cursor_revision != revision:
+                raise StaleMarkedCursor
             deleting = self._marked_deletions(view)
             kinds = (
                 ("file",) if position and position[0] == "file" else ("folder", "file")
@@ -1749,7 +1796,7 @@ class MongoStore:
                         if sort != "name":
                             key.insert(0, node[ordering[0][0]])
                         raw_key = json.dumps(
-                            key, ensure_ascii=False, separators=(",", ":")
+                            [revision, *key], ensure_ascii=False, separators=(",", ":")
                         )
                         last = _encode_cursor(scope, (kind, raw_key, identity))
         return {"contents": contents, "next_cursor": None}

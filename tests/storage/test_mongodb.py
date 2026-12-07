@@ -983,7 +983,7 @@ def test_marked_and_share_pages_keep_mongodb_reads_bounded(tmp_path, monkeypatch
 
     monkeypatch.setattr(mongo, "MongoClient", monitored_client)
 
-    def read_page(view, read):
+    def read_page(view, read, *, query_limit=4):
         before = commands.snapshot()
         page = read()
         observed = commands.snapshot() - before
@@ -992,7 +992,7 @@ def test_marked_and_share_pages_keep_mongodb_reads_bounded(tmp_path, monkeypatch
             for (_, command), count in observed.items()
             if command in {"find", "aggregate", "getMore", "count", "distinct"}
         )
-        assert 0 < queries <= 4, (view, observed)
+        assert 0 < queries <= query_limit, (view, observed)
         return page
 
     with (
@@ -1034,7 +1034,9 @@ def test_marked_and_share_pages_keep_mongodb_reads_bounded(tmp_path, monkeypatch
                     store.set_trashed(item, False)
             options = dict(sort="size", order="desc", group="docs", limit=25)
             first = read_page(
-                view, partial(store.sorted_marked_page, view, "", after=None, **options)
+                view,
+                partial(store.sorted_marked_page, view, "", after=None, **options),
+                query_limit=5,
             )
             assert list(first["contents"]) == [
                 item.rsplit("/", 1)[-1] for item in reversed(items[1:])
@@ -1048,6 +1050,7 @@ def test_marked_and_share_pages_keep_mongodb_reads_bounded(tmp_path, monkeypatch
                     after=first["next_cursor"],
                     **options,
                 ),
+                query_limit=5,
             )
             assert list(tail["contents"]) == [items[0].rsplit("/", 1)[-1]]
             assert tail["next_cursor"] is None
@@ -1072,7 +1075,7 @@ def test_legacy_node_migration_survives_restart_and_skips_completed_scans(
         {"_id": identity},
         {
             "$set": {"id": identity, "fold": "legacy.txt", "grams": ["leg"]},
-            "$unset": {"group": "", "tokens": ""},
+            "$unset": {"group": "", "tokens": "", "natural_name": ""},
         },
     )
 
@@ -1085,7 +1088,25 @@ def test_legacy_node_migration_survives_restart_and_skips_completed_scans(
     migrated = backend.db.nodes.find_one({"_id": identity})
     assert migrated is not None
     assert migrated["group"] and "legacy" in migrated["tokens"]
+    assert migrated["natural_name"] == "legacy.txt"
     assert not {"id", "fold", "grams"} & migrated.keys()
+
+    backend.db.catalog.update_one(
+        {"_id": "catalog"}, {"$set": {"node_fields_version": 1}}
+    )
+    backend.db.nodes.update_one({"_id": identity}, {"$unset": {"natural_name": ""}})
+
+    def lost_ownership(_session):
+        raise DatabaseUnavailable("Ownership unavailable")
+
+    with monkeypatch.context() as lost:
+        lost.setattr(backend, "fence", lost_ownership)
+        with pytest.raises(DatabaseUnavailable, match="Ownership unavailable"):
+            MongoStore(backend)
+    assert backend.db.catalog.find_one({"_id": "catalog"})["node_fields_version"] == 1
+    assert "natural_name" not in backend.db.nodes.find_one({"_id": identity})
+    MongoStore(backend).close()
+    assert backend.db.nodes.find_one({"_id": identity})["natural_name"] == "legacy.txt"
 
     def unexpected(_backend):
         pytest.fail("Completed node migration ran again")

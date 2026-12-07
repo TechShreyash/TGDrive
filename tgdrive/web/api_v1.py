@@ -29,8 +29,13 @@ from tgdrive.storage.demo_files import (
 )
 from tgdrive.storage.mongo_store import (
     MAX_CURSOR_LENGTH,
+    MarkedOrder,
+    MarkedSort,
+    MarkedType,
+    MarkedView,
     ShareDenied,
     SharePasswordRequired,
+    StaleMarkedCursor,
 )
 from tgdrive.storage.store import (
     MAX_NAME_LENGTH,
@@ -104,9 +109,9 @@ class MarkedQuery(BaseModel):
     q: str = Field(default="", max_length=MAX_NAME_LENGTH)
     limit: int | None = Field(default=None, ge=1, le=500)
     cursor: str | None = Field(default=None, max_length=MAX_CURSOR_LENGTH)
-    sort: Literal["name", "size", "date"] | None = None
-    order: Literal["asc", "desc"] | None = None
-    type: Literal["folder", "media", "docs", "audio", "other"] | None = None
+    sort: MarkedSort | None = None
+    order: MarkedOrder | None = None
+    type: MarkedType | None = None
     counts: bool = False
 
 
@@ -388,7 +393,9 @@ def register_routes(
         except DriveValidationError as error:
             raise HTTPException(422, str(error)) from None
 
-    async def marked_page(request, response, view, options: MarkedQuery):
+    async def marked_page(
+        request: Request, response: Response, view: MarkedView, options: MarkedQuery
+    ) -> dict[str, Any]:
         response.headers["Cache-Control"] = "no-store"
         store = get_store(request)
         q, limit, cursor = options.q, options.limit, options.cursor
@@ -421,6 +428,12 @@ def register_routes(
                     limit=(limit or 100) if cursor is not None else limit,
                     after=cursor,
                 )
+        except StaleMarkedCursor:
+            response.status_code = 409
+            return {
+                "code": "MARKED_CURSOR_STALE",
+                "detail": "Files changed. Refresh the listing to continue.",
+            }
         except DriveValidationError as error:
             raise HTTPException(422, str(error)) from None
         if sorted_page:

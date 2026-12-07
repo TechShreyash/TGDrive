@@ -383,6 +383,7 @@ export default function FileBrowser({
             total?: number;
             typeCounts?: Partial<Record<NodeType, number>>;
             pending: boolean;
+            refreshing: boolean;
             error: string;
             hasNext: boolean;
             onPrevious: () => void;
@@ -780,7 +781,9 @@ export default function FileBrowser({
             ? "Searching…"
             : "Loading files…"
         : cursor
-          ? markedRange
+          ? error
+              ? ""
+              : markedRange
           : searchPagination
             ? allItems.length
                 ? `Showing ${searchPagination.offset + 1}–${searchPagination.offset + allItems.length}${searchPagination.hasMore ? " · More available" : ""}`
@@ -1283,6 +1286,7 @@ export default function FileBrowser({
                             )}
                             <div className="file-toolbar-actions">
                                 {!isPublic &&
+                                    !error &&
                                     (loading || visibleItems.length > 0) && (
                                         <button
                                             ref={selectButton}
@@ -2587,7 +2591,7 @@ export default function FileBrowser({
                                     <span>{markedRange}</span>
                                     <button
                                         className="icon-button"
-                                        disabled={!page || cursor.pending}
+                                        disabled={!page || cursor.refreshing}
                                         aria-label="Previous Page"
                                         onClick={cursor.onPrevious}
                                     >

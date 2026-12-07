@@ -635,9 +635,16 @@ export default function App() {
     const markedSelectionKey = isMarked
         ? listingScope + folderFilter
         : undefined;
-    const activeMarkedSelection = useRef(markedSelectionKey);
-    activeMarkedSelection.current = markedSelectionKey;
+    const markedVisit = useMemo(
+        () => ({ key: markedSelectionKey }),
+        [markedSelectionKey],
+    );
+    const activeMarkedVisit = useRef(markedVisit);
+    useLayoutEffect(() => {
+        activeMarkedVisit.current = markedVisit;
+    }, [markedVisit]);
     const listingPending = displayedKey !== listingKey;
+    const showingMarked = !listingPending && marked.key === listingKey;
     const changingType =
         isPaged && listingPending && displayedKey.startsWith(listingPrefix);
     const changingSort =
@@ -939,13 +946,21 @@ export default function App() {
             endSession();
             notify("Your session expired. Log in to continue.", true);
         };
+        const filesChanged = (event: Event) => {
+            if (
+                view === "trash" &&
+                (event as CustomEvent<{ deletion?: boolean }>).detail?.deletion
+            )
+                reloadAfterChange();
+            else reload();
+        };
         window.addEventListener("tgdrive:auth-required", expired);
-        window.addEventListener("tgdrive:files-changed", reload);
+        window.addEventListener("tgdrive:files-changed", filesChanged);
         return () => {
             window.removeEventListener("tgdrive:auth-required", expired);
-            window.removeEventListener("tgdrive:files-changed", reload);
+            window.removeEventListener("tgdrive:files-changed", filesChanged);
         };
-    }, [endSession, notify, reload]);
+    }, [endSession, notify, reload, reloadAfterChange, view]);
     useEffect(() => {
         const refused = () => {
             setDialog(null);
@@ -1125,44 +1140,51 @@ export default function App() {
                         if (!controller.signal.aborted) setLoading(false);
                     });
             }
-            if (view === "starred" || view === "trash") {
-                const mutation = markedMutation.current;
-                return await loadMarked(
-                    view,
-                    {
-                        q: scopedQuery,
-                        sort: markedSort === "modified" ? "date" : markedSort,
-                        order: markedOrder,
-                        type: folderFilter === "all" ? undefined : folderFilter,
-                    },
-                    controller.signal,
-                    background && mutation === displayedMarkedMutation.current,
-                )
-                    .then((loaded) => {
-                        if (!loaded || controller.signal.aborted) return false;
-                        displayedMarkedMutation.current = mutation;
-                        loadedListing.current = listingKey;
-                        setDisplayedKey(listingKey);
-                        setToast((current) =>
-                            current?.message === retryNotice ? null : current,
-                        );
-                        return true;
-                    })
-                    .catch((error) => failed(error, background))
-                    .finally(() => {
-                        if (!controller.signal.aborted) setLoading(false);
-                    });
-            }
-            return await api
-                .search(
+            const publish = (update: () => void) => {
+                if (controller.signal.aborted) return false;
+                update();
+                loadedListing.current = listingKey;
+                setDisplayedKey(listingKey);
+                setToast((current) =>
+                    current?.message === retryNotice ? null : current,
+                );
+                return true;
+            };
+            const loadResults = async () => {
+                if (view === "starred" || view === "trash") {
+                    const mutation = markedMutation.current;
+                    const loaded = await loadMarked(
+                        listingKey,
+                        view,
+                        {
+                            q: scopedQuery,
+                            sort:
+                                markedSort === "modified" ? "date" : markedSort,
+                            order: markedOrder,
+                            type:
+                                folderFilter === "all"
+                                    ? undefined
+                                    : folderFilter,
+                        },
+                        controller.signal,
+                        background &&
+                            mutation === displayedMarkedMutation.current,
+                    );
+                    return (
+                        loaded &&
+                        publish(() => {
+                            displayedMarkedMutation.current = mutation;
+                        })
+                    );
+                }
+                const result = await api.search(
                     currentPath.slice(8),
                     searchOffset,
                     searchSort === "modified" ? "date" : searchSort,
                     controller.signal,
                     searchOrder,
-                )
-                .then((result) => {
-                    if (controller.signal.aborted) return false;
+                );
+                return publish(() => {
                     setDisplayedSearchOffset(searchOffset);
                     setSearchMore(result.has_more);
                     setSearchCapped(Boolean(result.capped));
@@ -1172,11 +1194,6 @@ export default function App() {
                     );
                     if (!result.items.length && searchOffset > 0)
                         setSearchOffset(0);
-                    loadedListing.current = listingKey;
-                    setDisplayedKey(listingKey);
-                    setToast((current) =>
-                        current?.message === retryNotice ? null : current,
-                    );
                     setDirectory((previous) =>
                         reconcileDirectory(previous, {
                             name: "Search Results",
@@ -1185,8 +1202,9 @@ export default function App() {
                             ),
                         }),
                     );
-                    return true;
-                })
+                });
+            };
+            return await loadResults()
                 .catch((error) => failed(error, background))
                 .finally(() => {
                     if (!controller.signal.aborted) setLoading(false);
@@ -1584,8 +1602,8 @@ export default function App() {
             );
         }
         const updateMarkedSelection = () =>
-            markedSelectionKey !== undefined &&
-            activeMarkedSelection.current === markedSelectionKey;
+            markedVisit.key !== undefined &&
+            activeMarkedVisit.current === markedVisit;
         let acceptedDeletion = false;
         const targetNames = new Map(
             targets.map((item) => [itemPath(item), item.name]),
@@ -1656,7 +1674,19 @@ export default function App() {
                 );
             if (type !== "delete" && updateMarkedSelection()) {
                 const accepted = new Set(targets.map(itemPath));
-                marked.drop((item) => accepted.has(itemPath(item)));
+                const trashedFolders =
+                    type === "trash"
+                        ? targets
+                              .filter((item) => item.type === "folder")
+                              .map((item) => itemPath(item) + "/")
+                        : [];
+                marked.drop((item) => {
+                    const path = itemPath(item);
+                    return (
+                        accepted.has(path) ||
+                        trashedFolders.some((folder) => path.startsWith(folder))
+                    );
+                });
                 marked.clearSelection();
             }
             notify(
@@ -1672,9 +1702,10 @@ export default function App() {
                 type === "restore" &&
                 error instanceof ApiError &&
                 error.code.includes("PUBLIC_EXPOSURE")
-            )
-                setDialog({ type: "restore", items: targets });
-            else if (!allowPublic) notify(errorMessage(error), true);
+            ) {
+                if (!isMarked || updateMarkedSelection())
+                    setDialog({ type: "restore", items: targets });
+            } else if (!allowPublic) notify(errorMessage(error), true);
             if (
                 !isMarked ||
                 acceptedDeletion ||
@@ -2533,8 +2564,8 @@ export default function App() {
                                         if (
                                             view === "starred" &&
                                             item.starred &&
-                                            activeMarkedSelection.current ===
-                                                markedSelectionKey
+                                            activeMarkedVisit.current ===
+                                                markedVisit
                                         ) {
                                             marked.drop(
                                                 (row) => row.id === item.id,
@@ -2547,8 +2578,8 @@ export default function App() {
                                                 : "Added to Starred.",
                                         );
                                         if (
-                                            activeMarkedSelection.current ===
-                                            markedSelectionKey
+                                            activeMarkedVisit.current ===
+                                            markedVisit
                                         )
                                             reloadAfterChange();
                                         else reload();
@@ -2618,14 +2649,14 @@ export default function App() {
                             paging={
                                 isMarked
                                     ? {
-                                          rows: listingPending
-                                              ? []
-                                              : marked.rows,
-                                          total: listingPending
-                                              ? 0
-                                              : marked.rows.length,
+                                          rows: showingMarked
+                                              ? marked.rows
+                                              : [],
+                                          total: showingMarked
+                                              ? marked.rows.length
+                                              : 0,
                                           complete:
-                                              !listingPending && !marked.cursor,
+                                              showingMarked && !marked.cursor,
                                           error: "",
                                           folderKey,
                                           sort: markedSort,
@@ -2639,31 +2670,34 @@ export default function App() {
                                                   filter,
                                               }),
                                           cursor: {
-                                              rows: listingPending
+                                              rows: !showingMarked
                                                   ? []
                                                   : (marked.pages[
                                                         marked.page
                                                     ] ?? []),
-                                              page: listingPending
+                                              page: !showingMarked
                                                   ? 0
                                                   : marked.page,
-                                              total: listingPending
+                                              total: !showingMarked
                                                   ? undefined
                                                   : (marked.counts?.total ??
                                                     (marked.cursor
                                                         ? undefined
                                                         : marked.rows.length)),
-                                              typeCounts: listingPending
+                                              typeCounts: !showingMarked
                                                   ? undefined
                                                   : marked.counts?.type_counts,
                                               pending:
-                                                  !listingPending &&
-                                                  marked.pending,
-                                              error: listingPending
+                                                  showingMarked &&
+                                                  marked.pending !== null,
+                                              refreshing:
+                                                  showingMarked &&
+                                                  marked.pending === "refresh",
+                                              error: !showingMarked
                                                   ? ""
                                                   : marked.error,
                                               hasNext:
-                                                  !listingPending &&
+                                                  showingMarked &&
                                                   (marked.page + 1 <
                                                       marked.pages.length ||
                                                       !!marked.cursor),
@@ -3083,6 +3117,30 @@ export default function App() {
                         }
                         if (dialog.type !== "download-link") setDialog(null);
                     }}
+                    onMoveComplete={
+                        view === "starred"
+                            ? (skipped) => {
+                                  if (
+                                      activeMarkedVisit.current === markedVisit
+                                  ) {
+                                      marked.clearSelection();
+                                      setDialog((current) =>
+                                          current === dialog ? null : current,
+                                      );
+                                      if (skipped.length)
+                                          notify(
+                                              "Skipped existing items: " +
+                                                  skipped.join(", ") +
+                                                  ".",
+                                          );
+                                      reloadMetadata();
+                                  } else {
+                                      invalidateMetadata();
+                                      reload();
+                                  }
+                              }
+                            : undefined
+                    }
                     onNotice={notify}
                     onDelete={(targets) => {
                         closeDialog();

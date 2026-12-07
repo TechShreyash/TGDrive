@@ -59,6 +59,7 @@ export default function ActionDialog({
     videoProgressMode,
     onClose,
     onChanged,
+    onMoveComplete,
     onNotice,
     onDelete,
     onRestore,
@@ -70,6 +71,7 @@ export default function ActionDialog({
     videoProgressMode?: VideoProgressMode;
     onClose: () => void;
     onChanged: () => void;
+    onMoveComplete?: (skipped: string[]) => void;
     onNotice: (message: string, error?: boolean) => void;
     onDelete: (items: DriveItem[]) => void;
     onRestore: (items: DriveItem[]) => Promise<void>;
@@ -262,6 +264,7 @@ export default function ActionDialog({
                 items={dialog.items}
                 onClose={onClose}
                 onChanged={onChanged}
+                onMoveComplete={onMoveComplete}
             />
         );
     if (dialog.type === "preview")
@@ -771,10 +774,12 @@ function MoveDialog({
     items,
     onClose,
     onChanged,
+    onMoveComplete,
 }: {
     items: DriveItem[];
     onClose: () => void;
     onChanged: () => void;
+    onMoveComplete?: (skipped: string[]) => void;
 }) {
     const sameParent = items.every(
         (item) => (item.path || "/") === (items[0]?.path || "/"),
@@ -920,7 +925,26 @@ function MoveDialog({
                         " item(s) could not be moved. " +
                         (failed[0].error || "Refresh and try again."),
                 );
-            onChanged();
+            if (onMoveComplete) {
+                const names = new Map(
+                    items.map((item) => [itemPath(item), item.name]),
+                );
+                const skipped = (result.results ?? [])
+                    .filter((item) => item.status === "skipped")
+                    .map((item) => names.get(item.path) ?? item.path);
+                if (
+                    skipped.length &&
+                    !result.results?.some((item) => item.status === "moved")
+                ) {
+                    setError(
+                        "Skipped existing items: " + skipped.join(", ") + ".",
+                    );
+                    return;
+                }
+                onMoveComplete(skipped);
+            } else {
+                onChanged();
+            }
         } catch (error) {
             if (
                 error instanceof ApiError &&

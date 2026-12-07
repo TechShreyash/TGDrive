@@ -144,3 +144,171 @@ def test_count_retries_without_blocking_and_cannot_replace_a_filtered_count(
     expect(page.locator(".file-item-count")).to_have_text("Showing 1\u20131 of 1")
     old_counts[0].fulfill(json={"total": 999, "type_counts": {"docs": 999}})
     expect(page.locator(".file-item-count")).to_have_text("Showing 1\u20131 of 1")
+
+
+def test_previous_cancels_next_and_stale_cursor_refreshes_page_one(server, desktop):
+    _, page = desktop
+    login(page, server.url)
+    rows = [
+        {"id": f"row-{i}", "name": f"File {i}.pdf", "path": "/", "type": "file"}
+        for i in range(1, 202)
+    ]
+    held = []
+    first_pages = []
+
+    def listing(route):
+        params = query_params(route)
+        cursor = params.get("cursor", [""])[0]
+        if "counts" in params:
+            route.fulfill(json={"total": 201, "type_counts": {"docs": 201}})
+        elif cursor == "two":
+            route.fulfill(json={"items": rows[100:200], "next_cursor": "three"})
+        elif cursor:
+            held.append(route)
+        elif not first_pages:
+            first_pages.append(route)
+            route.fulfill(json={"items": rows[:100], "next_cursor": "two"})
+        else:
+            first_pages.append(route)
+
+    page.route("**/api/v1/starred?*", listing)
+    page.get_by_role("link", name="Starred", exact=True).click()
+    next_page = page.get_by_role("button", name="Next Page", exact=True)
+    previous = page.get_by_role("button", name="Previous Page", exact=True)
+    next_page.click()
+    page.get_by_role("button", name="Select", exact=True).click()
+    page.get_by_label("Select File 101.pdf", exact=True).check()
+    next_page.click()
+    expect(page.get_by_text("Loading page…", exact=True)).to_be_visible()
+    previous.click()
+    held[0].fulfill(json={"items": rows[200:], "next_cursor": None})
+    expect(page.get_by_role("button", name="File 1.pdf", exact=True)).to_be_visible()
+
+    next_page.click()
+    expect(page.get_by_label("Select File 101.pdf", exact=True)).to_be_checked()
+    next_page.click()
+    expect(page.get_by_text("Loading page…", exact=True)).to_be_visible()
+    with page.expect_request(
+        lambda req: "sort=date" in req.url and "cursor=" not in req.url
+    ):
+        held[1].fulfill(status=409, json={"code": "MARKED_CURSOR_STALE"})
+    expect(page.get_by_label("Select File 101.pdf", exact=True)).to_be_checked()
+    first_pages[1].fulfill(status=503, json={"detail": "Refresh unavailable"})
+    expect(page.get_by_role("alert")).to_have_text("Refresh unavailable")
+    expect(page.get_by_text("1 selected", exact=True)).to_be_visible()
+
+    with page.expect_request(
+        lambda req: "sort=date" in req.url and "cursor=" not in req.url
+    ):
+        page.get_by_role("button", name="Try Again", exact=True).click()
+    first_pages[2].fulfill(json={"items": rows[:100], "next_cursor": "two"})
+    expect(page.get_by_role("button", name="File 1.pdf", exact=True)).to_be_visible()
+    expect(page.get_by_text("1 selected", exact=True)).to_have_count(0)
+
+
+def query_params(route):
+    return parse_qs(urlparse(route.request.url).query)
+
+
+def mock_starred(page, rows):
+    page.route(
+        "**/api/v1/starred?*",
+        lambda route: route.fulfill(
+            json=(
+                {"total": len(rows), "type_counts": {"docs": len(rows)}}
+                if "counts" in query_params(route)
+                else {"items": rows, "next_cursor": None}
+            )
+        ),
+    )
+
+
+def test_failed_first_page_and_late_unstar_remain_in_their_visit(server, desktop):
+    _, page = desktop
+    login(page, server.url)
+    rows = [
+        {"id": "old", "name": "Old.pdf", "path": "/", "type": "file", "starred": True},
+        {
+            "id": "keep",
+            "name": "Keep.pdf",
+            "path": "/",
+            "type": "file",
+            "starred": True,
+        },
+    ]
+    held = []
+    mock_starred(page, rows)
+    page.route("**/api/v1/starred", lambda route: held.append(route))
+    page.route(
+        "**/api/v1/trash?*",
+        lambda route: route.fulfill(
+            status=503,
+            json={"detail": "Trash unavailable"},
+        ),
+    )
+    starred = page.get_by_role("link", name="Starred", exact=True)
+    starred.click()
+    expect(page.locator(".file-item-count")).to_have_text("Showing 1\u20132 of 2")
+    page.get_by_label("Actions for Old.pdf", exact=True).click()
+    page.get_by_role("button", name="Remove from Starred", exact=True).click()
+    page.get_by_role("link", name="Trash", exact=True).click()
+    expect(page.get_by_role("alert")).to_have_text("Trash unavailable")
+    expect(page.locator(".file-item-count")).to_have_text("")
+    expect(page.get_by_role("button", name="Select", exact=True)).to_have_count(0)
+
+    starred.click()
+    page.get_by_role("button", name="Select", exact=True).click()
+    page.get_by_label("Select Keep.pdf", exact=True).check()
+    rows.pop(0)
+    held[0].fulfill(json={"item": {"id": "old"}})
+    expect(page.get_by_role("button", name="Old.pdf", exact=True)).to_have_count(0)
+    expect(page.get_by_label("Select Keep.pdf", exact=True)).to_be_checked()
+
+
+def test_starred_move_reports_skips_and_preserves_an_all_skipped_selection(
+    server, desktop
+):
+    _, page = desktop
+    login(page, server.url)
+    rows = [
+        {"id": "first", "name": "First.pdf", "path": "/", "type": "file"},
+        {"id": "second", "name": "Second.pdf", "path": "/", "type": "file"},
+    ]
+    mock_starred(page, rows)
+    attempts = []
+
+    def move(route):
+        attempts.append(route.request.post_data_json)
+        route.fulfill(
+            json={
+                "results": [
+                    {"path": "/first", "status": "skipped"},
+                    {
+                        "path": "/second",
+                        "status": "skipped" if len(attempts) == 1 else "moved",
+                    },
+                ]
+            }
+        )
+
+    page.route("**/api/v1/nodes/move", move)
+    page.get_by_role("link", name="Starred", exact=True).click()
+    page.get_by_role("button", name="Select", exact=True).click()
+    page.get_by_label("Select All Files on This Page", exact=True).check()
+    page.get_by_role("button", name="Move", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Move 2 items")
+    dialog.get_by_role("button", name="Private folder", exact=True).click()
+    dialog.get_by_label("If a name already exists", exact=True).select_option("skip")
+    confirm = dialog.get_by_role("button", name="Move Here", exact=True)
+    confirm.click()
+    expect(dialog.get_by_role("alert")).to_have_text(
+        "Skipped existing items: First.pdf, Second.pdf."
+    )
+    expect(page.get_by_text("2 selected", exact=True)).to_have_count(1)
+
+    confirm.click()
+    expect(dialog).to_have_count(0)
+    expect(
+        page.get_by_text("Skipped existing items: First.pdf.", exact=True)
+    ).to_be_visible()
+    expect(page.get_by_text("2 selected", exact=True)).to_have_count(0)

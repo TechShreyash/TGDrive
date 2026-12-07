@@ -438,8 +438,10 @@ to 100 rows, ascending by name. Folders precede files in either direction.
 Names use case- and accent-insensitive natural ordering, so `file2` precedes
 `file10` in ascending order. Date and size ties use ascending natural name,
 then ascending item ID. Name ties use ascending item ID. Continue with the
-same endpoint, search, sort, direction, type, and page size. These cursors
-are separate from the case-folded name cursors described above.
+same endpoint, search, sort, direction, type, and page size. If the catalog
+changed, the continuation returns `409 MARKED_CURSOR_STALE`. Restart from page
+one without a cursor. These cursors are separate from the case-folded name
+cursors described above.
 
 Request `counts=true` separately for `{total, type_counts}`. The total matches
 the search and selected type. The type counts match the search across all

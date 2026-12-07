@@ -190,3 +190,25 @@ def test_marked_cursor_can_continue_after_maximum_unicode_name(app_client):
     second = client.get(endpoint, params=options | {"cursor": first["next_cursor"]})
     assert second.status_code == 200, second.text[:160]
     assert [row["id"] for row in second.json()["items"]] == [short["id"]]
+
+
+def test_sorted_cursor_becomes_stale_after_rename(app_client):
+    client, store, _, _ = app_client
+    fixtures.login(client)
+    first = store.add_file("/", "a.txt", 27, 1)
+    second = store.add_file("/", "m.txt", 28, 1)
+    first_path = "/" + first["id"]
+    store.set_starred(first_path, True)
+    store.set_starred("/" + second["id"], True)
+    url = "/api/v1/starred"
+    options = {"sort": "name", "order": "asc", "limit": 1}
+    cursor = client.get(url, params=options).json()["next_cursor"]
+    legacy_cursor = client.get(url, params={"limit": 1}).json()["next_cursor"]
+    store.rename(first_path, "z.txt")
+    stale = client.get(url, params=options | {"cursor": cursor})
+    assert stale.status_code == 409
+    assert stale.json()["code"] == "MARKED_CURSOR_STALE"
+    assert (
+        client.get(url, params={"limit": 1, "cursor": legacy_cursor}).status_code == 200
+    )
+    assert client.get(url, params=options).json()["items"][0]["id"] == second["id"]

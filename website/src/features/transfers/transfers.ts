@@ -915,7 +915,11 @@ export class TransferManager {
         this.deletionUpdates.set(id, ++this.deletionVersion);
         this.updateDeletionProgress();
         this.publish(false);
-        window.dispatchEvent(new Event("tgdrive:files-changed"));
+        window.dispatchEvent(
+            new CustomEvent("tgdrive:files-changed", {
+                detail: { deletion: true },
+            }),
+        );
         // A poll started before this retry must be followed by a fresh request.
         this.refreshJobs();
     }
@@ -2447,14 +2451,11 @@ export class TransferManager {
                 if (!deletionTerminal.has(job.status))
                     this.noticedDeletions.add(job.id);
             this.updateDeletionProgress();
-            if (
-                this.deletionJobs.some(
-                    (job) =>
-                        deletionTerminal.has(job.status) &&
-                        previousDeletions.get(job.id) !== job.status,
-                )
-            )
-                filesChanged = true;
+            const deletionChanged = this.deletionJobs.some(
+                (job) =>
+                    deletionTerminal.has(job.status) &&
+                    previousDeletions.get(job.id) !== job.status,
+            );
             this.mergeDismissed(this.historyStorageDirty);
             const changed: Transfer[] = [];
             const clearedKeys = new Set<string>();
@@ -2546,8 +2547,12 @@ export class TransferManager {
                 true,
                 this.items.length === previousSize ? changed : undefined,
             );
-            if (filesChanged)
-                window.dispatchEvent(new Event("tgdrive:files-changed"));
+            if (filesChanged || deletionChanged)
+                window.dispatchEvent(
+                    new CustomEvent("tgdrive:files-changed", {
+                        detail: { deletion: deletionChanged },
+                    }),
+                );
         } catch {
             if (generation !== this.pollGeneration) return;
             this.updateDeletionProgress(
