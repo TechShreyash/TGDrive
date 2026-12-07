@@ -888,7 +888,11 @@ export default function PerformancePanel({
             setError("");
             return true;
         } catch (cause) {
-            if (!signal.aborted) setError(errorMessage(cause));
+            if (!signal.aborted)
+                setError(
+                    errorMessage(cause) ||
+                        "Performance readings are unavailable.",
+                );
             return false;
         } finally {
             if (!signal.aborted) setLoading(false);
@@ -1023,8 +1027,17 @@ export default function PerformancePanel({
             : resourceSummary?.memory.scope === "cgroup"
               ? (resourceSummary.memory.cgroup_limit_bytes ?? 0)
               : 0;
+    const currentUsage = usageError ? null : usage;
+    const performanceStagingCapacity = error
+        ? undefined
+        : resourceSummary?.storage.cache;
     const stagingCapacity =
-        usage?.disk_capacity ?? resourceSummary?.storage.cache;
+        currentUsage?.disk_capacity ?? performanceStagingCapacity;
+    const stagingFilesystemFree = measuredNumber(
+        stagingCapacity
+            ? stagingCapacity.filesystem.free_bytes
+            : currentUsage?.free_disk_bytes,
+    );
     const stagingFree =
         stagingCapacity?.backing.configured &&
         stagingCapacity.backing.available &&
@@ -2612,10 +2625,10 @@ export default function PerformancePanel({
                                     <div>
                                         <dt>Free on the upload filesystem</dt>
                                         <dd>
-                                            {usage?.free_disk_bytes == null
+                                            {stagingFilesystemFree === null
                                                 ? "Unavailable"
                                                 : formatBytes(
-                                                      usage.free_disk_bytes,
+                                                      stagingFilesystemFree,
                                                   )}
                                         </dd>
                                     </div>

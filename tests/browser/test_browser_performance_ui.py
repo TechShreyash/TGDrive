@@ -1376,20 +1376,96 @@ def test_upload_headroom_uses_upload_drive_without_settings_capacity(
     page.goto(server.url + "/?view=performance")
     page.get_by_role("tab", name="Server resources", exact=True).click()
 
-    media = page.locator('[data-storage="effective"]')
-    expect(media).to_contain_text("25 GiB available after reserve")
+    media = page.get_by_role("region", name="Disk and caches", exact=True)
+    expect(
+        media.get_by_text("25 GiB available after reserve", exact=False).first
+    ).to_be_visible()
     staging = page.get_by_role("region", name="Temporary upload storage")
     expect(staging).to_contain_text(
         "Upload reservations checked"
         if settings_status == 200
         else "Upload reservation figures unavailable"
     )
-    headroom = staging.get_by_text("Available after reserve", exact=True).locator(
-        "+ dd"
+    if staging_reading == "verified":
+        expect(staging.get_by_text("10 GiB", exact=True)).to_be_visible()
+    else:
+        expect(staging.get_by_text("Unavailable", exact=True).nth(1)).to_be_visible()
+
+
+@pytest.mark.parametrize(
+    "performance_reading", ["verified", "failed_probe", "failed_poll"]
+)
+def test_upload_headroom_refresh_keeps_reservations_when_settings_fails(
+    server, desktop, performance_reading
+):
+    _, page = desktop
+    login(page, server.url)
+    snapshot = measured_snapshot(page, server)
+    storage = snapshot["resource_summary"]["storage"]
+    gib = 1024**3
+    management = page.request.get(server.url + "/api/v1/settings").json()
+    management["stats"].update(
+        staging_reserved_bytes=2 * gib,
+        staging_budget_bytes=8 * gib,
+        disk_capacity={
+            **storage["cache"],
+            "effective": {**storage["cache"]["effective"], "headroom_bytes": 18 * gib},
+        },
     )
-    expect(headroom).to_have_text(
-        "10 GiB" if staging_reading == "verified" else "Unavailable"
-    )
+    refreshed = False
+
+    def settings(route):
+        route.fulfill(status=503 if refreshed else 200, json=management)
+
+    def performance(route):
+        if refreshed and performance_reading == "failed_poll":
+            route.fulfill(status=503, json={"detail": ""})
+        else:
+            route.fulfill(json=snapshot)
+
+    page.clock.install()
+    page.route("**/api/v1/settings", settings)
+    page.route("**/api/v1/performance", performance)
+    page.goto(server.url + "/?view=performance")
+    page.get_by_role("tab", name="Server resources", exact=True).click()
+
+    staging = page.get_by_role("region", name="Temporary upload storage")
+    reservation_time = staging.get_by_text(re.compile(r"^Upload reservations checked "))
+    expect(reservation_time).to_be_visible()
+    previous_time = reservation_time.inner_text()
+    expect(staging.get_by_text("18 GiB", exact=True)).to_be_visible()
+
+    probe_available = performance_reading != "failed_probe"
+    storage["cache"] = {
+        **storage["cache"],
+        "backing": {
+            **storage["cache"]["backing"],
+            "available": probe_available,
+            "free_bytes": 30 * gib if probe_available else None,
+        },
+        "effective": {
+            **storage["cache"]["effective"],
+            "available": probe_available,
+            "free_bytes": 30 * gib if probe_available else None,
+            "headroom_bytes": 20 * gib if probe_available else None,
+        },
+    }
+    refreshed = True
+    with page.expect_response(lambda r: r.url.endswith("/api/v1/performance")):
+        page.clock.fast_forward(5100)
+    expect(staging).to_contain_text("Upload reservation readings are unavailable.")
+    expect(staging.get_by_text("18 GiB", exact=True)).to_have_count(0)
+    expect(reservation_time).to_have_text(previous_time)
+    expect(staging).to_contain_text("2 GiB / 8 GiB")
+    if performance_reading == "verified":
+        expect(staging.get_by_text("20 GiB", exact=True)).to_be_visible()
+    else:
+        expect(staging.get_by_text("Unavailable", exact=True).nth(1)).to_be_visible()
+    if performance_reading != "failed_poll":
+        media = page.get_by_role("region", name="Disk and caches", exact=True)
+        expect(
+            media.get_by_text("25 GiB available after reserve", exact=False).first
+        ).to_be_visible()
 
 
 def test_live_speed_headlines_are_compact_without_rounding_to_false_zero(
