@@ -918,11 +918,14 @@ export default function PerformancePanel({
             const value = await performanceApi.snapshot(signal);
             if (signal.aborted) return false;
             setSnapshot(value);
-            const storageSampledAt = value.resource_summary?.sampled_at;
+            const storageSampledAtSeconds = value.resource_summary?.sampled_at;
             const storageAgeMs =
-                storageSampledAt == null
+                storageSampledAtSeconds == null
                     ? null
-                    : Math.max(0, (value.server.at - storageSampledAt) * 1000);
+                    : Math.max(
+                          0,
+                          (value.server.at - storageSampledAtSeconds) * 1000,
+                      );
             setPerformanceStagingExpiresAtMs(
                 storageAgeMs === null || !Number.isFinite(storageAgeMs)
                     ? null
