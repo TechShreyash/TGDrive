@@ -807,15 +807,15 @@ const LIVE_POLL_MS = 5000;
 const HISTORY_POLL_MS = 60000;
 const STAGING_CAPACITY_MAX_AGE_MS = 15000;
 
-function useCurrentStagingCapacity(expiresAt: number | null) {
-    const [expiredAt, setExpiredAt] = useState<number | null>(null);
+function useCurrentStagingCapacity(expiresAtMs: number | null) {
+    const [expiredAtMs, setExpiredAtMs] = useState<number | null>(null);
 
     useEffect(() => {
-        if (expiresAt === null) return;
-        const expire = () => setExpiredAt(expiresAt);
-        const timer = setTimeout(expire, Math.max(0, expiresAt - Date.now()));
+        if (expiresAtMs === null) return;
+        const expire = () => setExpiredAtMs(expiresAtMs);
+        const timer = setTimeout(expire, Math.max(0, expiresAtMs - Date.now()));
         const expireOnVisibilityChange = () => {
-            if (Date.now() >= expiresAt) expire();
+            if (Date.now() >= expiresAtMs) expire();
         };
         document.addEventListener("visibilitychange", expireOnVisibilityChange);
         return () => {
@@ -825,10 +825,12 @@ function useCurrentStagingCapacity(expiresAt: number | null) {
                 expireOnVisibilityChange,
             );
         };
-    }, [expiresAt]);
+    }, [expiresAtMs]);
 
     return (
-        expiresAt !== null && expiredAt !== expiresAt && Date.now() < expiresAt
+        expiresAtMs !== null &&
+        expiredAtMs !== expiresAtMs &&
+        Date.now() < expiresAtMs
     );
 }
 
@@ -875,7 +877,7 @@ export default function PerformancePanel({
     maxFileSizeBytes?: number;
 } = {}) {
     const [snapshot, setSnapshot] = useState<PerformanceSnapshot | null>(null);
-    const [performanceStagingExpiresAt, setPerformanceStagingExpiresAt] =
+    const [performanceStagingExpiresAtMs, setPerformanceStagingExpiresAtMs] =
         useState<number | null>(null);
     const [error, setError] = useState("");
     const [usage, setUsage] = useState<ManagementStats | null>(null);
@@ -909,6 +911,9 @@ export default function PerformancePanel({
     const accountsTab = useRef<HTMLButtonElement>(null);
     const current = useCurrentPerformance(snapshot, error);
     const loadSnapshot = useCallback(async (signal: AbortSignal) => {
+        // Storage is sampled during this request. Charging the full wait keeps
+        // a slow response from reviving expired capacity without comparing clocks.
+        const requestedAtMs = Date.now();
         try {
             const value = await performanceApi.snapshot(signal);
             if (signal.aborted) return false;
@@ -918,10 +923,12 @@ export default function PerformancePanel({
                 storageSampledAt == null
                     ? null
                     : Math.max(0, (value.server.at - storageSampledAt) * 1000);
-            setPerformanceStagingExpiresAt(
+            setPerformanceStagingExpiresAtMs(
                 storageAgeMs === null || !Number.isFinite(storageAgeMs)
                     ? null
-                    : Date.now() + STAGING_CAPACITY_MAX_AGE_MS - storageAgeMs,
+                    : requestedAtMs +
+                          STAGING_CAPACITY_MAX_AGE_MS -
+                          storageAgeMs,
             );
             setError("");
             return true;
@@ -1071,7 +1078,7 @@ export default function PerformancePanel({
             : usageUpdatedAt * 1000 + STAGING_CAPACITY_MAX_AGE_MS,
     );
     const performanceStagingCurrent = useCurrentStagingCapacity(
-        performanceStagingExpiresAt,
+        performanceStagingExpiresAtMs,
     );
     const currentUsage = settingsStagingCurrent && !usageError ? usage : null;
     const performanceStagingCapacity =

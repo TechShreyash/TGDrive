@@ -1593,6 +1593,24 @@ def test_upload_headroom_expires_with_refresh_pending(
         )
         expect(reservation_time).to_have_text(original_time)
         expect(staging).to_contain_text("2 GiB / 8 GiB")
+        if pending_source == "performance":
+            # A successful response delayed past its deadline cannot revive the reading.
+            page.clock.fast_forward(5300 + sample_age_seconds * 1000)
+            storage["data"] = {
+                **storage["data"],
+                "effective": {
+                    **storage["data"]["effective"],
+                    "headroom_bytes": 26 * gib,
+                },
+            }
+            summary["sampled_at"] = snapshot["server"]["at"]
+            held_requests.pop().fulfill(json=snapshot)
+            media = page.get_by_role("region", name="Disk and caches", exact=True)
+            expect(
+                media.get_by_text("26 GiB available after reserve").first
+            ).to_be_visible()
+            expect(headroom).to_have_text("Unavailable")
+            expect(filesystem_free).to_have_text("Unavailable")
     finally:
         for route in held_requests:
             route.fulfill(status=503, json={"detail": "End of fixture"})

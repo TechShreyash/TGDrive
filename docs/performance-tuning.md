@@ -105,8 +105,9 @@ pairs the upload drive reading (`CACHE_DIR`) with the staging reserve. If the
 corresponding disk check does not return a reading, verified free space and
 headroom show **Unavailable**. If the settings reading is missing, expired,
 or its refresh fails, the card uses the current Performance reading. Upload disk
-readings expire after 15 seconds, even while a refresh is pending. If neither
-source has a current reading, upload disk capacity shows **Unavailable**.
+readings expire after 15 seconds, even while a refresh is pending. The
+Performance reading's window includes time spent waiting for its response. If
+neither source has a current reading, upload disk capacity shows **Unavailable**.
 **Available after reserve** shows measured free space after the reserve. Other
 processes can change free space between readings. The upload reservation
 timestamp identifies the last successful settings refresh. Filesystem measurement
