@@ -1031,6 +1031,14 @@ export default function PerformancePanel({
         stagingCapacity.effective.available
             ? measuredNumber(stagingCapacity.effective.free_bytes)
             : null;
+    let stagingFreeDetail = "No upload disk reading available.";
+    if (stagingFree !== null) {
+        stagingFreeDetail = "Space before the free-space reserve";
+    } else if (stagingCapacity) {
+        stagingFreeDetail = stagingCapacity.backing.configured
+            ? "The configured disk did not return a reading."
+            : "No host disk check configured.";
+    }
     const memoryCeiling =
         memoryLimit > 0
             ? Math.max(
@@ -2312,7 +2320,7 @@ export default function PerformancePanel({
                                     ? usageError
                                         ? "Upload reservation figures unavailable"
                                         : "Loading upload reservations…"
-                                    : "Upload space checked " +
+                                    : "Upload reservations checked " +
                                       formatTimestamp(usageUpdatedAt)}
                             </p>
                             <ErrorNotice message={usageError} />
@@ -2333,16 +2341,7 @@ export default function PerformancePanel({
                                                 ? "Unavailable"
                                                 : formatBytes(stagingFree)}
                                         </dd>
-                                        <dd>
-                                            {stagingFree !== null
-                                                ? "Space before the free-space reserve"
-                                                : stagingCapacity?.backing
-                                                        .configured
-                                                  ? "The configured disk did not return a reading."
-                                                  : stagingCapacity
-                                                    ? "No host disk check configured."
-                                                    : "No upload disk reading available."}
-                                        </dd>
+                                        <dd>{stagingFreeDetail}</dd>
                                     </div>
                                     <div>
                                         <dt>Available after reserve</dt>

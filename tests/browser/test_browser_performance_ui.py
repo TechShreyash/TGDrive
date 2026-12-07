@@ -1324,9 +1324,12 @@ def test_primary_storage_uses_verified_envelope_not_virtual_filesystem(
     expect(details).to_contain_text("846 GiB")
 
 
-@pytest.mark.parametrize("staging_reading", ["verified", "failed_probe", "missing"])
-def test_upload_headroom_uses_upload_drive_when_settings_omit_capacity(
-    server, desktop, staging_reading
+@pytest.mark.parametrize(
+    ("staging_reading", "settings_status"),
+    [("verified", 200), ("verified", 503), ("failed_probe", 200), ("missing", 200)],
+)
+def test_upload_headroom_uses_upload_drive_without_settings_capacity(
+    server, desktop, staging_reading, settings_status
 ):
     _, page = desktop
     login(page, server.url)
@@ -1365,7 +1368,10 @@ def test_upload_headroom_uses_upload_drive_when_settings_omit_capacity(
         }
     management = page.request.get(server.url + "/api/v1/settings").json()
     management["stats"].pop("disk_capacity", None)
-    page.route("**/api/v1/settings", lambda route: route.fulfill(json=management))
+    page.route(
+        "**/api/v1/settings",
+        lambda route: route.fulfill(status=settings_status, json=management),
+    )
     page.route("**/api/v1/performance", lambda route: route.fulfill(json=snapshot))
     page.goto(server.url + "/?view=performance")
     page.get_by_role("tab", name="Server resources", exact=True).click()
@@ -1373,7 +1379,11 @@ def test_upload_headroom_uses_upload_drive_when_settings_omit_capacity(
     media = page.locator('[data-storage="effective"]')
     expect(media).to_contain_text("25 GiB available after reserve")
     staging = page.get_by_role("region", name="Temporary upload storage")
-    expect(staging).to_contain_text("Upload space checked")
+    expect(staging).to_contain_text(
+        "Upload reservations checked"
+        if settings_status == 200
+        else "Upload reservation figures unavailable"
+    )
     headroom = staging.get_by_text("Available after reserve", exact=True).locator(
         "+ dd"
     )
@@ -1565,7 +1575,7 @@ def test_management_statistics_poll_only_while_resources_are_open(server, deskto
     assert not settings_calls
     page.get_by_role("tab", name="Server resources", exact=True).click()
     staging = page.get_by_role("region", name="Temporary upload storage")
-    expect(staging).to_contain_text("Upload space checked")
+    expect(staging).to_contain_text("Upload reservations checked")
     assert len(settings_calls) == 1
     management["stats"].update(
         staging_reserved_bytes=2 * 1024**2, staging_budget_bytes=8 * 1024**2

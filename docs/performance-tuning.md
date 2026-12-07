@@ -99,12 +99,14 @@ Server interface, HTTP file and Telegram totals overlap: **do not add them
 together**.
 
 **Verified free disk space** combines the filesystem reading with the configured
-disk check. The media cache and temporary upload storage each use their own
-drive reading and free-space reserve. If the corresponding disk check does not
-return a reading, verified free space and headroom show **Unavailable**.
-**Available after reserve** shows measured free space after the reserve.
-Outstanding upload reservations are tracked separately. Filesystem measurement
-details show what the operating system or VM reports.
+disk check. The **Disk and caches** section pairs the data drive reading
+(`DATA_DIR`) with the retained media cache reserve. **Temporary upload storage**
+pairs the upload drive reading (`CACHE_DIR`) with the staging reserve. If the
+corresponding disk check does not return a reading, verified free space and
+headroom show **Unavailable**. **Available after reserve** shows measured free
+space after the reserve. Outstanding upload reservations are tracked separately,
+and other processes can change the free space between readings. Filesystem
+measurement details show what the operating system or VM reports.
 
 Compare measurements over the same observation window, with the same workload,
 cache coverage and container limits. Check the observation time: stale, missing
