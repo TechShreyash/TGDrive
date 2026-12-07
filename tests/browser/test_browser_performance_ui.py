@@ -1326,9 +1326,15 @@ def test_primary_storage_uses_verified_envelope_not_virtual_filesystem(
 
 @pytest.mark.parametrize(
     ("staging_reading", "settings_status"),
-    [("verified", 200), ("verified", 503), ("failed_probe", 200), ("missing", 200)],
+    [
+        ("verified", 200),
+        ("verified", 503),
+        ("failed_probe", 200),
+        ("missing", 200),
+        ("settings_probe_failed", 200),
+    ],
 )
-def test_upload_headroom_uses_upload_drive_without_settings_capacity(
+def test_upload_headroom_respects_staging_capacity_sources(
     server, desktop, staging_reading, settings_status
 ):
     _, page = desktop
@@ -1336,10 +1342,12 @@ def test_upload_headroom_uses_upload_drive_without_settings_capacity(
     snapshot = measured_snapshot(page, server)
     storage = snapshot["resource_summary"]["storage"]
     gib = 1024**3
+    management = page.request.get(server.url + "/api/v1/settings").json()
+    management["stats"].pop("disk_capacity", None)
     if staging_reading == "missing":
         del storage["cache"]
-    elif staging_reading == "failed_probe":
-        storage["cache"] = {
+    elif staging_reading in {"failed_probe", "settings_probe_failed"}:
+        unavailable_capacity = {
             **storage["data"],
             "backing": {
                 "configured": True,
@@ -1356,6 +1364,10 @@ def test_upload_headroom_uses_upload_drive_without_settings_capacity(
             },
             "scope": "backing_unavailable",
         }
+        if staging_reading == "settings_probe_failed":
+            management["stats"]["disk_capacity"] = unavailable_capacity
+        else:
+            storage["cache"] = unavailable_capacity
     else:
         storage["cache"] = {
             **storage["data"],
@@ -1366,8 +1378,6 @@ def test_upload_headroom_uses_upload_drive_without_settings_capacity(
                 "headroom_bytes": 10 * gib,
             },
         }
-    management = page.request.get(server.url + "/api/v1/settings").json()
-    management["stats"].pop("disk_capacity", None)
     page.route(
         "**/api/v1/settings",
         lambda route: route.fulfill(status=settings_status, json=management),
@@ -1386,10 +1396,15 @@ def test_upload_headroom_uses_upload_drive_without_settings_capacity(
         if settings_status == 200
         else "Upload reservation figures unavailable"
     )
-    if staging_reading == "verified":
-        expect(staging.get_by_text("10 GiB", exact=True)).to_be_visible()
-    else:
-        expect(staging.get_by_text("Unavailable", exact=True).nth(1)).to_be_visible()
+    headroom = (
+        staging.get_by_text("Available after reserve", exact=True)
+        .locator("..")
+        .get_by_role("definition")
+        .first
+    )
+    expect(headroom).to_have_text(
+        "10 GiB" if staging_reading == "verified" else "Unavailable"
+    )
 
 
 @pytest.mark.parametrize(
@@ -1409,6 +1424,7 @@ def test_upload_headroom_refresh_keeps_reservations_when_settings_fails(
         staging_budget_bytes=8 * gib,
         disk_capacity={
             **storage["cache"],
+            "filesystem": {**storage["cache"]["filesystem"], "free_bytes": 72 * gib},
             "effective": {**storage["cache"]["effective"], "headroom_bytes": 18 * gib},
         },
     )
@@ -1433,11 +1449,25 @@ def test_upload_headroom_refresh_keeps_reservations_when_settings_fails(
     reservation_time = staging.get_by_text(re.compile(r"^Upload reservations checked "))
     expect(reservation_time).to_be_visible()
     previous_time = reservation_time.inner_text()
-    expect(staging.get_by_text("18 GiB", exact=True)).to_be_visible()
+    headroom = (
+        staging.get_by_text("Available after reserve", exact=True)
+        .locator("..")
+        .get_by_role("definition")
+        .first
+    )
+    details = page.get_by_role("region", name="Filesystem measurement details")
+    filesystem_free = (
+        details.get_by_text("Free on the upload filesystem", exact=True)
+        .locator("..")
+        .get_by_role("definition")
+    )
+    expect(headroom).to_have_text("18 GiB")
+    expect(filesystem_free).to_have_text("72 GiB")
 
     probe_available = performance_reading != "failed_probe"
     storage["cache"] = {
         **storage["cache"],
+        "filesystem": {**storage["cache"]["filesystem"], "free_bytes": 63 * gib},
         "backing": {
             **storage["cache"]["backing"],
             "available": probe_available,
@@ -1454,13 +1484,14 @@ def test_upload_headroom_refresh_keeps_reservations_when_settings_fails(
     with page.expect_response(lambda r: r.url.endswith("/api/v1/performance")):
         page.clock.fast_forward(5100)
     expect(staging).to_contain_text("Upload reservation readings are unavailable.")
-    expect(staging.get_by_text("18 GiB", exact=True)).to_have_count(0)
     expect(reservation_time).to_have_text(previous_time)
     expect(staging).to_contain_text("2 GiB / 8 GiB")
-    if performance_reading == "verified":
-        expect(staging.get_by_text("20 GiB", exact=True)).to_be_visible()
-    else:
-        expect(staging.get_by_text("Unavailable", exact=True).nth(1)).to_be_visible()
+    expect(headroom).to_have_text(
+        "20 GiB" if performance_reading == "verified" else "Unavailable"
+    )
+    expect(filesystem_free).to_have_text(
+        "Unavailable" if performance_reading == "failed_poll" else "63 GiB"
+    )
     if performance_reading != "failed_poll":
         media = page.get_by_role("region", name="Disk and caches", exact=True)
         expect(
