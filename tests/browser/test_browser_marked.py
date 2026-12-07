@@ -95,3 +95,52 @@ def test_marked_next_retry_and_cross_page_bulk_selection(server, desktop, view, 
     ]
     expect(pagination).to_contain_text("Showing 1\u2013100")
     expect(page.get_by_text("2 selected", exact=True)).to_have_count(0)
+
+
+def test_count_retries_without_blocking_and_cannot_replace_a_filtered_count(
+    server, desktop
+):
+    _, page = desktop
+    login(page, server.url)
+    row = {"id": "document", "name": "Document.pdf", "path": "/", "type": "file"}
+    old_counts = []
+    attempts = []
+
+    def listing(route):
+        params = parse_qs(urlparse(route.request.url).query)
+        filtered = params.get("type") == ["docs"]
+        if params.get("counts") != ["true"]:
+            route.fulfill(
+                json={
+                    "items": [row],
+                    "next_cursor": None if filtered else "next-page",
+                }
+            )
+        elif filtered:
+            route.fulfill(json={"total": 1, "type_counts": {"docs": 1}})
+        else:
+            attempts.append(route.request.url)
+            if len(attempts) == 1:
+                route.fulfill(status=503, json={"detail": "Count unavailable"})
+            else:
+                old_counts.append(route)
+
+    def retry(request):
+        return (
+            "counts=true" in request.url
+            and "/api/v1/starred?" in request.url
+            and len(attempts) == 1
+        )
+
+    page.route("**/api/v1/starred?*", listing)
+    with page.expect_request(retry, timeout=8000):
+        page.get_by_role("link", name="Starred", exact=True).click()
+        expect(
+            page.get_by_role("button", name="Document.pdf", exact=True)
+        ).to_be_enabled()
+        expect(page.locator(".file-item-count")).to_have_text("Showing 1\u20131")
+
+    page.get_by_role("button", name="Documents", exact=True).click()
+    expect(page.locator(".file-item-count")).to_have_text("Showing 1\u20131 of 1")
+    old_counts[0].fulfill(json={"total": 999, "type_counts": {"docs": 999}})
+    expect(page.locator(".file-item-count")).to_have_text("Showing 1\u20131 of 1")

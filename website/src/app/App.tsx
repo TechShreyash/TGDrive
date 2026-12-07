@@ -793,13 +793,19 @@ export default function App() {
         transfers.dismissDeletionResult();
     }, [deletionProgress, notify]);
     const reload = useCallback(() => setRefresh((value) => value + 1), []);
+    const markedMutation = useRef(0);
+    const displayedMarkedMutation = useRef(0);
+    const reloadAfterChange = useCallback(() => {
+        markedMutation.current++;
+        reload();
+    }, [reload]);
     const invalidateMetadata = useCallback(() => {
         setMetadataRefresh((value) => value + 1);
     }, []);
     const reloadMetadata = useCallback(() => {
         invalidateMetadata();
-        reload();
-    }, [invalidateMetadata, reload]);
+        reloadAfterChange();
+    }, [invalidateMetadata, reloadAfterChange]);
     const navigate = useCallback(
         (
             path: string,
@@ -1012,6 +1018,7 @@ export default function App() {
     useEffect(() => {
         if (config.recovery_only || (!authenticated && !isPublic) || !isFiles) {
             loadedListing.current = null;
+            setDisplayedKey("");
             setLoading(false);
             return;
         }
@@ -1119,6 +1126,7 @@ export default function App() {
                     });
             }
             if (view === "starred" || view === "trash") {
+                const mutation = markedMutation.current;
                 return await loadMarked(
                     view,
                     {
@@ -1128,9 +1136,11 @@ export default function App() {
                         type: folderFilter === "all" ? undefined : folderFilter,
                     },
                     controller.signal,
+                    background && mutation === displayedMarkedMutation.current,
                 )
                     .then((loaded) => {
                         if (!loaded || controller.signal.aborted) return false;
+                        displayedMarkedMutation.current = mutation;
                         loadedListing.current = listingKey;
                         setDisplayedKey(listingKey);
                         setToast((current) =>
@@ -1379,6 +1389,7 @@ export default function App() {
         if (dialog?.type !== "preview") {
             if (
                 dialog &&
+                !isMarked &&
                 !["url", "torrent", "prepare", "archive", "extract"].includes(
                     dialog.type,
                 )
@@ -1576,6 +1587,9 @@ export default function App() {
             markedSelectionKey !== undefined &&
             activeMarkedSelection.current === markedSelectionKey;
         let acceptedDeletion = false;
+        const targetNames = new Map(
+            targets.map((item) => [itemPath(item), item.name]),
+        );
         try {
             const response = await api.bulk(
                 targets.map(itemPath),
@@ -1606,16 +1620,15 @@ export default function App() {
                         ),
                     ),
                 }));
-                const names = new Map(
-                    targets.map((item) => [itemPath(item), item.name]),
-                );
                 transfers.trackDeletions(
                     (response.results || []).flatMap((result) =>
                         result.id
                             ? [
                                   {
                                       id: result.id,
-                                      name: names.get(result.path) || "Item",
+                                      name:
+                                          targetNames.get(result.path) ||
+                                          "Item",
                                   },
                               ]
                             : [],
@@ -1634,11 +1647,8 @@ export default function App() {
                             ? failed
                                   .map(
                                       (failure) =>
-                                          targets.find(
-                                              (item) =>
-                                                  itemPath(item) ===
-                                                  failure.path,
-                                          )?.name ?? failure.path,
+                                          targetNames.get(failure.path) ??
+                                          failure.path,
                                   )
                                   .join(", ") + ". "
                             : "") +
@@ -2522,7 +2532,9 @@ export default function App() {
                                     .then(() => {
                                         if (
                                             view === "starred" &&
-                                            item.starred
+                                            item.starred &&
+                                            activeMarkedSelection.current ===
+                                                markedSelectionKey
                                         ) {
                                             marked.drop(
                                                 (row) => row.id === item.id,
@@ -2534,7 +2546,12 @@ export default function App() {
                                                 ? "Removed from Starred."
                                                 : "Added to Starred.",
                                         );
-                                        reload();
+                                        if (
+                                            activeMarkedSelection.current ===
+                                            markedSelectionKey
+                                        )
+                                            reloadAfterChange();
+                                        else reload();
                                     })
                                     .catch((error) =>
                                         notify(errorMessage(error), true),
@@ -3054,7 +3071,16 @@ export default function App() {
                     }
                     onClose={closeDialog}
                     onChanged={() => {
-                        reloadMetadata();
+                        if (
+                            isMarked &&
+                            dialog.type !== "rename" &&
+                            dialog.type !== "move"
+                        ) {
+                            invalidateMetadata();
+                            reload();
+                        } else {
+                            reloadMetadata();
+                        }
                         if (dialog.type !== "download-link") setDialog(null);
                     }}
                     onNotice={notify}

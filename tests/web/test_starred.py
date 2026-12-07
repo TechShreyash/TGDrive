@@ -174,3 +174,19 @@ def test_marked_options_apply_before_paging(app_client, view):
         "type_counts": {"docs": 3, "audio": 1},
     }
     assert page(limit=3)[0] == ["file1.mp3", "file10.pdf", "file2.pdf"]
+
+
+def test_marked_cursor_can_continue_after_maximum_unicode_name(app_client):
+    client, store, _, _ = app_client
+    fixtures.login(client)
+    long = store.add_file("/", "\ufdfa" * 255, 25, 5)
+    short = store.add_file("/", "a.txt", 26, 1)
+    for row in (long, short):
+        store.set_starred("/" + row["id"], True)
+    endpoint = "/api/v1/starred"
+    options = {"sort": "size", "order": "desc", "limit": 1}
+    first = client.get(endpoint, params=options).json()
+    assert [row["id"] for row in first["items"]] == [long["id"]]
+    second = client.get(endpoint, params=options | {"cursor": first["next_cursor"]})
+    assert second.status_code == 200, second.text[:160]
+    assert [row["id"] for row in second.json()["items"]] == [short["id"]]

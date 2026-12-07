@@ -216,3 +216,35 @@ def test_delete_selection_preflights_trash_policy_before_creating_jobs(app_clien
     assert store.export() == snapshot
     assert runtime.transfers.registry.list() == []
     assert store.pending_deletions() == []
+
+
+def test_delete_reports_accepted_items_when_starting_later_items_fails(
+    app_client, monkeypatch
+):
+    from tgdrive.transfers.manager import PartialDeletionError
+    from tgdrive.transfers.tasks import TransferRecord
+
+    client, store, runtime, _ = app_client
+    login(client)
+    paths = []
+    for name, message_id in (("accepted.txt", 19201), ("unavailable.txt", 19202)):
+        item = store.add_file("/", name, message_id, 1)
+        path = "/" + item["id"]
+        store.set_trashed(path, True)
+        paths.append(path)
+
+    async def start_deletions(selected):
+        assert selected == paths
+        raise PartialDeletionError(
+            [TransferRecord(id="accepted-job", phase="deleting")], "Catalog unavailable"
+        )
+
+    monkeypatch.setattr(runtime.transfers, "start_deletions", start_deletions)
+    response = client.post(
+        "/api/v1/nodes/bulk", json={"action": "delete", "paths": paths}
+    )
+    assert response.status_code == 202
+    assert response.json()["results"] == [
+        {"path": paths[0], "id": "accepted-job", "status": "deleting"},
+        {"path": paths[1], "status": "error", "error": "Deletion did not start."},
+    ]

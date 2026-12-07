@@ -29,6 +29,8 @@ const empty: MarkedPages = {
 
 export function useMarkedListing() {
     const [state, setState] = useState<MarkedPages>(empty);
+    const displayed = useRef(state);
+    displayed.current = state;
     const [selectionReset, setSelectionReset] = useState(0);
     const source = useRef<{
         fetch: (cursor?: string) => ReturnType<typeof api.markedPage>;
@@ -38,7 +40,12 @@ export function useMarkedListing() {
     } | null>(null);
 
     const load = useCallback(
-        async (view: MarkedView, options: MarkedQuery, parent: AbortSignal) => {
+        async (
+            view: MarkedView,
+            options: MarkedQuery,
+            parent: AbortSignal,
+            preservePage: boolean,
+        ) => {
             source.current?.cancel();
             const controller = new AbortController();
             const signal = AbortSignal.any([parent, controller.signal]);
@@ -52,14 +59,26 @@ export function useMarkedListing() {
             source.current = current;
             setState((previous) => ({ ...previous, pending: true, error: "" }));
             try {
+                const depth = preservePage ? displayed.current.pages.length : 1;
                 const first = await current.fetch();
+                const pages = [first.items];
+                let cursor = first.next_cursor;
+                // A background refresh replaces only pages the owner already opened.
+                while (!signal.aborted && cursor && pages.length < depth) {
+                    const next = await current.fetch(cursor);
+                    if (next.items.length) pages.push(next.items);
+                    cursor = next.next_cursor;
+                }
                 if (signal.aborted) return false;
                 setState((previous) => ({
                     ...empty,
-                    pages: [
-                        reconcileDriveItems(previous.pages.flat(), first.items),
-                    ],
-                    cursor: first.next_cursor,
+                    page: preservePage
+                        ? Math.min(previous.page, pages.length - 1)
+                        : 0,
+                    pages: pages.map((rows, index) =>
+                        reconcileDriveItems(previous.pages[index] ?? [], rows),
+                    ),
+                    cursor,
                 }));
 
                 let retryTimer: number | undefined;
@@ -110,7 +129,7 @@ export function useMarkedListing() {
         if (state.page + 1 < state.pages.length) {
             setState((previous) => ({
                 ...previous,
-                page: previous.page + 1,
+                page: Math.min(previous.page + 1, previous.pages.length - 1),
                 error: "",
             }));
             return;
@@ -156,6 +175,7 @@ export function useMarkedListing() {
     };
 
     const drop = useCallback((matches: (item: DriveItem) => boolean) => {
+        source.current?.cancel();
         setState((prior) => ({
             ...prior,
             pages: prior.pages.map((page) =>

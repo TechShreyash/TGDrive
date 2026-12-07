@@ -38,6 +38,7 @@ from tgdrive.storage.store import (
     FolderTreeConflictError,
 )
 from tgdrive.telegram.client_pool import current_upload_limit
+from tgdrive.transfers.manager import PartialDeletionError
 from tgdrive.transfers.transfer_locations import enrich_locations, locate_transfer
 from tgdrive.transfers.uploads import CHUNK_SIZE, ResumableUploads, UploadError
 from tgdrive.web.archive_api import ArchivePassword
@@ -1201,10 +1202,18 @@ def register_routes(
         if payload.action == "delete":
             for path in selected:
                 await asyncio.to_thread(store.validate_deletion, path)
-            records = await get_manager(request).start_deletions(selected)
-            logger.info("Permanent deletion started for %d item(s)", len(selected))
-            for path, record in zip(selected, records, strict=True):
+            try:
+                records = await get_manager(request).start_deletions(selected)
+            except PartialDeletionError as error:
+                records = error.accepted
+                logger.warning("Could not start the full deletion batch", exc_info=True)
+            logger.info("Permanent deletion started for %d item(s)", len(records))
+            for path, record in zip(selected, records, strict=False):
                 results.append({"path": path, "id": record.id, "status": "deleting"})
+            results.extend(
+                {"path": path, "status": "error", "error": "Deletion did not start."}
+                for path in selected[len(records) :]
+            )
         else:
 
             def apply_metadata():

@@ -203,8 +203,10 @@ after an uncertain response.
 
 Move, trash and restore succeed or roll back together per request. Moving or
 restoring into a shared folder returns `409 PUBLIC_EXPOSURE_CONFIRMATION_REQUIRED`;
-repeat with `allow_public_exposure: true` after the owner confirms. Permanent
-deletion removes catalog records only and can't be cancelled; see
+repeat with `allow_public_exposure: true` after the owner confirms. If a permanent
+deletion batch starts only some jobs, the `202` response lists their job IDs and
+returns `status: "error"` for items that did not start. Permanent deletion removes
+catalog records only and can't be cancelled. See
 [why Telegram files are kept](usage.md#why-permanent-deletion-keeps-the-telegram-files).
 
 ## Performance, cache inventory and preparation

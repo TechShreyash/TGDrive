@@ -129,6 +129,7 @@ export async function request<T>(
     }
     return data as T;
 }
+export const MARKED_PAGE_SIZE = 100;
 export type MarkedView = "starred" | "trash";
 export interface MarkedQuery {
     q: string;
@@ -182,7 +183,7 @@ export const api = {
         signal?: AbortSignal,
     ) =>
         request<Pick<NodePage, "items" | "next_cursor">>(
-            `/api/v1/${view}?${nodeParams({ ...query, limit: 100 })}`,
+            `/api/v1/${view}?${nodeParams({ ...query, limit: MARKED_PAGE_SIZE })}`,
             undefined,
             { signal },
         ),

@@ -946,7 +946,6 @@ class MongoStore:
         query = {
             "parent_id": parent,
             "name_key": _name_key(name),
-            "natural_name": _natural_name(name),
             "trashed": False,
         }
         if exclude:
@@ -1713,12 +1712,13 @@ class MongoStore:
                     raise ValueError
                 if type(key[-1]) is not str:
                     raise ValueError
+                key[-1] = _natural_name(_normalize_name(key[-1]))
                 if sort == "size":
                     if type(key[0]) is not int or not 0 <= key[0] < 2**63:
                         raise ValueError
                 elif sort == "date":
                     _validate_timestamp(key[0])
-            except ValueError:
+            except ValueError, OverflowError, RecursionError:
                 raise ValidationError("Invalid cursor") from None
             position = (kind, [*key, identity])
 
@@ -1744,8 +1744,14 @@ class MongoStore:
                             return {"contents": contents, "next_cursor": last}
                         identity = node["_id"]
                         contents[identity] = self._listed(node, [*parents, node])
-                        key = [node[field] for field, _ in ordering[:-1]]
-                        last = _encode_cursor(scope, (kind, json.dumps(key), identity))
+                        # Use the source name to bound the cursor size.
+                        key = [node["name"]]
+                        if sort != "name":
+                            key.insert(0, node[ordering[0][0]])
+                        raw_key = json.dumps(
+                            key, ensure_ascii=False, separators=(",", ":")
+                        )
+                        last = _encode_cursor(scope, (kind, raw_key, identity))
         return {"contents": contents, "next_cursor": None}
 
     def set_starred(self, path, starred):

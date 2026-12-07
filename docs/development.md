@@ -605,9 +605,10 @@ navigation label.
   and during dialogs; selection must not shift the list vertically.
 - Mouse opens by double-click; touch/Enter opens once. Select explicitly enables
   selection and retains file icons. Small-screen actions have 44 px hit areas.
-- Background listing refresh preserves rows, scroll, pagination and selections;
-  failures retain the last listing and show errors. Placeholders belong to new
-  listings, not background refreshes.
+- Background listing refresh preserves rows, scroll, pagination and selections.
+  Failures retain the last listing and show errors. Placeholders belong to new
+  listings. After a change to Starred or Trash, keep the existing rows visible
+  while requesting a fresh first page.
 - Gate rows, actions, errors and counts by listing identity immediately when
   navigating; animation delays must not leave stale actions enabled. Recent uses
   100 rows initially and on continuation, canonical Files preview URLs and Back

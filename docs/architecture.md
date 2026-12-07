@@ -112,6 +112,7 @@ files-per-tier estimate ([MongoDB setup](setup.md#1-prepare-mongodb)).
 | Query | How MongoDB answers it |
 | --- | --- |
 | Folder page | Index on parent, trash state and the sort field |
+| Sorted Starred or Trash page | Partial index on the listing flag, item kind and selected sort. The first page and continuation use the same order. |
 | Duplicate name | Unique index on parent and case-folded name |
 | Location, breadcrumbs, share scope, Trash state | One `$graphLookup` up the parent chain |
 | Search | Indexed word-start tokens; ancestry resolved in one batched `$graphLookup`; at most 1,000 deterministic candidates ranked |

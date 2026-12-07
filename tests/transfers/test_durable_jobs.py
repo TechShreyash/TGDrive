@@ -16,7 +16,7 @@ from tgdrive.core.config import Settings
 from tgdrive.core.errors import NotFoundError
 from tgdrive.storage.mongo import DatabaseUnavailable, for_directory
 from tgdrive.telegram.client_pool import ClientPool
-from tgdrive.transfers.manager import TransferManager
+from tgdrive.transfers.manager import PartialDeletionError, TransferManager
 from tgdrive.transfers.remote import RemoteClient
 from tgdrive.transfers.tasks import TransferNotFound, TransferRegistry, TransferStatus
 
@@ -562,9 +562,12 @@ async def test_bulk_acceptance_failure_keeps_accepted_deletions_running(
 
     monkeypatch.setattr(manager.store, "begin_deletion", fail_later)
     try:
-        with pytest.raises(RuntimeError, match="catalog write unavailable"):
+        with pytest.raises(
+            PartialDeletionError, match="catalog write unavailable"
+        ) as raised:
             await manager.start_deletions([path, "/later"])
         job = manager.registry.list()[0]
+        assert raised.value.accepted == [job]
         assert job.task is not None
         await job.task
         assert job.status is TransferStatus.COMPLETED

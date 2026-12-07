@@ -1003,7 +1003,9 @@ def test_marked_and_share_pages_keep_mongodb_reads_bounded(tmp_path, monkeypatch
         items = []
         for index in range(26):
             folder = path(store.create_folder("/", f"Folder {index:02d}"))
-            item = path(store.add_file(folder, f"File {index:02d}.txt", index + 100, 1))
+            item = path(
+                store.add_file(folder, f"File {index:02d}.txt", index + 100, index + 1)
+            )
             items.append(item)
             store.set_starred(item, True)
             store.create_share(item)

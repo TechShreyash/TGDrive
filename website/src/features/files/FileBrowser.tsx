@@ -71,7 +71,7 @@ import {
     type NodeType,
     type Share,
 } from "../../shared/types";
-import { api } from "../../shared/api";
+import { api, MARKED_PAGE_SIZE } from "../../shared/api";
 import { shareExpired } from "../shares/SharesView";
 import { FileIcon, Spinner, fileKind } from "../../shared/components";
 import SortMenu, { type FileSort } from "./SortMenu";
@@ -773,7 +773,7 @@ export default function FileBrowser({
                 (!chipCounts || chipCounts.size > 1 || filter !== "all")));
     const count = isRecent ? allItems.length : itemCount;
     const markedRange = cursor?.rows.length
-        ? `Showing ${page * 100 + 1}–${page * 100 + cursor.rows.length}${cursor.total === undefined ? "" : ` of ${cursor.total}`}`
+        ? `Showing ${page * MARKED_PAGE_SIZE + 1}–${page * MARKED_PAGE_SIZE + cursor.rows.length}${cursor.total === undefined ? "" : ` of ${cursor.total}`}`
         : "0 items";
     const fileCountLabel = loading
         ? isSearch

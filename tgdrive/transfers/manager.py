@@ -75,6 +75,14 @@ class TransferError(RuntimeError):
     pass
 
 
+class PartialDeletionError(TransferError):
+    """A deletion batch accepted a prefix before it could start the next item."""
+
+    def __init__(self, accepted: list[TransferRecord], message: str):
+        super().__init__(message)
+        self.accepted = accepted
+
+
 class TransferTooLarge(TransferError):
     pass
 
@@ -1676,6 +1684,10 @@ class TransferManager:
                     await asyncio.to_thread(
                         self.store.confirm_deletion_messages, intent["id"], []
                     )
+        except Exception as exc:
+            if records:
+                raise PartialDeletionError(records, str(exc)) from exc
+            raise
         finally:
             # Start accepted work even if accepting a later item failed.
             for record in records:
