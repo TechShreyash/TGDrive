@@ -280,6 +280,8 @@ function hideItemMenus() {
 export default function FileBrowser({
     directory,
     listingKey,
+    selectionKey = listingKey,
+    selectionReset,
     shareRefreshKey,
     highlightId = "",
     onReturnFocus,
@@ -319,6 +321,8 @@ export default function FileBrowser({
 }: {
     directory: Directory;
     listingKey: string;
+    selectionKey?: string;
+    selectionReset?: number;
     shareRefreshKey: string;
     highlightId?: string;
     onReturnFocus?: () => void;
@@ -373,6 +377,17 @@ export default function FileBrowser({
         onSort: (sort: FileSort, order: SortOrder) => void;
         onFilter: (filter: FileFilter) => void;
         onPage?: (page: number) => void;
+        cursor?: {
+            rows: DriveItem[];
+            page: number;
+            total?: number;
+            typeCounts?: Partial<Record<NodeType, number>>;
+            pending: boolean;
+            error: string;
+            hasNext: boolean;
+            onPrevious: () => void;
+            onNext: () => void;
+        };
     };
 }) {
     const [activeShares, setActiveShares] = useState<Share[]>([]);
@@ -495,10 +510,18 @@ export default function FileBrowser({
         } catch {}
         hideItemMenus();
     };
-    const [page, setPage] = useState(0);
+    const [localPage, setPage] = useState(0);
+    const cursor = paging?.cursor;
+    const page = cursor?.page ?? localPage;
+    const [selectedRecords, setSelectedRecords] = useState(
+        new Map<string, DriveItem>(),
+    );
     useEffect(() => {
         setSelected(new Set());
+        setSelectedRecords(new Map());
         setSelectionMode(null);
+    }, [selectionKey, selectionReset]);
+    useEffect(() => {
         setPage(0);
         return cancelTouchHold;
     }, [listingKey, cancelTouchHold]);
@@ -565,7 +588,9 @@ export default function FileBrowser({
     useEffect(() => {
         if (!loading) onPage?.(page);
     }, [onPage, page, pagedRows, loading]);
+    const keepsSelection = !!cursor;
     useEffect(() => {
+        if (keepsSelection) return;
         // Retain browsing state on refresh, dropping only selections that disappeared.
         const ids = new Set(allItems.map((item) => item.id));
         setSelected((current) => {
@@ -581,7 +606,23 @@ export default function FileBrowser({
                 ),
             ),
         );
-    }, [allItems, paging?.total]);
+    }, [allItems, paging?.total, keepsSelection]);
+    useEffect(() => {
+        if (!keepsSelection) return;
+        setSelectedRecords((previous) => {
+            const next = new Map<string, DriveItem>();
+            for (const id of selected) {
+                const record = previous.get(id);
+                if (record) next.set(id, record);
+            }
+            for (const row of allItems)
+                if (selected.has(row.id)) next.set(row.id, row);
+            return next.size === previous.size &&
+                [...next].every(([id, row]) => previous.get(id) === row)
+                ? previous
+                : next;
+        });
+    }, [allItems, keepsSelection, selected]);
     useEffect(() => {
         const list = document.querySelector<HTMLElement>(".file-list-scroll");
         const scroller = window.matchMedia(COMPACT_LAYOUT_QUERY).matches
@@ -676,11 +717,15 @@ export default function FileBrowser({
     } | null>(null);
     if (paging?.complete && paging.filter === "all")
         knownGroups.current = { key: paging.folderKey, counts: filterCounts };
-    const chipCounts = !paging
-        ? filterCounts
-        : knownGroups.current?.key === paging.folderKey
-          ? knownGroups.current.counts
-          : null;
+    const chipCounts = cursor
+        ? cursor.typeCounts
+            ? new Map(Object.entries(cursor.typeCounts) as [NodeType, number][])
+            : null
+        : !paging
+          ? filterCounts
+          : knownGroups.current?.key === paging.folderKey
+            ? knownGroups.current.counts
+            : null;
     const availableFilters = FILE_FILTERS.filter(
         ([value]) =>
             !(isRecent && value === "folder") &&
@@ -700,32 +745,47 @@ export default function FileBrowser({
     const [showListingProgress, setShowListingProgress] = useState(false);
     useEffect(() => {
         setShowListingProgress(false);
-        if ((!typePending && !sortPending) || typeError) return;
+        if ((!typePending && !sortPending && !cursor?.pending) || typeError)
+            return;
         const timer = window.setTimeout(
             () => setShowListingProgress(true),
             200,
         );
         return () => window.clearTimeout(timer);
-    }, [filter, sort, order, typePending, sortPending, typeError]);
+    }, [
+        filter,
+        sort,
+        order,
+        typePending,
+        sortPending,
+        typeError,
+        cursor?.pending,
+    ]);
     const filteredItems =
         paging || filter === "all"
             ? allItems
             : allItems.filter((item) => filterGroup(item) === filter);
     const itemCount = paging ? paging.total : filteredItems.length;
     const showTypeFilter =
-        (!loading || (paging && (filter !== "all" || chipCounts))) &&
         !error &&
-        (!chipCounts || chipCounts.size > 1 || filter !== "all");
+        (Boolean(cursor) ||
+            ((!loading || (paging && (filter !== "all" || chipCounts))) &&
+                (!chipCounts || chipCounts.size > 1 || filter !== "all")));
     const count = isRecent ? allItems.length : itemCount;
+    const markedRange = cursor?.rows.length
+        ? `Showing ${page * 100 + 1}–${page * 100 + cursor.rows.length}${cursor.total === undefined ? "" : ` of ${cursor.total}`}`
+        : "0 items";
     const fileCountLabel = loading
         ? isSearch
             ? "Searching…"
             : "Loading files…"
-        : searchPagination
-          ? allItems.length
-              ? `Showing ${searchPagination.offset + 1}–${searchPagination.offset + allItems.length}${searchPagination.hasMore ? " · More available" : ""}`
-              : "No Results"
-          : `${count} ${count === 1 ? "item" : "items"}${isRecent && !paging?.complete ? " · More available" : ""}`;
+        : cursor
+          ? markedRange
+          : searchPagination
+            ? allItems.length
+                ? `Showing ${searchPagination.offset + 1}–${searchPagination.offset + allItems.length}${searchPagination.hasMore ? " · More available" : ""}`
+                : "No Results"
+            : `${count} ${count === 1 ? "item" : "items"}${isRecent && !paging?.complete ? " · More available" : ""}`;
     const sorting = sortPending && showListingProgress && !typeError;
     const fileCount = (
         <>
@@ -740,35 +800,52 @@ export default function FileBrowser({
             )}
         </>
     );
-    const pageSlots = paging
-        ? Array.from(
-              {
-                  length: Math.max(
-                      0,
-                      Math.min(itemCount, (page + 1) * 100) - page * 100,
-                  ),
-              },
-              (_, index) => paging.rows[page * 100 + index],
-          )
-        : [];
+    const pageSlots =
+        paging && !cursor
+            ? Array.from(
+                  {
+                      length: Math.max(
+                          0,
+                          Math.min(itemCount, (page + 1) * 100) - page * 100,
+                      ),
+                  },
+                  (_, index) => paging.rows[page * 100 + index],
+              )
+            : [];
     const pageMissing = pageSlots.some((item) => !item);
-    const visibleItems = paging
-        ? pageMissing
-            ? []
-            : (pageSlots as DriveItem[])
-        : filteredItems.slice(page * 100, (page + 1) * 100);
+    const visibleItems =
+        cursor?.rows ??
+        (paging
+            ? pageMissing
+                ? []
+                : (pageSlots as DriveItem[])
+            : filteredItems.slice(page * 100, (page + 1) * 100));
     const selectedIds = useMemo(() => [...selected], [selected]);
     const visibleIds = visibleItems.map((item) => item.id);
     const { api: selection } = usePrimitive(fileSelection, {
         value: selectedIds,
         order: visibleIds,
-        onValueChange: (ids) => setSelected(new Set(ids)),
+        onValueChange: (ids, details) => {
+            const event = details.event;
+            const acrossPages =
+                keepsSelection && event instanceof MouseEvent && event.shiftKey
+                    ? selectedIds.filter((id) => !visibleIds.includes(id))
+                    : [];
+            setSelected(new Set([...acrossPages, ...ids]));
+        },
     });
     const resultOffset = searchPagination?.offset;
     useEffect(() => {
         selection.setAnchor(null);
     }, [selection, listingKey, page, filter, sort, order, resultOffset]);
     const chosen = allItems.filter((item) => selected.has(item.id));
+    if (keepsSelection) {
+        const loadedIds = new Set(chosen.map((item) => item.id));
+        for (const id of selected) {
+            const record = selectedRecords.get(id);
+            if (!loadedIds.has(id) && record) chosen.push(record);
+        }
+    }
     const videoIds =
         loading || error || isTrash
             ? []
@@ -1102,7 +1179,11 @@ export default function FileBrowser({
                                 <>
                                     <button
                                         className="text-button file-bulk-action"
-                                        disabled={!chosen.length}
+                                        disabled={
+                                            loading ||
+                                            Boolean(error) ||
+                                            !chosen.length
+                                        }
                                         aria-label="Restore"
                                         title="Restore"
                                         onClick={() =>
@@ -1114,7 +1195,11 @@ export default function FileBrowser({
                                     </button>
                                     <button
                                         className="text-button danger-text file-bulk-action"
-                                        disabled={!chosen.length}
+                                        disabled={
+                                            loading ||
+                                            Boolean(error) ||
+                                            !chosen.length
+                                        }
                                         aria-label="Delete Permanently"
                                         title="Delete Permanently"
                                         onClick={() =>
@@ -1133,6 +1218,8 @@ export default function FileBrowser({
                                     <button
                                         className="text-button file-bulk-action"
                                         disabled={
+                                            loading ||
+                                            Boolean(error) ||
                                             !chosen.length ||
                                             directory.read_only ||
                                             chosen.some(
@@ -1153,7 +1240,11 @@ export default function FileBrowser({
                                     </button>
                                     <button
                                         className="text-button file-bulk-action"
-                                        disabled={!chosen.length}
+                                        disabled={
+                                            loading ||
+                                            Boolean(error) ||
+                                            !chosen.length
+                                        }
                                         aria-label="Move"
                                         title="Move"
                                         onClick={() =>
@@ -1167,7 +1258,11 @@ export default function FileBrowser({
                                     </button>
                                     <button
                                         className="text-button file-bulk-action"
-                                        disabled={!chosen.length}
+                                        disabled={
+                                            loading ||
+                                            Boolean(error) ||
+                                            !chosen.length
+                                        }
                                         aria-label="Trash"
                                         title="Trash"
                                         onClick={() =>
@@ -1229,6 +1324,16 @@ export default function FileBrowser({
                                 />
                             </div>
                         </>
+                    )}
+                    {cursor && selectionMode && (
+                        <SortMenu
+                            value={sort}
+                            order={order}
+                            onChange={(value) => setSort(value)}
+                            onOrderChange={setOrder}
+                            view={layout}
+                            onViewChange={setView}
+                        />
                     )}
                     <ToggleGroup
                         className="file-view-toggle"
@@ -1424,7 +1529,9 @@ export default function FileBrowser({
                             </button>
                         )}
                     </div>
-                ) : loading || pageMissing ? (
+                ) : loading ||
+                  pageMissing ||
+                  (cursor?.pending && !visibleItems.length) ? (
                     <div
                         className="loading-state file-skeleton"
                         data-layout={layout}
@@ -2474,7 +2581,47 @@ export default function FileBrowser({
                                     </button>
                                 </div>
                             )}
-                        {!searchPagination && itemCount > 100 && (
+                        {cursor &&
+                            (cursor.hasNext || page > 0 || cursor.error) && (
+                                <div className="pagination">
+                                    <span>{markedRange}</span>
+                                    <button
+                                        className="icon-button"
+                                        disabled={!page || cursor.pending}
+                                        aria-label="Previous Page"
+                                        onClick={cursor.onPrevious}
+                                    >
+                                        <ChevronLeft size={18} />
+                                    </button>
+                                    <button
+                                        className="icon-button"
+                                        disabled={
+                                            !cursor.hasNext || cursor.pending
+                                        }
+                                        aria-label="Next Page"
+                                        onClick={cursor.onNext}
+                                    >
+                                        <ChevronRight size={18} />
+                                    </button>
+                                    {cursor.pending && showListingProgress && (
+                                        <span role="status">Loading page…</span>
+                                    )}
+                                    {cursor.error && (
+                                        <>
+                                            <span role="alert">
+                                                {cursor.error}
+                                            </span>
+                                            <button
+                                                className="text-button"
+                                                onClick={cursor.onNext}
+                                            >
+                                                Try Again
+                                            </button>
+                                        </>
+                                    )}
+                                </div>
+                            )}
+                        {!cursor && !searchPagination && itemCount > 100 && (
                             <div className="pagination">
                                 <span>
                                     Showing {page * 100 + 1}–

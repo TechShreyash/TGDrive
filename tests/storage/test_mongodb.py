@@ -9,6 +9,7 @@ import hashlib
 import os
 import secrets
 from contextlib import closing, contextmanager
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -1024,6 +1025,37 @@ def test_marked_and_share_pages_keep_mongodb_reads_bounded(tmp_path, monkeypatch
         trash = read_page("trash", lambda: store.list_marked_page("trash", limit=25))
         assert list(trash["contents"]) == first_ids
         assert trash["next_cursor"]
+
+        for view in ("starred", "trash"):
+            if view == "starred":
+                for item in items:
+                    store.set_trashed(item, False)
+            options = dict(sort="size", order="desc", group="docs", limit=25)
+            first = read_page(
+                view, partial(store.sorted_marked_page, view, "", after=None, **options)
+            )
+            assert list(first["contents"]) == [
+                item.rsplit("/", 1)[-1] for item in reversed(items[1:])
+            ]
+            tail = read_page(
+                view,
+                partial(
+                    store.sorted_marked_page,
+                    view,
+                    "",
+                    after=first["next_cursor"],
+                    **options,
+                ),
+            )
+            assert list(tail["contents"]) == [items[0].rsplit("/", 1)[-1]]
+            assert tail["next_cursor"] is None
+            assert store.marked_counts(view, "", "docs") == {
+                "total": 26,
+                "type_counts": {"docs": 26},
+            }
+            if view == "starred":
+                for item in items:
+                    store.set_trashed(item, True)
 
 
 def test_legacy_node_migration_survives_restart_and_skips_completed_scans(

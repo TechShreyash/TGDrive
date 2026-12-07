@@ -6,7 +6,7 @@ import asyncio
 import logging
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
@@ -97,6 +97,16 @@ class ShareCreate(BaseModel):
     expires_at: datetime | None = None
     label: str = Field(default="", max_length=80)
     password: ArchivePassword | None = None
+
+
+class MarkedQuery(BaseModel):
+    q: str = Field(default="", max_length=MAX_NAME_LENGTH)
+    limit: int | None = Field(default=None, ge=1, le=500)
+    cursor: str | None = Field(default=None, max_length=MAX_CURSOR_LENGTH)
+    sort: Literal["name", "size", "date"] | None = None
+    order: Literal["asc", "desc"] | None = None
+    type: Literal["folder", "media", "docs", "audio", "other"] | None = None
+    counts: bool = False
 
 
 class MoveItems(BaseModel):
@@ -377,18 +387,48 @@ def register_routes(
         except DriveValidationError as error:
             raise HTTPException(422, str(error)) from None
 
-    async def marked_page(request, response, view, q, limit, cursor):
+    async def marked_page(request, response, view, options: MarkedQuery):
         response.headers["Cache-Control"] = "no-store"
+        store = get_store(request)
+        q, limit, cursor = options.q, options.limit, options.cursor
         try:
-            page = await asyncio.to_thread(
-                get_store(request).list_marked_page,
-                view,
-                q,
-                limit=(limit or 100) if cursor is not None else limit,
-                after=cursor,
+            if options.counts:
+                return await asyncio.to_thread(
+                    store.marked_counts, view, q, options.type
+                )
+            sorted_page = (
+                options.sort is not None
+                or options.order is not None
+                or options.type is not None
             )
+            if sorted_page:
+                page = await asyncio.to_thread(
+                    store.sorted_marked_page,
+                    view,
+                    q,
+                    sort=options.sort or "name",
+                    order=options.order or "asc",
+                    group=options.type,
+                    limit=limit or 100,
+                    after=cursor,
+                )
+            else:
+                page = await asyncio.to_thread(
+                    store.list_marked_page,
+                    view,
+                    q,
+                    limit=(limit or 100) if cursor is not None else limit,
+                    after=cursor,
+                )
         except DriveValidationError as error:
             raise HTTPException(422, str(error)) from None
+        if sorted_page:
+            return describe(
+                {
+                    "items": list(page["contents"].values()),
+                    "next_cursor": page["next_cursor"],
+                }
+            )
         result = {"data": {"contents": page["contents"]}}
         if limit is not None or cursor is not None:
             result["next_cursor"] = page["next_cursor"]
@@ -398,11 +438,9 @@ def register_routes(
     async def starred_items(
         request: Request,
         response: Response,
-        q: str = Query(default="", max_length=MAX_NAME_LENGTH),
-        limit: int | None = Query(default=None, ge=1, le=500),
-        cursor: str | None = Query(default=None, max_length=MAX_CURSOR_LENGTH),
+        options: Annotated[MarkedQuery, Query()],
     ):
-        return await marked_page(request, response, "starred", q, limit, cursor)
+        return await marked_page(request, response, "starred", options)
 
     @app.patch("/api/v1/starred", dependencies=admin)
     async def star_item(body: StarItem, request: Request, response: Response):
@@ -417,11 +455,9 @@ def register_routes(
     async def search_trash(
         request: Request,
         response: Response,
-        q: str = Query(default="", max_length=MAX_NAME_LENGTH),
-        limit: int | None = Query(default=None, ge=1, le=500),
-        cursor: str | None = Query(default=None, max_length=MAX_CURSOR_LENGTH),
+        options: Annotated[MarkedQuery, Query()],
     ):
-        return await marked_page(request, response, "trash", q, limit, cursor)
+        return await marked_page(request, response, "trash", options)
 
     async def folder_page(request, parent_id, *, share_token=None, **options):
         sort = options["sort"]

@@ -379,10 +379,12 @@ def test_phone_navigation_search_new_and_owner_controls_are_reachable(
         page.route(
             "**/api/v1/trash?*",
             lambda route: route.fulfill(
-                json={
-                    "data": {
-                        "contents": {
-                            "phone-trash": {
+                json=(
+                    {"total": 1, "type_counts": {"docs": 1}}
+                    if "counts=true" in route.request.url
+                    else {
+                        "items": [
+                            {
                                 "id": "phone-trash",
                                 "name": "Trashed phone notes.txt",
                                 "path": "/trash",
@@ -390,9 +392,10 @@ def test_phone_navigation_search_new_and_owner_controls_are_reachable(
                                 "size": 124,
                                 "parent_names": ["My Files"],
                             }
-                        }
+                        ],
+                        "next_cursor": None,
                     }
-                }
+                )
             ),
         )
         page.goto(url + "/?path=/trash")

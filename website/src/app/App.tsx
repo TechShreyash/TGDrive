@@ -86,6 +86,7 @@ import {
     type FetchPage,
     type FolderPages,
 } from "../features/files/folderPages";
+import { useMarkedListing } from "../features/files/useMarkedListing";
 import {
     ErrorNotice,
     Modal,
@@ -335,6 +336,11 @@ export default function App() {
         pending: Set<string>;
     } | null>(null);
     const folderPage = useRef(0);
+    const marked = useMarkedListing();
+    const loadMarked = marked.load;
+    const [[markedSort, markedOrder], setMarkedSort] = useState<
+        [FileSort, SortOrder]
+    >([DEFAULT_FILE_SORT, defaultSortOrder(DEFAULT_FILE_SORT)]);
     const [folderSort, setFolderSort] = useState<FileSort>(DEFAULT_FILE_SORT);
     const [folderOrder, setFolderOrder] = useState<SortOrder>(
         defaultSortOrder(DEFAULT_FILE_SORT),
@@ -596,8 +602,8 @@ export default function App() {
         if (requested.select) input.select();
     }, [searchExpanded, mobile, query, searchLabel]);
     const isRecent = view === "recent";
-    const isFiles =
-        view === "files" || view === "trash" || view === "starred" || isRecent;
+    const isMarked = view === "trash" || view === "starred";
+    const isFiles = view === "files" || isMarked || isRecent;
     const isPaged = (view === "files" && !isSearch) || isRecent;
     const folderKey = view + currentPath + location.auth;
     // A type filter belongs to the folder it was chosen in.
@@ -609,20 +615,28 @@ export default function App() {
             view,
             currentPath,
             location.auth,
-            ["trash", "starred"].includes(view) ? scopedQuery : "",
+            isMarked ? scopedQuery : "",
         ]) + "\n";
     const sortPrefix =
         listingScope +
         JSON.stringify(
             isSearch
                 ? [searchSort, searchOrder]
-                : isPaged && !isRecent
-                  ? [folderSort, folderOrder]
-                  : [],
+                : isMarked
+                  ? [markedSort, markedOrder]
+                  : isPaged && !isRecent
+                    ? [folderSort, folderOrder]
+                    : [],
         ) +
         "\n";
     const listingPrefix = sortPrefix + (isSearch ? searchOffset : 0) + "\n";
-    const listingKey = listingPrefix + (isPaged ? folderFilter : "");
+    const listingKey =
+        listingPrefix + (isPaged || isMarked ? folderFilter : "");
+    const markedSelectionKey = isMarked
+        ? listingScope + folderFilter
+        : undefined;
+    const activeMarkedSelection = useRef(markedSelectionKey);
+    activeMarkedSelection.current = markedSelectionKey;
     const listingPending = displayedKey !== listingKey;
     const changingType =
         isPaged && listingPending && displayedKey.startsWith(listingPrefix);
@@ -664,12 +678,12 @@ export default function App() {
     );
     const directory = useMemo(
         () =>
-            listingPending && !keepListing
+            isMarked || (listingPending && !keepListing)
                 ? { contents: {} }
                 : isPaged
                   ? folderDirectory(pages)
                   : plainDirectory,
-        [listingPending, keepListing, isPaged, pages, plainDirectory],
+        [isMarked, listingPending, keepListing, isPaged, pages, plainDirectory],
     );
     const loadedListing = useRef<string | null>(null);
     const listingRefresh = useRef<ReturnType<
@@ -1104,60 +1118,62 @@ export default function App() {
                         if (!controller.signal.aborted) setLoading(false);
                     });
             }
-            const resultPromise =
-                view === "starred"
-                    ? api.starred(scopedQuery, controller.signal)
-                    : view === "trash"
-                      ? api.trash(scopedQuery, controller.signal)
-                      : api
-                            .search(
-                                currentPath.slice(8),
-                                searchOffset,
-                                searchSort === "modified" ? "date" : searchSort,
-                                controller.signal,
-                                searchOrder,
-                            )
-                            .then((result) => {
-                                if (!controller.signal.aborted) {
-                                    setDisplayedSearchOffset(searchOffset);
-                                    setSearchMore(result.has_more);
-                                    setSearchCapped(Boolean(result.capped));
-                                    setNextSearchOffset(result.next_offset);
-                                    setSearchItems((previous) =>
-                                        reconcileDriveItems(
-                                            previous,
-                                            result.items,
-                                        ),
-                                    );
-                                    if (
-                                        !result.items.length &&
-                                        searchOffset > 0
-                                    )
-                                        setSearchOffset(0);
-                                }
-                                return {
-                                    data: {
-                                        name: "Search Results",
-                                        contents: Object.fromEntries(
-                                            result.items.map((item) => [
-                                                item.id,
-                                                item,
-                                            ]),
-                                        ),
-                                    } as Directory,
-                                    auth_home_path: undefined,
-                                };
-                            });
-            return await resultPromise
+            if (view === "starred" || view === "trash") {
+                return await loadMarked(
+                    view,
+                    {
+                        q: scopedQuery,
+                        sort: markedSort === "modified" ? "date" : markedSort,
+                        order: markedOrder,
+                        type: folderFilter === "all" ? undefined : folderFilter,
+                    },
+                    controller.signal,
+                )
+                    .then((loaded) => {
+                        if (!loaded || controller.signal.aborted) return false;
+                        loadedListing.current = listingKey;
+                        setDisplayedKey(listingKey);
+                        setToast((current) =>
+                            current?.message === retryNotice ? null : current,
+                        );
+                        return true;
+                    })
+                    .catch((error) => failed(error, background))
+                    .finally(() => {
+                        if (!controller.signal.aborted) setLoading(false);
+                    });
+            }
+            return await api
+                .search(
+                    currentPath.slice(8),
+                    searchOffset,
+                    searchSort === "modified" ? "date" : searchSort,
+                    controller.signal,
+                    searchOrder,
+                )
                 .then((result) => {
                     if (controller.signal.aborted) return false;
+                    setDisplayedSearchOffset(searchOffset);
+                    setSearchMore(result.has_more);
+                    setSearchCapped(Boolean(result.capped));
+                    setNextSearchOffset(result.next_offset);
+                    setSearchItems((previous) =>
+                        reconcileDriveItems(previous, result.items),
+                    );
+                    if (!result.items.length && searchOffset > 0)
+                        setSearchOffset(0);
                     loadedListing.current = listingKey;
                     setDisplayedKey(listingKey);
                     setToast((current) =>
                         current?.message === retryNotice ? null : current,
                     );
                     setDirectory((previous) =>
-                        reconcileDirectory(previous, result.data),
+                        reconcileDirectory(previous, {
+                            name: "Search Results",
+                            contents: Object.fromEntries(
+                                result.items.map((item) => [item.id, item]),
+                            ),
+                        }),
                     );
                     return true;
                 })
@@ -1242,6 +1258,9 @@ export default function App() {
         reload,
         isPaged,
         folderSort,
+        markedSort,
+        markedOrder,
+        loadMarked,
         folderOrder,
         folderFilter,
     ]);
@@ -1553,6 +1572,10 @@ export default function App() {
                 type === "delete" ? "Requesting deletion…" : "Moving to Trash…",
             );
         }
+        const updateMarkedSelection = () =>
+            markedSelectionKey !== undefined &&
+            activeMarkedSelection.current === markedSelectionKey;
+        let acceptedDeletion = false;
         try {
             const response = await api.bulk(
                 targets.map(itemPath),
@@ -1565,6 +1588,11 @@ export default function App() {
                         .filter((result) => result.id)
                         .map((result) => result.path),
                 );
+                acceptedDeletion = accepted.size > 0;
+                if (acceptedDeletion && updateMarkedSelection()) {
+                    marked.drop((item) => accepted.has(itemPath(item)));
+                    marked.clearSelection();
+                }
                 const next = removeRows(pagesRef.current, (item) =>
                     accepted.has(itemPath(item)),
                 );
@@ -1602,8 +1630,25 @@ export default function App() {
                 throw new Error(
                     failed.length +
                         " item(s) could not be processed. " +
+                        (isMarked
+                            ? failed
+                                  .map(
+                                      (failure) =>
+                                          targets.find(
+                                              (item) =>
+                                                  itemPath(item) ===
+                                                  failure.path,
+                                          )?.name ?? failure.path,
+                                  )
+                                  .join(", ") + ". "
+                            : "") +
                         (failed[0].error || "Refresh and try again."),
                 );
+            if (type !== "delete" && updateMarkedSelection()) {
+                const accepted = new Set(targets.map(itemPath));
+                marked.drop((item) => accepted.has(itemPath(item)));
+                marked.clearSelection();
+            }
             notify(
                 type === "trash"
                     ? "Moved to trash. Public access has been removed."
@@ -1620,7 +1665,13 @@ export default function App() {
             )
                 setDialog({ type: "restore", items: targets });
             else if (!allowPublic) notify(errorMessage(error), true);
-            reloadMetadata();
+            if (
+                !isMarked ||
+                acceptedDeletion ||
+                (error instanceof ApiError &&
+                    (!error.status || error.status >= 500))
+            )
+                reloadMetadata();
             throw error;
         } finally {
             if (type !== "restore")
@@ -2406,6 +2457,10 @@ export default function App() {
                             }
                             directory={directory}
                             listingKey={listingKey}
+                            selectionKey={markedSelectionKey}
+                            selectionReset={
+                                isMarked ? marked.selectionReset : undefined
+                            }
                             shareRefreshKey={String(metadataRefresh)}
                             highlightId={location.highlightId}
                             onReturnFocus={
@@ -2465,6 +2520,15 @@ export default function App() {
                                 void api
                                     .star(itemPath(item), !item.starred)
                                     .then(() => {
+                                        if (
+                                            view === "starred" &&
+                                            item.starred
+                                        ) {
+                                            marked.drop(
+                                                (row) => row.id === item.id,
+                                            );
+                                            marked.clearSelection();
+                                        }
                                         notify(
                                             item.starred
                                                 ? "Removed from Starred."
@@ -2535,48 +2599,103 @@ export default function App() {
                                     : undefined
                             }
                             paging={
-                                isPaged
+                                isMarked
                                     ? {
-                                          rows:
-                                              localTypeRows ??
-                                              (listingPending && !keepListing
-                                                  ? []
-                                                  : pages.rows),
-                                          total:
-                                              localTypeRows?.length ??
-                                              (listingPending && !keepListing
-                                                  ? 0
-                                                  : pages.total),
-                                          error: listingPending
-                                              ? ""
-                                              : pageError,
+                                          rows: listingPending
+                                              ? []
+                                              : marked.rows,
+                                          total: listingPending
+                                              ? 0
+                                              : marked.rows.length,
                                           complete:
-                                              !listingPending &&
-                                              folderComplete(pages),
+                                              !listingPending && !marked.cursor,
+                                          error: "",
                                           folderKey,
-                                          // Recent has one fixed order, newest activity first.
-                                          sort: isRecent
-                                              ? "modified"
-                                              : folderSort,
-                                          order: isRecent
-                                              ? "desc"
-                                              : folderOrder,
+                                          sort: markedSort,
+                                          order: markedOrder,
                                           filter: folderFilter,
-                                          onSort: (sort, order) => {
-                                              if (isRecent) return;
-                                              setFolderSort(sort);
-                                              setFolderOrder(order);
-                                          },
+                                          onSort: (sort, order) =>
+                                              setMarkedSort([sort, order]),
                                           onFilter: (filter) =>
                                               setFolderFilterState({
                                                   path: folderKey,
                                                   filter,
                                               }),
-                                          onPage: keepListing
-                                              ? undefined
-                                              : ensurePage,
+                                          cursor: {
+                                              rows: listingPending
+                                                  ? []
+                                                  : (marked.pages[
+                                                        marked.page
+                                                    ] ?? []),
+                                              page: listingPending
+                                                  ? 0
+                                                  : marked.page,
+                                              total: listingPending
+                                                  ? undefined
+                                                  : (marked.counts?.total ??
+                                                    (marked.cursor
+                                                        ? undefined
+                                                        : marked.rows.length)),
+                                              typeCounts: listingPending
+                                                  ? undefined
+                                                  : marked.counts?.type_counts,
+                                              pending:
+                                                  !listingPending &&
+                                                  marked.pending,
+                                              error: listingPending
+                                                  ? ""
+                                                  : marked.error,
+                                              hasNext:
+                                                  !listingPending &&
+                                                  (marked.page + 1 <
+                                                      marked.pages.length ||
+                                                      !!marked.cursor),
+                                              onPrevious: marked.previous,
+                                              onNext: () => void marked.next(),
+                                          },
                                       }
-                                    : undefined
+                                    : isPaged
+                                      ? {
+                                            rows:
+                                                localTypeRows ??
+                                                (listingPending && !keepListing
+                                                    ? []
+                                                    : pages.rows),
+                                            total:
+                                                localTypeRows?.length ??
+                                                (listingPending && !keepListing
+                                                    ? 0
+                                                    : pages.total),
+                                            error: listingPending
+                                                ? ""
+                                                : pageError,
+                                            complete:
+                                                !listingPending &&
+                                                folderComplete(pages),
+                                            folderKey,
+                                            // Recent has one fixed order, newest activity first.
+                                            sort: isRecent
+                                                ? "modified"
+                                                : folderSort,
+                                            order: isRecent
+                                                ? "desc"
+                                                : folderOrder,
+                                            filter: folderFilter,
+                                            onSort: (sort, order) => {
+                                                if (isRecent) return;
+                                                setFolderSort(sort);
+                                                setFolderOrder(order);
+                                            },
+                                            onFilter: (filter) =>
+                                                setFolderFilterState({
+                                                    path: folderKey,
+                                                    filter,
+                                                }),
+                                            onPage: keepListing
+                                                ? undefined
+                                                : ensurePage,
+                                        }
+                                      : undefined
                             }
                             searchSort={isSearch ? searchSort : undefined}
                             searchOrder={isSearch ? searchOrder : undefined}

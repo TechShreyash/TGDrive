@@ -20,6 +20,7 @@ import secrets
 import threading
 import time
 import unicodedata
+from collections import Counter
 from contextlib import ExitStack, closing, contextmanager
 from datetime import UTC, datetime, timedelta
 from itertools import batched, chain, islice
@@ -185,6 +186,39 @@ def catalog_counters(catalog):
     return totals
 
 
+_MARKED_SORT_FIELDS = {"name": "natural_name", "size": "size", "date": "upload_date"}
+
+
+def _natural_name(name):
+    # Give each digit run a length prefix so lexicographic index order is numeric.
+    def number(match):
+        digits = "".join(str(unicodedata.decimal(char)) for char in match[0])
+        digits = digits.lstrip("0") or "0"
+        return f"0{len(digits):04d}{digits}"
+
+    return re.sub(r"\d+", number, _fold(name))
+
+
+def _marked_order(sort, direction):
+    if sort == "name":
+        return [("natural_name", direction), ("_id", ASCENDING)]
+    return [
+        (_MARKED_SORT_FIELDS[sort], direction),
+        ("natural_name", ASCENDING),
+        ("_id", ASCENDING),
+    ]
+
+
+def _marked_after(ordering, key):
+    terms = []
+    equal = {}
+    for (field, direction), value in zip(ordering, key, strict=True):
+        operator = "$gt" if direction == ASCENDING else "$lt"
+        terms.append(equal | {field: {operator: value}})
+        equal[field] = value
+    return {"$or": terms}
+
+
 def _encode_cursor(sort, position):
     raw = json.dumps([sort, *position], separators=(",", ":")).encode()
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
@@ -286,6 +320,8 @@ class MongoStore:
             raise CorruptStoreError("Catalog contains a malformed record") from error
         if metadata.get("node_fields_version", 0) < 1:
             self._migrate_node_fields(backend)
+        if metadata.get("node_fields_version", 0) < 2:
+            self._backfill_natural_names(backend)
         self._indexes(backend)
 
     # ----------------------------------------------------------- lifecycle
@@ -321,7 +357,7 @@ class MongoStore:
         metadata = {
             "_id": "catalog",
             "schema_version": SCHEMA_VERSION,
-            "node_fields_version": 1,
+            "node_fields_version": 2,
             "drive_id": secrets.token_urlsafe(16),
             "revision": 2 if bound else 1,
             "backed_up_revision": 2 if bound else 1,
@@ -401,6 +437,26 @@ class MongoStore:
         )
 
     @staticmethod
+    def _backfill_natural_names(backend):
+        nodes = backend.db.nodes
+        missing = nodes.find({"natural_name": {"$exists": False}}, {"name": 1})
+        with closing(missing):
+            for batch in batched(missing, _BATCH, strict=False):
+                nodes.bulk_write(
+                    [
+                        UpdateOne(
+                            {"_id": row["_id"], "name": row["name"]},
+                            {"$set": {"natural_name": _natural_name(row["name"])}},
+                        )
+                        for row in batch
+                    ],
+                    ordered=False,
+                )
+        backend.db.catalog.update_one(
+            {"_id": "catalog"}, {"$set": {"node_fields_version": 2}}
+        )
+
+    @staticmethod
     def _indexes(backend):
         nodes = backend.db.nodes
         nodes.create_index(
@@ -448,6 +504,13 @@ class MongoStore:
                 [(flag, 1), ("name_key", 1), ("_id", 1)],
                 partialFilterExpression={flag: True},
             )
+            for sort in _MARKED_SORT_FIELDS:
+                for direction, suffix in ((ASCENDING, "asc"), (DESCENDING, "desc")):
+                    nodes.create_index(
+                        [(flag, 1), ("kind", 1), *_marked_order(sort, direction)],
+                        partialFilterExpression={flag: True},
+                        name=f"marked_{flag}_{sort}_{suffix}",
+                    )
         backend.db.shares.create_index([("created_at", 1), ("_id", 1)])
         backend.db.shares.create_index("token_hash", unique=True)
         backend.db.shares.create_index("node_id")
@@ -469,6 +532,7 @@ class MongoStore:
             "parent_id": parent,
             "name": name,
             "name_key": _name_key(name),
+            "natural_name": _natural_name(name),
             "tokens": _tokens(name) if parent is not None else [],
             "kind": kind,
             "group": _group(name, kind),
@@ -486,6 +550,7 @@ class MongoStore:
         return {
             "name": name,
             "name_key": _name_key(name),
+            "natural_name": _natural_name(name),
             "tokens": _tokens(name),
             "group": _group(name, kind),
         }
@@ -878,7 +943,12 @@ class MongoStore:
             return self._record(node, "/" + DEMO_FILES_ID)
 
     def _unique(self, parent, name, exclude=""):
-        query = {"parent_id": parent, "name_key": _name_key(name), "trashed": False}
+        query = {
+            "parent_id": parent,
+            "name_key": _name_key(name),
+            "natural_name": _natural_name(name),
+            "trashed": False,
+        }
         if exclude:
             query["_id"] = {"$ne": exclude}
         return self._one("nodes", query, {"_id": 1}) is None
@@ -1558,50 +1628,125 @@ class MongoStore:
         needle = _fold(query.strip())
         filters = self._listing_filter({flag: True}, "name_key", view, after)
         with self._transaction(snapshot=True):
-            deleting = (
-                {
-                    row["root_id"]
-                    for row in self._find(
-                        "deletions", {"state": "pending"}, {"root_id": 1}
-                    )
-                }
-                if view == "trash"
-                else set()
-            )
             contents = {}
             last = None
-            cursor = (
-                self._find("nodes", filters, _LIGHT)
-                .sort([("name_key", 1), ("_id", 1)])
-                .batch_size(100)
-            )
-            try:
-                for batch in batched(cursor, 100, strict=False):
-                    matches = [
-                        node
-                        for node in batch
-                        if node["_id"] != ROOT_ID
-                        and node["_id"] not in deleting
-                        and needle in _fold(node["name"])
-                    ]
-                    chains = self._chains({node["parent_id"] for node in matches})
-                    for node in matches:
-                        parents = chains.get(node["parent_id"])
-                        if parents is None:
-                            raise CorruptStoreError("Invalid catalog ancestry")
-                        if self._hidden(parents) or (
-                            view == "starred" and node["trashed"]
-                        ):
-                            continue
-                        if limit is not None and len(contents) == limit:
-                            return {"contents": contents, "next_cursor": last}
-                        contents[node["_id"]] = self._listed(node, [*parents, node])
-                        last = _encode_cursor(
-                            view, ("file", node["name_key"], node["_id"])
-                        )
-            finally:
-                cursor.close()
+            deleting = self._marked_deletions(view)
+            with closing(
+                self._marked_matches(
+                    view, needle, filters, deleting, [("name_key", 1), ("_id", 1)]
+                )
+            ) as matches:
+                for node, parents in matches:
+                    if limit is not None and len(contents) == limit:
+                        return {"contents": contents, "next_cursor": last}
+                    contents[node["_id"]] = self._listed(node, [*parents, node])
+                    last = _encode_cursor(view, ("file", node["name_key"], node["_id"]))
             return {"contents": contents, "next_cursor": None}
+
+    def _marked_deletions(self, view):
+        if view != "trash":
+            return set()
+        return {
+            row["root_id"]
+            for row in self._find("deletions", {"state": "pending"}, {"root_id": 1})
+        }
+
+    def _marked_matches(
+        self, view, needle, filters, deleting, ordering=(), *, count=False
+    ):
+        projection = (
+            {field: 1 for field in ("name", "parent_id", "trashed", "group")}
+            if count
+            else _LIGHT
+        )
+        cursor = self._find("nodes", filters, projection).batch_size(100)
+        if ordering:
+            cursor = cursor.sort(ordering)
+        with closing(cursor):
+            for batch in batched(cursor, 100, strict=False):
+                matches = [
+                    node
+                    for node in batch
+                    if node["_id"] != ROOT_ID
+                    and node["_id"] not in deleting
+                    and needle in _fold(node["name"])
+                ]
+                chains = self._chains({node["parent_id"] for node in matches})
+                for node in matches:
+                    parents = chains.get(node["parent_id"])
+                    if parents is None:
+                        raise CorruptStoreError("Invalid catalog ancestry")
+                    if not self._hidden(parents) and not (
+                        view == "starred" and node["trashed"]
+                    ):
+                        yield node, parents
+
+    def marked_counts(self, view, query, group):
+        flag = "starred" if view == "starred" else "trashed"
+        with self._transaction(snapshot=True):
+            deleting = self._marked_deletions(view)
+            with closing(
+                self._marked_matches(
+                    view, _fold(query.strip()), {flag: True}, deleting, count=True
+                )
+            ) as matches:
+                counts = Counter(node["group"] for node, _ in matches)
+        return {
+            "total": sum(counts.values()) if group is None else counts[group],
+            "type_counts": dict(counts),
+        }
+
+    def sorted_marked_page(self, view, query, *, sort, order, group, limit, after):
+        flag = "starred" if view == "starred" else "trashed"
+        needle = _fold(query.strip())
+        direction = ASCENDING if order == "asc" else DESCENDING
+        ordering = _marked_order(sort, direction)
+        scope = hashlib.sha256(
+            json.dumps([view, needle, sort, order, group, limit]).encode()
+        ).hexdigest()
+        position = None
+        if after is not None:
+            kind, raw_key, identity = _decode_cursor(after, scope)
+            try:
+                key = json.loads(raw_key)
+                if type(key) is not list or len(key) != len(ordering) - 1:
+                    raise ValueError
+                if type(key[-1]) is not str:
+                    raise ValueError
+                if sort == "size":
+                    if type(key[0]) is not int or not 0 <= key[0] < 2**63:
+                        raise ValueError
+                elif sort == "date":
+                    _validate_timestamp(key[0])
+            except ValueError:
+                raise ValidationError("Invalid cursor") from None
+            position = (kind, [*key, identity])
+
+        filters = {flag: True}
+        if group is not None:
+            filters["group"] = group
+        contents = {}
+        last = None
+        with self._transaction(snapshot=True):
+            deleting = self._marked_deletions(view)
+            kinds = (
+                ("file",) if position and position[0] == "file" else ("folder", "file")
+            )
+            for kind in kinds:
+                section = filters | {"kind": kind}
+                if position and position[0] == kind:
+                    section |= _marked_after(ordering, position[1])
+                with closing(
+                    self._marked_matches(view, needle, section, deleting, ordering)
+                ) as matches:
+                    for node, parents in matches:
+                        if len(contents) == limit:
+                            return {"contents": contents, "next_cursor": last}
+                        identity = node["_id"]
+                        contents[identity] = self._listed(node, [*parents, node])
+                        key = [node[field] for field, _ in ordering[:-1]]
+                        last = _encode_cursor(scope, (kind, json.dumps(key), identity))
+        return {"contents": contents, "next_cursor": None}
 
     def set_starred(self, path, starred):
         if type(starred) is not bool:

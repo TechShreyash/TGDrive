@@ -198,6 +198,12 @@ Choose **Add to Starred / Remove from Starred** in the item menu. Stars are
 bookmarks, not shared access. They follow moves/renames, hide in Trash and return
 on restore; removing a star keeps the file.
 
+Starred and Trash open on the first page. Use **Next Page** to fetch more rows.
+The exact total can appear after the items. Selection carries between pages and
+through sorting. **Select All Files on This Page** selects only the visible
+page. Bulk actions include the full selection shown in the toolbar. Changing
+the search, file type, or view clears the selection.
+
 ### Search
 
 Search finds names, not document contents. It matches the **start of words**,

@@ -118,3 +118,59 @@ def test_owner_listings_page_without_losing_tied_rows(app_client):
                 assert page["next_cursor"] is None
         assert seen == identifiers(legacy)
         assert client.get(endpoint, params={"cursor": "invalid"}).status_code == 422
+
+
+@pytest.mark.parametrize("view", ["starred", "trash"])
+def test_marked_options_apply_before_paging(app_client, view):
+    client, store, _, _ = app_client
+    fixtures.login(client)
+    endpoint = "/api/v1/" + view
+    folder = store.create_folder("/", "z10")
+    names = ["file10.pdf", "file2.pdf", "file1.mp3", "file20.pdf"]
+    files = [
+        store.add_file("/", name, 10 + i, size)
+        for i, (name, size) in enumerate(zip(names, [7, 7, 2, 9], strict=True))
+    ]
+    mark = store.set_starred if view == "starred" else store.set_trashed
+    for node in [folder, *files]:
+        mark("/" + node["id"], True)
+
+    def page(**params):
+        response = client.get(endpoint, params=params)
+        assert response.status_code == 200, response.text
+        result = response.json()
+        rows = (
+            result["items"]
+            if "items" in result
+            else result["data"]["contents"].values()
+        )
+        return [row["name"] for row in rows], result
+
+    names, first = page(sort="size", order="desc", limit=3)
+    assert names == ["z10", "file20.pdf", "file2.pdf"]
+    assert "total" not in first
+    names, last = page(sort="size", order="desc", limit=3, cursor=first["next_cursor"])
+    assert names == ["file10.pdf", "file1.mp3"]
+    assert last["next_cursor"] is None
+
+    names, first = page(sort="name", order="asc", type="docs", q="FILE", limit=2)
+    assert names == ["file2.pdf", "file10.pdf"]
+    cursor = first["next_cursor"]
+    names, _ = page(
+        sort="name", order="asc", type="docs", q="FILE", limit=2, cursor=cursor
+    )
+    assert names == ["file20.pdf"]
+    for changed in ({"type": "audio"}, {"q": "file2"}, {"order": "desc"}, {"limit": 1}):
+        params = dict(
+            sort="name", order="asc", type="docs", q="FILE", limit=2, cursor=cursor
+        )
+        assert client.get(endpoint, params=params | changed).status_code == 422
+
+    counts = client.get(
+        endpoint, params={"counts": "true", "q": "file", "type": "docs"}
+    )
+    assert counts.json() == {
+        "total": 3,
+        "type_counts": {"docs": 3, "audio": 1},
+    }
+    assert page(limit=3)[0] == ["file1.mp3", "file10.pdf", "file2.pdf"]

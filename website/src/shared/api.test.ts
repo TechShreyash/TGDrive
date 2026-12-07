@@ -6,28 +6,36 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 
-it("follows a listing cursor and preserves the active search", async () => {
+it("requests one marked page at a time with the same sort and filters", async () => {
     const fetcher = vi
         .fn()
         .mockResolvedValueOnce(
             Response.json({
-                data: { contents: { first: { id: "first" } } },
+                items: [{ id: "first" }],
                 next_cursor: "opaque+/=",
             }),
         )
         .mockResolvedValueOnce(
-            Response.json({
-                data: { contents: { second: { id: "second" } } },
-                next_cursor: null,
-            }),
+            Response.json({ items: [{ id: "second" }], next_cursor: null }),
         );
     vi.stubGlobal("fetch", fetcher);
 
-    const list = await api.starred("café");
-    expect(Object.keys(list.data.contents)).toEqual(["first", "second"]);
+    const query = {
+        q: "café",
+        sort: "size",
+        order: "desc",
+        type: "docs",
+    } as const;
+    const first = await api.markedPage("starred", query);
+    expect(first.items).toEqual([{ id: "first" }]);
+    expect(fetcher).toHaveBeenCalledOnce();
+    await api.markedPage("starred", { ...query, cursor: first.next_cursor! });
     const next = new URL(fetcher.mock.calls[1][0], "https://test.invalid");
-    expect(next.searchParams.get("cursor")).toBe("opaque+/=");
-    expect(next.searchParams.get("q")).toBe("café");
+    expect(Object.fromEntries(next.searchParams)).toEqual({
+        ...query,
+        limit: "100",
+        cursor: "opaque+/=",
+    });
 });
 
 describe("request transport failures", () => {
@@ -59,7 +67,11 @@ describe("request transport failures", () => {
             vi.stubGlobal("fetch", fetcher);
 
             await expect(
-                api.trash("", controller.signal),
+                api.markedPage(
+                    "trash",
+                    { q: "", sort: "date", order: "desc" },
+                    controller.signal,
+                ),
             ).rejects.toMatchObject({ status: 408, code: "REQUEST_TIMEOUT" });
             expect(deadline).toHaveBeenCalledOnce();
             expect(controller.signal.aborted).toBe(false);

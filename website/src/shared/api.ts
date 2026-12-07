@@ -129,25 +129,16 @@ export async function request<T>(
     }
     return data as T;
 }
-async function markedItems(
-    view: "starred" | "trash",
-    q: string,
-    signal?: AbortSignal,
-) {
-    const contents: Directory["contents"] = {};
-    const params = new URLSearchParams({ q, limit: "200" });
-    let cursor: string | null | undefined;
-    for (;;) {
-        if (cursor) params.set("cursor", cursor);
-        const page = await request<{
-            data: Directory;
-            auth_home_path?: string;
-            next_cursor?: string | null;
-        }>(`/api/v1/${view}?${params}`, undefined, { signal });
-        Object.assign(contents, page.data.contents);
-        cursor = page.next_cursor;
-        if (!cursor) return { ...page, data: { ...page.data, contents } };
-    }
+export type MarkedView = "starred" | "trash";
+export interface MarkedQuery {
+    q: string;
+    sort: "name" | "size" | "date";
+    order: "asc" | "desc";
+    type?: NodeType;
+}
+export interface MarkedCounts {
+    total: number;
+    type_counts: Partial<Record<NodeType, number>>;
 }
 
 export interface BotUploadSettings {
@@ -159,7 +150,7 @@ export interface BotUploadSettings {
     encrypt: boolean;
     settings_url: string | null;
 }
-function nodeParams(query: Partial<NodeQuery> & { auth?: string }) {
+function nodeParams(query: Partial<NodeQuery> & { auth?: string; q?: string }) {
     return new URLSearchParams(
         Object.entries(query).flatMap(([key, value]) =>
             value === undefined ? [] : [[key, String(value)]],
@@ -185,8 +176,27 @@ export const api = {
             },
             { method: "PATCH" },
         ),
-    starred: (q = "", signal?: AbortSignal) =>
-        markedItems("starred", q, signal),
+    markedPage: (
+        view: MarkedView,
+        query: MarkedQuery & { cursor?: string },
+        signal?: AbortSignal,
+    ) =>
+        request<Pick<NodePage, "items" | "next_cursor">>(
+            `/api/v1/${view}?${nodeParams({ ...query, limit: 100 })}`,
+            undefined,
+            { signal },
+        ),
+    markedCounts: (
+        view: MarkedView,
+        { q, type }: Pick<MarkedQuery, "q" | "type">,
+        signal?: AbortSignal,
+    ) => {
+        const params = new URLSearchParams({ q, counts: "true" });
+        if (type) params.set("type", type);
+        return request<MarkedCounts>(`/api/v1/${view}?${params}`, undefined, {
+            signal,
+        });
+    },
     star: (path: string, starred: boolean) =>
         request("/api/v1/starred", { path, starred }, { method: "PATCH" }),
 
@@ -275,8 +285,6 @@ export const api = {
         } while (cursor);
         return folders;
     },
-    trash: (query = "", signal?: AbortSignal) =>
-        markedItems("trash", query, signal),
     search: (
         query: string,
         offset = 0,
