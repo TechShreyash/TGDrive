@@ -433,8 +433,9 @@ mutation to see the current order.
 
 For Starred and Trash, opt into an ordered page with `sort` (`name`, `date`, or
 `size`), `order` (`asc` or `desc`), or a file `type` (`folder`, `media`,
-`docs`, `audio`, or `other`). This returns `{items, next_cursor}` and defaults
-to 100 rows, ascending by name. Folders precede files in either direction.
+`docs`, `audio`, or `other`). This returns `{items, next_cursor, revision}`.
+The default is 100 rows, ascending by name. Folders precede files in either
+direction.
 Names use case- and accent-insensitive natural ordering, so `file2` precedes
 `file10` in ascending order. Date and size ties use ascending natural name,
 then ascending item ID. Name ties use ascending item ID. Continue with the
@@ -445,7 +446,9 @@ cursors described above.
 
 Request `counts=true` separately for `{total, type_counts}`. The total matches
 the search and selected type. The type counts match the search across all
-types. Both use the same visibility rules as the listing.
+types. Both use the same visibility rules as the listing. Pass the page's
+`revision` to count against that revision. A catalog change returns
+`409 MARKED_CURSOR_STALE` for that count.
 
 URL formats:
 

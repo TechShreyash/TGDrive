@@ -195,6 +195,7 @@ MarkedType = Literal["folder", "media", "docs", "audio", "other"]
 class MarkedPage(TypedDict):
     contents: dict[str, dict[str, Any]]
     next_cursor: str | None
+    revision: int
 
 
 class MarkedCounts(TypedDict):
@@ -1706,10 +1707,17 @@ class MongoStore:
                         yield node, parents
 
     def marked_counts(
-        self, view: MarkedView, query: str, group: MarkedType | None
+        self,
+        view: MarkedView,
+        query: str,
+        group: MarkedType | None,
+        *,
+        revision: int | None = None,
     ) -> MarkedCounts:
         flag = "starred" if view == "starred" else "trashed"
         with self._transaction(snapshot=True):
+            if revision is not None and self.revision != revision:
+                raise StaleMarkedCursor
             deleting = self._marked_deletions(view)
             with closing(
                 self._marked_matches(
@@ -1788,7 +1796,11 @@ class MongoStore:
                 ) as matches:
                     for node, parents in matches:
                         if len(contents) == limit:
-                            return {"contents": contents, "next_cursor": last}
+                            return {
+                                "contents": contents,
+                                "next_cursor": last,
+                                "revision": revision,
+                            }
                         identity = node["_id"]
                         contents[identity] = self._listed(node, [*parents, node])
                         # Use the source name to bound the cursor size.
@@ -1799,7 +1811,7 @@ class MongoStore:
                             [revision, *key], ensure_ascii=False, separators=(",", ":")
                         )
                         last = _encode_cursor(scope, (kind, raw_key, identity))
-        return {"contents": contents, "next_cursor": None}
+            return {"contents": contents, "next_cursor": None, "revision": revision}
 
     def set_starred(self, path, starred):
         if type(starred) is not bool:

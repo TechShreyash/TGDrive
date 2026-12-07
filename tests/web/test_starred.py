@@ -202,12 +202,15 @@ def test_sorted_cursor_becomes_stale_after_rename(app_client):
     store.set_starred("/" + second["id"], True)
     url = "/api/v1/starred"
     options = {"sort": "name", "order": "asc", "limit": 1}
-    cursor = client.get(url, params=options).json()["next_cursor"]
+    page = client.get(url, params=options).json()
+    cursor = page["next_cursor"]
     legacy_cursor = client.get(url, params={"limit": 1}).json()["next_cursor"]
     store.rename(first_path, "z.txt")
     stale = client.get(url, params=options | {"cursor": cursor})
     assert stale.status_code == 409
     assert stale.json()["code"] == "MARKED_CURSOR_STALE"
+    stale_count = client.get(url, params={"counts": True, "revision": page["revision"]})
+    assert stale_count.status_code == 409
     assert (
         client.get(url, params={"limit": 1, "cursor": legacy_cursor}).status_code == 200
     )

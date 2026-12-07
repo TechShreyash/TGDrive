@@ -29,6 +29,7 @@ interface Source {
     signal: AbortSignal;
     controller: AbortController;
     refreshing: boolean;
+    recovering: boolean;
     forward: AbortController | null;
 }
 
@@ -63,6 +64,12 @@ export function useMarkedListing() {
             background: boolean,
             recover = false,
         ) => {
+            const previousSource = source.current;
+            const recovering =
+                recover ||
+                (previousSource?.key === key &&
+                    !previousSource.signal.aborted &&
+                    previousSource.recovering);
             // A continuation validates the catalog before loading more rows. Keep the
             // pages already visited in place on an ordinary background notification.
             if (
@@ -70,7 +77,7 @@ export function useMarkedListing() {
                 displayed.current.key === key &&
                 (displayed.current.pages.length > 1 ||
                     displayed.current.pending === "refresh" ||
-                    displayed.current.retryRefresh)
+                    recovering)
             )
                 return true;
 
@@ -85,13 +92,14 @@ export function useMarkedListing() {
                 controller,
                 signal,
                 refreshing: true,
+                recovering,
                 forward: null,
             };
             source.current = current;
             setState((previous) => ({
                 ...previous,
                 pending: "refresh",
-                retryRefresh: recover,
+                retryRefresh: recovering,
                 error: "",
             }));
             try {
@@ -108,7 +116,8 @@ export function useMarkedListing() {
                     ],
                     cursor: first.next_cursor,
                 }));
-                if (recover) clearSelection();
+                current.recovering = false;
+                if (recovering) clearSelection();
 
                 let retryTimer: number | undefined;
                 signal.addEventListener(
@@ -120,7 +129,7 @@ export function useMarkedListing() {
                     try {
                         const counts = await api.markedCounts(
                             view,
-                            options,
+                            { ...options, revision: first.revision },
                             signal,
                         );
                         if (!signal.aborted)
@@ -147,6 +156,13 @@ export function useMarkedListing() {
                 };
                 void loadCounts();
                 return true;
+            } catch (error) {
+                if (recovering && !signal.aborted)
+                    setState((previous) => ({
+                        ...previous,
+                        error: errorMessage(error),
+                    }));
+                throw error;
             } finally {
                 current.refreshing = false;
                 if (!signal.aborted)
@@ -160,26 +176,15 @@ export function useMarkedListing() {
         [clearSelection],
     );
 
-    const refreshStalePage = async (current: Source) => {
-        const request = load(
+    const refreshStalePage = (current: Source) =>
+        load(
             current.key,
             current.view,
             current.options,
             current.parent,
             false,
             true,
-        );
-        const replacement = source.current;
-        try {
-            await request;
-        } catch (error) {
-            if (replacement && !replacement.signal.aborted)
-                setState((previous) => ({
-                    ...previous,
-                    error: errorMessage(error),
-                }));
-        }
-    };
+        ).catch(() => false);
 
     const next = async () => {
         const current = source.current;

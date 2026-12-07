@@ -113,6 +113,7 @@ class MarkedQuery(BaseModel):
     order: MarkedOrder | None = None
     type: MarkedType | None = None
     counts: bool = False
+    revision: int | None = Field(default=None, ge=0)
 
 
 class MoveItems(BaseModel):
@@ -402,7 +403,11 @@ def register_routes(
         try:
             if options.counts:
                 return await asyncio.to_thread(
-                    store.marked_counts, view, q, options.type
+                    store.marked_counts,
+                    view,
+                    q,
+                    options.type,
+                    revision=options.revision,
                 )
             sorted_page = (
                 options.sort is not None
@@ -441,6 +446,7 @@ def register_routes(
                 {
                     "items": list(page["contents"].values()),
                     "next_cursor": page["next_cursor"],
+                    "revision": page["revision"],
                 }
             )
         result = {"data": {"contents": page["contents"]}}

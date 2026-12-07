@@ -146,7 +146,10 @@ def test_count_retries_without_blocking_and_cannot_replace_a_filtered_count(
     expect(page.locator(".file-item-count")).to_have_text("Showing 1\u20131 of 1")
 
 
-def test_previous_cancels_next_and_stale_cursor_refreshes_page_one(server, desktop):
+@pytest.mark.parametrize("view", ["starred", "trash"])
+def test_previous_cancels_next_and_stale_cursor_refreshes_page_one(
+    server, desktop, view
+):
     _, page = desktop
     login(page, server.url)
     rows = [
@@ -171,8 +174,8 @@ def test_previous_cancels_next_and_stale_cursor_refreshes_page_one(server, deskt
         else:
             first_pages.append(route)
 
-    page.route("**/api/v1/starred?*", listing)
-    page.get_by_role("link", name="Starred", exact=True).click()
+    page.route(f"**/api/v1/{view}?*", listing)
+    page.get_by_role("link", name=view.capitalize(), exact=True).click()
     next_page = page.get_by_role("button", name="Next Page", exact=True)
     previous = page.get_by_role("button", name="Previous Page", exact=True)
     next_page.click()
@@ -201,7 +204,17 @@ def test_previous_cancels_next_and_stale_cursor_refreshes_page_one(server, deskt
         lambda req: "sort=date" in req.url and "cursor=" not in req.url
     ):
         page.get_by_role("button", name="Try Again", exact=True).click()
-    first_pages[2].fulfill(json={"items": rows[:100], "next_cursor": "two"})
+    if view == "trash":
+        # A deletion completion can replace the recovery request while it is pending.
+        with page.expect_request(
+            lambda req: "sort=date" in req.url and "cursor=" not in req.url
+        ):
+            page.evaluate(
+                """window.dispatchEvent(new CustomEvent("tgdrive:files-changed",
+                    {detail: {deletion: true}}))"""
+            )
+        expect(page.get_by_label("Select File 101.pdf", exact=True)).to_be_checked()
+    first_pages[-1].fulfill(json={"items": rows[:100], "next_cursor": "two"})
     expect(page.get_by_role("button", name="File 1.pdf", exact=True)).to_be_visible()
     expect(page.get_by_text("1 selected", exact=True)).to_have_count(0)
 

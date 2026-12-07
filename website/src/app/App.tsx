@@ -636,8 +636,8 @@ export default function App() {
         ? listingScope + folderFilter
         : undefined;
     const markedVisit = useMemo(
-        () => ({ key: markedSelectionKey }),
-        [markedSelectionKey],
+        () => ({ key: markedSelectionKey, view: isMarked ? view : undefined }),
+        [isMarked, markedSelectionKey, view],
     );
     const activeMarkedVisit = useRef(markedVisit);
     useLayoutEffect(() => {
@@ -1604,6 +1604,17 @@ export default function App() {
         const updateMarkedSelection = () =>
             markedVisit.key !== undefined &&
             activeMarkedVisit.current === markedVisit;
+        const refreshAfterAction = () => {
+            if (
+                isMarked &&
+                activeMarkedVisit.current.view !== markedVisit.view
+            ) {
+                invalidateMetadata();
+                reload();
+            } else {
+                reloadMetadata();
+            }
+        };
         let acceptedDeletion = false;
         const targetNames = new Map(
             targets.map((item) => [itemPath(item), item.name]),
@@ -1696,7 +1707,7 @@ export default function App() {
                       ? "Restored to your drive."
                       : "Deletion started.",
             );
-            reloadMetadata();
+            refreshAfterAction();
         } catch (error) {
             if (
                 type === "restore" &&
@@ -1712,7 +1723,7 @@ export default function App() {
                 (error instanceof ApiError &&
                     (!error.status || error.status >= 500))
             )
-                reloadMetadata();
+                refreshAfterAction();
             throw error;
         } finally {
             if (type !== "restore")
@@ -2578,8 +2589,8 @@ export default function App() {
                                                 : "Added to Starred.",
                                         );
                                         if (
-                                            activeMarkedVisit.current ===
-                                            markedVisit
+                                            activeMarkedVisit.current.view ===
+                                            "starred"
                                         )
                                             reloadAfterChange();
                                         else reload();
@@ -3105,17 +3116,23 @@ export default function App() {
                     }
                     onClose={closeDialog}
                     onChanged={() => {
+                        const affectsMarkedRows =
+                            dialog.type === "rename" || dialog.type === "move";
                         if (
                             isMarked &&
-                            dialog.type !== "rename" &&
-                            dialog.type !== "move"
+                            (!affectsMarkedRows ||
+                                activeMarkedVisit.current.view !==
+                                    markedVisit.view)
                         ) {
                             invalidateMetadata();
                             reload();
                         } else {
                             reloadMetadata();
                         }
-                        if (dialog.type !== "download-link") setDialog(null);
+                        if (dialog.type !== "download-link")
+                            setDialog((current) =>
+                                current === dialog ? null : current,
+                            );
                     }}
                     onMoveComplete={
                         view === "starred"
@@ -3133,6 +3150,11 @@ export default function App() {
                                                   skipped.join(", ") +
                                                   ".",
                                           );
+                                  }
+                                  if (
+                                      activeMarkedVisit.current.view ===
+                                      "starred"
+                                  ) {
                                       reloadMetadata();
                                   } else {
                                       invalidateMetadata();

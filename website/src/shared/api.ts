@@ -182,18 +182,23 @@ export const api = {
         query: MarkedQuery & { cursor?: string },
         signal?: AbortSignal,
     ) =>
-        request<Pick<NodePage, "items" | "next_cursor">>(
+        request<Pick<NodePage, "items" | "next_cursor"> & { revision: number }>(
             `/api/v1/${view}?${nodeParams({ ...query, limit: MARKED_PAGE_SIZE })}`,
             undefined,
             { signal },
         ),
     markedCounts: (
         view: MarkedView,
-        { q, type }: Pick<MarkedQuery, "q" | "type">,
+        {
+            q,
+            type,
+            revision,
+        }: Pick<MarkedQuery, "q" | "type"> & { revision: number },
         signal?: AbortSignal,
     ) => {
         const params = new URLSearchParams({ q, counts: "true" });
         if (type) params.set("type", type);
+        if (revision !== undefined) params.set("revision", String(revision));
         return request<MarkedCounts>(`/api/v1/${view}?${params}`, undefined, {
             signal,
         });
