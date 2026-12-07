@@ -98,11 +98,13 @@ unknown.
 Server interface, HTTP file and Telegram totals overlap: **do not add them
 together**.
 
-**Verified free disk space** combines the filesystem reading with the configured disk check. Without a successful check, TGDrive displays **Unavailable**. Headroom after
-the reserve is shown separately. Filesystem measurement details retain visible
-kernel/VM readings; these do not establish physical laptop capacity. Free space
-after the reserve is an observation, not space allocated to your next upload or
-protected from external writes.
+**Verified free disk space** combines the filesystem reading with the configured
+disk check. The media cache and temporary upload storage each use their own
+drive reading and free-space reserve. If the corresponding disk check does not
+return a reading, verified free space and headroom show **Unavailable**.
+**Available after reserve** shows measured free space after the reserve.
+Outstanding upload reservations are tracked separately. Filesystem measurement
+details show what the operating system or VM reports.
 
 Compare measurements over the same observation window, with the same workload,
 cache coverage and container limits. Check the observation time: stale, missing

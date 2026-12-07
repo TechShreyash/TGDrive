@@ -932,7 +932,7 @@ export default function PerformancePanel({
         } catch (cause) {
             if (!signal.aborted)
                 setUsageError(
-                    "Upload storage readings are unavailable. " +
+                    "Upload reservation readings are unavailable. " +
                         errorMessage(cause),
                 );
             return false;
@@ -1023,7 +1023,8 @@ export default function PerformancePanel({
             : resourceSummary?.memory.scope === "cgroup"
               ? (resourceSummary.memory.cgroup_limit_bytes ?? 0)
               : 0;
-    const stagingCapacity = usage?.disk_capacity ?? diskCapacity;
+    const stagingCapacity =
+        usage?.disk_capacity ?? resourceSummary?.storage.cache;
     const stagingFree =
         stagingCapacity?.backing.configured &&
         stagingCapacity.backing.available &&
@@ -2309,96 +2310,75 @@ export default function PerformancePanel({
                             <p className="performance-sample-time">
                                 {usageUpdatedAt === null
                                     ? usageError
-                                        ? "Staging figures unavailable"
-                                        : "Loading staging figures…"
+                                        ? "Upload reservation figures unavailable"
+                                        : "Loading upload reservations…"
                                     : "Upload space checked " +
                                       formatTimestamp(usageUpdatedAt)}
                             </p>
                             <ErrorNotice message={usageError} />
-                            {usage && (
-                                <div className="performance-staging-layout">
+                            <div className="performance-staging-layout">
+                                {usage && (
                                     <UsageMeter
                                         label="Upload staging reservations"
                                         used={usage.staging_reserved_bytes}
                                         total={usage.staging_budget_bytes}
                                         detail="Reserved by uploads in progress."
                                     />
-                                    <dl className="performance-facts performance-memory-details">
-                                        {stagingFree === null ? (
-                                            <div>
-                                                <dt>Upload disk space</dt>
-                                                <dd>Unverified</dd>
-                                                <dd>
-                                                    {stagingCapacity?.backing
+                                )}
+                                <dl className="performance-facts performance-memory-details">
+                                    <div>
+                                        <dt>Verified free disk space</dt>
+                                        <dd>
+                                            {stagingFree === null
+                                                ? "Unavailable"
+                                                : formatBytes(stagingFree)}
+                                        </dd>
+                                        <dd>
+                                            {stagingFree !== null
+                                                ? "Space before the free-space reserve"
+                                                : stagingCapacity?.backing
                                                         .configured
-                                                        ? "The configured disk did not return a reading."
-                                                        : "No host disk check configured."}
-                                                </dd>
-                                            </div>
-                                        ) : (
-                                            <>
-                                                {" "}
-                                                <div>
-                                                    <dt>
-                                                        Verified free disk space
-                                                    </dt>
-                                                    <dd>
-                                                        {stagingFree === null
-                                                            ? "Unavailable"
-                                                            : formatBytes(
-                                                                  stagingFree,
-                                                              )}
-                                                    </dd>
-                                                    <dd>
-                                                        Space before the
-                                                        free-space reserve
-                                                    </dd>
-                                                </div>
-                                                <div>
-                                                    <dt>
-                                                        Available after reserve
-                                                    </dt>
-                                                    <dd>
-                                                        {stagingFree === null ||
-                                                        stagingCapacity
-                                                            ?.effective
-                                                            .headroom_bytes ==
-                                                            null
-                                                            ? "Unavailable"
-                                                            : formatBytes(
-                                                                  stagingCapacity
-                                                                      .effective
-                                                                      .headroom_bytes,
-                                                              )}
-                                                    </dd>
-                                                    <dd>
-                                                        Outstanding upload
-                                                        reservations are
-                                                        separate
-                                                    </dd>
-                                                </div>
-                                            </>
-                                        )}
-                                        <div>
-                                            <dt>Maximum file size</dt>
-                                            <dd>
-                                                {typeof (
-                                                    snapshot.tuning?.values
-                                                        .max_file_size ??
-                                                    maxFileSizeBytes
-                                                ) === "number"
-                                                    ? formatBytes(
-                                                          (snapshot.tuning
-                                                              ?.values
-                                                              .max_file_size ??
-                                                              maxFileSizeBytes)!,
-                                                      )
-                                                    : "Unavailable"}
-                                            </dd>
-                                        </div>
-                                    </dl>
-                                </div>
-                            )}
+                                                  ? "The configured disk did not return a reading."
+                                                  : stagingCapacity
+                                                    ? "No host disk check configured."
+                                                    : "No upload disk reading available."}
+                                        </dd>
+                                    </div>
+                                    <div>
+                                        <dt>Available after reserve</dt>
+                                        <dd>
+                                            {stagingFree === null ||
+                                            stagingCapacity?.effective
+                                                .headroom_bytes == null
+                                                ? "Unavailable"
+                                                : formatBytes(
+                                                      stagingCapacity.effective
+                                                          .headroom_bytes,
+                                                  )}
+                                        </dd>
+                                        <dd>
+                                            Outstanding upload reservations are
+                                            separate
+                                        </dd>
+                                    </div>
+                                    <div>
+                                        <dt>Maximum file size</dt>
+                                        <dd>
+                                            {typeof (
+                                                snapshot.tuning?.values
+                                                    .max_file_size ??
+                                                maxFileSizeBytes
+                                            ) === "number"
+                                                ? formatBytes(
+                                                      (snapshot.tuning?.values
+                                                          .max_file_size ??
+                                                          maxFileSizeBytes)!,
+                                                  )
+                                                : "Unavailable"}
+                                        </dd>
+                                    </div>
+                                </dl>
+                            </div>
                         </section>
                         <section
                             className="performance-section"

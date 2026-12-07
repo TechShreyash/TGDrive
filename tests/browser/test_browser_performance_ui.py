@@ -1324,6 +1324,64 @@ def test_primary_storage_uses_verified_envelope_not_virtual_filesystem(
     expect(details).to_contain_text("846 GiB")
 
 
+@pytest.mark.parametrize("staging_reading", ["verified", "failed_probe", "missing"])
+def test_upload_headroom_uses_upload_drive_when_settings_omit_capacity(
+    server, desktop, staging_reading
+):
+    _, page = desktop
+    login(page, server.url)
+    snapshot = measured_snapshot(page, server)
+    storage = snapshot["resource_summary"]["storage"]
+    gib = 1024**3
+    if staging_reading == "missing":
+        del storage["cache"]
+    elif staging_reading == "failed_probe":
+        storage["cache"] = {
+            **storage["data"],
+            "backing": {
+                "configured": True,
+                "available": False,
+                "total_bytes": None,
+                "free_bytes": None,
+                "used_bytes": None,
+            },
+            "effective": {
+                "available": False,
+                "total_bytes": None,
+                "free_bytes": None,
+                "headroom_bytes": None,
+            },
+            "scope": "backing_unavailable",
+        }
+    else:
+        storage["cache"] = {
+            **storage["data"],
+            "backing": {**storage["data"]["backing"], "free_bytes": 12 * gib},
+            "effective": {
+                **storage["data"]["effective"],
+                "free_bytes": 12 * gib,
+                "headroom_bytes": 10 * gib,
+            },
+        }
+    management = page.request.get(server.url + "/api/v1/settings").json()
+    management["stats"].pop("disk_capacity", None)
+    page.route("**/api/v1/settings", lambda route: route.fulfill(json=management))
+    page.route("**/api/v1/performance", lambda route: route.fulfill(json=snapshot))
+    page.goto(server.url + "/?view=performance")
+    page.get_by_role("tab", name="Server resources", exact=True).click()
+
+    media = page.locator('[data-storage="effective"]')
+    expect(media).to_contain_text("25 GiB available after reserve")
+    staging = page.get_by_role("region", name="Temporary upload storage")
+    expect(staging).to_contain_text("Upload space checked")
+    headroom = staging.get_by_text("Available after reserve", exact=True).locator(
+        "+ dd"
+    )
+    expect(headroom).to_have_text(
+        "10 GiB" if staging_reading == "verified" else "Unavailable"
+    )
+
+
 def test_live_speed_headlines_are_compact_without_rounding_to_false_zero(
     server, desktop
 ):
