@@ -103,9 +103,10 @@ disk check. The **Disk and caches** section pairs the data drive reading
 (`DATA_DIR`) with the retained media cache reserve. **Temporary upload storage**
 pairs the upload drive reading (`CACHE_DIR`) with the staging reserve. If the
 corresponding disk check does not return a reading, verified free space and
-headroom show **Unavailable**. If the latest settings request fails or omits
-upload disk capacity, the card uses the current Performance reading. If that
-reading is also missing, upload disk capacity shows **Unavailable**.
+headroom show **Unavailable**. If the settings reading is missing, expired,
+or its refresh fails, the card uses the current Performance reading. Upload disk
+readings expire after 15 seconds, even while a refresh is pending. If neither
+source has a current reading, upload disk capacity shows **Unavailable**.
 **Available after reserve** shows measured free space after the reserve. Other
 processes can change free space between readings. The upload reservation
 timestamp identifies the last successful settings refresh. Filesystem measurement

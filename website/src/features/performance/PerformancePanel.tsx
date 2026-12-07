@@ -805,6 +805,32 @@ export function loadPoints(
 }
 const LIVE_POLL_MS = 5000;
 const HISTORY_POLL_MS = 60000;
+const STAGING_CAPACITY_MAX_AGE_MS = 15000;
+
+function useCurrentStagingCapacity(expiresAt: number | null) {
+    const [expiredAt, setExpiredAt] = useState<number | null>(null);
+
+    useEffect(() => {
+        if (expiresAt === null) return;
+        const expire = () => setExpiredAt(expiresAt);
+        const timer = setTimeout(expire, Math.max(0, expiresAt - Date.now()));
+        const expireOnVisibilityChange = () => {
+            if (Date.now() >= expiresAt) expire();
+        };
+        document.addEventListener("visibilitychange", expireOnVisibilityChange);
+        return () => {
+            clearTimeout(timer);
+            document.removeEventListener(
+                "visibilitychange",
+                expireOnVisibilityChange,
+            );
+        };
+    }, [expiresAt]);
+
+    return (
+        expiresAt !== null && expiredAt !== expiresAt && Date.now() < expiresAt
+    );
+}
 
 function usePerformancePoll(
     load: (signal: AbortSignal) => Promise<boolean>,
@@ -849,6 +875,8 @@ export default function PerformancePanel({
     maxFileSizeBytes?: number;
 } = {}) {
     const [snapshot, setSnapshot] = useState<PerformanceSnapshot | null>(null);
+    const [performanceStagingExpiresAt, setPerformanceStagingExpiresAt] =
+        useState<number | null>(null);
     const [error, setError] = useState("");
     const [usage, setUsage] = useState<ManagementStats | null>(null);
     const [usageError, setUsageError] = useState("");
@@ -885,6 +913,16 @@ export default function PerformancePanel({
             const value = await performanceApi.snapshot(signal);
             if (signal.aborted) return false;
             setSnapshot(value);
+            const storageSampledAt = value.resource_summary?.sampled_at;
+            const storageAgeMs =
+                storageSampledAt == null
+                    ? null
+                    : Math.max(0, (value.server.at - storageSampledAt) * 1000);
+            setPerformanceStagingExpiresAt(
+                storageAgeMs === null || !Number.isFinite(storageAgeMs)
+                    ? null
+                    : Date.now() + STAGING_CAPACITY_MAX_AGE_MS - storageAgeMs,
+            );
             setError("");
             return true;
         } catch (cause) {
@@ -1027,10 +1065,19 @@ export default function PerformancePanel({
             : resourceSummary?.memory.scope === "cgroup"
               ? (resourceSummary.memory.cgroup_limit_bytes ?? 0)
               : 0;
-    const currentUsage = usageError ? null : usage;
-    const performanceStagingCapacity = error
-        ? undefined
-        : resourceSummary?.storage.cache;
+    const settingsStagingCurrent = useCurrentStagingCapacity(
+        usageUpdatedAt === null
+            ? null
+            : usageUpdatedAt * 1000 + STAGING_CAPACITY_MAX_AGE_MS,
+    );
+    const performanceStagingCurrent = useCurrentStagingCapacity(
+        performanceStagingExpiresAt,
+    );
+    const currentUsage = settingsStagingCurrent && !usageError ? usage : null;
+    const performanceStagingCapacity =
+        performanceStagingCurrent && !error
+            ? resourceSummary?.storage.cache
+            : undefined;
     const stagingCapacity =
         currentUsage?.disk_capacity ?? performanceStagingCapacity;
     const stagingFilesystemFree = measuredNumber(
