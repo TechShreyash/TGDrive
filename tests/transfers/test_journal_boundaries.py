@@ -145,6 +145,76 @@ async def test_first_job_write_contains_context_and_is_hidden_until_ack(
     assert backend.db.jobs.find_one({"_id": job.id})["data"]["context"] == job.context
 
 
+async def test_clear_history_commits_only_display_state_during_job_activity(
+    journal_app,
+    monkeypatch,
+):
+    client, registry, backend, uploads = journal_app
+    store = uploads.manager.store
+    saved = store.add_file("/", "existing.bin", 13, 3)
+    retryable = await registry.create(
+        "uploading",
+        context={"kind": "upload", "multipart_plan": {"parts": [{"random_id": 20}]}},
+    )
+    await registry.update(retryable.id, status=TransferStatus.ERROR)
+    active = await registry.create("uploading", context={"kind": "upload"})
+    await registry.update(active.id, status=TransferStatus.RUNNING)
+    copy_review = await registry.create(
+        "downloading",
+        context={
+            "source_kind": "telegram",
+            "bot_intake": {"dispatched": True, "random_id": 30},
+        },
+    )
+    await registry.update(copy_review.id, status=TransferStatus.ERROR)
+    entered, release = threading.Event(), threading.Event()
+    original = backend.write
+
+    def write(collection, method, *args, **kwargs):
+        if collection is backend.db.jobs and method == "delete_many":
+            entered.set()
+            assert release.wait(5), "History clear was not released"
+        return original(collection, method, *args, **kwargs)
+
+    monkeypatch.setattr(backend, "write", write)
+    route = "/api/v1/transfers/history"
+    clearing = asyncio.create_task(client.request("DELETE", route, json={}))
+    completing = None
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        retryable.context["multipart_plan"]["parts"][0]["random_id"] = 21
+        completing = asyncio.create_task(
+            registry.update(active.id, status=TransferStatus.COMPLETED)
+        )
+        current = (await client.get(f"/api/v1/jobs/{active.id}")).json()
+        assert current["status"] == "running"
+    finally:
+        release.set()
+    cleared = await clearing
+    assert cleared.status_code == 200
+    assert cleared.json() == {"cleared": 1}
+    assert completing is not None
+    await completing
+    assert store.resolve_id(saved["id"]) == "/" + saved["id"]
+
+    reopened = TransferRegistry(mongo=backend.db.jobs, mongo_backend=backend)
+    try:
+        assert {row["id"] for row in (await reopened.history())["jobs"]} == {
+            active.id,
+            copy_review.id,
+        }
+        recovered = await reopened.retry(retryable.id)
+        assert recovered.context["multipart_plan"]["parts"] == [{"random_id": 20}]
+        assert recovered.status is TransferStatus.QUEUED
+        assert not recovered.history_hidden
+        assert reopened.get(copy_review.id).bot_intake_review_required
+        assert not (
+            await reopened.review_bot_intake(copy_review.id)
+        ).bot_intake_review_required
+    finally:
+        reopened.close()
+
+
 @pytest.mark.parametrize("fail", [False, True])
 async def test_cancel_flags_wait_for_ack_and_keep_parallel_part_references(
     journal_app, monkeypatch, fail

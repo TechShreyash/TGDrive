@@ -634,7 +634,7 @@ Each numbered page holds 20 finished tasks. Browser-owned tasks take slots first
 a server offset fills the remaining slots. Folder-selection metadata keeps
 partially received local folders out of server-only counts.
 
-Numbered history reads ordered task summaries from a rebuildable MongoDB
+Numbered and cursor history read ordered task summaries from a rebuildable MongoDB
 index. An exact archived task total is maintained in the same transactions as
 index changes. Unfiltered pages read that total and adjust it for active jobs
 that belong to archived folders. Filtered pages evaluate literal substring
@@ -644,19 +644,22 @@ page so the shared aggregation stays bounded. The reader loads all archived
 members for the selected tasks. Archived jobs remain the backup source of truth.
 The first history request after an upgrade or restore starts a restartable
 backfill in fenced batches. The legacy reader serves history until the new
-index is complete. An indexed cursor API is also available. Deletion notices
-are separate from transfer history.
+index is complete. Cursor requests seek after a task boundary and read ahead
+one task to determine whether another page exists. Deletion notices are
+separate from transfer history.
 
-Manual history clearing deletes archived summaries and persists a hidden marker
-on terminal live jobs, preserving their recovery contexts, staged-byte ownership
-and backup barriers. Hidden jobs stay out of history and are not archived when
+Manual history clearing deletes archived summaries and updates only the display
+marker on terminal live jobs in a fenced MongoDB transaction. Recovery context,
+staged-byte ownership, backup barriers and stored files are preserved. Jobs
+with pending bot-copy cleanup or review remain visible. Hidden jobs stay out of
+history and are not archived when
 pruned. Job polling marks them `history_cleared` so other browsers can reconcile
 completion before removing their rows. A job that resumes or is retried becomes
 visible again.
 Queued/running jobs and members of unfinished folders are excluded. The browser
 also excludes folders still receiving device files and removes its finished
 receipts only after the server confirms success. Failed requests leave browser
-rows available for retry; a partially completed server clear is safe to repeat.
+rows available for retry.
 
 Browser `initiatedHere` markers scope floating panels; global history includes
 other browsers. URL imports retain server identity/origin across reloads without

@@ -145,7 +145,7 @@ async def test_name_search_filters_before_cursor_pagination_across_archives(tmp_
     (await registry.prune(now=time.time() + 2))
     first = await registry.history(status="finished", query="RÉSUMÉ [.*]", limit=2)
     assert [row["id"] for row in first["jobs"]] == ["match-2", "match-1"]
-    assert first["has_more"]
+    assert first["has_more"] is True
     second = await registry.history(
         status="finished",
         query="résumé [.*]",
@@ -180,12 +180,12 @@ async def test_history_cursor_filters_and_deletions_are_independent_of_live_evic
     (await add(registry, "failed", TransferStatus.ERROR, created=1008))
     first = await registry.history(limit=3)
     assert [job["name"] for job in first["jobs"]] == ["failed", "running", "queued"]
-    assert first["has_more"]
+    assert first["has_more"] is True
     second = await registry.history(
         limit=3, before=(first["next_before"], first["next_before_id"])
     )
     assert [job["name"] for job in second["jobs"]] == ["4", "3", "2"]
-    assert second["has_more"]
+    assert second["has_more"] is True
     third = await registry.history(
         limit=3, before=(second["next_before"], second["next_before_id"])
     )
@@ -254,7 +254,7 @@ async def test_finished_history_pages_mix_terminal_outcomes_without_active_jobs(
         (await add(registry, "queued", TransferStatus.QUEUED, created=1004))
         first = await registry.history(status="finished", limit=2)
         assert [job["name"] for job in first["jobs"]] == ["failed", "cancelled"]
-        assert first["has_more"]
+        assert first["has_more"] is True
         second = await registry.history(
             status="finished",
             limit=2,
@@ -369,17 +369,27 @@ class HistoryMongo:
         self.rows.pop(query["_id"], None)
 
     def delete_many(self, query):
+        kinds = query["$or"][0]["summary.kind"]["$nin"]
+        folders = query["$or"][1]["summary.folder_upload.id"]["$nin"]
         removed = [
             identity
             for identity, row in self.rows.items()
             if row.get("archived") is True
             and row["status"] in query["status"]["$in"]
-            and row["summary"].get("folder_upload", {}).get("id")
-            not in query["summary.folder_upload.id"]["$nin"]
+            and (
+                row["summary"]["kind"] not in kinds
+                or row["summary"].get("folder_upload", {}).get("id") not in folders
+            )
         ]
         for identity in removed:
             del self.rows[identity]
         return SimpleNamespace(deleted_count=len(removed))
+
+    def update_many(self, query, update):
+        for identity in query["_id"]["$in"]:
+            self.rows[identity]["data"]["context"]["history_cleared"] = update["$set"][
+                "data.context.history_cleared"
+            ]
 
 
 @pytest.fixture(params=["memory", "mongo"])
@@ -599,7 +609,7 @@ async def test_numbered_pages_count_folders_once_and_keep_every_member(task_regi
     assert first["total_tasks"] == 22
     assert first["total_pages"] == 2
     assert len(first["jobs"]) == 20
-    assert first["has_more"]
+    assert first["has_more"] is True
     second = await registry.task_history(status="finished", page=2, limit=20)
     assert len(second["jobs"]) == 73
     assert {row["id"] for row in second["jobs"] if row.get("folder_upload")} == set(
@@ -689,6 +699,125 @@ async def test_task_status_and_search_apply_before_pagination_across_live_archiv
     (await registry.update(running.id, status=TransferStatus.COMPLETED))
     assert (await registry.task_history(status="running"))["jobs"] == []
     assert (await registry.task_history(status="finished"))["total_tasks"] == 2
+
+
+async def test_history_http_cursor_and_numbered_pages_keep_each_task_together(tmp_path):
+    settings = make_settings(tmp_path)
+    store = new_store(tmp_path / "cursor-catalog")
+    runtime = FakeRuntime(store)
+    runtime.mongo = cast(FakeMongoBackend, for_directory(tmp_path))
+    registry = runtime.transfers.registry = registry_for(
+        tmp_path / "jobs", ttl_seconds=1
+    )
+    folder = folder_metadata(name="Café [.*]", created=3000)
+    await add(
+        registry,
+        "Archived photo",
+        TransferStatus.COMPLETED,
+        identity="archived-child",
+        created=3100,
+        folder_upload=folder,
+    )
+    await add(
+        registry,
+        "CAFÉ [.*].txt",
+        TransferStatus.COMPLETED,
+        identity="archived-file",
+        created=2000,
+    )
+    await registry.prune(now=time.time() + 2)
+    await add(
+        registry,
+        "Unmatched photo",
+        TransferStatus.RUNNING,
+        identity="active-child",
+        created=3200,
+        folder_upload=folder,
+    )
+    await add(
+        registry,
+        "Standalone pivot",
+        TransferStatus.COMPLETED,
+        identity="pivot",
+        created=3050,
+    )
+    await add(
+        registry,
+        "Cafe\u0301 [.*].zip",
+        TransferStatus.COMPLETED,
+        identity="live-file",
+        created=2000,
+    )
+
+    route = "/api/v1/transfers/history"
+    try:
+        with TestClient(
+            create_app(settings, runtime=runtime), base_url="https://testserver"
+        ) as client:
+            login(client)
+            # Old cursors point to jobs in descending job timestamp and ID order,
+            # even when the anchor belongs to a folder.
+            legacy = client.get(
+                route, params={"limit": 1, "before": 3200, "before_id": "active-child"}
+            )
+            assert legacy.status_code == 200
+            assert [row["id"] for row in legacy.json()["jobs"]] == ["archived-child"]
+            assert legacy.json()["next_before_id"] == "archived-child"
+            continued = client.get(
+                route,
+                params={
+                    "limit": 1,
+                    "before": legacy.json()["next_before"],
+                    "before_id": legacy.json()["next_before_id"],
+                },
+            )
+            assert [row["id"] for row in continued.json()["jobs"]] == ["pivot"]
+            assert continued.json()["next_before_id"] == "pivot"
+            continued = client.get(
+                route, params={"limit": 1, "before": 3050, "before_id": "pivot"}
+            )
+            assert [row["id"] for row in continued.json()["jobs"]] == ["live-file"]
+            continued = client.get(
+                route, params={"limit": 1, "before": 2000, "before_id": "live-file"}
+            )
+            assert [row["id"] for row in continued.json()["jobs"]] == ["archived-file"]
+            assert not continued.json()["has_more"]
+
+            params = {"limit": 1, "q": "  CAFE\u0301 [.*]  "}
+            for status, expected in (
+                (
+                    "all",
+                    [
+                        ["archived-child", "active-child"],
+                        ["live-file"],
+                        ["archived-file"],
+                    ],
+                ),
+                ("finished", [["live-file"], ["archived-file"]]),
+                ("running", [["archived-child", "active-child"]]),
+            ):
+                cursor = {}
+                for page, identities in enumerate(expected, start=1):
+                    numbered = client.get(
+                        route, params=params | {"status": status, "page": page}
+                    )
+                    continued = client.get(
+                        route, params=params | {"status": status} | cursor
+                    )
+                    assert numbered.status_code == continued.status_code == 200
+                    result = continued.json()
+                    assert [row["id"] for row in result["jobs"]] == identities
+                    assert [row["id"] for row in numbered.json()["jobs"]] == identities
+                    assert result["has_more"] == (page < len(expected))
+                    if result["has_more"]:
+                        assert result["next_before_id"].startswith(("job:", "folder:"))
+                    cursor = {
+                        "before": result["next_before"],
+                        "before_id": result["next_before_id"],
+                    }
+    finally:
+        registry.close()
+        store.close()
 
 
 async def test_folder_task_metadata_survives_mongo_history_reopen(tmp_path):

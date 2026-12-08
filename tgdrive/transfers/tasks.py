@@ -10,16 +10,17 @@ import math
 import re
 import secrets
 import time
-import unicodedata
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable, Iterator
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from functools import wraps
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from aiohttp import ClientConnectionError, ClientPayloadError
+from pymongo.client_session import ClientSession
 from pymongo.collection import Collection
 from pymongo.errors import PyMongoError
 from telethon.errors import RpcCallFailError, ServerError, TimedOutError
@@ -27,7 +28,27 @@ from telethon.errors import RpcCallFailError, ServerError, TimedOutError
 from tgdrive.observability.log_descriptions import BOT_CHECK_MY_FILES
 from tgdrive.observability.owner_logs import TRANSFER_AREAS, Outcome, OwnerLogs
 from tgdrive.storage.mongo import DatabaseUnavailable
-from tgdrive.transfers.task_history_index import TaskHistoryIndex, task_identity
+from tgdrive.transfers.task_history import (
+    FOLDER_KINDS,
+    STATUS_RANKS,
+    CursorHistoryPage,
+    HistoryCursor,
+    HistoryJob,
+    HistoryPage,
+    HistoryQuery,
+    NumberedHistoryPage,
+    ProjectedTask,
+    cursor_page,
+    fold_name,
+    folder_identity,
+    job_key,
+    legacy_statuses,
+    observe_task,
+    ordered_members,
+    task_identity,
+    task_key,
+)
+from tgdrive.transfers.task_history_index import TaskHistoryIndex
 
 logger = logging.getLogger(__name__)
 _DEFAULT_CANCEL_GRACE_SECONDS = 10.0
@@ -335,6 +356,23 @@ class TransferRecord:
             self.committed.context.get("torrent_parent_id")
             or self.committed.context.get("archive_parent_id")
         ) or (self.terminal and bool(self.committed.context.get("history_cleared")))
+
+    @property
+    def history_visible(self) -> bool:
+        return (
+            not self.history_hidden and self.committed.context.get("kind") != "delete"
+        )
+
+    @property
+    def history_kind(self) -> str:
+        context = self.committed.context
+        return context.get("source_kind", context.get("kind", "upload"))
+
+    @property
+    def history_folder(self) -> str | None:
+        return folder_identity(
+            self.history_kind, self.committed.context.get("folder_upload")
+        )
 
     @property
     def bot_intake_copy_uncertain(self) -> bool:
@@ -1175,9 +1213,7 @@ class TransferRegistry:
         record = record.committed
         summary = record.as_dict() | {
             "name": record.context.get("name") or "Transfer",
-            "kind": record.context.get(
-                "source_kind", record.context.get("kind", "upload")
-            ),
+            "kind": record.history_kind,
             "destination": record.context.get("destination", "/"),
             "retained": retained,
         }
@@ -1187,37 +1223,36 @@ class TransferRegistry:
             )
         return summary
 
+    @staticmethod
+    def history_archive(record: TransferRecord) -> dict[str, Any]:
+        record = record.committed
+        summary = TransferRegistry.history_snapshot(record, retained=False)
+        return {
+            "_id": record.id,
+            "archived": True,
+            "created_at": record.created_at,
+            "status": record.status.value,
+            "search_name": fold_name(summary["name"]),
+            "summary": summary,
+        }
+
     async def _remove(self, transfer_id: str) -> None:
         record = self._records[transfer_id]
-        summary = (
-            self.history_snapshot(record, retained=False)
-            if record.terminal
-            and not record.history_hidden
-            and record.context.get("kind") != "delete"
-            and not record.context.get("torrent_parent_id")
-            and not record.context.get("archive_parent_id")
+        archive = (
+            self.history_archive(record)
+            if record.terminal and record.history_visible
             else None
         )
         if self._mongo is not None:
-            if summary is not None:
-                archive = {
-                    "_id": transfer_id,
-                    "archived": True,
-                    "created_at": record.created_at,
-                    "status": record.status.value,
-                    "search_name": unicodedata.normalize(
-                        "NFC", summary["name"]
-                    ).casefold(),
-                    "summary": summary,
-                }
+            if archive is not None:
                 if self._history_index is not None:
                     await _owned_worker(self._history_index.archive, archive)
                 else:
                     await self._write("replace_one", {"_id": transfer_id}, archive)
             else:
                 await self._write("delete_one", {"_id": transfer_id})
-        if self._mongo is None and summary is not None:
-            self._history[transfer_id] = summary
+        if self._mongo is None and archive is not None:
+            self._history[transfer_id] = archive["summary"]
             # Nonpersistent test runtimes stay bounded; MongoDB archives are paged.
             if len(self._history) > self._max_entries:
                 oldest = min(
@@ -1229,90 +1264,73 @@ class TransferRegistry:
         self._last_progress_commit.pop(transfer_id, None)
         self._logged.pop(transfer_id, None)
 
-    @staticmethod
-    def _history_matches(row, statuses, before, query=""):
-        return (
-            row.get("kind") != "delete"
-            and (not statuses or row["status"] in statuses)
-            and (before is None or (row["created_at"], row["id"]) < before)
-            and query
-            in unicodedata.normalize("NFC", str(row.get("name", ""))).casefold()
+    async def history(
+        self,
+        *,
+        status: str = "all",
+        before: HistoryCursor | None = None,
+        limit: int = 50,
+        query: str = "",
+    ) -> CursorHistoryPage:
+        result = await self._read_history(
+            HistoryQuery(
+                status=status, limit=limit, query=query, cursor=True, before=before
+            )
         )
+        return cast(CursorHistoryPage, result)
 
-    def _archived_history(self, statuses, before, limit, term=""):
-        if self._mongo is not None:
-            query: dict[str, Any] = {"archived": True}
-            if statuses:
-                query["status"] = {"$in": list(statuses)}
-            if term:
-                query["search_name"] = {"$regex": re.escape(term)}
-            if before is not None:
-                at, identity = before
-                query["$or"] = [
+    def _legacy_history(
+        self, live: list[HistoryJob], options: HistoryQuery, before: HistoryCursor
+    ) -> CursorHistoryPage:
+        """Continue an in-flight traversal using the original ungrouped cursor."""
+        statuses = legacy_statuses(options.status)
+
+        def matches(row: HistoryJob) -> bool:
+            return (
+                row.get("kind") != "delete"
+                and row["status"] in statuses
+                and job_key(row) < before
+                and options.query in fold_name(row.get("name", ""))
+            )
+
+        if self._mongo is None:
+            archived = (
+                copy.deepcopy(row)
+                for row in list(self._history.values())
+                if matches(row)
+            )
+        else:
+            at, identity = before
+            archive_filter: dict[str, Any] = {
+                "archived": True,
+                "status": {"$in": list(statuses)},
+                "$or": [
                     {"created_at": {"$lt": at}},
                     {"created_at": at, "_id": {"$lt": identity}},
-                ]
-            cursor = self._mongo.find(query).sort([("created_at", -1), ("_id", -1)])
-            return [row["summary"] for row in cursor.limit(limit)]
-        return sorted(
-            (
-                row
-                for row in list(self._history.values())
-                if self._history_matches(row, statuses, before, term)
-            ),
-            key=lambda row: (row["created_at"], row["id"]),
-            reverse=True,
-        )[:limit]
-
-    async def history(self, *, status="all", before=None, limit=50, query=""):
-        statuses = {
-            "all": (),
-            "finished": ("completed", "error", "cancelled"),
-            "queued": ("queued",),
-            "running": ("running", "cancelling"),
-            "completed": ("completed",),
-            "error": ("error",),
-            "cancelled": ("cancelled",),
-        }
-        if (
-            status not in statuses
-            or not 1 <= limit <= 200
-            or not isinstance(query, str)
-            or len(query) > 255
-        ):
-            raise ValueError("Invalid transfer history page")
-        query = unicodedata.normalize("NFC", query.strip()).casefold()
-        selected = statuses[status]
-        # Snapshot live progress on the event loop; only the DB lookup runs in a thread.
-        live = [
-            row
-            for record in self.list()
-            if not record.history_hidden
-            and self._history_matches(
-                row := self.history_snapshot(record), selected, before, query
+                ],
+            }
+            if options.query:
+                archive_filter["search_name"] = {"$regex": re.escape(options.query)}
+            cursor = (
+                self._mongo.find(archive_filter)
+                .sort([("created_at", -1), ("_id", -1)])
+                .limit(options.limit + 1)
             )
-        ]
-        archived = await asyncio.to_thread(
-            self._archived_history, selected, before, limit + 1, query
-        )
-        merged = {row["id"]: row for row in archived}
-        merged.update({row["id"]: row for row in live})
-        ordered = sorted(
-            merged.values(),
-            key=lambda row: (row["created_at"], row["id"]),
-            reverse=True,
-        )
-        has_more = len(ordered) > limit
-        page = ordered[:limit]
-        return {
-            "jobs": page,
-            "has_more": has_more,
-            "next_before": page[-1]["created_at"] if has_more else None,
-            "next_before_id": page[-1]["id"] if has_more else None,
-        }
+            try:
+                archived = iter([row["summary"] for row in cursor])
+            finally:
+                cursor.close()
+        members = {row["id"]: row for row in archived}
+        members.update((row["id"], row) for row in live if matches(row))
+        ordered = sorted(members.values(), key=job_key, reverse=True)
+        jobs = ordered[: options.limit]
+        anchor = job_key(jobs[-1]) if len(ordered) > options.limit else None
+        return cursor_page(jobs, anchor)
 
-    def _task_archive_rows(self, selected=None):
-        """Stream summaries; numbered pages never materialize the whole archive."""
+    def _task_archive_rows(
+        self, selected: set[str] | None = None, *, session: ClientSession | None = None
+    ) -> Iterator[HistoryJob]:
+        """Only read full summaries for selected tasks."""
         if self._mongo is not None:
             query: dict[str, Any] = {"archived": True}
             if selected is not None:
@@ -1346,7 +1364,11 @@ class TransferRegistry:
                     "summary.folder_upload.created_at": 1,
                 }
             )
-            cursor = self._mongo.find(query, projection)
+            cursor = (
+                self._mongo.find(query, projection, session=session)
+                if session is not None
+                else self._mongo.find(query, projection)
+            )
             try:
                 for document in cursor.batch_size(200):
                     yield document["summary"]
@@ -1357,111 +1379,71 @@ class TransferRegistry:
             if selected is None or task_identity(row) in selected:
                 yield copy.deepcopy(row)
 
-    @staticmethod
-    def _task_status(statuses):
-        if statuses & {"running", "cancelling"}:
-            return "running"
-        if "queued" in statuses:
-            return "queued"
-        if "error" in statuses:
-            return "error"
-        return "completed" if statuses == {"completed"} else "cancelled"
-
     def _numbered_history(
-        self, live, *, status, page, limit, query, offset, exclude_folders
-    ):
+        self, live: list[HistoryJob], options: HistoryQuery
+    ) -> HistoryPage:
         live_ids = {row["id"] for row in live}
-        tasks = {}
-        excluded = {"folder:" + identity for identity in exclude_folders}
+        tasks: dict[str, ProjectedTask] = {}
+        excluded = {"folder:" + identity for identity in options.exclude_folders}
+        status, query, limit = options.status, options.query, options.limit
+        page, offset, before = options.page, options.offset, options.before
 
-        def observe(row, *, archived=False):
-            if row.get("kind") == "delete":
-                return
-            identity = task_identity(row)
-            if identity in excluded:
-                return
-            folder = row.get("folder_upload")
-            created_at = (
-                folder.get("created_at", row["created_at"])
-                if identity.startswith("folder:")
-                else row["created_at"]
+        # Read task summaries and selected members from the same MongoDB view
+        # while the index is rebuilding.
+        backend = self._mongo_backend
+        snapshot = (
+            backend.client.start_session(snapshot=True)
+            if self._history_index is not None and backend is not None
+            else nullcontext()
+        )
+        with snapshot as session:
+            for row in self._task_archive_rows(session=session):
+                if row["id"] not in live_ids:
+                    observe_task(tasks, row, query, excluded, archived=True)
+            for row in live:
+                observe_task(tasks, row, query, excluded)
+            matching = sorted(
+                (
+                    task
+                    for task in tasks.values()
+                    if task["matches"]
+                    and task["status_rank"] in STATUS_RANKS[status]
+                    and (before is None or task_key(task) < before)
+                ),
+                key=task_key,
+                reverse=True,
             )
-            entry = tasks.setdefault(
-                identity,
-                {
-                    "created_at": created_at,
-                    "statuses": set(),
-                    "matches": False,
-                    "archived": False,
-                },
-            )
-            entry["created_at"] = min(entry["created_at"], created_at)
-            entry["statuses"].add(row["status"])
-            entry["archived"] |= archived
-            names = [row.get("name", "")]
-            if identity.startswith("folder:"):
-                names.append(folder.get("name", ""))
-            entry["matches"] |= any(
-                query in unicodedata.normalize("NFC", str(name)).casefold()
-                for name in names
-            )
-
-        for row in self._task_archive_rows():
-            if row["id"] not in live_ids:
-                observe(row, archived=True)
-        for row in live:
-            observe(row)
-        matching = [
-            identity
-            for identity, entry in tasks.items()
-            if entry["matches"]
-            and (
-                status == "all"
-                or (
-                    status == "finished"
-                    and self._task_status(entry["statuses"])
-                    in {"completed", "cancelled", "error"}
+            total = len(matching)
+            pages = max(1, (total + limit - 1) // limit)
+            if offset is None:
+                page = min(page, pages)
+                offset = (page - 1) * limit
+            selected = [task["task_id"] for task in matching[offset : offset + limit]]
+            archived_ids = {
+                identity for identity in selected if tasks[identity]["archived"]
+            }
+            archived = (
+                (
+                    row
+                    for row in self._task_archive_rows(archived_ids, session=session)
+                    if row["id"] not in live_ids
                 )
-                or status == self._task_status(entry["statuses"])
+                if archived_ids
+                else ()
             )
-        ]
-        matching.sort(
-            key=lambda identity: (tasks[identity]["created_at"], identity), reverse=True
-        )
-        total = len(matching)
-        pages = max(1, (total + limit - 1) // limit)
-        if offset is None:
-            page = min(page, pages)
-            offset = (page - 1) * limit
-        selected = matching[offset : offset + limit]
-        selected_ids = set(selected)
-        members = {}
-        archived_ids = {
-            identity for identity in selected if tasks[identity]["archived"]
-        }
-        if archived_ids:
-            for row in self._task_archive_rows(archived_ids):
-                if row["id"] not in live_ids and task_identity(row) in selected_ids:
-                    members[row["id"]] = row
-        for row in live:
-            if task_identity(row) in selected_ids:
-                members[row["id"]] = row
-        order = {identity: index for index, identity in enumerate(selected)}
-        jobs = sorted(
-            members.values(),
-            key=lambda row: (
-                order[task_identity(row)],
-                row["created_at"],
-                row["id"],
-            ),
-        )
+            jobs = ordered_members(selected, archived, live)
+        has_more = offset + limit < total
+        if options.cursor:
+            return cursor_page(
+                jobs, task_key(tasks[selected[-1]]) if has_more else None
+            )
         return {
             "jobs": jobs,
             "page": page,
             "page_size": limit,
             "total_tasks": total,
             "total_pages": pages,
-            "has_more": offset + limit < total,
+            "has_more": has_more,
             "offset": offset,
             "next_offset": min(total, offset + limit),
         }
@@ -1469,51 +1451,54 @@ class TransferRegistry:
     async def task_history(
         self,
         *,
-        status="all",
-        page=1,
-        limit=20,
-        query="",
-        offset=None,
-        exclude_folders=(),
-    ):
+        status: str = "all",
+        page: int = 1,
+        limit: int = 20,
+        query: str = "",
+        offset: int | None = None,
+        exclude_folders: Iterable[str] = (),
+    ) -> NumberedHistoryPage:
+        result = await self._read_history(
+            HistoryQuery(
+                status=status,
+                page=page,
+                limit=limit,
+                query=query,
+                offset=offset,
+                exclude_folders=tuple(exclude_folders),
+            )
+        )
+        return cast(NumberedHistoryPage, result)
+
+    async def _read_history(self, options: HistoryQuery) -> HistoryPage:
         if (
-            status
-            not in {
-                "all",
-                "finished",
-                "queued",
-                "running",
-                "completed",
-                "error",
-                "cancelled",
-            }
-            or type(page) is not int
-            or page < 1
-            or type(limit) is not int
-            or not 1 <= limit <= 200
-            or not isinstance(query, str)
-            or len(query) > 255
-            or (offset is not None and (type(offset) is not int or offset < 0))
+            options.status not in STATUS_RANKS
+            or type(options.page) is not int
+            or options.page < 1
+            or type(options.limit) is not int
+            or not 1 <= options.limit <= 200
+            or not isinstance(options.query, str)
+            or len(options.query) > 255
+            or (
+                options.offset is not None
+                and (type(options.offset) is not int or options.offset < 0)
+            )
         ):
-            raise ValueError("Invalid transfer task page")
+            raise ValueError("Invalid transfer history page")
         # Progress and recovery contexts belong to the event loop. The worker
         # sees copied public snapshots and streams archived summaries in batches.
         live = [
             self.history_snapshot(record)
             for record in self.list()
-            if not record.history_hidden
+            if record.history_visible
         ]
-        options = dict(
-            status=status,
-            page=page,
-            limit=limit,
-            query=unicodedata.normalize("NFC", query.strip()).casefold(),
-            offset=offset,
-            exclude_folders=tuple(exclude_folders),
-        )
+        options = replace(options, query=fold_name(options.query.strip()))
+        before = options.before
+        if before is not None and not before[1].startswith(("job:", "folder:")):
+            return await asyncio.to_thread(self._legacy_history, live, options, before)
         if self._history_index is not None:
             result = await asyncio.to_thread(
-                self._history_index.numbered, live, **options
+                self._history_index.numbered, live, options
             )
             if result is not None:
                 return result
@@ -1525,7 +1510,7 @@ class TransferRegistry:
                 self._history_builder = asyncio.create_task(
                     self._rebuild_history_index(), name="transfer-history-index"
                 )
-        return await asyncio.to_thread(self._numbered_history, live, **options)
+        return await asyncio.to_thread(self._numbered_history, live, options)
 
     async def _rebuild_history_index(self):
         index = self._history_index
@@ -1547,50 +1532,65 @@ class TransferRegistry:
     async def clear_history(self, *, exclude_folders=()) -> int:
         """Forget finished display history without discarding recovery contexts."""
         async with self._journal_lock:
-            active_folders = set(exclude_folders)
-            for record in self._records.values():
-                folder = record.context.get("folder_upload")
-                if not record.terminal and isinstance(folder, dict):
-                    active_folders.add(folder["id"])
+            visible = [record for record in self.list() if record.history_visible]
+            active_folders = set(exclude_folders) | {
+                folder
+                for record in visible
+                if not record.terminal and (folder := record.history_folder) is not None
+            }
+            live = [
+                record
+                for record in visible
+                if record.terminal
+                and record.history_folder not in active_folders
+                and not _bot_cleanup_pending(record.context)
+                and not _bot_cleanup_pending(record.committed.context)
+            ]
 
             if self._mongo is not None:
+                live_ids = [record.id for record in live]
+                marker = {"$set": {"data.context.history_cleared": True}}
                 query: dict[str, Any] = {
                     "archived": True,
                     "status": {"$in": [status.value for status in _TERMINAL]},
-                    "summary.folder_upload.id": {"$nin": sorted(active_folders)},
+                    "$or": [
+                        {"summary.kind": {"$nin": list(FOLDER_KINDS)}},
+                        {"summary.folder_upload.id": {"$nin": sorted(active_folders)}},
+                    ],
                 }
                 if self._history_index is not None:
                     cleared = await _owned_worker(
-                        self._history_index.clear, query, active_folders
+                        self._history_index.clear,
+                        query,
+                        active_folders,
+                        live_ids,
+                        marker,
                     )
                 else:
                     result = await self._write("delete_many", query)
                     cleared = result.deleted_count
+                    if live_ids:
+                        await self._write(
+                            "update_many", {"_id": {"$in": live_ids}}, marker
+                        )
             else:
                 removed = [
                     identity
                     for identity, row in self._history.items()
-                    if row.get("folder_upload", {}).get("id") not in active_folders
+                    if folder_identity(row.get("kind"), row.get("folder_upload"))
+                    not in active_folders
                 ]
                 for identity in removed:
                     del self._history[identity]
                 cleared = len(removed)
 
-            for record in self._records.values():
-                folder = record.context.get("folder_upload", {})
-                if (
-                    record.terminal
-                    and not record.history_hidden
-                    and record.context.get("kind") != "delete"
-                    and not _bot_cleanup_pending(record.context)
-                    and folder.get("id") not in active_folders
-                ):
-                    # Retained errors may still own staged bytes, send identities or
-                    # backup barriers. Hide their history, keeping recovery intact.
-                    record.context["history_cleared"] = True
-                    await self._persist(record)
-                    cleared += 1
-            return cleared
+            # Workers can prepare recovery changes between journal commits. A
+            # history clear commits only the display marker, never that context.
+            for record in live:
+                record.context["history_cleared"] = True
+                if record.id in self._durable:
+                    self._durable[record.id]["context"]["history_cleared"] = True
+            return cleared + len(live)
 
     def close(self) -> None:
         if self._tasks or self._finalizers:
