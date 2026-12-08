@@ -136,7 +136,7 @@ class Transport:
                 channel, path.read_bytes()
             )
         result = self.remote.receipts[identity]
-        await self.verify_capsule(channel, result, expected_size, expected_sha256)
+        await self._verify_archive(channel, result, expected_size, expected_sha256)
         if pin:
             if can_pin is not None and not await can_pin():
                 return None
@@ -163,8 +163,11 @@ class Transport:
 
     async def verify_capsule(self, channel, message_id, size, digest):
         await self.verify(channel, message_id, size)
+        await self._verify_archive(channel, message_id, size, digest)
+
+    async def _verify_archive(self, channel, message_id, size, digest):
         content = self.remote.messages[channel, message_id]
-        if hashlib.sha256(content).hexdigest() != digest:
+        if len(content) != size or hashlib.sha256(content).hexdigest() != digest:
             raise ReplicaTransportError(
                 "The remote recovery archive checksum did not match.",
                 "REPLICA_VERIFY_FAILED",
@@ -2606,7 +2609,7 @@ async def test_disable_during_recovery_archive_verification_preserves_surviving_
         await replica.inspect_recovery(BACKUP, TOKEN, replica.key())
         token = "345678:" + "z" * 30
         await replica.recover_to(REPLACEMENT, token, str(REPLACEMENT))
-        original_verify = Transport.verify_capsule
+        original_verify = Transport._verify_archive
 
         async def disable_after_verify(self, channel, *args):
             await original_verify(self, channel, *args)
@@ -2614,7 +2617,7 @@ async def test_disable_during_recovery_archive_verification_preserves_surviving_
                 await replica.action("disable")
                 await replica.action("resume")
 
-        monkeypatch.setattr(Transport, "verify_capsule", disable_after_verify)
+        monkeypatch.setattr(Transport, "_verify_archive", disable_after_verify)
         async with replica._operation:
             await replica._recover_copy(replica.journal.get("recovery"))
 
