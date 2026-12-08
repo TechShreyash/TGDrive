@@ -111,8 +111,20 @@ export function useMarkedListing() {
                 const first = await api.markedPage(view, options, signal);
                 if (signal.aborted) return false;
                 const restored = [first.items];
+                let focused =
+                    focusId && first.items.some(({ id }) => id === focusId)
+                        ? 0
+                        : -1;
                 let cursor = first.next_cursor;
-                while (cursor && restored.length <= restorePage) {
+                // Replay the saved cursor chain. If the row moved past its
+                // former page, check one adjoining page without scanning the list.
+                while (
+                    cursor &&
+                    (restored.length <= restorePage ||
+                        (focusId &&
+                            focused < 0 &&
+                            restored.length === restorePage + 1))
+                ) {
                     try {
                         const result = await api.markedPage(
                             view,
@@ -123,6 +135,12 @@ export function useMarkedListing() {
                             cursor = null;
                             break;
                         }
+                        if (
+                            focused < 0 &&
+                            focusId &&
+                            result.items.some(({ id }) => id === focusId)
+                        )
+                            focused = restored.length;
                         restored.push(result.items);
                         cursor = result.next_cursor;
                     } catch (error) {
@@ -131,6 +149,16 @@ export function useMarkedListing() {
                             error instanceof ApiError &&
                             error.code === "MARKED_CURSOR_STALE"
                         ) {
+                            if (recover) {
+                                restored.length = 1;
+                                focused =
+                                    focusId &&
+                                    first.items.some(({ id }) => id === focusId)
+                                        ? 0
+                                        : -1;
+                                cursor = first.next_cursor;
+                                break;
+                            }
                             return await load(
                                 key,
                                 view,
@@ -138,24 +166,27 @@ export function useMarkedListing() {
                                 parent,
                                 false,
                                 true,
+                                restorePage,
+                                focusId,
                             );
                         }
+                        // The saved page remains usable if only the optional
+                        // adjoining page failed to load.
+                        if (restored.length > restorePage) break;
                         throw error;
                     }
                 }
                 if (signal.aborted) return false;
-                const focused = focusId
-                    ? restored.findIndex((rows) =>
-                          rows.some(({ id }) => id === focusId),
-                      )
-                    : -1;
                 setState((previous) => ({
                     ...empty,
                     key,
                     pages: restored.map((rows, index) =>
                         reconcileDriveItems(previous.pages[index] ?? [], rows),
                     ),
-                    page: focused < 0 ? restored.length - 1 : focused,
+                    page:
+                        focused < 0
+                            ? Math.min(restorePage, restored.length - 1)
+                            : focused,
                     cursor,
                 }));
                 current.recovering = false;
@@ -218,20 +249,49 @@ export function useMarkedListing() {
         [clearSelection],
     );
 
-    const restoreVisitedPage = useCallback((key: string, page: number) => {
-        const current = source.current;
-        const previous = displayed.current;
-        if (
-            current?.signal.aborted ||
-            previous.key !== key ||
-            page >= previous.pages.length ||
-            page === previous.page
-        )
-            return;
-        current?.forward?.abort();
-        if (current) current.forward = null;
-        setState((prior) => ({ ...prior, page, pending: null }));
-    }, []);
+    const restoreVisitedPage = useCallback(
+        (key: string, page: number, focusId: string) => {
+            const current = source.current;
+            const previous = displayed.current;
+            if (
+                current?.key !== key ||
+                current.signal.aborted ||
+                current.refreshing ||
+                previous.key !== key
+            )
+                return;
+            const focused = focusId
+                ? previous.pages.findIndex((rows) =>
+                      rows.some(({ id }) => id === focusId),
+                  )
+                : -1;
+            if (
+                focusId &&
+                focused < 0 &&
+                previous.cursor &&
+                previous.pages.length <= page + 1
+            ) {
+                void load(
+                    current.key,
+                    current.view,
+                    current.options,
+                    current.parent,
+                    false,
+                    false,
+                    page,
+                    focusId,
+                ).catch(() => false);
+                return;
+            }
+            const wanted = focused >= 0 ? focused : page;
+            if (wanted >= previous.pages.length || wanted === previous.page)
+                return;
+            current.forward?.abort();
+            current.forward = null;
+            setState((prior) => ({ ...prior, page: wanted, pending: null }));
+        },
+        [load],
+    );
 
     const refreshStalePage = (current: Source) =>
         load(

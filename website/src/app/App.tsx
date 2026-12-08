@@ -708,26 +708,38 @@ export default function App() {
     }, [markedVisit]);
     const listingPending = displayedKey !== listingKey;
     const showingMarked = !listingPending && marked.key === listingKey;
+    const historicalItem = location.previewFromListing
+        ? location.previewId
+        : location.returningToListing
+          ? location.highlightId
+          : "";
     useEffect(() => {
-        if (isMarked && !location.previewId)
-            restoreVisitedMarkedPage(listingKey, location.position.page);
-        // Restore the entry once and confirm its listing key.
-        // Check the listing key at that point so an old marked result cannot win.
+        if (isMarked && (!location.previewId || location.previewFromListing))
+            restoreVisitedMarkedPage(
+                listingKey,
+                location.position.page,
+                historicalItem,
+            );
+        // Restore the entry once, using the current listing key.
     }, [location.position, location.previewId]);
     useEffect(() => {
         if (showingMarked && !location.previewId)
             rememberListing({ page: marked.page });
     }, [showingMarked, marked.page, location.previewId]);
-    const listingSort = isSearch
-        ? searchSort
-        : isMarked
-          ? markedSort
-          : folderSort;
-    const listingOrder = isSearch
-        ? searchOrder
-        : isMarked
-          ? markedOrder
-          : folderOrder;
+    const listingSort = isRecent
+        ? "modified"
+        : isSearch
+          ? searchSort
+          : isMarked
+            ? markedSort
+            : folderSort;
+    const listingOrder = isRecent
+        ? "desc"
+        : isSearch
+          ? searchOrder
+          : isMarked
+            ? markedOrder
+            : folderOrder;
     const matchesSavedListing =
         (location.position.sort === undefined ||
             location.position.sort === listingSort) &&
@@ -1237,6 +1249,21 @@ export default function App() {
                         isRecent ? (savedPage + 1) * 100 : undefined,
                     );
                     const target = location.highlightId;
+                    // Recent has no item lookup. Check the adjoining page when an
+                    // insertion has shifted the row just beyond the saved page.
+                    if (
+                        !background &&
+                        isRecent &&
+                        target &&
+                        next.cursor &&
+                        !next.rows.some((row) => row?.id === target)
+                    ) {
+                        const request = { cursor: next.cursor, limit: 100 };
+                        const adjacent = await fetchPage(request).catch(
+                            () => null,
+                        );
+                        if (adjacent) next = applyPage(next, request, adjacent);
+                    }
                     let wanted = Math.min(
                         background ? folderPage.current : savedPage,
                         Math.max(0, Math.ceil(next.total / 100) - 1),
@@ -1320,7 +1347,7 @@ export default function App() {
                             mutation === displayedMarkedMutation.current,
                         false,
                         savedPage,
-                        location.returningToListing ? location.highlightId : "",
+                        historicalItem,
                     );
                     return (
                         loaded &&
@@ -1466,35 +1493,40 @@ export default function App() {
             })
             .finally(() => source.pending.delete(key));
     }, []);
-    const highlightLookup = useRef("");
+    const highlightLookup = useRef<{
+        source: NonNullable<typeof pageSource.current>;
+    } | null>(null);
+    useLayoutEffect(() => {
+        highlightLookup.current = null;
+    }, [listingKey, location.highlightId]);
     useEffect(() => {
-        // "Show in folder" while this folder is already open: no reload runs, so
-        // find the item's page here when it is beyond the loaded rows.
+        // Same-folder reveal doesn't trigger a listing reload. Follow the
+        // currently owned fetcher if a refresh replaces it mid-lookup.
         const target = location.highlightId;
-        const source = pageSource.current;
-        const lookup = listingKey + target;
         if (
             !target ||
             loading ||
             !isPaged ||
             isRecent ||
-            !source ||
-            highlightLookup.current === lookup ||
             pages.rows.some((item) => item?.id === target)
         )
             return;
-        highlightLookup.current = lookup;
-        void source
-            .fetch({ around: target, limit: 1 })
-            .then((found) => {
-                if (
-                    highlightLookup.current === lookup &&
-                    pageSource.current === source &&
-                    found.index !== undefined
-                )
-                    ensurePage(Math.floor(found.index / 100));
-            })
-            .catch(() => {});
+        const lookup = () => {
+            const source = pageSource.current;
+            if (!source || highlightLookup.current?.source === source) return;
+            const request = { source };
+            highlightLookup.current = request;
+            void source
+                .fetch({ around: target, limit: 1 })
+                .catch(() => null)
+                .then((found) => {
+                    if (highlightLookup.current !== request) return;
+                    if (pageSource.current !== source) lookup();
+                    else if (found?.index !== undefined)
+                        ensurePage(Math.floor(found.index / 100));
+                });
+        };
+        lookup();
     }, [
         location.highlightId,
         listingKey,

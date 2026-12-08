@@ -141,6 +141,55 @@ def test_history_restores_the_second_starred_page_and_preview(server, desktop):
     expect(page.locator(".file-row.selected")).to_have_count(0)
 
 
+def test_shifted_preview_replays_the_adjacent_marked_page(server, desktop):
+    _, page = desktop
+    login(page, server.url)
+    rows = [
+        {"id": f"row-{i}", "name": f"File {i}.txt", "path": "/", "type": "file"}
+        for i in range(1, 203)
+    ]
+    stale = False
+    replays = []
+
+    def listing(route):
+        nonlocal stale
+        params = parse_qs(urlparse(route.request.url).query)
+        if params.get("counts") == ["true"]:
+            data = {"total": len(rows), "type_counts": {"docs": len(rows)}}
+        else:
+            start = int(params.get("cursor", ["0"])[0])
+            replays.append(start)
+            if stale and start == 100:
+                stale = False
+                route.fulfill(status=409, json={"code": "MARKED_CURSOR_STALE"})
+                return
+            data = {
+                "items": rows[start : start + 100],
+                "next_cursor": str(start + 100) if start + 100 < len(rows) else None,
+            }
+        route.fulfill(json=data)
+
+    page.route("**/api/v1/starred?*", listing)
+    page.get_by_role("link", name="Starred", exact=True).click()
+    page.get_by_role("button", name="Next Page", exact=True).click()
+    item = page.get_by_role("button", name="File 200.txt", exact=True)
+    item.press("Enter")
+    close = page.get_by_role("button", name="Close Preview", exact=True)
+    expect(close).to_be_visible()
+
+    rows.insert(0, {"id": "inserted", "name": "New.txt", "path": "/", "type": "file"})
+    stale = True
+    replays.clear()
+    page.reload()
+    expect(close).to_be_visible()
+    assert replays == [0, 100, 0, 100, 200]
+    page.go_back()
+    expect(item).to_be_focused()
+    expect(page.locator(".pagination")).to_contain_text("Showing 201\u2013203")
+    page.go_forward()
+    expect(close).to_be_visible()
+
+
 def test_count_retries_without_blocking_and_cannot_replace_a_filtered_count(
     server, desktop
 ):
