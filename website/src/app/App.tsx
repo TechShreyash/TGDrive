@@ -105,7 +105,7 @@ import {
     COMPACT_LAYOUT_QUERY,
     NAVIGATION_DRAWER_QUERY,
 } from "../shared/responsive";
-import type { FileSort } from "../features/files/SortMenu";
+import { SORT_OPTIONS, type FileSort } from "../features/files/SortMenu";
 import {
     DEFAULT_FILE_SORT,
     defaultSortOrder,
@@ -165,6 +165,52 @@ const ChannelBackup = lazy(() =>
     import("../features/backup/ChannelBackup").catch(ownerPageUnavailable),
 );
 
+interface ListingPosition {
+    page: number;
+    focus: string;
+    sort?: FileSort;
+    order?: SortOrder;
+    filter?: FileFilter;
+    query: string;
+}
+
+function listingPosition(): ListingPosition {
+    const position = window.history.state?.tgdriveListing;
+    return {
+        page:
+            Number.isSafeInteger(position?.page) && position.page >= 0
+                ? position.page
+                : 0,
+        focus: typeof position?.focus === "string" ? position.focus : "",
+        sort: SORT_OPTIONS.find(({ value }) => value === position?.sort)?.value,
+        order:
+            position?.order === "asc" || position?.order === "desc"
+                ? position.order
+                : undefined,
+        filter: ["all", "folder", "media", "docs", "audio", "other"].find(
+            (value): value is FileFilter => value === position?.filter,
+        ),
+        query: typeof position?.query === "string" ? position.query : "",
+    };
+}
+
+function rememberListing(update: Partial<ListingPosition>) {
+    const current = listingPosition();
+    if (
+        Object.entries(update).every(
+            ([key, value]) => current[key as keyof ListingPosition] === value,
+        )
+    )
+        return;
+    const next = { ...current, ...update };
+    if (next.page !== current.page && update.focus === undefined)
+        next.focus = "";
+    window.history.replaceState(
+        { ...window.history.state, tgdriveListing: next },
+        "",
+    );
+}
+
 function getLocation() {
     const url = new URL(window.location.href);
     const path = url.searchParams.get("path") || "/";
@@ -197,7 +243,9 @@ function getLocation() {
             ? section!
             : "cache",
         previewId: url.searchParams.get("preview") || "",
-        returningToFolder: false,
+        previewFromListing: window.history.state?.tgdrivePreview === true,
+        position: listingPosition(),
+        returningToListing: false,
         highlightId:
             typeof window.history.state?.tgdriveHighlight === "string"
                 ? window.history.state.tgdriveHighlight
@@ -338,17 +386,26 @@ export default function App() {
     const folderPage = useRef(0);
     const marked = useMarkedListing();
     const loadMarked = marked.load;
+    const restoreVisitedMarkedPage = marked.restoreVisitedPage;
     const [[markedSort, markedOrder], setMarkedSort] = useState<
         [FileSort, SortOrder]
-    >([DEFAULT_FILE_SORT, defaultSortOrder(DEFAULT_FILE_SORT)]);
-    const [folderSort, setFolderSort] = useState<FileSort>(DEFAULT_FILE_SORT);
+    >(() => [
+        location.position.sort ?? DEFAULT_FILE_SORT,
+        location.position.order ?? defaultSortOrder(DEFAULT_FILE_SORT),
+    ]);
+    const [folderSort, setFolderSort] = useState<FileSort>(
+        location.position.sort ?? DEFAULT_FILE_SORT,
+    );
     const [folderOrder, setFolderOrder] = useState<SortOrder>(
-        defaultSortOrder(DEFAULT_FILE_SORT),
+        location.position.order ?? defaultSortOrder(DEFAULT_FILE_SORT),
     );
     const [folderFilterState, setFolderFilterState] = useState<{
         path: string;
         filter: FileFilter;
-    }>({ path: "", filter: "all" });
+    }>(() => ({
+        path: location.view + location.path + location.auth,
+        filter: location.position.filter ?? "all",
+    }));
     const [loading, setLoading] = useState(true);
     const [loadFailure, setLoadFailure] = useState<{
         message: string;
@@ -366,14 +423,16 @@ export default function App() {
     const [query, setQuery] = useState("");
     const [scopedSearch, setScopedSearch] = useState({
         view: location.view,
-        query: "",
+        query: location.position.query,
     });
     const scopedQuery =
         scopedSearch.view === location.view ? scopedSearch.query : "";
     const [searchOffset, setSearchOffset] = useState(searchHistoryOffset);
-    const [searchSort, setSearchSort] = useState<FileSort>(DEFAULT_FILE_SORT);
+    const [searchSort, setSearchSort] = useState<FileSort>(
+        location.position.sort ?? DEFAULT_FILE_SORT,
+    );
     const [searchOrder, setSearchOrder] = useState<SortOrder>(
-        defaultSortOrder(DEFAULT_FILE_SORT),
+        location.position.order ?? defaultSortOrder(DEFAULT_FILE_SORT),
     );
     const [displayedSearchOffset, setDisplayedSearchOffset] = useState(0);
     const [searchMore, setSearchMore] = useState(false);
@@ -649,6 +708,75 @@ export default function App() {
     }, [markedVisit]);
     const listingPending = displayedKey !== listingKey;
     const showingMarked = !listingPending && marked.key === listingKey;
+    const historicalItem = location.previewFromListing
+        ? location.previewId
+        : location.returningToListing
+          ? location.highlightId
+          : "";
+    useEffect(() => {
+        if (isMarked && (!location.previewId || location.previewFromListing))
+            restoreVisitedMarkedPage(
+                listingKey,
+                location.position.page,
+                historicalItem,
+            );
+        // Restore the entry once, using the current listing key.
+    }, [location.position, location.previewId]);
+    useEffect(() => {
+        if (showingMarked && !location.previewId)
+            rememberListing({ page: marked.page });
+    }, [showingMarked, marked.page, location.previewId]);
+    const listingSort = isRecent
+        ? "modified"
+        : isSearch
+          ? searchSort
+          : isMarked
+            ? markedSort
+            : folderSort;
+    const listingOrder = isRecent
+        ? "desc"
+        : isSearch
+          ? searchOrder
+          : isMarked
+            ? markedOrder
+            : folderOrder;
+    const matchesSavedListing =
+        (location.position.sort === undefined ||
+            location.position.sort === listingSort) &&
+        (location.position.order === undefined ||
+            location.position.order === listingOrder) &&
+        (location.position.filter === undefined ||
+            location.position.filter === folderFilter) &&
+        (!isMarked || location.position.query === scopedQuery);
+    const restoredPage = matchesSavedListing ? location.position.page : 0;
+    useEffect(() => {
+        if (!isFiles || location.previewId) return;
+        const current = listingPosition();
+        const query = isMarked ? scopedQuery : "";
+        const changed =
+            current.sort !== undefined &&
+            (current.sort !== listingSort ||
+                current.order !== listingOrder ||
+                current.filter !== folderFilter ||
+                current.query !== query);
+        rememberListing({
+            sort: listingSort,
+            order: listingOrder,
+            filter: folderFilter,
+            query,
+            ...(changed ? { page: 0, focus: "" } : {}),
+        });
+    }, [
+        isFiles,
+        isMarked,
+        currentPath,
+        view,
+        location.previewId,
+        listingSort,
+        listingOrder,
+        folderFilter,
+        scopedQuery,
+    ]);
     const changingType =
         isPaged && listingPending && displayedKey.startsWith(listingPrefix);
     const changingSort =
@@ -697,6 +825,7 @@ export default function App() {
         [isMarked, listingPending, keepListing, isPaged, pages, plainDirectory],
     );
     const loadedListing = useRef<string | null>(null);
+    const restoredPosition = useRef<ListingPosition | null>(null);
     const listingRefresh = useRef<ReturnType<
         typeof createListingRefreshQueue
     > | null>(null);
@@ -857,15 +986,30 @@ export default function App() {
                     : null;
             setSearchOffset(searchHistoryOffset());
             const next = getLocation();
-            const folder = window.history.state?.tgdriveReturnFolder;
-            setLocation((previous) =>
-                typeof folder === "string" &&
-                previous.view === "files" &&
-                !previous.previewId &&
-                previous.auth === next.auth &&
-                previous.path ===
-                    (next.path.startsWith("/share_") ? "/share_" : "/") + folder
-                    ? { ...next, highlightId: folder, returningToFolder: true }
+            const { sort, order, filter, query } = next.position;
+            if (next.view === "starred" || next.view === "trash") {
+                if (sort && order) setMarkedSort([sort, order]);
+                setScopedSearch({ view: next.view, query });
+            } else if (next.path.startsWith("/search_")) {
+                if (sort && order) {
+                    setSearchSort(sort);
+                    setSearchOrder(order);
+                }
+            } else if (next.view === "files" && sort && order) {
+                setFolderSort(sort);
+                setFolderOrder(order);
+            }
+            setFolderFilterState({
+                path: next.view + next.path + next.auth,
+                filter: filter ?? "all",
+            });
+            setLocation(
+                !next.previewId && next.position.focus
+                    ? {
+                          ...next,
+                          highlightId: next.position.focus,
+                          returningToListing: true,
+                      }
                     : next,
             );
             setDialog(null);
@@ -981,7 +1125,10 @@ export default function App() {
             ownSearchNavigation.current = null;
         } else {
             setQuery(isSearch ? currentPath.slice(8) : "");
-            setScopedSearch({ view: location.view, query: "" });
+            setScopedSearch({
+                view: location.view,
+                query: listingPosition().query,
+            });
             setSearchExpanded(false);
         }
         if (!isSearch && !isPublic && view === "files")
@@ -1049,6 +1196,10 @@ export default function App() {
         const queue = createListingRefreshQueue(async () => {
             clearTimeout(retryTimer);
             const background = loadedListing.current === listingKey;
+            const savedPage =
+                !background && restoredPosition.current !== location.position
+                    ? restoredPage
+                    : 0;
             setFilterFailure("");
             if (!background) loadedListing.current = null;
             setLoading(!background);
@@ -1095,13 +1246,32 @@ export default function App() {
                     let next = await loadPrefix(
                         background ? pagesRef.current : emptyFolderPages,
                         fetchPage,
-                        isRecent ? 100 : undefined,
+                        isRecent ? (savedPage + 1) * 100 : undefined,
                     );
                     const target = location.highlightId;
-                    let wanted = background ? folderPage.current : 0;
+                    // Recent has no item lookup. Check the adjoining page when an
+                    // insertion has shifted the row just beyond the saved page.
+                    if (
+                        !background &&
+                        isRecent &&
+                        target &&
+                        next.cursor &&
+                        !next.rows.some((row) => row?.id === target)
+                    ) {
+                        const request = { cursor: next.cursor, limit: 100 };
+                        const adjacent = await fetchPage(request).catch(
+                            () => null,
+                        );
+                        if (adjacent) next = applyPage(next, request, adjacent);
+                    }
+                    let wanted = Math.min(
+                        background ? folderPage.current : savedPage,
+                        Math.max(0, Math.ceil(next.total / 100) - 1),
+                    );
                     if (
                         !background &&
                         !changingType &&
+                        !isRecent &&
                         target &&
                         !next.rows.some((item) => item?.id === target)
                     ) {
@@ -1126,6 +1296,7 @@ export default function App() {
                     .then((next) => {
                         if (controller.signal.aborted) return false;
                         loadedListing.current = listingKey;
+                        restoredPosition.current = location.position;
                         setToast((current) =>
                             current?.message === retryNotice ? null : current,
                         );
@@ -1148,6 +1319,7 @@ export default function App() {
                 if (controller.signal.aborted) return false;
                 update();
                 loadedListing.current = listingKey;
+                restoredPosition.current = location.position;
                 setDisplayedKey(listingKey);
                 setToast((current) =>
                     current?.message === retryNotice ? null : current,
@@ -1173,6 +1345,9 @@ export default function App() {
                         controller.signal,
                         background &&
                             mutation === displayedMarkedMutation.current,
+                        false,
+                        savedPage,
+                        historicalItem,
                     );
                     return (
                         loaded &&
@@ -1298,6 +1473,7 @@ export default function App() {
     ]);
     const ensurePage = useCallback((page: number) => {
         folderPage.current = page;
+        if (!getLocation().previewId) rememberListing({ page });
         const source = pageSource.current;
         const request = source && pageRequest(pagesRef.current, page);
         if (!source || !request) return;
@@ -1317,34 +1493,49 @@ export default function App() {
             })
             .finally(() => source.pending.delete(key));
     }, []);
-    const highlightLookup = useRef("");
+    const highlightLookup = useRef<{
+        source: NonNullable<typeof pageSource.current>;
+    } | null>(null);
+    useLayoutEffect(() => {
+        highlightLookup.current = null;
+    }, [listingKey, location.highlightId]);
     useEffect(() => {
-        // "Show in folder" while this folder is already open: no reload runs, so
-        // find the item's page here when it is beyond the loaded rows.
+        // Same-folder reveal doesn't trigger a listing reload. Follow the
+        // currently owned fetcher if a refresh replaces it mid-lookup.
         const target = location.highlightId;
-        const source = pageSource.current;
-        const lookup = listingKey + target;
         if (
             !target ||
             loading ||
             !isPaged ||
-            !source ||
-            highlightLookup.current === lookup ||
+            isRecent ||
             pages.rows.some((item) => item?.id === target)
         )
             return;
-        highlightLookup.current = lookup;
-        void source
-            .fetch({ around: target, limit: 1 })
-            .then((found) => {
-                if (
-                    highlightLookup.current === lookup &&
-                    found.index !== undefined
-                )
-                    ensurePage(Math.floor(found.index / 100));
-            })
-            .catch(() => {});
-    }, [location.highlightId, listingKey, loading, isPaged, pages, ensurePage]);
+        const lookup = () => {
+            const source = pageSource.current;
+            if (!source || highlightLookup.current?.source === source) return;
+            const request = { source };
+            highlightLookup.current = request;
+            void source
+                .fetch({ around: target, limit: 1 })
+                .catch(() => null)
+                .then((found) => {
+                    if (highlightLookup.current !== request) return;
+                    if (pageSource.current !== source) lookup();
+                    else if (found?.index !== undefined)
+                        ensurePage(Math.floor(found.index / 100));
+                });
+        };
+        lookup();
+    }, [
+        location.highlightId,
+        listingKey,
+        loading,
+        isPaged,
+        isRecent,
+        pages,
+        ensurePage,
+    ]);
     const previewLookup = useRef("");
     useEffect(() => {
         if (!isFiles || isSearch || view === "trash" || view === "starred")
@@ -1374,10 +1565,12 @@ export default function App() {
             !location.previewId ||
             loading ||
             listingPending ||
-            view !== "files"
+            (view !== "files" && !(isMarked && location.previewFromListing))
         )
             return;
-        const item = directory.contents[location.previewId];
+        const item = isMarked
+            ? marked.rows.find((row) => row.id === location.previewId)
+            : directory.contents[location.previewId];
         if (item?.type === "file") setDialog({ type: "preview", item });
         const source = pageSource.current;
         const lookup = listingKey + location.previewId;
@@ -1385,12 +1578,14 @@ export default function App() {
             return;
         // A preview link to an item beyond the loaded rows.
         previewLookup.current = lookup;
+        let active = true;
         void source
             .fetch({ around: location.previewId, limit: 1 })
             .then((page) => {
                 const found = page.items[0];
                 // A refresh replaces the page source, so match the request instead.
                 if (
+                    active &&
                     previewLookup.current === lookup &&
                     found?.id === location.previewId &&
                     found.type === "file"
@@ -1398,12 +1593,19 @@ export default function App() {
                     setDialog({ type: "preview", item: found });
             })
             .catch(() => {});
+        return () => {
+            active = false;
+            if (previewLookup.current === lookup) previewLookup.current = "";
+        };
     }, [
         location.previewId,
+        location.previewFromListing,
         directory.contents,
+        view,
+        isMarked,
+        marked.rows,
         loading,
         listingPending,
-        view,
         isPaged,
         listingKey,
     ]);
@@ -1556,19 +1758,16 @@ export default function App() {
             notify(errorMessage(cause), true);
         }
     };
-    const finishFolderReturn = useCallback(() => {
+    const finishListingReturn = useCallback(() => {
         setLocation((current) =>
-            current.returningToFolder
-                ? { ...current, highlightId: "", returningToFolder: false }
+            current.returningToListing
+                ? { ...current, highlightId: "", returningToListing: false }
                 : current,
         );
     }, []);
     const open = (item: DriveItem) => {
+        rememberListing({ focus: item.id });
         if (item.type === "folder") {
-            window.history.replaceState(
-                { ...window.history.state, tgdriveReturnFolder: item.id },
-                "",
-            );
             navigate(
                 (isPublic ? "/share_" : "/") + item.id,
                 "files",
@@ -1583,7 +1782,9 @@ export default function App() {
             }
             url.searchParams.set("preview", item.id);
             window.history.pushState(
-                { ...window.history.state, tgdrivePreview: true },
+                isRecent
+                    ? { tgdrivePreview: true }
+                    : { ...window.history.state, tgdrivePreview: true },
                 "",
                 url.pathname + url.search,
             );
@@ -2531,11 +2732,16 @@ export default function App() {
                             }
                             shareRefreshKey={String(metadataRefresh)}
                             highlightId={location.highlightId}
+                            pageRestore={location.position}
                             onReturnFocus={
-                                location.returningToFolder
-                                    ? finishFolderReturn
+                                location.returningToListing
+                                    ? finishListingReturn
                                     : undefined
                             }
+                            onItemFocus={(focus) => {
+                                if (!location.previewId)
+                                    rememberListing({ focus });
+                            }}
                             loading={
                                 !keepListing && (loading || listingPending)
                             }

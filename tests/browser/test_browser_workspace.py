@@ -12,7 +12,7 @@ if os.environ.get("TGDRIVE_E2E") != "1":
     pytest.skip("Set TGDRIVE_E2E=1 to run Chromium checks", allow_module_level=True)
 
 import tests.browser.test_browser_e2e as fixtures
-from tests.browser.node_pages import NODES, fetch_with_rows, is_listing
+from tests.browser.node_pages import NODES, fetch_with_rows, is_listing, node_query
 from tests.browser.test_browser_e2e import ARTIFACTS, expect, login
 
 browser = fixtures.browser
@@ -371,6 +371,54 @@ def test_owner_resource_limits_are_automatic_and_rejected(server, desktop):
     )
 
 
+def test_recent_history_keeps_the_third_page_after_sorting_my_files(server, desktop):
+    _, page = desktop
+    rows = [
+        {
+            "id": f"recent-{i}",
+            "name": f"Recent {i:03}.txt",
+            "path": "/",
+            "size": 1,
+            "type": "file",
+        }
+        for i in range(1, 206)
+    ]
+
+    def recent(route):
+        start = int(node_query(route.request).get("cursor", "0"))
+        route.fulfill(
+            json={
+                "items": rows[start : start + 100],
+                "next_cursor": str(start + 100) if start + 100 < len(rows) else None,
+            }
+        )
+
+    page.route("**/api/v1/recent?*", recent)
+    login(page, server.url)
+    page.get_by_role("link", name="Recent", exact=True).click()
+    next_page = page.get_by_role("button", name="Next Page", exact=True)
+    next_page.click()
+    expect(
+        page.get_by_role("button", name="Recent 101.txt", exact=True)
+    ).to_be_visible()
+    next_page.click()
+    item = page.get_by_role("button", name="Recent 201.txt", exact=True)
+    expect(item).to_be_visible()
+    item.focus()
+
+    page.get_by_role("link", name="My Files", exact=True).click()
+    sort = page.get_by_role("button", name="Sort by Name", exact=True)
+    with page.expect_request(
+        lambda request: (
+            is_listing(request, "/") and node_query(request).get("sort") == "name"
+        )
+    ):
+        sort.click()
+    page.go_back()
+    expect(item).to_be_focused()
+    expect(page.locator(".pagination")).to_contain_text("Showing 201\u2013205")
+
+
 @pytest.mark.parametrize("width", [1440, 390])
 def test_back_returns_focus_to_opened_folder_on_its_page(server, desktop, width):
     _, page = desktop
@@ -391,13 +439,14 @@ def test_back_returns_focus_to_opened_folder_on_its_page(server, desktop, width)
     login(page, server.url)
     page.get_by_role("button", name="Next Page").click()
     folder = page.get_by_role("button", name="Preview samples", exact=True)
+    folder.press("Enter")
+    heading = page.get_by_role("heading", name="Preview samples", exact=True)
+    expect(heading).to_be_visible()
     for _ in range(2):
-        folder.press("Enter")
-        expect(
-            page.get_by_role("heading", name="Preview samples", exact=True)
-        ).to_be_visible()
         page.go_back()
         expect(folder).to_be_focused()
         expect(folder).to_be_in_viewport()
         expect(page.locator(".file-row.selected")).to_have_count(0)
         expect(page.get_by_role("button", name="Select", exact=True)).to_be_visible()
+        page.go_forward()
+        expect(heading).to_be_visible()
