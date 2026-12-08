@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api } from "../../shared/api";
+import { api, ApiError } from "../../shared/api";
 import type { Job } from "../../shared/types";
 import { TransferManager } from "./transfers";
 
@@ -118,6 +118,161 @@ describe("adaptive jobs polling", () => {
         await vi.advanceTimersByTimeAsync(60000);
         expect(requestJobs).toHaveBeenCalledTimes(2);
     });
+
+    it("keeps a successful retry ahead of an older polling response", async () => {
+        const failed: Job = {
+            id: "retry-job",
+            kind: "upload",
+            status: "error",
+            phase: "error",
+            error: "Telegram was unavailable",
+            current: 0,
+            total: 4,
+            updated_at: 1,
+        };
+        let resolveOlder!: (value: { jobs: Job[] }) => void;
+        requestJobs
+            .mockResolvedValueOnce({ jobs: [failed] })
+            .mockReturnValueOnce(
+                new Promise((resolve) => {
+                    resolveOlder = resolve;
+                }),
+            );
+        const retry = vi.fn(async () =>
+            Response.json({
+                ...failed,
+                status: "queued",
+                phase: "queued",
+                error: null,
+                updated_at: 2,
+            }),
+        );
+        vi.stubGlobal("fetch", retry);
+        const manager = managerForTest();
+        manager.setEnabled(true);
+        await flush();
+        const [row] = manager.snapshot();
+        await vi.advanceTimersByTimeAsync(30000);
+
+        await manager.retry(row.key);
+        resolveOlder({ jobs: [failed] });
+        await flush();
+
+        expect(manager.snapshot()).toHaveLength(1);
+        expect(manager.snapshot()[0]).toMatchObject({
+            key: row.key,
+            serverStatus: "queued",
+            state: "uploading",
+            error: undefined,
+        });
+        await manager.retry(row.key);
+        expect(retry).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+        ["completed", "completed"],
+        ["running", "backup_pending"],
+    ])(
+        "refreshes files when history observes %s / %s before polling",
+        async (status, phase) => {
+            const running: Job = {
+                id: "visible-from-history",
+                status: "running",
+                phase: "uploading",
+                current: 0,
+                total: 4,
+                updated_at: 1,
+            };
+            const changed = vi.fn();
+            window.addEventListener("tgdrive:files-changed", changed);
+            requestJobs.mockResolvedValueOnce({ jobs: [running] });
+            const manager = managerForTest();
+            manager.setEnabled(true);
+            await flush();
+
+            const saved = {
+                ...running,
+                status,
+                phase,
+                current: 4,
+                updated_at: 2,
+            };
+            manager.observeHistoryJobs([saved]);
+            expect(changed).toHaveBeenCalledTimes(1);
+
+            requestJobs.mockResolvedValueOnce({ jobs: [saved] });
+            await vi.advanceTimersByTimeAsync(1500);
+            expect(requestJobs).toHaveBeenCalledTimes(2);
+            expect(changed).toHaveBeenCalledTimes(1);
+        },
+    );
+
+    it("keeps archive actions unavailable after an equal-time pre-archive poll", async () => {
+        const failed: Job = {
+            id: "archived",
+            status: "error",
+            phase: "uploading",
+            current: 0,
+            total: 4,
+            updated_at: 1,
+        };
+        requestJobs.mockResolvedValue({ jobs: [failed] });
+        const manager = managerForTest();
+        manager.setEnabled(true);
+        await flush();
+
+        manager.observeHistoryJobs([{ ...failed, retained: false }]);
+        await vi.advanceTimersByTimeAsync(30000);
+
+        expect(requestJobs).toHaveBeenCalledTimes(2);
+        expect(manager.snapshot()[0]).toMatchObject({
+            state: "error",
+            historyOnly: true,
+        });
+    });
+
+    it.each([404, 503])(
+        "ignores a late cancellation error %s after a saved outcome",
+        async (status) => {
+            const running: Job = {
+                id: "finished-before-cancel",
+                status: "running",
+                phase: "uploading",
+                current: 0,
+                total: 4,
+                updated_at: 1,
+            };
+            requestJobs.mockResolvedValueOnce({ jobs: [running] });
+            const manager = managerForTest();
+            manager.setEnabled(true);
+            await flush();
+
+            let rejectCancel!: (cause: ApiError) => void;
+            const cancel = vi.spyOn(api, "cancelJob").mockReturnValue(
+                new Promise((_resolve, reject) => {
+                    rejectCancel = reject;
+                }),
+            );
+            const [item] = manager.snapshot();
+            const closing = manager.cancel(item.key);
+            expect(cancel).toHaveBeenCalledWith(running.id);
+            manager.observeHistoryJobs([
+                {
+                    ...running,
+                    status: "completed",
+                    phase: "completed",
+                    current: 4,
+                    updated_at: 2,
+                },
+            ]);
+            rejectCancel(new ApiError("Old cancellation", status));
+            await expect(closing).resolves.toBeUndefined();
+            expect(manager.snapshot()[0]).toMatchObject({
+                state: "completed",
+                error: undefined,
+            });
+        },
+    );
 
     it("aborts a disabled poll and ignores a late response without publishing", async () => {
         let resolve!: (value: { jobs: Job[] }) => void;

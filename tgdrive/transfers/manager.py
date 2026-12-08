@@ -1353,7 +1353,77 @@ class TransferManager:
             self.registry.upload_staging_reclaimed(record.id)
         if uploads is not None:
             await uploads.settle_interrupted()
+        await self.registry.fail_interrupted_bot_imports()
+        await self.reclaim_interrupted_bot_staging(report_failures=True)
         self._settled_startup_uploads = True
+
+    async def reclaim_interrupted_bot_staging(
+        self, *, report_failures: bool = False
+    ) -> None:
+        from tgdrive.telegram.shared_intake import (
+            SharedIntakeError,
+            purge_legacy_intake_cache,
+        )
+        from tgdrive.transfers.multipart_transfer import discard_upload_stage
+
+        async with self._workspace_cleanup_lock:
+            for record in self.registry.interrupted_bot_staging():
+                context = record.context
+                plan = context.get("bot_intake")
+                cache_pending = False
+                if isinstance(plan, dict) and plan.get("cache_prefix") is not None:
+                    try:
+                        await purge_legacy_intake_cache(self.pool, record, plan)
+                    except OSError, SharedIntakeError:
+                        cache_pending = True
+                        if report_failures:
+                            logger.warning(
+                                "Could not reclaim interrupted bot cache id=%s; "
+                                "TGDrive will retry local cleanup",
+                                record.id,
+                            )
+                    else:
+                        plan.pop("cache_prefix")
+                directory = self.cache_dir / "bot-imports"
+                stored = context.get("local_path")
+                if isinstance(stored, str):
+                    name = Path(stored).name
+                    target = directory / name
+                    # Legacy bot receipts have only the path and the first half
+                    # of the operation identifier.
+                    if not (
+                        target == Path(stored)
+                        and re.fullmatch(r"[0-9a-f]{64}\.part", name)
+                        and record.id == name[:32]
+                        and context.get("bot_operation_id", name[:-5]) == name[:-5]
+                    ):
+                        if report_failures:
+                            logger.warning(
+                                "Invalid interrupted bot staging id=%s", record.id
+                            )
+                        continue
+                    try:
+                        if await _worker(directory.is_symlink):
+                            raise OSError("Bot staging root is a symlink")
+                        await _worker(discard_upload_stage, target, self.cache_dir)
+                    except OSError:
+                        if report_failures:
+                            logger.warning(
+                                "Could not reclaim interrupted bot staging id=%s; "
+                                "TGDrive will retry cleanup",
+                                record.id,
+                            )
+                        continue
+                changed = False
+                for key in ("local_path", "staging_size", "staging_written"):
+                    if key in context:
+                        context.pop(key)
+                        changed = True
+                if not cache_pending:
+                    context.pop("interrupted_bot_cleanup_pending")
+                    changed = True
+                if changed:
+                    await self.registry.persist(record)
 
     @staticmethod
     def _discard_interrupted_workspace(directory: Path) -> None:
@@ -1438,6 +1508,7 @@ class TransferManager:
             for row in self.registry.list()
             if row.status is TransferStatus.ERROR
             and row.context.get("restart_retryable") is True
+            and not row.bot_import
             and not row.bot_intake_copy_uncertain
             and row.workspace_job_kind is None
             and row.context.get("kind") in {"upload", "delete"}

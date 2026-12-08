@@ -464,7 +464,7 @@ See [deviceUploadConcurrency.ts](../website/src/features/transfers/deviceUploadC
 | Destination gone before commit | Cancel/reconcile unpublished remote work |
 | Database persistence fails | Retain staged bytes and remote identities for retry |
 | URL retrieval interrupted | May fetch again from byte zero; live byte progress is advisory, while reservations and lifecycle changes are journaled |
-| Bot-mode ingestion | Journaled source metadata, adaptive stage admission and independently retried copy cleanup |
+| Bot-mode ingestion | Journaled source metadata, adaptive stage admission and independently tracked copy cleanup |
 
 Bot intake persists source account/chat/message identity, destination ID and
 encryption mode before acknowledging the queue. The resource governor adjusts
@@ -482,11 +482,12 @@ journals dispatch, exact channel/message identity and the cleanup obligation.
 Pooled data uses the ordinary adaptive block window at background priority
 and skips both memory and disk media caches. The normal upload path publishes
 the encrypted file. Cleanup verifies the exact marker and media identity before
-deletion. Confirmed copies retry independently of the main queue. An
-unconfirmed dispatch is retained without guessing its message ID or replaying
-the copy. Unresolved copies cause later imports to read from the main bot's
-private source until cleanup succeeds or the owner acknowledges review.
-Legacy journaled copies remain subject to cleanup in their saved channel.
+deletion. Confirmed copies retry independently of the main queue. After
+restart only a previously successful import can retry deletion of its temporary
+copy. Unverified copies and leftover copies from unsuccessful imports stay in
+place for owner review. Unresolved copies cause later imports to read from the
+main bot's private source until cleanup succeeds or the owner acknowledges review.
+Legacy journaled copies use their saved channel.
 
 Preview intent applies to origin metadata and read admission and to configured
 payload limits. Image, document and archive preview requests do not trigger
@@ -496,10 +497,12 @@ ordinary downloads when previews keep arriving.
 
 A replay of the same incoming message reuses its transfer identity; a new forward
 is a separate import with [keep-both naming](usage.md#upload-through-your-telegram-bot).
-Queued work that has yet to start is restored after the main bot binds. Started
-work interrupted by a stop or crash becomes Failed on startup and requires an
-explicit retry. Incomplete owned download partials are removed before receipt
-restarts. Fully staged uploads keep the normal upload recovery path. Shutdown
+A restart settles queued and active bot imports as Failed before the bot
+worker starts. Their managed local staging and reservations are reclaimed.
+Legacy plaintext cache blocks are reclaimed by their saved identity, separately
+from any Telegram copy review. An attachment sent in a new message creates a
+fresh import. Previously saved
+catalog files and original private-chat attachments stay intact. Shutdown
 drains registry work before disconnecting the bot.
 
 Unencrypted copies persist dispatch and returned-message identities. An ambiguous
@@ -617,7 +620,10 @@ be retried as live jobs. Folder uploads carry one explicit identity through
 receipt, job and archive; ordinary files and URL imports retain separate task
 identities. Task status and search matching are determined before pagination,
 and every member of a selected folder is returned together. Completed children
-of a running folder do not become a separate finished task.
+of a running folder do not become a separate finished task. The floating panel
+and history share row identity, status and action rules. Newer server job
+snapshots take precedence over older polling or history results without
+replacing the browser's row identity or device progress before handoff.
 
 Each numbered page holds 20 finished tasks. Browser-owned tasks take slots first;
 a server offset fills the remaining slots. Folder-selection metadata keeps
