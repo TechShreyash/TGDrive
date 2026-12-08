@@ -67,7 +67,10 @@ def managed(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_atomic_private_save_cas_and_secret_safe_snapshot(managed):
-    manager, _runtime, settings, _ = managed
+    from tgdrive.telegram.client_pool import ClientPool
+
+    manager, runtime, settings, _ = managed
+    runtime.pool = ClientPool()  # Reconfigure lazy entries without starting Telegram.
     snapshot = await manager.snapshot()
     client = snapshot["clients"][0]
     result = await manager.save(
@@ -91,11 +94,12 @@ async def test_atomic_private_save_cas_and_secret_safe_snapshot(managed):
     assert result["api_id"] == 99999
     assert settings.api_id == 99999  # Applied live; no restart.
     assert settings.managed_revision == 1
+    assert result["applied_revision"] == 1
     assert result["active_clients"][0]["label"] == "Main bot"
     text = json.dumps(result)
     for secret in (TOKEN, "b" * 32, settings.session_secret.get_secret_value()):
         assert secret not in text
-    assert _runtime.mongo.db.settings.find_one({"_id": "telegram"})["revision"] == 1
+    assert runtime.mongo.db.settings.find_one({"_id": "telegram"})["revision"] == 1
     document = read_document(settings.resolved_data_dir)
     assert document is not None
     assert document.api_hash.get_secret_value() == "b" * 32
