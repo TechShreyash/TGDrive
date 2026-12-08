@@ -156,7 +156,7 @@ match. Match connection rows by `id`.
 
 | Method and route | Access | Purpose | Notes and errors |
 | --- | --- | --- | --- |
-| `POST /api/getDirectory` | Owner, Share | `{"path", "auth"}`: whole folder contents keyed by child ID | Older route; the website now uses the paged routes below. Special paths: `/trash`, `/search_<q>` (max 500 results), `/share_<folder-id>` |
+| `POST /api/getDirectory` | Owner, Share | `{"path", "auth"}`: whole folder contents keyed by child ID | Shared folders use the same scope and visibility as the paged route below. Special paths: `/trash`, `/search_<q>` (max 500 results), `/share_<folder-id>` |
 | `GET /api/v1/nodes` | Owner | `parent_id` (default `/`), `limit` (1–500; default 100), `sort` (`name`, `size`, `type`, `date`; default `name`), `order` (`asc`, `desc`; default `asc`), optional `type` filter, then one of `cursor` (up to 16,384 characters), `offset` or `around` (an item ID, up to 64 characters) | `{items, total, offset, next_cursor}`, plus `folder` on pages that don't continue a cursor and `index` with `around`. `next_cursor` is `null` on the last page. `422` for an invalid cursor or mixed paging parameters; `404` if the `around` item isn't in the folder |
 | `GET /api/v1/shared/nodes` | Share | `auth` (1–512 characters) plus the same parameters as `/api/v1/nodes` | `{items, total, offset, next_cursor, share_home}` plus `folder` and `index` as above, without `starred`; breadcrumbs start at the shared folder; `private, no-store`. `403` invalid share, folder outside it or `around` item not in the folder; `409` during recovery; `422` bad paging |
 | `GET /api/v1/search` | Owner | `q` (1–255), `offset`, `limit` (`25`, `50` or `100`; default 50), `sort` (`name`, `date`, `size`), `order` | Word-start match, excludes Trash; ranks at most 1,000 candidates, not all global matches. `{items, total, capped, has_more, next_offset}`; `422` for other limits |
@@ -480,7 +480,7 @@ types. Both use the same visibility rules as the listing. Pass the page's
 | `POST /api/v1/download-links` | Owner | `path`: attachment URL plus `expires_at` for a download manager | Reuses a copyable "Download link" share with its current expiry; only a new share defaults to one day |
 | `POST /api/getFileShareAuth`, `/api/getFolderShareAuth` | Owner | Older link-creation routes | |
 | `GET /api/v1/embed` | Share | File metadata for the embed viewer | Token required even with an owner cookie |
-| `POST /api/v1/shared/unlock` | Share | `auth`, `password`, optional `embedded` (defaults to false) | Sets an HTTP-only unlock cookie for up to eight hours. `403` invalid link or password, `429` retry later |
+| `POST /api/v1/shared/unlock` | Share | `auth`, `password`, optional `embedded` (defaults to false) | Sets an HTTP-only unlock cookie for up to eight hours. `403` invalid link or `SHARE_PASSWORD_INCORRECT`, `429` retry later |
 | `POST /api/v1/shared/opens` | Share | Records a displayed visit using `auth`, the displayed item `path` and a random 32-character lowercase hex `event_id` | `204` for a counted or previously seen event. Standard share scope and password checks apply. Retry IDs are retained for up to one day and excluded from backups |
 | `GET`, `HEAD /file` | Owner, Share | File bytes; `Range`, `quality`, `preview=1`, `download=1` | `206`, `304`, `416`, `503` with `Retry-After` |
 

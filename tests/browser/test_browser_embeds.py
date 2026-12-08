@@ -911,3 +911,140 @@ def test_guest_retries_temporary_failure_and_requests_replacement_after_revocati
         )
         expect(retry).to_have_count(0)
         expect(item).to_have_count(0)
+
+
+@pytest.mark.parametrize("surface", ["/", "/embed"], ids=["folder", "embed"])
+def test_existing_public_preview_can_unlock_after_password_change(
+    server, desktop, browser, surface
+):
+    _, owner = desktop
+    login(owner, server.url)
+    path = server.control()["seed"]["folder"]
+    response = owner.request.post(server.url + "/api/v1/shares", data={"path": path})
+    assert response.ok, response.text()
+    share = response.json()
+    url = (
+        server.url
+        + surface
+        + "?"
+        + urlencode(
+            {"path": "/share_" + path.rsplit("/", 1)[-1], "auth": share["auth"]}
+        )
+    )
+    with browser.new_context(viewport={"width": 390, "height": 844}) as guest:
+        page = guest.new_page()
+        page.goto(url)
+        file = page.get_by_role("button", name=re.compile(r"^résumé #1[.]txt"))
+        expect(file).to_be_visible()
+
+        updated = owner.request.patch(
+            server.url + "/api/v1/shares",
+            data={"share_id": share["id"], "password": "new browser fixture password"},
+        )
+        assert updated.ok, updated.text()
+        file.click()
+        field = page.get_by_label("Share password", exact=True)
+        expect(field).to_be_visible()
+        expect(page.get_by_role("link", name="Download Original")).to_have_count(0)
+        field.fill("new browser fixture password")
+        page.get_by_role("button", name="Open shared link", exact=True).click()
+        expect(page.locator(".text-preview pre")).to_contain_text("public content")
+        expect(page.get_by_role("link", name="Download Original")).to_be_visible()
+
+
+@pytest.mark.parametrize("surface", ["/", "/embed"], ids=["folder", "embed"])
+def test_revocation_while_waiting_for_share_password_ends_the_prompt(
+    server, desktop, browser, surface
+):
+    _, owner = desktop
+    login(owner, server.url)
+    path = server.control()["seed"]["folder"]
+    password = "browser fixture password"
+    response = owner.request.post(
+        server.url + "/api/v1/shares", data={"path": path, "password": password}
+    )
+    assert response.ok, response.text()
+    share = response.json()
+    url = (
+        server.url
+        + surface
+        + "?"
+        + urlencode(
+            {"path": "/share_" + path.rsplit("/", 1)[-1], "auth": share["auth"]}
+        )
+    )
+    with browser.new_context(viewport={"width": 390, "height": 844}) as guest:
+        page = guest.new_page()
+        page.goto(url)
+        field = page.get_by_label("Share password", exact=True)
+        field.fill(password)
+        revoked = owner.request.delete(
+            server.url + "/api/v1/shares", data={"share_id": share["id"]}
+        )
+        assert revoked.ok
+        page.get_by_role("button", name="Open shared link", exact=True).click()
+        expect(page.get_by_role("alert")).to_contain_text(
+            "Ask the owner for a new link."
+        )
+        expect(field).to_have_count(0)
+
+
+@pytest.mark.parametrize("outcome", ["password", "revoked"])
+def test_public_folder_continuation_applies_the_current_link_outcome(
+    server, desktop, outcome
+):
+    _, page = desktop
+    first_page = [
+        {
+            "id": f"fixture-{index}",
+            "name": f"Fixture {index:03}.txt",
+            "path": "/",
+            "type": "file",
+        }
+        for index in range(200)
+    ]
+    folder = {
+        "id": "root",
+        "name": "Shared folder",
+        "path": "/",
+        "type": "folder",
+        "breadcrumbs": [{"id": "root", "name": "Shared folder", "path": "/"}],
+    }
+
+    def listing(route):
+        params = parse_qs(urlsplit(route.request.url).query)
+        if params.get("cursor"):
+            payload = {"detail": "private continuation failure"}
+            if outcome == "password":
+                payload["code"] = "SHARE_PASSWORD_REQUIRED"
+            route.fulfill(status=403, json=payload)
+        else:
+            route.fulfill(
+                json={
+                    "folder": folder,
+                    "items": first_page,
+                    "offset": 0,
+                    "total": 201,
+                    "next_cursor": "after-first-page",
+                    "share_home": "/",
+                }
+            )
+
+    page.route("**/api/v1/shared/nodes?*", listing)
+    page.goto(server.url + "/?path=%2Fshare_root&auth=fixture-token")
+    expect(
+        page.get_by_role("button", name="Fixture 000.txt", exact=True)
+    ).to_be_visible()
+    next_page = page.get_by_role("button", name="Next Page", exact=True)
+    next_page.click()
+    next_page.click()
+    if outcome == "password":
+        expect(page.get_by_label("Share password", exact=True)).to_be_visible()
+    else:
+        expect(page.get_by_role("alert")).to_contain_text(
+            "Ask the owner for a new link."
+        )
+        expect(page.get_by_role("button", name="Try Again", exact=True)).to_have_count(
+            0
+        )
+    expect(page.get_by_text("private continuation failure")).to_have_count(0)

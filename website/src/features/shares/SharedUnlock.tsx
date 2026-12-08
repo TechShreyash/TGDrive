@@ -6,39 +6,23 @@ import {
     Text,
     Title,
 } from "@mantine/core";
-import { LockKeyhole } from "lucide-react";
-import { useRef, useState } from "react";
-import { ApiError, errorMessage, request } from "../../shared/api";
+import { Link2Off, LockKeyhole } from "lucide-react";
+import { useId, useRef, useState } from "react";
+import { ApiError, request } from "../../shared/api";
 import BrandLogo from "../../shared/BrandLogo";
+import { publicShareFailure } from "./shareOutcome";
 import "./SharedUnlock.css";
-
-export function needsSharePassword(error: unknown) {
-    return (
-        error instanceof ApiError && error.code === "SHARE_PASSWORD_REQUIRED"
-    );
-}
-
-export function shareLinkUnavailable(error: unknown) {
-    return (
-        error instanceof ApiError &&
-        !needsSharePassword(error) &&
-        [401, 403, 404, 410].includes(error.status)
-    );
-}
-
-export const SHARE_UNAVAILABLE_MESSAGE =
-    "This link has expired, was revoked, or is not valid. Ask the owner for a new link.";
-export const SHARE_LOAD_FAILED_MESSAGE =
-    "The shared item could not load. Check your connection and try again.";
 
 export default function SharedUnlock({
     auth,
     embed = false,
+    inline = false,
     needsTopLevel = false,
     onUnlocked,
 }: {
     auth: string;
     embed?: boolean;
+    inline?: boolean;
     needsTopLevel?: boolean;
     onUnlocked: () => void;
 }) {
@@ -46,6 +30,9 @@ export default function SharedUnlock({
     const [password, setPassword] = useState("");
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState("");
+    const [unavailable, setUnavailable] = useState("");
+    const titleId = useId();
+    const Wrapper = inline ? "div" : "main";
     const passwordField = useRef<HTMLInputElement>(null);
     async function unlock() {
         setBusy(true);
@@ -61,7 +48,21 @@ export default function SharedUnlock({
             setPassword("");
             onUnlocked();
         } catch (cause) {
-            setError(errorMessage(cause));
+            const failure = publicShareFailure(cause);
+            if (
+                cause instanceof ApiError &&
+                cause.code === "SHARE_PASSWORD_INCORRECT"
+            ) {
+                setError("Incorrect share password.");
+            } else if (failure.kind === "unavailable") {
+                setUnavailable(failure.message);
+            } else {
+                setError(
+                    cause instanceof ApiError && cause.status === 429
+                        ? "Try again shortly."
+                        : failure.message,
+                );
+            }
             setPassword("");
             passwordField.current?.focus();
         } finally {
@@ -69,38 +70,51 @@ export default function SharedUnlock({
         }
     }
     return (
-        <main
-            id="main-content"
+        <Wrapper
+            id={inline ? undefined : "main-content"}
             className={
-                inFrame ? "shared-unlock shared-unlock-framed" : "shared-unlock"
+                "shared-unlock" +
+                (inFrame ? " shared-unlock-framed" : "") +
+                (inline ? " shared-unlock-inline" : "")
             }
         >
-            {!inFrame && (
+            {!inFrame && !inline && (
                 <div className="shared-unlock-brand">
                     <BrandLogo />
                 </div>
             )}
             <Paper
                 component="section"
-                aria-labelledby="share-unlock-title"
+                aria-labelledby={titleId}
                 className="shared-unlock-panel"
             >
                 <div className="shared-unlock-intro">
                     <span className="shared-unlock-icon">
-                        <LockKeyhole size={21} aria-hidden="true" />
+                        {unavailable ? (
+                            <Link2Off size={21} aria-hidden="true" />
+                        ) : (
+                            <LockKeyhole size={21} aria-hidden="true" />
+                        )}
                     </span>
                     <div>
-                        <Title order={1} id="share-unlock-title">
-                            Password-protected link
+                        <Title order={inline ? 3 : 1} id={titleId}>
+                            {unavailable
+                                ? "Shared Item Unavailable"
+                                : "Password-protected link"}
                         </Title>
-                        <Text size="sm" c="var(--muted)">
-                            {needsTopLevel
-                                ? "Your browser could not keep the unlock in this embed. Open the link in a new tab to continue."
-                                : "Enter the password from the person who shared this link."}
+                        <Text
+                            size="sm"
+                            c="var(--muted)"
+                            role={unavailable ? "alert" : undefined}
+                        >
+                            {unavailable ||
+                                (needsTopLevel
+                                    ? "Your browser could not keep the unlock in this embed. Open the link in a new tab to continue."
+                                    : "Enter the password from the person who shared this link.")}
                         </Text>
                     </div>
                 </div>
-                {needsTopLevel ? (
+                {unavailable ? null : needsTopLevel ? (
                     <Button
                         component="a"
                         className="primary-button"
@@ -171,6 +185,6 @@ export default function SharedUnlock({
                     </form>
                 )}
             </Paper>
-        </main>
+        </Wrapper>
     );
 }

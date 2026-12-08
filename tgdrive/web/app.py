@@ -79,7 +79,7 @@ from tgdrive.storage.demo_files import (
 )
 from tgdrive.storage.file_parts import MAX_POSTER_BYTES
 from tgdrive.storage.mongo import DatabaseUnavailable
-from tgdrive.storage.mongo_store import MongoStore
+from tgdrive.storage.mongo_store import MongoStore, ShareDenied
 from tgdrive.storage.store import ROOT_ID
 from tgdrive.telegram.client_pool import (
     ClientPoolNotRunning,
@@ -767,26 +767,19 @@ def create_app(
                     raise RecoveryConflict(
                         "Shared access is paused until recovery completes"
                     )
-                real_path = "/" + requested.removeprefix("/share_").lstrip("/")
-                if real_path != "/":
-                    real_path = store.resolve_id(
-                        real_path.rstrip("/").rsplit("/", 1)[-1]
-                    )
-                auth_home_path = store.authorize_directory(
-                    real_path,
-                    payload.auth or "",
-                    share_unlock=share_unlock(request, settings, payload.auth),
+                identity = (
+                    requested.removeprefix("/share_").rstrip("/").rsplit("/", 1)[-1]
                 )
-                if auth_home_path is None:
-                    raise HTTPException(status_code=403, detail="Invalid share link")
-                data = store.get_directory(real_path)
-                # Never reveal folder names above the shared folder.
-                home = auth_home_path.rstrip("/").rsplit("/", 1)[-1] or ROOT_ID
-                trail = data.get("breadcrumbs", [])
-                ids = [crumb["id"] for crumb in trail]
-                data["breadcrumbs"] = trail[ids.index(home) :] if home in ids else []
-                for item in data.get("contents", {}).values():
-                    item.pop("starred", None)
+                try:
+                    data, auth_home_path = store.get_shared_directory(
+                        "/" if not identity or identity == ROOT_ID else "/" + identity,
+                        payload.auth or "",
+                        share_unlock=share_unlock(request, settings, payload.auth),
+                    )
+                except ShareDenied, NotFoundError, NotDirectoryError, TrashedItemError:
+                    raise HTTPException(403, "Invalid share link") from None
+                except DriveValidationError as error:
+                    raise HTTPException(422, str(error)) from None
             else:
                 data = store.get_directory(requested)
             if settings.demo_mode:
@@ -1121,8 +1114,6 @@ def create_app(
                 "File access is paused until this installation is recovered. "
                 "Preserve local data and recover the latest Telegram checkpoint."
             )
-        from tgdrive.storage.mongo_store import ShareDenied
-
         shared = auth is not None or not _is_admin(request)
         if path != "/":
             path = "/" + path.rstrip("/").rsplit("/", 1)[-1]

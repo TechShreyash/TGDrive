@@ -1115,29 +1115,74 @@ class MongoStore:
             self._mutable(chain)
             return {"id": node["_id"], "path": path}
 
-    def get_directory(self, path, *, include_trashed=False):
-        with self._transaction():
-            node, path, chain = self._resolve(path)
-            if node["kind"] != "folder":
-                raise NotDirectoryError("Not a directory")
-            self._visible(chain, include_trashed)
-            result = self._record(node, path)
-            result["breadcrumbs"] = [
-                {
-                    "id": row["_id"],
-                    "name": row["name"],
-                    "path": self._chain_path(chain[: i + 1]),
-                }
-                for i, row in enumerate(chain)
-            ]
+    def _listing_folder(
+        self, path, *, include_trashed=False, share_token=None, share_unlock=None
+    ):
+        node, path, chain = self._resolve(path)
+        if node["kind"] != "folder":
+            raise NotDirectoryError("Not a directory")
+        self._visible(chain, include_trashed)
+        home = None
+        if share_token is not None:
+            home = self._authorized(chain, share_token, share_unlock)
+            if home is None:
+                raise ShareDenied("Invalid share link")
+        return node, path, chain, home
+
+    def _listing_item(self, row, path, *, shared):
+        item = self._record(row, path)
+        if shared:
+            item.pop("starred", None)
+        return item
+
+    def _listing_folder_record(self, node, path, chain, home):
+        record = self._listing_item(node, path, shared=home is not None)
+        trail = [
+            {
+                "id": row["_id"],
+                "name": row["name"],
+                "path": self._chain_path(chain[: i + 1]),
+            }
+            for i, row in enumerate(chain)
+        ]
+        if home is not None:
+            home_id = home.rstrip("/").rsplit("/", 1)[-1] or ROOT_ID
+            ids = [crumb["id"] for crumb in trail]
+            trail = trail[ids.index(home_id) :] if home_id in ids else []
+        record["breadcrumbs"] = trail
+        return record
+
+    def _whole_directory(
+        self, path, *, include_trashed=False, share_token=None, share_unlock=None
+    ):
+        with self._transaction(snapshot=share_token is not None):
+            node, path, chain, home = self._listing_folder(
+                path,
+                include_trashed=include_trashed,
+                share_token=share_token,
+                share_unlock=share_unlock,
+            )
+            result = self._listing_folder_record(node, path, chain, home)
             query = {"parent_id": node["_id"]}
             if not include_trashed:
                 query["trashed"] = False
             result["contents"] = {
-                row["_id"]: self._record(row, _join_path(path, row["_id"]))
+                row["_id"]: self._listing_item(
+                    row, _join_path(path, row["_id"]), shared=home is not None
+                )
                 for row in self._find("nodes", query, _LIGHT).sort("name_key", 1)
             }
-            return result
+            return result, home
+
+    def get_directory(self, path, *, include_trashed=False):
+        directory, _ = self._whole_directory(path, include_trashed=include_trashed)
+        return directory
+
+    def get_shared_directory(self, path, token, *, share_unlock=None):
+        """Read a legacy listing and its share home in one catalog snapshot."""
+        return self._whole_directory(
+            path, share_token=token or "", share_unlock=share_unlock
+        )
 
     def list_directory(self, path, *, include_trashed=False):
         return self.get_directory(path, include_trashed=include_trashed)["contents"]
@@ -1188,15 +1233,9 @@ class MongoStore:
         if around is not None:
             _validate_id(around)
         with self._transaction(snapshot=share_token is not None):
-            node, path, chain = self._resolve(path)
-            if node["kind"] != "folder":
-                raise NotDirectoryError("Not a directory")
-            self._visible(chain)
-            home = None
-            if share_token is not None:
-                home = self._authorized(chain, share_token, share_unlock)
-                if home is None:
-                    raise ShareDenied("Invalid share link")
+            node, path, chain, home = self._listing_folder(
+                path, share_token=share_token, share_unlock=share_unlock
+            )
             direction = ASCENDING if order == "asc" else DESCENDING
             beyond = "$gt" if order == "asc" else "$lt"
             # The tie-break follows the sort direction so one index serves both.
@@ -1276,7 +1315,11 @@ class MongoStore:
                     .limit(limit - len(items))
                 )
                 for row in cursor:
-                    items.append(self._record(row, _join_path(path, row["_id"])))
+                    items.append(
+                        self._listing_item(
+                            row, _join_path(path, row["_id"]), shared=home is not None
+                        )
+                    )
                     last = row
             following = None
             if last is not None and len(items) == limit:
@@ -1299,22 +1342,7 @@ class MongoStore:
             if index is not None:
                 result["index"] = index
             if after is None:
-                folder = self._record(node, path)
-                trail = [
-                    {
-                        "id": row["_id"],
-                        "name": row["name"],
-                        "path": self._chain_path(chain[: i + 1]),
-                    }
-                    for i, row in enumerate(chain)
-                ]
-                if home is not None:
-                    home_id = home.rstrip("/").rsplit("/", 1)[-1] or ROOT_ID
-                    ids = [crumb["id"] for crumb in trail]
-                    trail = trail[ids.index(home_id) :] if home_id in ids else []
-                    folder.pop("starred", None)
-                folder["breadcrumbs"] = trail
-                result["folder"] = folder
+                result["folder"] = self._listing_folder_record(node, path, chain, home)
             if home is not None:
                 result["share_home"] = home
             return result

@@ -16,12 +16,8 @@ import {
     type NodePage,
 } from "../../shared/types";
 import Preview from "../previews/Preview";
-import SharedUnlock, {
-    needsSharePassword,
-    shareLinkUnavailable,
-    SHARE_LOAD_FAILED_MESSAGE,
-    SHARE_UNAVAILABLE_MESSAGE,
-} from "./SharedUnlock";
+import SharedUnlock from "./SharedUnlock";
+import { publicShareFailure } from "./shareOutcome";
 import { useShareOpen } from "./useShareOpen";
 import "./EmbedView.css";
 
@@ -47,7 +43,7 @@ export async function loadEmbeddedShare(
     const file = await request<DriveItem>(
         "/api/v1/embed?" + new URLSearchParams({ path, auth }),
         undefined,
-        { signal },
+        { signal, notifySessionExpiry: false },
     );
     return { file };
 }
@@ -67,10 +63,10 @@ export default function EmbedView() {
     const [more, setMore] = useState<"idle" | "loading" | "error">("idle");
     const [preview, setPreview] = useState<DriveItem | null>(null);
     const [loading, setLoading] = useState(true);
-    const [error, setError] = useState<"unavailable" | "unreachable" | null>(
-        null,
-    );
-    const unavailable = error === "unavailable";
+    const [error, setError] = useState<ReturnType<
+        typeof publicShareFailure
+    > | null>(null);
+    const unavailable = error?.kind === "unavailable";
     const [locked, setLocked] = useState(false);
     const [needsTopLevel, setNeedsTopLevel] = useState(false);
     const checkingUnlock = useRef(false);
@@ -129,16 +125,18 @@ export default function EmbedView() {
             })
             .catch((cause) => {
                 if (!controller.signal.aborted) {
-                    if (needsSharePassword(cause)) {
+                    const failure = publicShareFailure(cause);
+                    if (failure.kind === "password") {
                         setNeedsTopLevel(
                             checkingUnlock.current && window.parent !== window,
                         );
                         setLocked(true);
-                    } else if (shareLinkUnavailable(cause)) {
-                        document.title = "Shared Item Unavailable · TGDrive";
-                        setError("unavailable");
                     } else {
-                        setError("unreachable");
+                        document.title =
+                            failure.kind === "unavailable"
+                                ? "Shared Item Unavailable · TGDrive"
+                                : "Shared Item Could Not Load · TGDrive";
+                        setError(failure);
                     }
                     checkingUnlock.current = false;
                 }
@@ -217,13 +215,14 @@ export default function EmbedView() {
                 !controller.signal.aborted &&
                 activeLoad.current === controller
             ) {
-                if (needsSharePassword(cause)) {
+                const failure = publicShareFailure(cause);
+                if (failure.kind === "password") {
                     setLocked(true);
-                } else if (shareLinkUnavailable(cause)) {
+                } else if (failure.kind === "unavailable") {
                     setListing(null);
                     setPreview(null);
                     document.title = "Shared Item Unavailable · TGDrive";
-                    setError("unavailable");
+                    setError(failure);
                     setMore("idle");
                 } else {
                     setMore("error");
@@ -314,14 +313,12 @@ export default function EmbedView() {
                 </p>
             ) : error ? (
                 <div className="embed-message">
-                    <h1>Shared Item Unavailable</h1>
-                    <ErrorNotice
-                        message={
-                            unavailable
-                                ? SHARE_UNAVAILABLE_MESSAGE
-                                : SHARE_LOAD_FAILED_MESSAGE
-                        }
-                    />
+                    <h1>
+                        {unavailable
+                            ? "Shared Item Unavailable"
+                            : "Shared Item Could Not Load"}
+                    </h1>
+                    <ErrorNotice message={error.message} />
                     {!unavailable && (
                         <button
                             className="secondary-button"
