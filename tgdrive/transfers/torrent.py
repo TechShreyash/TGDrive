@@ -395,6 +395,7 @@ class _Aria2:
             executable,
             "--no-conf=true",
             "--no-netrc=true",
+            f"--stop-with-process={os.getpid()}",
             "--enable-rpc=true",
             "--rpc-listen-all=false",
             "--rpc-allow-origin-all=false",

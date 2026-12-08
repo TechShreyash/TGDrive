@@ -161,53 +161,6 @@ async def test_cancel_during_torrent_backoff_never_starts_another_attempt(
         await dispose(manager)
 
 
-async def test_reopened_torrent_preserves_retry_deadline_and_remaining_budget(
-    tmp_path, monkeypatch
-):
-    manager, ledger = await manager_for(tmp_path)
-    record = await manager.registry.create(
-        "source_retry_wait",
-        context={
-            "kind": "torrent",
-            "source": SOURCE,
-            "destination": "/",
-            "source_attempt": 3,
-            "source_retry_at": time.time() + 30,
-        },
-    )
-    manager.registry = registry_for(tmp_path)
-    record = manager.registry.get(record.id)
-    attempts = []
-
-    async def failed(*_args, **_kwargs):
-        attempts.append(True)
-        raise TorrentTransportError("Synthetic timeout")
-
-    manager.remote._wait_for_retry = AsyncMock()
-    monkeypatch.setattr("tgdrive.transfers.torrent.download_torrent", failed)
-    try:
-        await manager._resume(record)
-        assert record.task is not None
-        await record.task
-        assert record.status is TransferStatus.ERROR
-        assert len(attempts) == 2
-        delays = [
-            call.args[0] for call in manager.remote._wait_for_retry.await_args_list
-        ]
-        assert len(delays) == 2
-        assert 29 <= delays[0] <= 30 and 59 <= delays[1] <= 60
-        assert ledger.calls == []
-        manager.remote._wait_for_retry.reset_mock()
-        await manager.retry_job(record.id)
-        assert record.task is not None
-        await record.task
-        assert record.status is TransferStatus.ERROR
-        assert len(attempts) == 6
-        assert manager.remote._wait_for_retry.await_count == 3
-    finally:
-        await dispose(manager)
-
-
 def torrent_source(monkeypatch, *, manifest=None):
     manifest = manifest or TorrentManifest(
         "Album",
@@ -306,6 +259,8 @@ async def test_torrent_retry_skips_completed_files_even_after_child_pruning(
             remote=manager.remote,
         )
     try:
+        if restart:
+            await manager.recover()
         retried = await manager.retry_job(record.id)
         assert retried.task is not None
         await retried.task
@@ -593,5 +548,130 @@ async def test_single_file_torrent_starts_without_waiting_for_a_choice(
         await record.task
         assert record.status is TransferStatus.COMPLETED
         assert len(ledger.messages) == 1
+    finally:
+        await dispose(manager)
+
+
+@pytest.mark.parametrize(
+    "phase", ["torrent_metadata", "torrent_select", "source_retry_wait"]
+)
+async def test_restart_fails_queued_torrent_without_reopening_source(
+    tmp_path, monkeypatch, phase
+):
+    calls = torrent_source(monkeypatch)
+    manager, ledger = await manager_for(tmp_path)
+    if phase == "torrent_select":
+        job = await manager.start_torrent(
+            source=SOURCE, destination="/", select_files=True
+        )
+        assert job.task is not None
+        await job.task
+    else:
+        job = await manager.registry.create(
+            phase,
+            context={
+                "kind": "torrent",
+                "source_kind": "torrent",
+                "source": SOURCE,
+                "destination": "/",
+                "source_attempt": 3,
+                "source_retry_at": time.time() + 30,
+            },
+        )
+    assert job.phase == phase and job.status is TransferStatus.QUEUED
+    calls_before_restart = list(calls)
+    stage = manager.cache_dir / "torrents" / job.id
+    stage.mkdir(parents=True, exist_ok=True)
+    (stage / "partial.bin").write_bytes(b"partial")
+    manager.registry = registry_for(tmp_path)
+    try:
+        await manager.recover()
+        failed = manager.registry.get(job.id)
+        assert failed.status is TransferStatus.ERROR
+        assert failed.task is None
+        assert failed.as_dict()["interrupted_upload_recovery"] == "start_again"
+        assert "torrent_choice" not in failed.as_dict()
+        with pytest.raises(ValueError, match="new torrent import"):
+            await manager.retry_job(job.id)
+        with pytest.raises(ValueError, match="not waiting"):
+            await manager.select_torrent_files(job.id, [0])
+        assert not stage.exists()
+        assert calls == calls_before_restart and ledger.calls == []
+    finally:
+        await dispose(manager)
+
+
+async def test_restart_fails_active_torrent_and_child_and_keeps_saved_files(
+    tmp_path, monkeypatch
+):
+    calls = torrent_source(monkeypatch)
+    finalizing = asyncio.Event()
+    protect_calls = []
+
+    async def protect(revision):
+        protect_calls.append(revision)
+        if len(protect_calls) == 2:
+            finalizing.set()
+            await asyncio.Future()
+        return revision
+
+    manager, ledger = await manager_for(tmp_path, callback=protect)
+    job = await manager.start_torrent(source=SOURCE, destination="/")
+    try:
+        await asyncio.wait_for(finalizing.wait(), 3)
+        complete = manager.registry.get(f"{job.id}_0")
+        unfinished = manager.registry.get(f"{job.id}_1")
+        saved_snapshot = complete.as_dict()
+        assert complete.status is TransferStatus.COMPLETED
+        assert unfinished.phase == "finalizing"
+        assert job.phase == "torrent_uploading"
+        stage = manager.cache_dir / "torrents" / job.id
+        assert stage.exists()
+        tree = job.context["torrent_tree"]
+        published = dict(ledger.messages)
+        sends = list(ledger.calls)
+        settings = manager.settings
+        client = manager.remote
+    finally:
+        await dispose(manager)
+
+    async def unexpected_delete(*_args, **_kwargs):
+        pytest.fail("Startup must not delete Telegram messages")
+
+    monkeypatch.setattr(Account, "delete_messages", unexpected_delete)
+    pool = ClientPool([Account("bot-one", ledger), Account("bot-two", ledger)])
+    await pool.start()
+    manager = TransferManager(
+        settings=settings,
+        pool=pool,
+        store=reopen_store(tmp_path / "drive"),
+        registry=registry_for(tmp_path),
+        remote=client,
+    )
+    try:
+        await manager.recover()
+        for identity in (job.id, unfinished.id):
+            failed = manager.registry.get(identity)
+            assert failed.status is TransferStatus.ERROR
+            assert failed.task is None
+            with pytest.raises(ValueError, match="new torrent import"):
+                await manager.retry_job(identity)
+        assert manager.registry.get(complete.id).as_dict() == saved_snapshot
+        assert calls == [SOURCE] and ledger.calls == sends
+        assert ledger.messages == published
+        assert not stage.exists()
+        assert staging_usage(manager) == (0, 0)
+        assert len(manager.store.list_directory(tree["folders"]["Disc"])) == 1
+
+        fresh = await manager.start_torrent(source=SOURCE, destination="/")
+        assert fresh.id != job.id
+        assert fresh.task is not None
+        await fresh.task
+        assert fresh.status is TransferStatus.COMPLETED
+        assert calls == [SOURCE, SOURCE]
+        assert {
+            item["name"] for item in manager.store.list_directory("/").values()
+        } == {"Album", "Album (1)"}
+        assert all(ledger.messages[key] == value for key, value in published.items())
     finally:
         await dispose(manager)

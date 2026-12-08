@@ -615,7 +615,8 @@ a source connection/temporary disk; TGDrive tunes how many run at full speed.
 Temporary interruptions retry with a countdown. After retries stop, correct the
 error and use **Retry**; intake restarts from the beginning. An expired source
 link may need replacing. Private-network URLs are blocked by default. If the
-server job is gone, submit a new import; it never needs a device file.
+server restarts before an import finishes, its transfer shows **Failed**. Check
+My Files for a saved copy and use **New → Upload from URL** to start again.
 [URL intake limits](performance.md#url-import-intake).
 
 ## Import a torrent or magnet link
@@ -632,8 +633,10 @@ You can close the tab while TGDrive runs. The chosen files need temporary
 server space before Telegram uploading; downloads need reachable peers.
 Temporary timeout/network interruptions retry automatically with a countdown.
 After the attempt budget is exhausted, or for peer, disk or input errors, fix
-the cause and use **Retry** on the existing transfer. **Cancel** remains
-available; files already saved remain.
+the cause and use **Retry** on the existing transfer. Choose **Cancel** to stop
+an import. Files already saved remain in My Files.
+If TGDrive restarts before an import finishes, use **New → Import torrent**
+to submit a new import for the files you still need.
 [Torrent limits and restart behavior](api.md#torrent-imports).
 
 Peers can see the server's IP and receive downloaded pieces while downloading.

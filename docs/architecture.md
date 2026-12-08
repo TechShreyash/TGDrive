@@ -514,8 +514,14 @@ parent journals completed files and owns the shared staging reservation, avoidin
 duplicate byte claims and duplicate history rows. Browser closure does not stop
 server work. Typed timeout/network interruptions have a finite automatic retry
 budget; waiting releases the download slot while preserving staging, selection
-and request identity. Saved retry deadlines survive restart. See
-[torrent limits and recovery](api.md#torrent-imports).
+and request identity during the server run. See [torrent limits](api.md#torrent-imports).
+
+On startup, unfinished URL and torrent imports and their unfinished torrent
+children become Failed. The journal preserves completed rows. Startup removes
+only the failed import's managed local workspace and releases its staging claim
+as cleanup succeeds. Files already saved keep their catalog entries and Telegram
+messages. A new import receives a fresh job identity and uses normal collision
+handling.
 
 Permanent deletion journals all accepted intents before starting removal. Pending
 roots are hidden from Trash listings; failures return to the listing and retries

@@ -6,6 +6,7 @@ import asyncio
 import inspect
 import logging
 import math
+import re
 import secrets
 import shutil
 import stat
@@ -1344,9 +1345,52 @@ class TransferManager:
             await uploads.settle_interrupted()
         self._settled_startup_uploads = True
 
+    @staticmethod
+    def _discard_interrupted_import_stage(directory: Path) -> None:
+        if directory.parent.resolve() != directory.parent:
+            raise OSError("Import staging root is a symlink")
+        if directory.is_symlink():
+            directory.unlink(missing_ok=True)
+        else:
+            with suppress(FileNotFoundError):
+                shutil.rmtree(directory)
+
+    async def settle_interrupted_imports(self) -> None:
+        for record in await self.registry.fail_interrupted_imports():
+            context = record.context
+            identity = context.get("torrent_parent_id", record.id)
+            area = "torrents" if record.remote_import_kind == "torrent" else "remote"
+            # Only delete the job-owned workspace. Journaled paths can be stale.
+            if not isinstance(identity, str) or not re.fullmatch(
+                r"[A-Za-z0-9_-]{24}", identity
+            ):
+                logger.warning("Invalid interrupted import staging id=%s", record.id)
+                continue
+            directory = self.cache_dir / area / identity
+            context.pop("local_path", None)
+            try:
+                await _worker(self._discard_interrupted_import_stage, directory)
+            except OSError:
+                context["staging_directory"] = str(directory)
+                logger.warning(
+                    "Could not reclaim interrupted import staging id=%s; "
+                    "check the staging drive and restart TGDrive",
+                    record.id,
+                )
+            else:
+                for key in (
+                    "interrupted_import_cleanup_pending",
+                    "staging_directory",
+                    "staging_size",
+                    "staging_written",
+                ):
+                    context.pop(key, None)
+            await self.registry.persist(record)
+
     async def recover(self) -> None:
         if not self._settled_startup_uploads:
             await self.settle_interrupted_uploads()
+        await self.settle_interrupted_imports()
         await self.registry.fail_interrupted_jobs()
         for record in self.registry.list():
             await self._refresh_interrupted_upload_recovery(record)
@@ -1360,8 +1404,8 @@ class TransferManager:
             if row.status is TransferStatus.ERROR
             and row.context.get("restart_retryable") is True
             and not row.bot_intake_copy_uncertain
-            and row.context.get("kind")
-            in {"upload", "remote", "torrent", "delete", "archive", "extract"}
+            and row.remote_import_kind is None
+            and row.context.get("kind") in {"upload", "delete", "archive", "extract"}
             and not row.context.get("cancel_requested")
         ]
         if (
