@@ -219,12 +219,12 @@ class Governor:
                 await reclaim_bot()
             except DatabaseUnavailable:
                 logger.warning("Could not save interrupted bot staging cleanup")
-        reclaim = getattr(manager, "reclaim_interrupted_import_staging", None)
+        reclaim = getattr(manager, "reclaim_interrupted_workspace_staging", None)
         if reclaim is not None:
             try:
                 await reclaim()
             except DatabaseUnavailable:
-                logger.warning("Could not save interrupted import cleanup progress")
+                logger.warning("Could not save interrupted transfer cleanup progress")
         directory = self.settings.resolved_cache_dir
         pool = getattr(self.runtime, "pool", None)
         media_directory = getattr(pool, "media_cache_dir", None) or (

@@ -6,10 +6,10 @@ import os
 import secrets
 import shutil
 import signal
-from contextlib import suppress
 from typing import Any
 
 from tgdrive.transfers.manager import TransferCancelled, TransferError
+from tgdrive.transfers.worker_process import start_worker, stop_worker
 
 MIB = 1024**2
 MAX_SOURCE_BYTES = 256 * MIB
@@ -42,7 +42,9 @@ async def rewrite_pdf(
     executable = qpdf_executable()
 
     async def run(options):
-        process = await asyncio.create_subprocess_exec(
+        if cancelled.is_set():
+            raise TransferCancelled("Transfer cancelled")
+        process = await start_worker(
             "prlimit",
             f"--fsize={limit}",
             f"--as={512 * MIB}",
@@ -56,6 +58,9 @@ async def rewrite_pdf(
             stderr=asyncio.subprocess.DEVNULL,
             env={"PATH": os.defpath, "LANG": "C.UTF-8"},
         )
+        if cancelled.is_set():
+            await stop_worker(process)
+            raise TransferCancelled("Transfer cancelled")
         work = asyncio.create_task(process.communicate(json.dumps(options).encode()))
         cancellation = asyncio.create_task(cancelled.wait())
         try:
@@ -70,11 +75,7 @@ async def rewrite_pdf(
         except TimeoutError as error:
             raise TransferError("The PDF took too long to process.") from error
         finally:
-            cancellation.cancel()
-            if process.returncode is None:
-                with suppress(ProcessLookupError):
-                    process.kill()
-            await asyncio.gather(work, cancellation, return_exceptions=True)
+            await stop_worker(process, work, cancellation)
 
     options: dict[str, Any] = {"inputFile": str(source)}
     if password:

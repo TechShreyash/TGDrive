@@ -1006,6 +1006,7 @@ async def test_startup_logs_fresh_submission_guidance_for_interrupted_transfers(
         "a" * 24: {"kind": "upload", "source_kind": "remote", "name": "source.bin"},
         "b" * 24: {"kind": "upload", "name": "device.bin"},
         torrent_id: {"kind": "torrent", "name": "Torrent job"},
+        "e" * 24: {"kind": "archive", "name": "private.zip"},
         f"{torrent_id}_0": {
             "kind": "upload",
             "torrent_parent_id": torrent_id,
@@ -1065,6 +1066,11 @@ async def test_startup_logs_fresh_submission_guidance_for_interrupted_transfers(
                 "Start a new URL import.",
             ),
             "device.bin": ("Uploads", "UPLOAD_INTERRUPTED", "Start a new upload."),
+            "private.zip": (
+                "Archives",
+                "ARCHIVE_INTERRUPTED",
+                "Create the ZIP again.",
+            ),
             "Torrent job": (
                 "Torrents",
                 "IMPORT_INTERRUPTED",
@@ -1076,6 +1082,10 @@ async def test_startup_logs_fresh_submission_guidance_for_interrupted_transfers(
                 "Start a new torrent import.",
             ),
         }
+        archive = next(event for event in events if event.area == "Archives")
+        support_details = archive.format_support_details()
+        assert "Start the archive or PDF password operation again." in support_details
+        assert "private.zip" not in support_details
     finally:
         await runtime.stop()
 

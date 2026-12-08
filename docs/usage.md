@@ -261,8 +261,8 @@ To add, change, or remove a PDF password, choose **PDF password** from the
 file's actions. Enter the current password when changing or removing it.
 TGDrive saves a protected or unlocked copy in the same folder and keeps
 the original. If the current password is incorrect, open **Transfers** and
-choose **Retry** to enter the passwords again.
-Follow the operation in **Transfers**. PDFs up to 256 MiB are supported.
+choose **Retry** to enter the passwords again. If TGDrive restarted, choose
+**PDF password** from the original again. PDFs up to 256 MiB are supported.
 
 ZIP previews read directory metadata rather than file contents. They support
 single-volume ZIP/ZIP64 archives with up to 10,000 entries and a 2 MiB directory.
@@ -547,9 +547,10 @@ dictionaries are unsupported.
 ZIP creation uses no compression. Docker includes the archive reader; other
 installations need libarchive.
 
-Failure/cancellation may leave finished outputs. Retry the existing job to
-continue. Preserve cache across restarts; missing temporary data may require
-cancelling and starting again, keeping earlier outputs.
+Files already saved stay in My Files after a failure or cancellation. While TGDrive
+keeps running, you can retry a failed job from Transfers. If TGDrive restarts before
+the job finishes, it shows **Failed** and clears its temporary files. Use **Create
+ZIP** or **Extract archive** to start again.
 [Exact archive limits](api.md#archive-jobs).
 
 ## Preload a file for smoother playback and downloads

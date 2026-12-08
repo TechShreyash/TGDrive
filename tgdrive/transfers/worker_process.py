@@ -1,0 +1,63 @@
+"""Own a transfer subprocess from launch until its pipes close and it is reaped."""
+
+import asyncio
+from contextlib import suppress
+from typing import Any
+
+from tgdrive.transfers.tasks import _journalled
+
+
+async def _drain(reader: asyncio.StreamReader | None) -> None:
+    if reader is not None:
+        while await reader.read(64 * 1024):
+            pass
+
+
+async def _close_stdin(writer: asyncio.StreamWriter | None) -> None:
+    if writer is not None:
+        writer.close()
+        with suppress(BrokenPipeError, ConnectionResetError):
+            await writer.wait_closed()
+
+
+@_journalled
+async def stop_worker(
+    process: asyncio.subprocess.Process, *tasks: asyncio.Task
+) -> None:
+    if process.returncode is None:
+        with suppress(ProcessLookupError):
+            process.kill()
+    if tasks:
+        await cancel_worker_tasks(*tasks)
+    # A full output pipe can otherwise stop asyncio from reaping the child.
+    await asyncio.gather(
+        process.wait(),
+        _close_stdin(process.stdin),
+        _drain(process.stdout),
+        _drain(process.stderr),
+    )
+
+
+async def start_worker(*arguments: str, **options: Any) -> asyncio.subprocess.Process:
+    launch = asyncio.create_task(asyncio.create_subprocess_exec(*arguments, **options))
+    interrupted = False
+    while True:
+        try:
+            process = await asyncio.shield(launch)
+            break
+        except asyncio.CancelledError:
+            if launch.cancelled():
+                raise
+            interrupted = True
+    if interrupted:
+        await stop_worker(process)
+        raise asyncio.CancelledError
+    return process
+
+
+@_journalled
+async def cancel_worker_tasks(*tasks: asyncio.Task) -> None:
+    """Stop pipe I/O before the process owner drains the same streams."""
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)

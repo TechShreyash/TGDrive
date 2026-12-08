@@ -50,7 +50,7 @@ TRANSFER_AREAS: dict[str, Area] = {
     "telegram": "Bot imports",
     "archive": "Archives",
     "extract": "Archives",
-    "pdf_password": "Archives",
+    "pdf_password": "Archives",  # nosec B105 - operation-to-area label
     "delete": "Trash",
 }
 _SECRET_NAME = re.compile(

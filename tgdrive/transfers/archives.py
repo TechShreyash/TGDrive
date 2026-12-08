@@ -12,7 +12,7 @@ import shutil
 import stat
 import struct
 import sys
-from contextlib import aclosing, suppress
+from contextlib import aclosing
 from functools import partial
 from pathlib import Path
 from zipfile import ZIP_BZIP2, ZIP_DEFLATED, ZIP_LZMA, ZIP_STORED, BadZipFile, ZipFile
@@ -38,6 +38,11 @@ from tgdrive.transfers.staging import (
 )
 from tgdrive.transfers.tasks import TransferStatus, _journalled
 from tgdrive.transfers.uploads import ResumableUploads
+from tgdrive.transfers.worker_process import (
+    cancel_worker_tasks,
+    start_worker,
+    stop_worker,
+)
 
 BLOCK = 1024**2
 MAX_DIRECTORY_BYTES = 8 * BLOCK
@@ -741,8 +746,7 @@ async def _stage_source(manager, record, source):
     if context.get("archive_downloaded"):
         if not await _worker(source.exists):
             raise ArchiveError(
-                "Temporary source bytes are missing. Cancel this job and "
-                "start again; preserve CACHE_DIR across restarts."
+                "Temporary source bytes are missing. Cancel this job and start again."
             )
         return
     context["staging_written"] = 0
@@ -848,17 +852,6 @@ async def _rewrite_pdf(manager, record, directory, password, new_password):
     )
 
 
-@_journalled
-async def _stop_decoder(process, cancelled=None):
-    if process.returncode is None:
-        with suppress(ProcessLookupError):
-            process.kill()
-    await process.wait()
-    if cancelled is not None:
-        cancelled.cancel()
-        await asyncio.gather(cancelled, return_exceptions=True)
-
-
 async def _decoder_line(process, cancelled):
     reading = asyncio.create_task(process.stdout.readline())
     try:
@@ -873,8 +866,7 @@ async def _decoder_line(process, cancelled):
             ) from error
     finally:
         if not reading.done():
-            reading.cancel()
-            await asyncio.gather(reading, return_exceptions=True)
+            await cancel_worker_tasks(reading)
 
 
 def _validate_plan(plan, limit, budget, directory):
@@ -955,34 +947,22 @@ async def _decode_archive(manager, record, source, directory, *, password=None):
     }
     if os.environ.get("LIBARCHIVE"):
         environment["LIBARCHIVE"] = os.environ["LIBARCHIVE"]
-    launch = asyncio.create_task(
-        asyncio.create_subprocess_exec(
-            sys.executable,
-            "-m",
-            "tgdrive.transfers.archive_worker",
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
-            env=environment,
-            limit=MAX_MANIFEST_BYTES + 1024,
-        )
+    process = await start_worker(
+        sys.executable,
+        "-m",
+        "tgdrive.transfers.archive_worker",
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        env=environment,
+        limit=MAX_MANIFEST_BYTES + 1024,
     )
-    interrupted = False
-    while True:
-        try:
-            process = await asyncio.shield(launch)
-            break
-        except asyncio.CancelledError:
-            if launch.cancelled():
-                raise
-            interrupted = True
-    if interrupted:
-        await _stop_decoder(process)
-        raise asyncio.CancelledError
     cancelled = asyncio.create_task(record.cancel_event.wait())
     invalid_output = False
-    assert process.stdin is not None
+    assert process.stdin is not None and process.stdout is not None
     try:
+        if record.cancel_event.is_set():
+            raise TransferCancelled("Transfer cancelled")
         process.stdin.write(
             json.dumps(
                 {
@@ -1018,6 +998,10 @@ async def _decode_archive(manager, record, source, directory, *, password=None):
             if "error" in message:
                 raise ArchiveError(str(message["error"])[:500])
             if "result" in message:
+                if await process.stdout.read(1):
+                    raise ArchiveError(
+                        "The archive processor returned an invalid response."
+                    )
                 await process.wait()
                 if process.returncode:
                     raise ArchiveError(
@@ -1099,7 +1083,7 @@ async def _decode_archive(manager, record, source, directory, *, password=None):
         invalid_output = True
         raise
     finally:
-        await _stop_decoder(process, cancelled)
+        await stop_worker(process, cancelled)
         if invalid_output:
             await _worker(discard_partial)
             context.update(staging_size=original, staging_written=original)
@@ -1196,7 +1180,7 @@ async def _upload_extracted(manager, record, directory):
         ):
             raise ArchiveError(
                 "Temporary extracted files are missing. Cancel this extraction "
-                "and start again; preserve CACHE_DIR across restarts."
+                "and start again."
             )
         if child.status is TransferStatus.ERROR:
             await manager.retry_job(child.id)
@@ -1247,7 +1231,7 @@ async def run_archive(manager, record, *, password=None, new_password=None):
             ):
                 raise ArchiveError(
                     "Temporary output bytes are missing. Cancel this job and "
-                    "start again; preserve CACHE_DIR across restarts."
+                    "start again."
                 )
             await manager._upload_path(
                 record,

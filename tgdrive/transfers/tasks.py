@@ -47,10 +47,15 @@ _ERROR_UNSET = object()
 UPLOAD_RESTART_ERROR = (
     "TGDrive stopped before this transfer finished. Start a new upload."
 )
-_IMPORT_RESTART_GUIDANCE = {
+_RESTART_PDF_HINT = "Start a new PDF password operation."
+_WORKSPACE_RESTART_GUIDANCE = {
     "remote": "Start a new URL import.",
     "torrent": "Start a new torrent import.",
+    "archive": "Create the ZIP again.",
+    "extract": "Start a new extraction.",
+    "pdf_password": _RESTART_PDF_HINT,
 }
+_ARCHIVE_KINDS = ("archive", "extract", "pdf_password")
 BOT_RESTART_GUIDANCE = "Send the attachment again in Telegram."
 BOT_INTAKE_CLEANUP_PENDING = "Temporary plaintext cleanup is pending; review Transfers."
 
@@ -283,6 +288,30 @@ class TransferRecord:
         )
 
     @property
+    def workspace_job_kind(self) -> str | None:
+        context = self.context
+        if context.get("archive_parent_id"):
+            return "extract"
+        for kind in (context.get("source_kind"), context.get("kind")):
+            if kind in _ARCHIVE_KINDS:
+                return kind
+        return self.remote_import_kind
+
+    @property
+    def workspace_parent_id(self) -> str | None:
+        identity = self.context.get("torrent_parent_id") or self.context.get(
+            "archive_parent_id"
+        )
+        return identity if isinstance(identity, str) else None
+
+    @property
+    def workspace_cleanup_pending(self) -> bool:
+        return bool(
+            self.context.get("interrupted_workspace_cleanup_pending")
+            or self.context.get("interrupted_import_cleanup_pending")
+        )
+
+    @property
     def requires_new_upload(self) -> bool:
         return self.context.get("interrupted_upload_recovery") == "start_again"
 
@@ -402,8 +431,14 @@ class TransferRecord:
         recovery = self.context.get("interrupted_upload_recovery")
         if (
             self.status is TransferStatus.ERROR
-            and self.phase == "interrupted"
             and recovery
+            and (
+                self.phase == "interrupted"
+                or (
+                    self.requires_new_upload
+                    and self.workspace_job_kind in _ARCHIVE_KINDS
+                )
+            )
         ):
             result["interrupted_upload_recovery"] = recovery
         if self.archive_needs_password:
@@ -480,7 +515,7 @@ class TransferRegistry:
         self._records: dict[str, TransferRecord] = {}
         self._interrupted_on_open: set[str] = set()
         self._uploads_on_open: set[str] = set()
-        self._imports_on_open: set[str] = set()
+        self._workspace_jobs_on_open: set[str] = set()
         self._bot_imports_on_open: set[str] = set()
         self._tasks: set[asyncio.Task[None]] = set()
         self._finalizers: set[asyncio.Task[None]] = set()
@@ -553,7 +588,7 @@ class TransferRegistry:
             not record.terminal
             and not record.ordinary_upload
             and not record.bot_import
-            and record.remote_import_kind is None
+            and record.workspace_job_kind is None
             and (
                 record.status is TransferStatus.RUNNING
                 or record.phase == "interrupted"
@@ -575,16 +610,31 @@ class TransferRegistry:
             )
         ):
             self._uploads_on_open.add(record.id)
-        if record.remote_import_kind and (
+        workspace_kind = record.workspace_job_kind
+        if workspace_kind and (
             not record.terminal
-            or context.get("interrupted_import_cleanup_pending")
+            or record.workspace_cleanup_pending
             or (
                 record.status is TransferStatus.ERROR
-                and record.phase == "interrupted"
                 and not record.requires_new_upload
+                and (
+                    record.phase == "interrupted"
+                    or (
+                        workspace_kind in _ARCHIVE_KINDS
+                        and any(
+                            context.get(key)
+                            for key in (
+                                "staging_directory",
+                                "staging_size",
+                                "local_path",
+                                "restart_retryable",
+                            )
+                        )
+                    )
+                )
             )
         ):
-            self._imports_on_open.add(record.id)
+            self._workspace_jobs_on_open.add(record.id)
         if record.bot_import_interrupted_on_restart or (
             record.bot_import
             and record.status is not TransferStatus.COMPLETED
@@ -642,69 +692,79 @@ class TransferRegistry:
             self._interrupted_on_open.discard(identity)
 
     @_journalled
-    async def fail_interrupted_imports(self) -> None:
+    async def fail_interrupted_workspace_jobs(self) -> None:
         async with self._journal_lock:
-            for identity in tuple(self._imports_on_open):
+            for identity in tuple(self._workspace_jobs_on_open):
                 child = self._records[identity]
-                parent = self._records.get(child.context.get("torrent_parent_id", ""))
+                parent = self._records.get(child.workspace_parent_id or "")
                 if (
                     parent is not None
-                    and parent.remote_import_kind == "torrent"
+                    and parent.workspace_job_kind == child.workspace_job_kind
                     and parent.status is TransferStatus.ERROR
                     and not parent.requires_new_upload
                 ):
-                    # A failed parent can still be waiting on a child's cleanup.
-                    self._imports_on_open.add(parent.id)
-            torrent_parents = {
+                    # A failed parent can still own an unfinished child.
+                    self._workspace_jobs_on_open.add(parent.id)
+            workspace_owners = {
                 identity
-                for identity in self._imports_on_open
-                if (record := self._records.get(identity)) is not None
-                and record.remote_import_kind == "torrent"
-                and not record.context.get("torrent_parent_id")
+                for identity in self._workspace_jobs_on_open
+                if self._records[identity].workspace_parent_id is None
             }
-            if torrent_parents:
-                self._imports_on_open.update(
+            if workspace_owners:
+                self._workspace_jobs_on_open.update(
                     record.id
                     for record in self._records.values()
-                    if record.context.get("torrent_parent_id") in torrent_parents
+                    if record.workspace_parent_id in workspace_owners
                     and record.status is TransferStatus.ERROR
                     and not record.requires_new_upload
                 )
             # Keep a discoverable cleanup intent if startup stops between rows.
             ordered = sorted(
-                self._imports_on_open,
-                key=lambda identity: identity not in torrent_parents,
+                self._workspace_jobs_on_open,
+                key=lambda identity: identity not in workspace_owners,
             )
             for identity in ordered:
                 record = self.get(identity)
-                if not record.requires_new_upload:
+                if not record.requires_new_upload and (
+                    not record.terminal or record.status is TransferStatus.ERROR
+                ):
                     context = record.context
-                    record.status = TransferStatus.ERROR
-                    record.phase = "interrupted"
-                    guidance = _IMPORT_RESTART_GUIDANCE[
-                        record.remote_import_kind or "remote"
-                    ]
-                    record.error = (
-                        f"TGDrive stopped before this transfer finished. {guidance}"
-                    )
-                    record.updated_at = time.time()
+                    kind = record.workspace_job_kind
+                    assert kind is not None
+                    if (
+                        not record.terminal
+                        or record.phase == "interrupted"
+                        or kind not in _ARCHIVE_KINDS
+                        or (
+                            context.get("restart_retryable") is True
+                            and context.get("send_started") is True
+                        )
+                    ):
+                        guidance = _WORKSPACE_RESTART_GUIDANCE[kind]
+                        record.status = TransferStatus.ERROR
+                        record.phase = "interrupted"
+                        record.error = (
+                            f"TGDrive stopped before this transfer finished. {guidance}"
+                        )
+                        record.updated_at = time.time()
+                    # Closed archive failures still own local staging. Remove the
+                    # stale retry action while keeping the recorded failure.
                     context["interrupted_upload_recovery"] = "start_again"
                     context.pop("restart_retryable", None)
-                    parent = context.get("torrent_parent_id")
-                    if parent not in torrent_parents:
-                        context["interrupted_import_cleanup_pending"] = True
-                    else:
+                    if record.workspace_parent_id in workspace_owners:
                         # The parent owns the shared workspace and reservation.
                         context.pop("local_path", None)
+                    else:
+                        context["interrupted_workspace_cleanup_pending"] = True
                     await self._persist(record)
                 self._interrupted_on_open.discard(identity)
-                self._imports_on_open.remove(identity)
+                self._workspace_jobs_on_open.remove(identity)
 
-    def interrupted_import_staging(self) -> list[TransferRecord]:
+    def interrupted_workspace_staging(self) -> list[TransferRecord]:
         return [
             record
             for record in self._records.values()
-            if record.context.get("interrupted_import_cleanup_pending")
+            if record.workspace_cleanup_pending
         ]
 
     @_journalled
@@ -889,7 +949,8 @@ class TransferRegistry:
             record.started_at is not None,
             retry_at,
             record.requires_new_upload
-            and (record.bot_import or record.remote_import_kind is not None),
+            and record.phase == "interrupted"
+            and (record.bot_import or record.workspace_job_kind is not None),
         )
 
     def _log_record(
@@ -900,7 +961,7 @@ class TransferRegistry:
         previous = self._logged.get(record.id)
         self._logged[record.id] = current
         outcome = _LOG_OUTCOMES.get(record.status)
-        newly_interrupted_import = (
+        newly_interrupted_workspace = (
             previous is not None and current[4] and not previous[4]
         )
         if (
@@ -909,7 +970,7 @@ class TransferRegistry:
             and (
                 previous is None
                 or previous[0] != record.status
-                or newly_interrupted_import
+                or newly_interrupted_workspace
             )
             and not record.context.get("demo_read_only")
         ):
@@ -919,14 +980,19 @@ class TransferRegistry:
                 else record.context.get("source_kind") or record.context.get("kind")
             )
             if outcome == "Failed" and record.requires_new_upload:
+                workspace_kind = record.workspace_job_kind
+                if workspace_kind is not None:
+                    scope = workspace_kind
                 import_kind = record.remote_import_kind
                 if record.bot_import:
                     diagnostic = ("IMPORT_INTERRUPTED", BOT_RESTART_GUIDANCE)
                 elif import_kind is not None:
                     scope = import_kind
                     diagnostic = (
-                        "IMPORT_INTERRUPTED",
-                        _IMPORT_RESTART_GUIDANCE[import_kind],
+                        "ARCHIVE_INTERRUPTED"
+                        if workspace_kind in _ARCHIVE_KINDS
+                        else "IMPORT_INTERRUPTED",
+                        _WORKSPACE_RESTART_GUIDANCE[workspace_kind],
                     )
                 else:
                     diagnostic = ("UPLOAD_INTERRUPTED", "Start a new upload.")
@@ -1009,13 +1075,14 @@ class TransferRegistry:
         context = record.context
         if (
             _bot_cleanup_pending(context)
-            or context.get("interrupted_import_cleanup_pending")
+            or record.workspace_cleanup_pending
             or context.get("interrupted_bot_cleanup_pending")
         ):
             return True
         archive_parent = self._records.get(context.get("archive_parent_id", ""))
         if (
             archive_parent is not None
+            and not archive_parent.committed.requires_new_upload
             and context.get("archive_file_index")
             not in archive_parent.committed.context.get("archive_completed", [])
             and archive_parent.status
@@ -1841,11 +1908,15 @@ class TransferRegistry:
                     await self.persist(record)
                 else:
                     if retryable:
-                        if record.remote_import_kind is None:
+                        workspace_kind = record.workspace_job_kind
+                        if workspace_kind is None or (
+                            workspace_kind in _ARCHIVE_KINDS
+                            and record.context.get("send_started") is True
+                        ):
                             record.context["restart_retryable"] = True
                         recovery = (
                             "Restore the connection and retry this transfer."
-                            if record.ordinary_upload or record.remote_import_kind
+                            if record.ordinary_upload or workspace_kind
                             else "Retry this transfer, or restart TGDrive after "
                             "restoring the connection."
                         )
