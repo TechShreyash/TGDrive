@@ -615,7 +615,10 @@ be retried as live jobs. Folder uploads carry one explicit identity through
 receipt, job and archive; ordinary files and URL imports retain separate task
 identities. Task status and search matching are determined before pagination,
 and every member of a selected folder is returned together. Completed children
-of a running folder do not become a separate finished task.
+of a running folder do not become a separate finished task. The floating panel
+and history share row identity, status and action rules. Newer server job
+snapshots take precedence over older polling or history results without
+replacing the browser's row identity or device progress before handoff.
 
 Each numbered page holds 20 finished tasks. Browser-owned tasks take slots first;
 a server offset fills the remaining slots. Folder-selection metadata keeps

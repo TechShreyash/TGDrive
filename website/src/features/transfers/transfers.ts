@@ -15,11 +15,14 @@ import type {
 import {
     botCleanupPending,
     botIntakeBlocksRetry,
+    canChooseOriginal,
+    canRetryTransfer,
     folderUploadFields,
     isArchiveTransfer,
     isServerImport,
     transferTaskId,
-    transferBlocksRetry,
+    olderJobState,
+    transferRecordId,
     uploadRestartFailed,
 } from "./transferTasks";
 import { sampleProgress, type ProgressSample } from "./progress";
@@ -72,6 +75,7 @@ export interface Transfer {
     meter?: ProgressSample;
     stage?: string;
     serverStatus?: string;
+    jobUpdatedAt?: number;
     speedBytesPerSecond?: number | null;
     etaSeconds?: number | null;
     retryAt?: number | null;
@@ -177,6 +181,7 @@ export function safeTransferMetadata(transfers: Transfer[]) {
             total,
             uploadId,
             jobId,
+            historyOnly,
             interruptedUploadRecovery,
             remoteRequestId,
             kind,
@@ -201,6 +206,7 @@ export function safeTransferMetadata(transfers: Transfer[]) {
             total,
             uploadId,
             jobId,
+            ...(historyOnly ? { historyOnly } : {}),
             ...(interruptedUploadRecovery === "start_again"
                 ? { interruptedUploadRecovery }
                 : {}),
@@ -545,6 +551,10 @@ export function fromJob(job: Job, previousKind?: string): Partial<Transfer> {
         pdfPasswordOperation: job.pdf_password_operation,
         torrentChoice: job.torrent_choice,
         serverStatus: job.status,
+        historyOnly: job.retained === false,
+        ...(job.updated_at !== undefined
+            ? { jobUpdatedAt: job.updated_at }
+            : {}),
         speedBytesPerSecond: job.speed_bytes_per_second,
         etaSeconds: job.eta_seconds,
         retryAt: job.retry_at,
@@ -1530,12 +1540,7 @@ export class TransferManager {
             .filter((item) =>
                 this.reconcileDeviceTransfer(item, saved, recovery.invalid),
             );
-        const pending = batch.filter(
-            (item) =>
-                !item.jobId &&
-                !uploadRestartFailed(item) &&
-                (item.state === "awaiting_file" || item.state === "error"),
-        );
+        const pending = batch.filter(canChooseOriginal);
         const folderBatch = batch.some((item) => Boolean(item.folderUpload));
         const fileKey = (file: File) =>
             folderBatch
@@ -1626,6 +1631,30 @@ export class TransferManager {
             errors,
         };
     }
+    /** A finished history page can see a new outcome before the jobs poll. */
+    observeHistoryJobs(jobs: Job[]) {
+        const records = new Map(jobs.map((job) => [job.id, job]));
+        const changed: Transfer[] = [];
+        for (const item of this.items) {
+            const job = records.get(transferRecordId(item));
+            if (!job) continue;
+            const newer = olderJobState(item.jobUpdatedAt, job.updated_at);
+            const archived =
+                job.retained === false &&
+                !item.historyOnly &&
+                !olderJobState(job.updated_at, item.jobUpdatedAt);
+            if (!newer && !archived) continue;
+            Object.assign(item, fromJob(job, item.kind), {
+                jobId: job.id,
+                file: undefined,
+                meter: undefined,
+                sentCurrent: undefined,
+            });
+            changed.push(item);
+        }
+        if (changed.length) this.publish(true, changed);
+    }
+
     async reviewBotIntake(jobId: string) {
         await request<Job>(
             "/api/v1/jobs/" + encodeURIComponent(jobId) + "/review-bot-intake",
@@ -1636,18 +1665,14 @@ export class TransferManager {
 
     async retry(key: string, password?: string, newPassword?: string) {
         const item = this.items.find((item) => item.key === key);
-        if (!item || transferBlocksRetry(item)) return;
+        if (!item || !canRetryTransfer(item)) return;
         if (item.jobId) {
-            const payload = await request<{ id: string }>(
+            const job = await request<Job>(
                 "/api/v1/jobs/" + encodeURIComponent(item.jobId) + "/retry",
                 { password, new_password: newPassword },
             );
-            this.update(key, {
-                jobId: payload.id,
-                state: "uploading",
-                error: undefined,
-                phase: "Queued for retry",
-            });
+            if (!olderJobState(job.updated_at, item.jobUpdatedAt))
+                this.update(key, { ...fromJob(job, item.kind), jobId: job.id });
             void this.poll();
         } else if (item.file) {
             this.deviceRetryAttempts.delete(key);
@@ -1670,12 +1695,7 @@ export class TransferManager {
                 throw new Error(
                     "This import has no server job. Start a new import.",
                 );
-        } else
-            this.update(key, {
-                state: "awaiting_file",
-                error: undefined,
-                phase: "Choose the original file to resume",
-            });
+        }
     }
     async cancel(key: string) {
         const item = this.items.find((item) => item.key === key);
@@ -1698,7 +1718,13 @@ export class TransferManager {
                 if (!this.reconcileDeviceTransfer(item)) return;
                 if (item.jobId) {
                     const result = await api.cancelJob(item.jobId);
-                    if (result.data)
+                    if (
+                        result.data &&
+                        !olderJobState(
+                            result.data.updated_at,
+                            item.jobUpdatedAt,
+                        )
+                    )
                         this.update(key, fromJob(result.data, item.kind));
                 } else if (isServerImport(item) && item.remoteRequestId) {
                     this.acceptRemote(
@@ -1840,7 +1866,7 @@ export class TransferManager {
     async retryBatch(batchId: string) {
         for (const item of this.items.filter(
             (item) =>
-                transferTaskId(item) === batchId && item.state === "error",
+                transferTaskId(item) === batchId && canRetryTransfer(item),
         ))
             await this.retry(item.key);
     }
@@ -2554,6 +2580,7 @@ export class TransferManager {
                     (item) => item.jobId === job.id || item.uploadId === job.id,
                 );
                 if (job.history_cleared && !item && !cleanupPending) continue;
+                if (olderJobState(job.updated_at, item?.jobUpdatedAt)) continue;
                 if (!item) {
                     item = {
                         key: crypto.randomUUID(),

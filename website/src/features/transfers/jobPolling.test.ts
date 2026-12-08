@@ -119,6 +119,56 @@ describe("adaptive jobs polling", () => {
         expect(requestJobs).toHaveBeenCalledTimes(2);
     });
 
+    it("keeps a successful retry ahead of an older polling response", async () => {
+        const failed: Job = {
+            id: "retry-job",
+            kind: "upload",
+            status: "error",
+            phase: "error",
+            error: "Telegram was unavailable",
+            current: 0,
+            total: 4,
+            updated_at: 1,
+        };
+        let resolveOlder!: (value: { jobs: Job[] }) => void;
+        requestJobs
+            .mockResolvedValueOnce({ jobs: [failed] })
+            .mockReturnValueOnce(
+                new Promise((resolve) => {
+                    resolveOlder = resolve;
+                }),
+            );
+        const retry = vi.fn(async () =>
+            Response.json({
+                ...failed,
+                status: "queued",
+                phase: "queued",
+                error: null,
+                updated_at: 2,
+            }),
+        );
+        vi.stubGlobal("fetch", retry);
+        const manager = managerForTest();
+        manager.setEnabled(true);
+        await flush();
+        const [row] = manager.snapshot();
+        await vi.advanceTimersByTimeAsync(30000);
+
+        await manager.retry(row.key);
+        resolveOlder({ jobs: [failed] });
+        await flush();
+
+        expect(manager.snapshot()).toHaveLength(1);
+        expect(manager.snapshot()[0]).toMatchObject({
+            key: row.key,
+            serverStatus: "queued",
+            state: "uploading",
+            error: undefined,
+        });
+        await manager.retry(row.key);
+        expect(retry).toHaveBeenCalledTimes(1);
+    });
+
     it("aborts a disabled poll and ignores a late response without publishing", async () => {
         let resolve!: (value: { jobs: Job[] }) => void;
         requestJobs.mockReturnValueOnce(

@@ -6,6 +6,8 @@ import {
     botCleanupPending,
     folderUploadFields,
     isArchiveTransfer,
+    olderJobState,
+    transferRecordId,
     uploadRestartFailed,
 } from "./transferTasks";
 import type { TransferTaskHistoryPage } from "../../shared/types";
@@ -20,21 +22,8 @@ export type HistoryFilter =
     | "completed"
     | "error"
     | "cancelled";
-export function historyStatus(
-    item: Transfer,
-): Exclude<HistoryFilter, "all" | "finished"> {
-    if (item.state === "completed" || item.state === "cancelled")
-        return item.state;
-    if (item.state === "error" || item.state === "awaiting_file")
-        return "error";
-    if (
-        item.state === "queued" ||
-        (item.state === "uploading" &&
-            (item.serverStatus === "queued" || item.stage === "queued"))
-    )
-        return "queued";
-    return "running";
-}
+export { transferStatus as historyStatus } from "./transferTasks";
+
 export function mergeHistory(
     jobs: Job[],
     local: Transfer[],
@@ -67,9 +56,24 @@ export function mergeHistory(
     const liveKeys = new Set(liveHistoryRows(local).map((item) => item.key));
     for (const item of local) {
         if (item.kind !== "delete") {
-            const key = item.jobId || item.uploadId || item.key;
+            const key = transferRecordId(item);
             const historical = records.get(key);
-            if (historical && uploadRestartFailed(historical)) continue;
+            if (
+                historical &&
+                (uploadRestartFailed(historical) ||
+                    olderJobState(item.jobUpdatedAt, historical.jobUpdatedAt))
+            ) {
+                records.set(key, {
+                    ...historical,
+                    key: item.key,
+                    initiatedHere: item.initiatedHere,
+                    relativePath: item.relativePath,
+                    ...(item.folderUpload && !historical.folderUpload
+                        ? folderUploadFields(item.folderUpload)
+                        : {}),
+                });
+                continue;
+            }
             if (
                 includeLocalFinished !== "selected" &&
                 (!includeLocalFinished || item.jobId) &&
@@ -77,19 +81,26 @@ export function mergeHistory(
                 !liveKeys.has(item.key)
             )
                 continue;
+            const liveIsNewer =
+                historical &&
+                olderJobState(historical.jobUpdatedAt, item.jobUpdatedAt);
+            const location =
+                historical?.location && (!liveIsNewer || !item.location)
+                    ? historical.location
+                    : undefined;
+            const folder =
+                historical?.folderUpload && (!liveIsNewer || !item.folderUpload)
+                    ? historical.folderUpload
+                    : undefined;
             records.set(
                 key,
-                historical?.location || historical?.folderUpload
+                location || folder
                     ? {
                           ...item,
-                          ...(historical.location
-                              ? { location: historical.location }
-                              : {}),
-                          ...(historical.folderUpload
+                          ...(location ? { location } : {}),
+                          ...(folder && historical
                               ? {
-                                    ...folderUploadFields(
-                                        historical.folderUpload,
-                                    ),
+                                    ...folderUploadFields(folder),
                                     destination: historical.destination,
                                 }
                               : {}),
@@ -253,9 +264,7 @@ export async function loadTaskHistoryPage(
     const jobIds = new Set(jobs.map((job) => job.id));
     const localItems = [
         ...localPage.flatMap((task) => task.items),
-        ...local.filter((item) =>
-            jobIds.has(item.jobId || item.uploadId || ""),
-        ),
+        ...local.filter((item) => jobIds.has(transferRecordId(item))),
     ];
     const total = result.total_tasks + localFinished.length;
     const totalPages = Math.max(1, Math.ceil(total / TRANSFER_TASK_PAGE_SIZE));

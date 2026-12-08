@@ -167,6 +167,24 @@ describe("history merged with live browser work", () => {
             mergeHistory([job({ status: "error" })], [current], "error"),
         ).toEqual([]);
     });
+    it("does not show old actions after history observes a newer outcome", () => {
+        const liveFailure = {
+            ...local({ jobId: "server" }),
+            ...fromJob(job({ status: "error", phase: "error", updated_at: 1 })),
+        };
+        const [finished] = visibleHistory(
+            [job({ updated_at: 2 })],
+            [liveFailure],
+            "all",
+            true,
+        );
+
+        expect(finished).toMatchObject({
+            key: liveFailure.key,
+            state: "completed",
+        });
+        expect(canCancelTransfer(finished)).toBe(false);
+    });
     it("keeps an interrupted server receipt above a stale local transfer", () => {
         const rows = mergeHistory(
             [

@@ -72,6 +72,7 @@ export type PdfPasswordOperation = "add" | "change" | "remove";
 
 export interface Job {
     history_cleared?: boolean;
+    retained?: boolean;
     bot_intake_cleanup_pending?: boolean;
     bot_intake_review_required?: boolean;
     interrupted_upload_recovery?:

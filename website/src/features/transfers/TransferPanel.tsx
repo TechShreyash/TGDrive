@@ -35,11 +35,13 @@ import {
     canCancelTransfer,
     type Transfer,
 } from "./transfers";
-import { historyStatus } from "./transferHistory";
 import {
     botCleanupPending,
     folderUploadLocationLabel,
-    transferBlocksRetry,
+    canChooseOriginal,
+    canRetryTransfer,
+    transferStatus,
+    transferInterruptionHelp,
     uploadRestartFailed,
     isArchiveTransfer,
     isServerImport,
@@ -618,7 +620,7 @@ function isNonUpload(item: Transfer) {
 
 function isActiveTransferStage(item: Transfer) {
     return (
-        historyStatus(item) === "running" &&
+        transferStatus(item) === "running" &&
         item.state !== "cancelling" &&
         !item.error
     );
@@ -1186,11 +1188,8 @@ export function BatchTransfer({
             canCancelTransfer(item) &&
             (isTransferActive(item) || item.state === "error"),
     );
-    const needsFiles = batch.items.some(
-        (item) =>
-            item.state === "awaiting_file" ||
-            (item.state === "error" && !item.jobId && !item.file),
-    );
+    const needsFiles = batch.items.some(canChooseOriginal);
+    const canRetryFailed = batch.items.some(canRetryTransfer);
     const filtered = batch.items.filter(
         (item) =>
             !mixedStatuses ||
@@ -1397,14 +1396,7 @@ export function BatchTransfer({
                         )}
                     </span>
                 </div>
-                {(needsFiles ||
-                    batch.items.some(
-                        (item) =>
-                            item.state === "error" &&
-                            !transferBlocksRetry(item) &&
-                            !item.historyOnly &&
-                            (item.jobId || item.file),
-                    )) && (
+                {(needsFiles || canRetryFailed) && (
                     <div className="transfer-batch-actions">
                         {needsFiles &&
                             (!hasFolder || folderPickerSupported) && (
@@ -1419,13 +1411,7 @@ export function BatchTransfer({
                                         : "Choose Files"}
                                 </button>
                             )}
-                        {batch.items.some(
-                            (item) =>
-                                item.state === "error" &&
-                                !transferBlocksRetry(item) &&
-                                !item.historyOnly &&
-                                (item.jobId || item.file),
-                        ) && (
+                        {canRetryFailed && (
                             <button
                                 type="button"
                                 className="text-button"
@@ -1612,7 +1598,7 @@ function TransferRow({
         .join(" / ");
     const meter = transferStageProgress(item);
     const waiting = isWaitingTransferStage(item);
-    const status = historyStatus(item);
+    const status = transferStatus(item);
     const finished = status === "completed" || status === "cancelled";
     const received =
         deviceStage &&
@@ -1647,25 +1633,9 @@ function TransferRow({
         !(item.state === "error" && item.stage === "interrupted") &&
         !waiting &&
         meter.fraction !== undefined;
-    const interruptionHelp =
-        item.interruptedUploadRecovery &&
-        item.interruptedUploadRecovery !== "start_again"
-            ? {
-                  staged: "Retry uses the file already staged on the server.",
-                  finish_saving: "Retry finishes saving the existing upload.",
-                  original_required:
-                      "The staged file is missing. Cancel this transfer, then upload the original again.",
-                  restore_staging:
-                      "Restore the staged file on the server before retrying this upload.",
-              }[item.interruptedUploadRecovery]
-            : uploadRestartFailed(item) && !item.error
-              ? "Start a new upload."
-              : undefined;
-    const needsOriginal =
-        !uploadRestartFailed(item) &&
-        !["remote", "torrent"].includes(item.kind || "") &&
-        (item.state === "awaiting_file" ||
-            (item.state === "error" && !item.jobId && !item.file));
+    const interruptionHelp = transferInterruptionHelp(item);
+    const needsOriginal = canChooseOriginal(item);
+    const canRetry = canRetryTransfer(item);
     const canLocate =
         !!onLocate &&
         item.state === "completed" &&
@@ -1861,7 +1831,7 @@ function TransferRow({
                         <span className="transfer-error">{item.error}</span>
                     )}
                 {item.state === "error" &&
-                    !item.historyOnly &&
+                    (!item.historyOnly || uploadRestartFailed(item)) &&
                     interruptionHelp && (
                         <span className="transfer-device-status">
                             {interruptionHelp}
@@ -1927,7 +1897,7 @@ function TransferRow({
                         </div>
                     </Modal>
                 )}
-                {retryPassword !== null && (
+                {canRetry && retryPassword !== null && (
                     <Modal
                         title={
                             retryOperation
@@ -2019,29 +1989,26 @@ function TransferRow({
                         <FolderOpen size={18} />
                     </button>
                 )}
-                {item.state === "error" &&
-                    !transferBlocksRetry(item) &&
-                    !item.historyOnly &&
-                    !needsOriginal && (
-                        <button
-                            className={
-                                item.stage === "bot_intake_timeout"
-                                    ? "text-button transfer-recovery-button"
-                                    : "icon-button"
-                            }
-                            aria-label={"Retry " + item.name}
-                            onClick={() => {
-                                if (item.archivePasswordRequired) {
-                                    setRetryError("");
-                                    setRetryNewPassword("");
-                                    setRetryPassword("");
-                                } else run(transfers.retry(item.key));
-                            }}
-                        >
-                            <RotateCcw size={17} />
-                            {item.stage === "bot_intake_timeout" && "Retry"}
-                        </button>
-                    )}
+                {canRetry && (
+                    <button
+                        className={
+                            item.stage === "bot_intake_timeout"
+                                ? "text-button transfer-recovery-button"
+                                : "icon-button"
+                        }
+                        aria-label={"Retry " + item.name}
+                        onClick={() => {
+                            if (item.archivePasswordRequired) {
+                                setRetryError("");
+                                setRetryNewPassword("");
+                                setRetryPassword("");
+                            } else run(transfers.retry(item.key));
+                        }}
+                    >
+                        <RotateCcw size={17} />
+                        {item.stage === "bot_intake_timeout" && "Retry"}
+                    </button>
+                )}
                 {canCancelTransfer(item) &&
                     (isTransferActive(item) || item.state === "error") && (
                         <button
