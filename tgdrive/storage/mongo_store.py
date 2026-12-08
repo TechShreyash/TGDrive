@@ -1107,7 +1107,7 @@ class MongoStore:
         with self._transaction():
             if directory_id is not None:
                 _validate_id(directory_id, allow_root=True)
-                path = self._path(directory_id)
+                path = "/" if directory_id == ROOT_ID else "/" + directory_id
             node, path, chain = self._resolve(path)
             if node["kind"] != "folder":
                 raise NotDirectoryError("Upload destination must be a folder")

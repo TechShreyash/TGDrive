@@ -347,6 +347,41 @@ def test_store_destination_binding_requires_a_folder_and_honors_live_ancestry():
         with pytest.raises(TrashedItemError):
             store.upload_destination(target, directory_id=target.rsplit("/", 1)[1])
         assert store.upload_destination("/") == {"id": "root", "path": "/"}
+        assert store.upload_destination(target, directory_id="root") == {
+            "id": "root",
+            "path": "/",
+        }
+    finally:
+        store.close()
+
+
+def test_store_destination_binding_uses_one_ancestry_read_during_move(monkeypatch):
+    store = new_store()
+    try:
+        parent = folder(store, "Parent")
+        target = folder(store, "Target", parent)
+        identity = target.rsplit("/", 1)[1]
+        other = folder(store, "Moved here")
+        aggregate = store.db.nodes.aggregate
+        moved = False
+
+        def move_after_read(*args, **kwargs):
+            nonlocal moved
+            rows = list(aggregate(*args, **kwargs))
+            if not moved:
+                moved = True
+                store.move(parent, other)
+            return rows
+
+        monkeypatch.setattr(store.db.nodes, "aggregate", move_after_read)
+        assert store.upload_destination(target, directory_id=identity) == {
+            "id": identity,
+            "path": target,
+        }
+        assert store.upload_destination(target, directory_id=identity) == {
+            "id": identity,
+            "path": other + target,
+        }
     finally:
         store.close()
 
