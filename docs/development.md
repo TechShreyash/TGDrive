@@ -197,6 +197,24 @@ the same check after syncing all dependency groups. Static analysis does not
 establish runtime behavior or replace the relevant tests. Keep the 80% coverage floor. Compose
 validation checks syntax, not placeholder credential validity.
 
+The CI `pip-audit` command checks the installed Python environment on Linux.
+It covers runtime packages and all dependency groups (`assets`, `dev` and
+`e2e`), including transitive packages. The container installs runtime
+dependencies with `uv sync --frozen --no-dev`.
+
+To audit the container's locked Python dependencies separately, export that
+scope and give its pinned, hashed requirements to the locked audit tool.
+
+```bash
+(
+  audit_requirements=$(mktemp) || exit 1
+  trap 'rm -f -- "$audit_requirements"' EXIT
+  uv export --frozen --no-dev --no-emit-project --quiet -o "$audit_requirements" &&
+    uv run --frozen --all-groups pip-audit --strict --disable-pip --require-hashes \
+      --requirement "$audit_requirements"
+)
+```
+
 </details>
 
 <details>
