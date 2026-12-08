@@ -469,7 +469,7 @@ class TransferRegistry:
         self._mongo_backend = mongo_backend
         self._durable: dict[str, dict[str, Any]] = {}
         self._last_progress_commit: dict[str, float] = {}
-        self._logged: dict[str, tuple[TransferStatus, str, bool, float]] = {}
+        self._logged: dict[str, tuple[TransferStatus, str, bool, float, bool]] = {}
         self._history: dict[str, dict[str, Any]] = {}
         self._history_index = (
             TaskHistoryIndex(mongo_backend, mongo)
@@ -788,7 +788,7 @@ class TransferRegistry:
     @staticmethod
     def _log_snapshot(
         record: TransferRecord,
-    ) -> tuple[TransferStatus, str, bool, float]:
+    ) -> tuple[TransferStatus, str, bool, float, bool]:
         deadlines = [
             record.context.get(key)
             for key in (
@@ -813,7 +813,13 @@ class TransferRegistry:
             ),
             default=0.0,
         )
-        return record.status, record.phase, record.started_at is not None, retry_at
+        return (
+            record.status,
+            record.phase,
+            record.started_at is not None,
+            retry_at,
+            record.requires_new_upload and record.remote_import_kind is not None,
+        )
 
     def _log_record(
         self, record: TransferRecord, diagnostic: tuple[str, str] | None
@@ -823,10 +829,17 @@ class TransferRegistry:
         previous = self._logged.get(record.id)
         self._logged[record.id] = current
         outcome = _LOG_OUTCOMES.get(record.status)
+        newly_interrupted_import = (
+            previous is not None and current[4] and not previous[4]
+        )
         if (
             self.owner_logs is not None
             and outcome is not None
-            and (previous is None or previous[0] != record.status)
+            and (
+                previous is None
+                or previous[0] != record.status
+                or newly_interrupted_import
+            )
             and not record.context.get("demo_read_only")
         ):
             scope = (

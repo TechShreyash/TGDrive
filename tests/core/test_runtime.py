@@ -997,8 +997,9 @@ async def test_cleanup_drains_transfers_before_pool_even_when_replica_close_fail
         store.close()
 
 
+@pytest.mark.parametrize("torrent_status", ["running", "error"])
 async def test_startup_logs_fresh_submission_guidance_for_interrupted_transfers(
-    tmp_path, mongo_backend
+    tmp_path, mongo_backend, torrent_status
 ):
     torrent_id = "c" * 24
     jobs = {
@@ -1012,15 +1013,29 @@ async def test_startup_logs_fresh_submission_guidance_for_interrupted_transfers(
             "name": "torrent-child.bin",
         },
     }
+    already_settled_id = "d" * 24
     mongo_backend.db.jobs = Collection()
-    for identity, context in jobs.items():
+    loaded = jobs | {
+        already_settled_id: {
+            "kind": "torrent",
+            "name": "Previously settled torrent",
+            "interrupted_upload_recovery": "start_again",
+            "interrupted_import_cleanup_pending": True,
+        }
+    }
+    for identity, context in loaded.items():
         mongo_backend.db.jobs.insert_one(
             {
                 "_id": identity,
                 "data": {
                     "id": identity,
-                    "phase": "uploading",
-                    "status": "running",
+                    "phase": "interrupted"
+                    if identity == already_settled_id
+                    else "uploading",
+                    "status": {
+                        torrent_id: torrent_status,
+                        already_settled_id: "error",
+                    }.get(identity, "running"),
                     "current": 0,
                     "total": 5,
                     "created_at": 1.0,
