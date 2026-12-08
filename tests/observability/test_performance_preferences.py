@@ -153,6 +153,22 @@ def test_owner_api_resource_policy_and_share_capability(tmp_path, mongo_backend)
                 == 409
             )
             assert client.get("/api/v1/preloads").json()["cache"]["files"] == []
+            assert (
+                client.post(
+                    "/api/v1/preloads/clear", json={"file_id": item}
+                ).status_code
+                == 200
+            )
+            logs = client.get("/api/v1/logs")
+            events = logs.json()["events"]
+            assert (events[0]["area"], events[0]["outcome"]) == (
+                "Maintenance",
+                "Completed",
+            )
+            assert {event["outcome"] for event in events[1:]} == {"Failed", "Completed"}
+            assert {event["area"] for event in events[1:]} == {"Settings"}
+            assert item not in logs.text
+            assert "INVALID" not in logs.text
             # HEAD has no provider work; revoked links fail even for owner.
             head = client.head("/file", params={"path": "/" + item})
             assert head.status_code == 200

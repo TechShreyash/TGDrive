@@ -1305,13 +1305,18 @@ async def test_cached_names_are_read_only_and_hidden_for_replacement_account(man
     assert result["clients"][0]["username"] is None
 
 
+@pytest.mark.parametrize("failed", [False, True])
 def test_refresh_names_requires_owner_and_same_origin_without_saving_configuration(
     managed,
+    failed,
 ):
     from tests.support.app_fixtures import login
 
     manager, runtime, settings, _ = managed
-    manager.verifier = AsyncMock(return_value="storage-bot-123456")
+    manager.verifier = AsyncMock(
+        return_value="storage-bot-123456",
+        side_effect=SettingsProblem("Private connection details") if failed else None,
+    )
     runtime.pool = SimpleNamespace(status=AsyncMock(return_value=()))
     with TestClient(
         create_app(settings, runtime=runtime), base_url="https://testserver"
@@ -1341,6 +1346,13 @@ def test_refresh_names_requires_owner_and_same_origin_without_saving_configurati
         client.get("/api/v1/settings")
         assert manager.verifier.call_count == 1
         assert read_document(settings.resolved_data_dir) is None
+        logs = client.get("/api/v1/logs")
+        [event] = logs.json()["events"]
+        assert event["area"] == "Connections"
+        assert event["outcome"] == ("Failed" if failed else "Completed")
+        assert "Telegram connection" in event["support_text"]
+        assert TOKEN not in logs.text
+        assert "Private connection details" not in logs.text
 
 
 @pytest.mark.asyncio

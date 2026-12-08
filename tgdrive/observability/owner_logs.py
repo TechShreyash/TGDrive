@@ -8,6 +8,7 @@ import os
 import re
 from collections import deque
 from contextlib import suppress
+from datetime import UTC, datetime
 from pathlib import Path
 from threading import Lock
 from time import time
@@ -16,19 +17,29 @@ from unicodedata import category
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from tgdrive.observability.log_descriptions import (
+    SYSTEM_OPERATIONS,
+    TRANSFER_DIAGNOSTICS,
+    SystemArea,
+    SystemOperation,
+)
+
 logger = logging.getLogger(__name__)
 RETENTION_SECONDS = 30 * 86400
 MAX_BYTES = 256 * 1024
 _MAX_PENDING = 256
-Area = Literal[
-    "Uploads",
-    "URL imports",
-    "Torrents",
-    "Bot imports",
-    "Archives",
-    "Trash",
-    "Transfers",
-]
+Area = (
+    Literal[
+        "Uploads",
+        "URL imports",
+        "Torrents",
+        "Bot imports",
+        "Archives",
+        "Trash",
+        "Transfers",
+    ]
+    | SystemArea
+)
 Outcome = Literal["Failed", "Completed", "Cancelled"]
 TRANSFER_AREAS: dict[str, Area] = {
     "receiving": "Uploads",
@@ -73,12 +84,54 @@ def _filename(value: object) -> str | None:
 class LogEvent(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
-    at: float
+    at: float = Field(ge=0, le=253402300799)
     area: Area
     outcome: Outcome
     filename: str | None = Field(default=None, max_length=160)
     code: str | None = Field(default=None, max_length=64, pattern=r"^[A-Z0-9_]+$")
     next_step: str | None = Field(default=None, max_length=160)
+
+    def _description(self) -> tuple[str | None, str]:
+        code = self.code or ""
+        operation = SYSTEM_OPERATIONS.get(code)
+        if operation is not None and self.area == operation.area:
+            if self.outcome == "Failed":
+                return operation.failed, operation.failed_next_step
+            if self.outcome == "Completed":
+                return operation.completed, operation.completed_next_step
+
+        if self.outcome == "Failed":
+            if re.fullmatch(r"REMOTE_HTTP_[1-5][0-9]{2}", code):
+                return (
+                    f"The source returned HTTP {code[-3:]}.",
+                    "Check source availability and access before retrying.",
+                )
+            return TRANSFER_DIAGNOSTICS.get(
+                code, (None, "Check the transfer in Transfers.")
+            )
+        return None, "Review the transfer in Transfers."
+
+    def describe(self) -> str | None:
+        return self._description()[0]
+
+    def format_support_details(self) -> str:
+        summary, next_step = self._description()
+        if summary is None:
+            summary = {
+                "Failed": "The transfer failed.",
+                "Cancelled": "The transfer was cancelled.",
+                "Completed": "The transfer completed.",
+            }[self.outcome]
+        timestamp = datetime.fromtimestamp(self.at, UTC).isoformat(timespec="seconds")
+        return "\n".join(
+            (
+                f"Time: {timestamp}",
+                f"Area: {self.area}",
+                f"Outcome: {self.outcome}",
+                f"Event: {summary}",
+                f"Next step: {next_step}",
+            )
+        )
 
 
 class LogSnapshot(TypedDict):
@@ -132,11 +185,27 @@ class OwnerLogs:
                 next_step=next_step,
             )
         except ValidationError:
-            logger.warning("Could not retain an invalid transfer event for owner Logs")
+            logger.warning("Could not retain an invalid event for owner Logs")
             return
         self._pending.append(event)
         if self._writer is None or self._writer.done():
             self._writer = asyncio.create_task(self._drain(), name="owner-logs-write")
+
+    def record_system(
+        self, operation: SystemOperation, outcome: Literal["Failed", "Completed"]
+    ) -> None:
+        details = SYSTEM_OPERATIONS[operation]
+        next_step = (
+            details.failed_next_step
+            if outcome == "Failed"
+            else details.completed_next_step
+        )
+        self.record(
+            area=details.area,
+            outcome=outcome,
+            name=None,
+            diagnostic=(operation.value, next_step),
+        )
 
     async def flush(self) -> None:
         if self._writer is not None:
@@ -177,9 +246,8 @@ class OwnerLogs:
             with self._lock:
                 self._load(events, persist=True)
         except OSError:
-            # The transfer has already committed. Local diagnostics cannot
-            # change its outcome or introduce another retry.
-            logger.warning("Could not retain transfer events for owner Logs")
+            # Local diagnostics cannot change the operation's outcome.
+            logger.warning("Could not retain events for owner Logs")
 
     def read(self, *, prune: bool = False) -> LogSnapshot:
         with self._lock:

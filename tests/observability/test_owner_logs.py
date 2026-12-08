@@ -59,3 +59,22 @@ async def test_owner_logs_discard_oldest_at_the_disk_limit_and_expire(
         assert not reopened.path.exists()
     finally:
         await reopened.close()
+
+
+async def test_support_details_use_known_phrases_instead_of_private_event_fields(
+    tmp_path,
+):
+    logs = owner_logs.OwnerLogs(tmp_path)
+    logs.record(
+        area="Uploads",
+        outcome="Failed",
+        name="private-notes.txt",
+        diagnostic=("PRIVATE_IDENTIFIER", "Visit https://private.invalid/private-path"),
+    )
+    await logs.flush()
+    event = logs.read()["events"][0]
+    support = event.format_support_details()
+    assert support.splitlines()[0].startswith("Time: 20")
+    assert "Event: The transfer failed." in support
+    assert "Next step: Check the transfer in Transfers." in support
+    assert "private" not in support.lower()

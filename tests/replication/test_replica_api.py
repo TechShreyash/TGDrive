@@ -925,6 +925,21 @@ def test_owner_configures_replica_under_operation_lock(owner, monkeypatch):
     assert response.status_code == 200
     assert response.json() == {"phase": "started"}
     guarded.assert_awaited_once()
+    guarded.side_effect = RuntimeError("Private channel details")
+    failed = client.post(
+        "/api/v1/replica/configure",
+        json={"channel_id": NEW, "bot_token": TOKEN, "independent_accounts": True},
+    )
+    assert failed.status_code == 422
+    assert client.get("/api/v1/replica").status_code == 200
+    logs = client.get("/api/v1/logs")
+    assert [(event["area"], event["outcome"]) for event in logs.json()["events"]] == [
+        ("Backups", "Failed"),
+        ("Backups", "Completed"),
+    ]
+    assert TOKEN not in logs.text
+    assert str(NEW) not in logs.text
+    assert "Private channel details" not in logs.text
 
 
 def test_discovered_restore_holds_control_and_refuses_demo(owner, monkeypatch):

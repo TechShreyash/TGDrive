@@ -15,6 +15,8 @@ from typing import BinaryIO
 from fastapi import Depends, HTTPException, Request, Response
 from pydantic import Field, SecretStr, StrictBool
 
+from tgdrive.observability.log_descriptions import SystemOperation
+from tgdrive.observability.owner_logs_api import log_operation
 from tgdrive.recovery.recovery_file import MAX_STAGED_RECOVERY_BYTES, LegacyRecoveryFile
 from tgdrive.settings.managed_settings import PrivateModel, SettingsProblem
 from tgdrive.storage.capacity import (
@@ -86,7 +88,13 @@ def register_replica_routes(app, settings, require_admin, get_runtime):
         response.headers["Cache-Control"] = "no-store"
         return await asyncio.to_thread(service(request).status)
 
-    @app.post("/api/v1/replica/configure", dependencies=admin)
+    @app.post(
+        "/api/v1/replica/configure",
+        dependencies=[
+            *admin,
+            Depends(log_operation(SystemOperation.BACKUP_CONFIGURE), scope="function"),
+        ],
+    )
     async def configure(payload: ConfigureReplica, request: Request):
         current = service(request)
         if getattr(get_runtime(request), "store", None) is None:

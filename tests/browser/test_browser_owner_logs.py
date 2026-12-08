@@ -43,6 +43,7 @@ def test_owner_filters_recent_transfer_logs(server, browser, width, theme):
                             "outcome": "Failed",
                             "filename": "movie.mkv",
                             "code": "REMOTE_HTTP_403",
+                            "summary": "The source returned HTTP 403.",
                             "next_step": "Check source availability before retrying.",
                         },
                         {
@@ -77,6 +78,7 @@ def test_owner_filters_recent_transfer_logs(server, browser, width, theme):
                             "outcome": "Failed",
                             "filename": "archive-audio",
                             "code": "IMPORT_INTERRUPTED",
+                            "summary": "TGDrive stopped before this import finished.",
                             "next_step": "Start a new torrent import.",
                         },
                     ],
@@ -89,7 +91,7 @@ def test_owner_filters_recent_transfer_logs(server, browser, width, theme):
             page.get_by_role("button", name="Toggle Navigation").click()
         page.get_by_role("link", name="Logs", exact=True).press("Enter")
         expect(page.get_by_role("heading", name="Logs", exact=True)).to_be_visible()
-        events = page.get_by_role("list", name="Transfer events")
+        events = page.get_by_role("list", name="Recent events")
         expect(events.get_by_role("listitem").first).to_contain_text("movie.mkv")
         expect(events.get_by_role("listitem").first).to_contain_text("Failed")
         expect(events.get_by_role("listitem").first).to_contain_text(
@@ -205,10 +207,93 @@ def test_signed_in_owner_can_open_logs_in_the_recovery_shell(server, desktop):
     page.route("**/api/config", recovery_config)
     login(page, server.url + "/?view=logs")
     expect(page.get_by_role("heading", name="Logs", exact=True)).to_be_visible()
-    expect(
-        page.get_by_text("No transfer events have been recorded yet.")
-    ).to_be_visible()
+    expect(page.get_by_text("No events have been recorded yet.")).to_be_visible()
     expect(
         page.get_by_role("link", name="Storage recovery", exact=True)
     ).to_be_visible()
     expect(page.get_by_role("link", name="My Files", exact=True)).to_have_count(0)
+
+
+@pytest.mark.parametrize("clipboard_available", [True, False])
+def test_owner_copies_one_support_event_at_phone_width(
+    server, browser, clipboard_available
+):
+    page = browser.new_page(
+        viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True
+    )
+    now = time.time()
+    details = (
+        "Time: 2026-12-08T12:00:00+00:00\n"
+        "Area: URL imports\n"
+        "Outcome: Failed\n"
+        "Event: The source returned HTTP 403.\n"
+        "Next step: Check source availability and access before retrying."
+    )
+    try:
+        page.add_init_script(
+            """Object.defineProperty(navigator, "clipboard", {
+                value: """
+            + (
+                "{ writeText: async text => { window.copiedSupportDetails = text; } }"
+                if clipboard_available
+                else "undefined"
+            )
+            + "});"
+        )
+        page.route(
+            "**/api/v1/logs",
+            lambda route: route.fulfill(
+                json={
+                    "events": [
+                        {
+                            "at": now - 30,
+                            "area": "Backups",
+                            "outcome": "Completed",
+                            "summary": "TGDrive confirmed a backup.",
+                            "support_text": "This is a different event.",
+                        },
+                        {
+                            "at": now - 60,
+                            "area": "URL imports",
+                            "outcome": "Failed",
+                            "filename": "private-movie.mkv",
+                            "summary": "The source returned HTTP 403.",
+                            "next_step": "Link https://example.invalid/private",
+                            "support_text": details,
+                        },
+                    ],
+                    "oldest_at": now - 60,
+                }
+            ),
+        )
+        login(page, server.url + "/?view=logs")
+        search = page.get_by_role("searchbox", name="Search logs")
+        search.fill("confirmed a backup")
+        expect(page.get_by_role("list", name="Recent events")).to_contain_text(
+            "TGDrive confirmed a backup."
+        )
+        page.get_by_role("button", name="Clear filters", exact=True).click()
+        events = page.get_by_role("list", name="Recent events")
+        first = events.get_by_role("listitem").first
+        target = events.get_by_role("listitem").filter(has_text="private-movie.mkv")
+        copy = target.get_by_role("button", name="Copy Support Details")
+        first.get_by_role("button", name="Copy Support Details").focus()
+        page.keyboard.press("Tab")
+        expect(copy).to_be_focused()
+        assert copy.evaluate("button => button.getBoundingClientRect().height") >= 44
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.keyboard.press("Enter")
+        if clipboard_available:
+            expect(page.get_by_text("Support details copied.")).to_be_visible()
+            assert page.evaluate("window.copiedSupportDetails") == details
+            expect(copy).to_be_focused()
+        else:
+            dialog = page.get_by_role("dialog", name="Copy Support Details")
+            report = dialog.get_by_role("textbox", name="Support details")
+            expect(report).to_have_value(details)
+            expect(report).to_be_focused()
+            assert report.evaluate("node => node.selectionEnd") == len(details)
+            page.keyboard.press("Escape")
+            expect(copy).to_be_focused()
+    finally:
+        page.close()
