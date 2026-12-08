@@ -24,6 +24,7 @@ from pymongo.collection import Collection
 from pymongo.errors import PyMongoError
 from telethon.errors import RpcCallFailError, ServerError, TimedOutError
 
+from tgdrive.observability.owner_logs import TRANSFER_AREAS, Outcome, OwnerLogs
 from tgdrive.storage.mongo import DatabaseUnavailable
 from tgdrive.transfers.task_history_index import TaskHistoryIndex, task_identity
 
@@ -197,6 +198,12 @@ _TERMINAL = {
     TransferStatus.COMPLETED,
     TransferStatus.ERROR,
     TransferStatus.CANCELLED,
+}
+
+_LOG_OUTCOMES: dict[TransferStatus, Outcome] = {
+    TransferStatus.ERROR: "Failed",
+    TransferStatus.COMPLETED: "Completed",
+    TransferStatus.CANCELLED: "Cancelled",
 }
 
 
@@ -427,6 +434,7 @@ class TransferRegistry:
         mongo=None,
         mongo_backend=None,
         demo_mode: bool = False,
+        owner_logs: OwnerLogs | None = None,
     ) -> None:
         if cancel_grace_seconds < 0:
             raise ValueError("cancel_grace_seconds cannot be negative")
@@ -434,6 +442,7 @@ class TransferRegistry:
         self._max_entries = max_entries
         self._cancel_grace = cancel_grace_seconds
         self.demo_mode = demo_mode
+        self.owner_logs = owner_logs
         self._records: dict[str, TransferRecord] = {}
         self._interrupted_on_open: set[str] = set()
         self._uploads_on_open: set[str] = set()
@@ -602,7 +611,9 @@ class TransferRegistry:
         async with self._journal_lock:
             await self._prune(now=now)
 
-    async def _persist(self, record: TransferRecord) -> None:
+    async def _persist(
+        self, record: TransferRecord, *, diagnostic: tuple[str, str] | None = None
+    ) -> None:
         # Lifecycle/context commits are immediate; byte counters are advisory.
         if record.status is TransferStatus.RUNNING and record.started_at is None:
             record.started_at = time.time()
@@ -616,7 +627,7 @@ class TransferRegistry:
         self._last_progress_commit[record.id] = time.monotonic()
         if self._mongo is None:
             record._accepted = True
-            self._log_record(record)
+            self._log_record(record, diagnostic)
             return
         item = {
             key: getattr(record, key)
@@ -676,7 +687,7 @@ class TransferRegistry:
             record._committed = None
         self._durable[record.id] = copy.deepcopy(item)
         record._accepted = True
-        self._log_record(record)
+        self._log_record(record, diagnostic)
 
     @staticmethod
     def _log_snapshot(
@@ -708,11 +719,37 @@ class TransferRegistry:
         )
         return record.status, record.phase, record.started_at is not None, retry_at
 
-    def _log_record(self, record: TransferRecord) -> None:
+    def _log_record(
+        self, record: TransferRecord, diagnostic: tuple[str, str] | None
+    ) -> None:
         """Log committed lifecycle changes, never byte callbacks or poll snapshots."""
         current = self._log_snapshot(record)
         previous = self._logged.get(record.id)
         self._logged[record.id] = current
+        outcome = _LOG_OUTCOMES.get(record.status)
+        if (
+            self.owner_logs is not None
+            and outcome is not None
+            and (previous is None or previous[0] != record.status)
+            and not record.context.get("demo_read_only")
+        ):
+            scope = (
+                "telegram"
+                if record.context.get("bot_source")
+                else record.context.get("source_kind") or record.context.get("kind")
+            )
+            if outcome == "Failed" and record.requires_new_upload:
+                diagnostic = ("UPLOAD_INTERRUPTED", "Start a new upload.")
+            elif outcome == "Failed" and diagnostic is None:
+                diagnostic = ("TRANSFER_FAILED", "Check the transfer in Transfers.")
+            self.owner_logs.record(
+                area=TRANSFER_AREAS.get(scope, "Transfers")
+                if isinstance(scope, str)
+                else "Transfers",
+                outcome=outcome,
+                name=record.context.get("name"),
+                diagnostic=diagnostic,
+            )
         if previous is None:
             logger.debug("Transfer queued id=%s bytes=%s", record.id, record.total)
             return
@@ -1404,6 +1441,7 @@ class TransferRegistry:
         total: int | None = None,
         error=_ERROR_UNSET,
         checkpoint_progress: bool = True,
+        diagnostic: tuple[str, str] | None = None,
     ) -> TransferRecord:
         async with self._journal_lock:
             record = self.get(transfer_id)
@@ -1479,7 +1517,7 @@ class TransferRegistry:
                     >= _PROGRESS_JOURNAL_SECONDS
                 )
             ):
-                await self._persist(record)
+                await self._persist(record, diagnostic=diagnostic)
             return record
 
     @_journalled
@@ -1616,7 +1654,10 @@ class TransferRegistry:
                         record.context.pop("restart_retryable", None)
                         error = str(exc) or type(exc).__name__
                     await self.update(
-                        record.id, status=TransferStatus.ERROR, error=error
+                        record.id,
+                        status=TransferStatus.ERROR,
+                        error=error,
+                        diagnostic=(code, action),
                     )
             finally:
                 await self._settle_cancelled(record)

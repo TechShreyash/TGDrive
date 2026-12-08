@@ -22,6 +22,7 @@ import {
     Clock,
     FolderClosed,
     ArrowDownUp,
+    Logs as LogsIcon,
     ChartNoAxesCombined,
     Server,
     Database,
@@ -161,6 +162,9 @@ const PerformancePanel = lazy(() =>
         ownerPageUnavailable,
     ),
 );
+const OwnerLogs = lazy(() =>
+    import("../features/logs/OwnerLogs").catch(ownerPageUnavailable),
+);
 const ChannelBackup = lazy(() =>
     import("../features/backup/ChannelBackup").catch(ownerPageUnavailable),
 );
@@ -222,6 +226,7 @@ function getLocation() {
           ? "trash"
           : [
                   "activity",
+                  "logs",
                   "recent",
                   "starred",
                   "shares",
@@ -284,6 +289,7 @@ const DRIVE_NAVIGATION = [
         label: "Activity",
         links: [
             { view: "activity", label: "Transfers", icon: ArrowDownUp },
+            { view: "logs", label: "Logs", icon: LogsIcon },
             { view: "shares", label: "Shared Links", icon: Link },
         ],
     },
@@ -1633,8 +1639,10 @@ export default function App() {
         }
     };
     const title =
-        view === "starred"
-            ? "Starred"
+        view === "starred" || view === "logs"
+            ? view === "logs"
+                ? "Logs"
+                : "Starred"
             : isRecent
               ? "Recent"
               : view === "preloads"
@@ -2009,6 +2017,7 @@ export default function App() {
         path?: string;
         section?: string;
     }) => {
+        if (item.view === "logs" && (!configReady || demoReadOnly)) return null;
         const params = new URLSearchParams();
         if (item.view === "trash") params.set("path", "/trash");
         else if (item.view !== "files") params.set("view", item.view);
@@ -2331,6 +2340,13 @@ export default function App() {
                 {toast && <Toast toast={toast} close={() => setToast(null)} />}
             </>
         );
+    const logsPage = demoReadOnly ? (
+        <ErrorNotice message="Logs are available to the owner." />
+    ) : (
+        <Suspense fallback={<OwnerPageLoading />}>
+            <OwnerLogs />
+        </Suspense>
+    );
     if (config.recovery_only && !isPublic)
         return (
             <div className="channel-recovery-shell">
@@ -2339,29 +2355,44 @@ export default function App() {
                         <BrandLogo />
                     </a>
                     <div>
+                        {!demoReadOnly && (
+                            <a
+                                className="text-button"
+                                href={view === "logs" ? "/" : "/?view=logs"}
+                            >
+                                {view === "logs" ? "Storage recovery" : "Logs"}
+                            </a>
+                        )}
                         <ThemeControl />
                         <SidebarLogout onLoggedOut={endSession} />
                     </div>
                 </header>
                 <main id="main-content" className="channel-recovery-main">
-                    <h1>Storage recovery</h1>
-                    <p className="channel-recovery-intro">
-                        File changes are paused. Preserve your backups and
-                        ENCRYPTION_KEY. Review the recovery status and available
-                        actions below.
-                    </p>
-                    {configLoad === "ready" ? (
+                    {view === "logs" ? (
                         <>
-                            <Suspense fallback={<OwnerPageLoading />}>
-                                <ChannelBackup
-                                    recoveryOnly
-                                    demoMode={demoReadOnly}
-                                    onNotice={notify}
-                                />
-                            </Suspense>
+                            <h1>Logs</h1>
+                            {logsPage}
                         </>
                     ) : (
-                        configGate
+                        <>
+                            <h1>Storage recovery</h1>
+                            <p className="channel-recovery-intro">
+                                File changes are paused. Preserve your backups
+                                and ENCRYPTION_KEY. Review the recovery status
+                                and available actions below.
+                            </p>
+                            {configLoad === "ready" ? (
+                                <Suspense fallback={<OwnerPageLoading />}>
+                                    <ChannelBackup
+                                        recoveryOnly
+                                        demoMode={demoReadOnly}
+                                        onNotice={notify}
+                                    />
+                                </Suspense>
+                            ) : (
+                                configGate
+                            )}
+                        </>
                     )}
                 </main>
                 {toast && <Toast toast={toast} close={() => setToast(null)} />}
@@ -3021,6 +3052,8 @@ export default function App() {
                                 )
                             }
                         />
+                    ) : view === "logs" ? (
+                        logsPage
                     ) : view === "preloads" ? (
                         <Preloads
                             query={scopedQuery}
