@@ -8,10 +8,20 @@ fi
 
 container=''
 network=''
+child=''
 ready=false
 
 cleanup() {
     local status=$? cleanup_failed=false
+    if [[ -n "$child" ]]; then
+        local deadline=$((SECONDS + 5))
+        kill -TERM -- "-$child" 2>/dev/null || true
+        while (( SECONDS < deadline )) && kill -0 -- "-$child" 2>/dev/null; do
+            sleep 0.1
+        done
+        kill -KILL -- "-$child" 2>/dev/null || true
+        wait "$child" 2>/dev/null || true
+    fi
     if [[ -n "$container" ]]; then
         if [[ "$ready" == false ]]; then
             docker inspect --format '{{json .State}}' "$container" >&2 || true
@@ -31,14 +41,14 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-network=$(docker network create "tgdrive-test-mongo-$BASHPID-$RANDOM")
+network=$(docker network create "tgdrive-test-mongo-$$-$RANDOM")
 container=$(docker create --network "$network" --publish 127.0.0.1::27017 --ulimit nofile=64000:64000 \
     mongo:8.0.38@sha256:9441accde1ef1963cd2c03f8b375d0e68fd0eec1ee087fb5735a4a688023e4f4 \
     --replSet tgdrive-test --bind_ip_all)
 docker start "$container" >/dev/null
 
 mongo_eval() {
-    timeout 5s docker exec -e HOME=/tmp "$container" mongosh --quiet --eval "$1"
+    docker exec -e HOME=/tmp "$container" timeout 5s mongosh --quiet --eval "$1"
 }
 
 wait_for_mongo() {
@@ -66,7 +76,14 @@ if ! [[ "$endpoint" =~ ^127\.0\.0\.1:[0-9]+$ ]]; then
 fi
 ready=true
 
+# Give the command its own process group so cancellation reaches its workers.
+set -m
 # Direct connections use the published port rather than the internal replica address.
 TGDRIVE_MONGO_TESTS=1 \
     TGDRIVE_TEST_MONGODB_URI="mongodb://$endpoint/?replicaSet=tgdrive-test&directConnection=true" \
-    "$@"
+    "$@" &
+child=$!
+status=0
+wait "$child" || status=$?
+child=''
+exit "$status"
