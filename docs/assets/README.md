@@ -25,8 +25,7 @@ not the screenshot date.
 
 The README uses [drive-overview.jpg](drive-overview.jpg), a real file-browser
 capture. Keep its lead image current and free of private information. If its
-filename changes, update the README, gallery and `PUBLIC_DOCS` in
-[build_release.py](../../scripts/build_release.py) together.
+filename changes, update the README and gallery together.
 
 ## What is included
 
@@ -78,9 +77,9 @@ footage; encoding at 30 fps does not add captured motion. No simulated cursor wa
 4. Save final images/video here with descriptive names and matching format
    extensions. Disclose cuts, frame sampling, captions and overlays. Inspect
    legibility, cropping and playback before replacing the public assets.
-5. Update captions/links in the [gallery](../showcase.md) and README. Update exact
-   paths in `PUBLIC_DOCS`; remove obsolete media and references together.
+5. Update captions and links in the [gallery](../showcase.md) and README.
+   Remove obsolete media and references together.
 
-These repository-local assets ship in public source releases. GitHub may open an
+GitHub includes these checked-in assets in each tagged source archive and may open an
 MP4 download page instead of playing it inline. Use a GitHub attachment URL only
 after uploading the real video through its Markdown editor.

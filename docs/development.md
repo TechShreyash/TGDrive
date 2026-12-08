@@ -15,7 +15,7 @@ through [Setup](setup.md). How to propose changes: [CONTRIBUTING.md](../CONTRIBU
 | Choose checks | [Validation commands](#validation-commands) · [Live Telegram](#live-telegram-testing) |
 | Find the code | [Repository/test map](#repository-map-and-test-map) · [Code conventions](#code-conventions) |
 | Preserve behavior | [Frontend](#frontend-contracts) · [Channel backups](#independent-channel-backup-contracts) · [Readers](#selective-pdf-resources) |
-| Prepare a release | [CI](#when-github-checks-run) · [Source artifacts](#source-releases) · [Release procedure](release.md) |
+| Prepare a release | [CI](#when-github-checks-run) · [Source releases](#source-releases) · [Release procedure](release.md) |
 | Update guides or captures | [Documentation policy](#documentation-maintenance) · [Media guide](assets/README.md) |
 
 ## Install the development environment
@@ -310,8 +310,7 @@ data-directory ownership pass, so short-lived shell lock files cannot abort star
 
 Pushes confined to Markdown, `docs/` or `LICENSE` skip automatic CI. Every pull
 request runs CI, including documentation-only changes, so required merge checks
-can finish. Documentation changes can still affect release contents; verify
-custom archives when preparing them for distribution.
+can finish. Check relative guide links when preparing a release.
 
 Release pull requests should pass `Quality and security`, `Frontend behavior`,
 `Backend tests` and `Chromium end-to-end` before merging into `main`.
@@ -320,8 +319,10 @@ release process without GitHub enforcing a merge gate.
 PRs that change `Dockerfile`, `.dockerignore`, `.python-version`, Python or
 frontend manifests/locks, `website/vendor/` or the CI workflow also need a passing
 `Container build`. This checks the locked install and bundled assets in the
-AMD64 image; source-only changes do not trigger it. Full AMD64/ARM64 container
-and source-release checks remain manual release checks.
+AMD64 image; source-only changes do not trigger it. The full AMD64 and ARM64
+container build runs in the manual `container`, `release` and `all` suites.
+Application tag pushes verify the GitHub source archive and build the local
+Compose image from that extraction.
 
 In **Actions → CI → Run workflow**, select the branch and additional suite:
 
@@ -330,14 +331,13 @@ In **Actions → CI → Run workflow**, select the branch and additional suite:
 | `core` (default) | None |
 | `browser` | Chromium workflows against the synthetic backend |
 | `container` | AMD64/ARM64 image builds and local container smoke checks |
-| `release` | Container checks, then build/extract/rebuild/test the source ZIP |
+| `release` | Container checks, then build and test the extracted GitHub source archive |
 | `all` | Browser, container and source-release checks |
 
-Container checks wait for core checks; source verification waits for the
-container. Browser failures do not prevent those independent packaging checks
-in an `all` run, but every selected check must pass before release. These checks
-do not deploy, publish an image or create a GitHub release. Browser evidence and
-source candidates are retained as Actions artifacts for 14 days.
+In a manual run, container checks wait for core checks and archive verification
+waits for the container. Every selected check must pass before release. Use the
+manual suites to check candidates before pushing the release tag. Actions keeps
+browser evidence for 14 days.
 
 This avoids rebuilding Docker images and extracted releases for every push
 while keeping installation and packaging verification available before shipping.
@@ -647,24 +647,17 @@ Use this checklist when changing dialogs, navigation, selection or transfer cont
 
 ## Source releases
 
-Follow [release verification](release.md) for the canonical publication procedure.
-These commands build a reviewable artifact; use the actual version after a bump:
-
-```bash
-uv run --frozen python scripts/build_release.py
-(cd dist && sha256sum --check tgdrive-2.2.0.zip.sha256)
-unzip -l dist/tgdrive-2.2.0.zip
-```
+Follow [release verification](release.md) to download, extract and verify
+GitHub's source archive for the release tag. GitHub creates the archive from
+the committed tree. Keep credentials, runtime state and private fixtures out of
+Git. CI checks the locked install, build, tests and relative guide links in a
+clean extraction.
 
 <details>
-<summary>Artifact and container checks</summary>
+<summary>Container checks</summary>
 
-Build twice and compare ZIP bytes. Review the public allowlist/manifest and check
-privately for secrets; an allowlist is not a scanner. Exclude credentials, state,
-staging, logs, private fixtures/evidence, installed/generated dependencies and Git
-history. Retain public docs, lockfiles, tests and full licenses/source access.
-Validate the manifest, locked install, tests/build and container from a clean
-extraction. Shipped tests must not require omitted private fixtures.
+Run these commands from the extracted archive or a clean checkout of the same
+tag.
 
 ```bash
 docker buildx build --platform linux/amd64 --load -t tgdrive:release-candidate .
@@ -691,8 +684,7 @@ Project skills ship in `.agents/skills/` in a Git checkout. List them with
 `npx skills list --agent codex`. `skills-lock.json` records upstream sources.
 Update third-party skills individually and review the diff for TGDrive-specific
 instructions and reference fixes. `tgdrive-release` is maintained in this repo.
-Follow [AGENTS.md](../AGENTS.md) for skill routing and approval rules. Release
-archives exclude `.agents`.
+Follow [AGENTS.md](../AGENTS.md) for skill routing and approval rules.
 
 ## Independent channel backup contracts
 

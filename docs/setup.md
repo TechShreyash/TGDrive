@@ -78,22 +78,23 @@ the project in Ubuntu's filesystem; use the same terminal/folder consistently.
 
 ### Get the Compose files
 
-This guide describes **2.3**. Use the setup guide and Compose files bundled with
-your chosen revision. For v2.2.0, follow its
-[versioned setup guide](https://github.com/TechShreyash/TGDrive/blob/v2.2.0/docs/setup.md):
-it uses the older backup-key model. Do not mix its instructions with the
-Compose files or recovery guidance from another revision.
+This guide describes **2.3**. Choose a published version from
+[GitHub Releases](https://github.com/TechShreyash/TGDrive/releases) and use the
+Compose files and setup guide from that tag. The
+[v2.2.0 setup guide](https://github.com/TechShreyash/TGDrive/blob/v2.2.0/docs/setup.md)
+covers its older backup-key model.
 
-With Git installed:
+Download **Source code (zip)** or **Source code (tar.gz)** from the release
+and extract it. With Git, clone the tag instead. Replace `vX.Y.Z` with the
+tag you selected.
 
 ~~~bash
-git clone --branch main --depth 1 https://github.com/TechShreyash/TGDrive.git
+git clone --branch vX.Y.Z --depth 1 https://github.com/TechShreyash/TGDrive.git
 cd TGDrive
 ~~~
 
-Run the commands below from this folder as your normal user. The Compose file
-pulls the stable release image. Without Git, extract the [stable repository ZIP](https://github.com/TechShreyash/TGDrive/archive/refs/heads/main.zip)
-and open a terminal in `TGDrive-main`.
+Run the remaining commands from that checkout or the extracted TGDrive directory.
+The default Compose configuration pulls the stable prebuilt image.
 
 <details>
 <summary>Pin an installation to a fixed release</summary>
@@ -249,8 +250,8 @@ after Docker starts, set `TGDRIVE_RESTART_POLICY=unless-stopped` and recreate.
 
 ### Build from the repository, dev or local edits
 
-If you've changed the code and want to run it on the machine with your checkout,
-start Docker and run these commands from the repository root with your
+To build a tagged release, a development checkout or your local changes,
+start Docker and run these commands from the extracted source or checkout with your
 [configured .env](#3-configure-your-drive). The source override builds the
 current working tree, including saved edits, into `tgdrive:local`. Docker
 Buildx uses the repository's Dockerfile to package the backend and website.

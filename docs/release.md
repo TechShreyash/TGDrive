@@ -3,7 +3,7 @@
 [Docs home](README.md) · [Setup](setup.md) · [Development](development.md)
 
 For maintainers publishing **2.0.0** and later releases. For installation, use
-[Setup](setup.md); cloning is sufficient and custom ZIP assets are optional.
+[Setup](setup.md) for the prebuilt image and GitHub's tagged source.
 
 Agents follow the [approval rules](../AGENTS.md#owner-approval-rules): get authorization
 for checks and for each specific push. Building an artifact does not publish it.
@@ -49,11 +49,10 @@ tags do not define TGDrive's version or comparison range.
 `pyproject.toml` is the version authority. Keep `tgdrive/__init__.py`, the
 frontend `package.json` and both root version entries in `package-lock.json`,
 the TGDrive project entry in `uv.lock`, and the Docker image version label in
-sync. The release builder rejects mismatched versions before creating an
-archive; CI checks the same metadata. To inspect it without building:
+sync. CI checks the same metadata. Run the version check to inspect it:
 
 ```bash
-python3 scripts/build_release.py --check-version
+python3 scripts/check_release_version.py
 ```
 
 Name the target version in the release PR, describe the changes and compatibility
@@ -81,109 +80,64 @@ Coolify redeploy. [Testing deployments](setup.md#coolify-with-a-manually-built-i
 
 The GitHub release must link its PR, exact commit and (after the first release)
 comparison with the previous tag, and explain upgrade requirements and known
-limits. If offering custom source assets, attach the ZIP and SHA-256 file from
-that revision together. Creating a PR or tag does not publish those assets.
+limits. GitHub provides ZIP and tar.gz downloads for the tag.
 
 ## Prepare the source release
 
-Start from a clean, reviewed revision without discarding local work. Build custom
-ZIPs from that same revision; tag the final merged `main` commit after checks.
+Start from a clean, reviewed revision without discarding local work. Tag the
+final merged `main` commit after checks.
 
-Patched viewer packages (Movi, PDF.js) and the Movi source archive are not in
-Git or the source ZIP. They live on separate `viewer-<package>-<version>`
-pre-releases that are never marked latest; `npm ci` downloads them by locked URL
-and integrity. Publish a new viewer release before a TGDrive release that needs
-it. See [`website/vendor/`](../website/vendor/README.md).
+Patched viewer packages (Movi, PDF.js) and the Movi source archive live on
+separate `viewer-<package>-<version>` pre-releases. `npm ci` downloads the
+pinned packages and verifies their integrity. The
+[viewer packages guide](../website/vendor/README.md) documents source access,
+patch provenance and licenses. Publish a viewer release before an application
+release that requires it.
 
-**Maintainer checklist: build, validate and publish**
-
-Run these from the release checkout, with the development prerequisites from
-[Development](development.md).
-
-- [ ] Choose the release version using the policy above and synchronize all
-   version metadata. These examples use `2.3.0`; substitute the selected release.
-   They do not establish that the tag or image is published. Review the user
-   guides against the implemented settings and defaults.
+- [ ] Synchronize the release version using the policy above. Review the user
+  guides against the implemented settings and defaults.
 - [ ] In **Actions → CI → Run workflow**, select the release branch and suite
-   **`all`** against the exact release commit. Review quality/security,
-   Python, frontend, Chromium, container and source-release results. Use the
-   isolated test database described in Development; never run destructive tests
-   against an operator's drive.
-- [ ] If offering custom source assets, build the public source archive:
+  **`all`**. Review quality/security, Python, frontend, Chromium, container
+  and GitHub source archive results for the exact candidate commit.
+- [ ] Perform the [fresh-install smoke checks](#fresh-install-smoke-checks)
+  from a clean clone of the candidate commit or its GitHub source archive.
+  Record the commit, commands, environment and results in the release PR.
+- [ ] Create the annotated tag on the final merged `main` commit. Substitute
+  the chosen version in this example.
 
-```bash
-python3 scripts/build_release.py
-(cd dist && sha256sum --check tgdrive-2.3.0.zip.sha256)
-python3 -m zipfile -t dist/tgdrive-2.3.0.zip
-```
-
-The builder includes source, public docs/media and a file-hash manifest. It
-excludes runtime state, credentials, cache and installed dependencies. Review the
-archive and manifest; retain [showcase assets](assets/README.md) in `PUBLIC_DOCS`.
-
-- [ ] For custom source assets, extract into a clean directory. Repeat dependency installation,
-   frontend build, relevant tests and Docker build from the extraction using
-   [the documented commands](development.md). Confirm all three Compose modes
-   resolve and that no private `.env` or runtime data enters the image.
-- [ ] Perform the fresh-install smoke checks below from a clean clone of the
-   release revision, or the extracted archive if distributing one. Record the
-   commit, commands, environment and results (and checksum for an archive).
-- [ ] After those checks, create the annotated tag on the final merged `main`
-   commit. Example only; substitute the selected version:
-
-```bash
+~~~bash
 git switch main
 git pull --ff-only origin main
-python3 scripts/build_release.py --check-version --tag v2.3.0
+python3 scripts/check_release_version.py --tag v2.3.0
 git tag -a v2.3.0 -m "Release TGDrive 2.3.0"
-```
+~~~
 
-- [ ] With approval for the specific tag push, push the selected tag to `origin` and
-   create its GitHub release. Attach matching ZIP and `.sha256` files together
-   only if offering custom source assets.
-   Tag-push CI also checks that the tag matches the metadata. Coolify users must
-   select that same revision. Record changes and limitations in the release's
-   description and Git commits.
+- [ ] With approval for the specific tag push, push the tag to `origin`.
+  Tag-push CI downloads GitHub's archive for that commit, extracts it into a
+  clean directory, checks the tag against the version metadata, installs locked
+  dependencies, builds the frontend and the Compose image, and runs the tests.
+  A successful run is required before image publication.
+- [ ] After verifying the tagged image, publish the GitHub release for that
+  tag. Describe changes, upgrade requirements and known limitations. Coolify
+  users building from source select the same tag.
 
 ## Verify a downloaded source archive
 
-If the release offers custom assets, download **tgdrive-2.3.0.zip** and
-**tgdrive-2.3.0.zip.sha256** into one folder and open a terminal there. Substitute
-the actual version. GitHub's generated source ZIP has no companion checksum.
+Open the chosen tag in [GitHub Releases](https://github.com/TechShreyash/TGDrive/releases)
+and download **Source code (zip)** or **Source code (tar.gz)**. Extract it to a
+clean folder and open a terminal in the extracted TGDrive directory.
 
-**Windows PowerShell:**
+With the Python and Node versions in [Development](development.md), check the
+version and build from that directory. Substitute the tag you downloaded.
 
-```powershell
-$expectedHash = (Get-Content .\tgdrive-2.3.0.zip.sha256 -Raw).Split(' ')[0]
-if ((Get-FileHash .\tgdrive-2.3.0.zip -Algorithm SHA256).Hash -ne $expectedHash) {
-    throw 'Checksum mismatch. Download the release files again.'
-}
-Expand-Archive .\tgdrive-2.3.0.zip -DestinationPath .
-Set-Location .\tgdrive-2.3.0
-```
+~~~bash
+python3 scripts/check_release_version.py --tag v2.3.0
+uv sync --frozen
+npm ci --prefix website
+npm run build --prefix website
+~~~
 
-**macOS Terminal:**
-
-```bash
-shasum -a 256 -c tgdrive-2.3.0.zip.sha256
-```
-
-**Linux/WSL terminal:**
-
-```bash
-sha256sum --check tgdrive-2.3.0.zip.sha256
-```
-
-On macOS/Linux/WSL, continue **only after the checksum reports OK**, then extract:
-
-```bash
-unzip tgdrive-2.3.0.zip
-cd tgdrive-2.3.0
-```
-
-Your file manager can extract the ZIP if `unzip` is unavailable.
-Continue with [Setup](setup.md). A checksum verifies the download against its
-companion file; obtain both from the trusted project release.
+Continue with [Setup](setup.md) to run TGDrive using Docker.
 
 ## Fresh-install smoke checks
 

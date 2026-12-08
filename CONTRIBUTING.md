@@ -46,8 +46,7 @@ or earlier TGDrive versions.
   recovery guarantees. Don't claim tests, deployments or device performance that
   weren't checked. Keep credentials and private evidence out of the docs.
 - Test results belong in PR descriptions and CI, not in the guides.
-- A new guide gets a link from `docs/README.md` and an entry in `PUBLIC_DOCS` in
-  `scripts/build_release.py`. Screenshot instructions live in
+- Link each new guide from `docs/README.md`. Screenshot instructions live in
   [docs/assets/README.md](docs/assets/README.md).
 - Don't rename `docs/configuration.md`, `docs/backup-recovery.md` or the
   `docs/usage.md#preload-a-file-for-smoother-playback-and-downloads` anchor; the

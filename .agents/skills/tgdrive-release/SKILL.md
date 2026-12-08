@@ -21,7 +21,7 @@ checks and pushes. Get explicit authorization before publishing a GitHub release
    - both root version entries in `website/package-lock.json`
    - the `tgdrive` project entry in `uv.lock`
    - the Docker image version label in `Dockerfile`
-3. With approval, verify sync: `python3 scripts/build_release.py --check-version`.
+3. With approval, verify sync: `python3 scripts/check_release_version.py`.
 4. Update user docs whose settings, defaults or limits changed. Never edit or recreate `CHANGELOG.md`; history lives in commit messages.
 5. Release PR from `dev` to `main` names the target version, changes, compatibility and the validation actually run.
 6. After merge, tag the final `main` commit only:
@@ -29,7 +29,7 @@ checks and pushes. Get explicit authorization before publishing a GitHub release
 ```bash
 git switch main
 git pull --ff-only origin main
-python3 scripts/build_release.py --check-version --tag vX.Y.Z
+python3 scripts/check_release_version.py --tag vX.Y.Z
 git tag -a vX.Y.Z -m "Release TGDrive X.Y.Z"
 ```
 
