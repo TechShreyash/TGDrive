@@ -717,9 +717,9 @@ guarantee codec/device playback speed.
 
 The enhanced preview stores owner and independently authenticated demo-admin
 watch positions on the file's MongoDB node. A share token alone cannot access
-that progress. Writes use an ordered session; a newer writer supersedes earlier
-writers. Regular saves coalesce at the server's
-interval, with a best-effort closing save. Positions follow stable catalog IDs
+that progress. Starting a writer immediately supersedes earlier writers. An
+earlier writer cannot save after that handoff, including on close. Regular
+saves coalesce at the server's interval, with a best-effort closing save. Positions follow stable catalog IDs
 across renames, moves and quality changes. V2 recovery snapshots include saved
 progress, but can predate the latest position; activation invalidates writers.
 

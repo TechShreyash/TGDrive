@@ -73,19 +73,21 @@ def test_writer_ordering_final_save_and_duplicates_preserve_latest(video, monkey
     assert store.revision == revision
 
 
-def test_session_creation_is_paced_and_read_does_not_replace_writer(video):
-    store, identity, clock = video
+def test_immediate_handoff_across_stores_fences_old_close_before_new_save(video):
+    store, identity, _clock = video
     first = store.begin_video_progress(identity)
-    with pytest.raises(VideoProgressError) as limited:
-        store.begin_video_progress(identity)
-    assert limited.value.retry_after == 1
-    assert store.video_progress(identity) is None
-    clock[0] += 1
+    saved = store.save_video_progress(identity, first["session_id"], 1, 30, 200)
+    assert store.video_progress(identity) == saved
     reopened = MongoStore(store.backend)
     try:
         second = reopened.begin_video_progress(identity)
-        with pytest.raises(VideoProgressError):
-            store.save_video_progress(identity, first["session_id"], 1, 10, 200)
+        assert second["progress"] == saved
+        with pytest.raises(VideoProgressError) as stale:
+            store.save_video_progress(
+                identity, first["session_id"], 2, 10, 200, final=True
+            )
+        assert stale.value.code == "VIDEO_PROGRESS_SESSION_CHANGED"
+        assert store.video_progress(identity) == saved
         reopened.save_video_progress(identity, second["session_id"], 1, 20, 200)
         assert store.video_progress(identity)["position_seconds"] == 20
     finally:

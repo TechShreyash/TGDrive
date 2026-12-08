@@ -109,18 +109,12 @@ def pdf(tmp_path, monkeypatch):
 def test_pdf_writes_are_ordered_paced_idempotent_and_do_not_bump_revision(
     pdf, monkeypatch
 ):
-    store, identity, clock = pdf
+    store, identity, _clock = pdf
     revision = store.revision
     assert store.pdf_progress(identity) is None
     first = store.begin_pdf_progress(identity)
     writer = first["session_id"]
     assert first["progress"] is None
-    with pytest.raises(PdfProgressError) as paced:
-        store.begin_pdf_progress(identity)
-    assert (paced.value.code, paced.value.retry_after) == (
-        "PDF_PROGRESS_RATE_LIMITED",
-        1,
-    )
     writes = []
     update = store.db.nodes.update_one
 
@@ -147,11 +141,12 @@ def test_pdf_writes_are_ordered_paced_idempotent_and_do_not_bump_revision(
     with pytest.raises(PdfProgressError) as closed:
         store.save_pdf_progress(identity, writer, 3, 1, 3)
     assert closed.value.code == "PDF_PROGRESS_SESSION_CHANGED"
-    clock[0] += 1
     second = store.begin_pdf_progress(identity)
     assert second["progress"] == final
-    with pytest.raises(PdfProgressError):
+    with pytest.raises(PdfProgressError) as replaced:
         store.save_pdf_progress(identity, writer, 99, 1, 3, final=True)
+    assert replaced.value.code == "PDF_PROGRESS_SESSION_CHANGED"
+    assert store.pdf_progress(identity) == final
     assert (
         store.save_pdf_progress(identity, second["session_id"], 1, 1, 3)["page_number"]
         == 1

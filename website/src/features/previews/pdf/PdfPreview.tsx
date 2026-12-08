@@ -457,7 +457,6 @@ export default function PdfPreview({
                     : currentPage.current;
                 currentPage.current = page;
                 if (currentWriter) {
-                    currentWriter.start();
                     currentWriter.save(page, count);
                 } else if (
                     progressMode === "share" ||
@@ -481,6 +480,7 @@ export default function PdfPreview({
         };
     }, [fileId, progressMode, url, size]);
     const choosePosition = () => {
+        progressWriter.current?.start();
         navigated.current = true;
         progressRead.current?.abort();
         setProgressReady(true);

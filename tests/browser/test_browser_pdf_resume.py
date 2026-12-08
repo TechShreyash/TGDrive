@@ -64,7 +64,6 @@ def test_owner_pdf_page_crosses_contexts_without_device_import(
     assert_rendered_pdf_page(page, "long.pdf", 1)
     _page(dialog, 7)
     assert_rendered_pdf_page(page, "long.pdf", 7)
-    dialog.get_by_role("button", name="Close Preview", exact=True).click()
     _saved(page, server, identity, 7)
     other_context = browser.new_context(viewport={"width": 390, "height": 844})
     other_context.tracing.start(screenshots=True, snapshots=True, sources=True)
@@ -98,8 +97,19 @@ def test_owner_pdf_page_crosses_contexts_without_device_import(
         expect(other_dialog.get_by_label("Page", exact=True)).to_have_value("7")
         _page(other_dialog, 9)
         other.screenshot(path=ARTIFACTS / "pdf-owner-resume-mobile.png", full_page=True)
+        saved = _saved(other, server, identity, 9)
+        with page.expect_response(
+            lambda response: (
+                response.request.method == "PUT"
+                and response.url.endswith("/pdf-progress")
+                and response.request.post_data_json["final"]
+            )
+        ) as stale:
+            dialog.get_by_role("button", name="Close Preview", exact=True).click()
+        assert stale.value.status == 409
+        assert stale.value.json()["code"] == "PDF_PROGRESS_SESSION_CHANGED"
+        assert _saved(other, server, identity, 9) == saved
         other_dialog.get_by_role("button", name="Close Preview", exact=True).click()
-        _saved(other, server, identity, 9)
         dialog, _ = _open_pdf(page)
         expect(dialog.get_by_label("Page", exact=True)).to_have_value("9")
         assert_rendered_pdf_page(page, "long.pdf", 9)

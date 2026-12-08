@@ -25,8 +25,7 @@ export function createOrderedProgressWriter<Snapshot extends object>(
     let writing: Promise<void> | null = null;
     let latest: Snapshot | null = null;
     let latestKey: string | null = null;
-    let sequence = 0,
-        beginAttempts = 0;
+    let sequence = 0;
     let nextSaveAt = 0,
         closed = false,
         stopped = false,
@@ -106,21 +105,16 @@ export function createOrderedProgressWriter<Snapshot extends object>(
             });
     };
     const begin = () => {
-        if (beginning || timer || closed || stopped || beginAttempts >= 2)
-            return;
-        beginAttempts++;
-        const previous = closingSaves.get(url);
-        const openSession = () =>
-            request<{
-                session_id: string;
-                progress: unknown;
-                save_interval_seconds: number;
-            }>(
-                url + "/session",
-                {},
-                { method: "POST", keepalive: true, notifySessionExpiry: false },
-            );
-        beginning = (previous ? previous.then(openSession) : openSession())
+        if (beginning || closed || stopped) return;
+        beginning = request<{
+            session_id: string;
+            progress: unknown;
+            save_interval_seconds: number;
+        }>(
+            url + "/session",
+            {},
+            { method: "POST", keepalive: true, notifySessionExpiry: false },
+        )
             .then((result) => {
                 if (
                     !/^[A-Za-z0-9_-]{32}$/.test(result.session_id) ||
@@ -134,30 +128,7 @@ export function createOrderedProgressWriter<Snapshot extends object>(
                 session = result;
                 schedule();
             })
-            .catch((cause) => {
-                // A confirmed rate rejection created no writer; retry it once after admission opens.
-                if (
-                    !closed &&
-                    beginAttempts < 2 &&
-                    cause instanceof ApiError &&
-                    cause.status === 429 &&
-                    cause.code === prefix + "RATE_LIMITED"
-                ) {
-                    beginning = null;
-                    onProblem(
-                        kind === "video"
-                            ? "Waiting to save your video position…"
-                            : "Waiting to save your PDF page…",
-                    );
-                    timer = setTimeout(
-                        () => {
-                            timer = undefined;
-                            begin();
-                        },
-                        Math.max(1, cause.retryAfter) * 1000,
-                    );
-                } else problem(cause);
-            });
+            .catch(problem);
     };
     return {
         get closed() {

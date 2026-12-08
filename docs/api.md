@@ -351,10 +351,11 @@ file or share responses.
 | `PUT /api/v1/files/{file_id}/pdf-progress` | `session_id`, increasing `sequence`, `page_number`, `page_count`, optional `final` | Saves the page; final closes the writer |
 | `POST /api/v1/video-progress/summaries` | `{"file_ids": [...]}` (0–128 entries before deduplication) | `progress` maps eligible file IDs to saved position/duration/timestamp; unsaved, missing, trashed or nonvideo items are omitted |
 
-A new writer supersedes the previous writer. Identical retries are read-only;
-stale sequences and superseded or closed writers return `409`. Session starts
-are paced at one second and regular saves at five seconds; a rate rejection
-returns `429` with `Retry-After`. Positions must be finite and within a positive
+Starting a writer immediately supersedes the previous writer and keeps the
+saved bookmark until the new writer saves. Identical save retries are read-only.
+Stale sequences and superseded or closed writers return `409`, including on a
+final save. Regular saves are paced at five seconds. A rate rejection returns
+`429` with `Retry-After`. Positions must be finite and within a positive
 duration. The final save is not subject to the regular save interval. Owner
 progress is stored with the file and can be included in later V2 snapshots;
 progress saves do not advance the catalog revision or independently force a

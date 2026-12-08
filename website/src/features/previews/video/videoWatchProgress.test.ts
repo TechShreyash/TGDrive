@@ -451,6 +451,38 @@ describe("owner server video progress", () => {
         expect(writes).toHaveLength(1);
         expect(writes[0]).toMatchObject({ position_seconds: 8, final: true });
     });
+    it("activates an explicitly started reader while the previous close is pending", async () => {
+        vi.useFakeTimers();
+        const { fetcher, writes } = transport();
+        const previous = createVideoProgressWriter("file", vi.fn());
+        previous.start();
+        previous.save(8, 100);
+        await vi.advanceTimersByTimeAsync(0);
+        const final = Promise.withResolvers<Response>();
+        fetcher.mockReturnValueOnce(final.promise);
+        previous.close();
+        await vi.advanceTimersByTimeAsync(0);
+
+        const current = createVideoProgressWriter("file", vi.fn());
+        current.start();
+        current.save(18, 100);
+        await vi.advanceTimersByTimeAsync(0);
+        try {
+            expect(writes.at(-1)).toMatchObject({
+                position_seconds: 18,
+                final: false,
+            });
+        } finally {
+            final.resolve(
+                Response.json(
+                    { code: "VIDEO_PROGRESS_SESSION_CHANGED" },
+                    { status: 409 },
+                ),
+            );
+            current.close();
+            await vi.advanceTimersByTimeAsync(0);
+        }
+    });
     it("retains the latest snapshot received while a regular save is pending", async () => {
         vi.useFakeTimers();
         let release!: (response: Response) => void;
@@ -557,8 +589,9 @@ describe("owner server video progress", () => {
         await vi.advanceTimersByTimeAsync(0);
         expect(fetcher).toHaveBeenCalledTimes(2);
     });
-    it("retries only a confirmed begin rate rejection once and cancels it on close", async () => {
+    it("does not claim ownership later after a rejected activation", async () => {
         vi.useFakeTimers();
+        const problem = vi.fn();
         const fetcher = vi.fn(async () =>
             Response.json(
                 { code: "VIDEO_PROGRESS_RATE_LIMITED", detail: "Wait" },
@@ -566,22 +599,17 @@ describe("owner server video progress", () => {
             ),
         );
         vi.stubGlobal("fetch", fetcher);
-        const writer = createVideoProgressWriter("file", vi.fn());
+        const writer = createVideoProgressWriter("file", problem);
         writer.start();
-        await vi.advanceTimersByTimeAsync(0);
-        writer.start();
-        expect(fetcher).toHaveBeenCalledTimes(1);
-        await vi.advanceTimersByTimeAsync(1000);
-        expect(fetcher).toHaveBeenCalledTimes(2);
+        writer.save(8, 100);
         await vi.advanceTimersByTimeAsync(10000);
-        expect(fetcher).toHaveBeenCalledTimes(2);
+        writer.start();
         writer.close();
-        const other = createVideoProgressWriter("other", vi.fn());
-        other.start();
         await vi.advanceTimersByTimeAsync(0);
-        other.close();
-        await vi.advanceTimersByTimeAsync(10000);
-        expect(fetcher).toHaveBeenCalledTimes(3);
+        expect(fetcher).toHaveBeenCalledTimes(1);
+        expect(problem).toHaveBeenCalledWith(
+            expect.stringContaining("progress could not be saved"),
+        );
     });
     it("paces regular rate rejections and clears the problem only after an acknowledged save", async () => {
         vi.useFakeTimers();

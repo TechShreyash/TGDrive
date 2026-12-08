@@ -43,7 +43,7 @@ def video(app_client, monkeypatch):
 
 
 def test_two_authenticated_contexts_resume_but_old_writer_cannot_overwrite(video):
-    client, _store, identity, clock = video
+    client, _store, identity, _clock = video
     url = path(identity)
     login(client)
     with TestClient(client.app, base_url="https://testserver") as second:
@@ -55,7 +55,6 @@ def test_two_authenticated_contexts_resume_but_old_writer_cannot_overwrite(video
         assert response.status_code == 200, response.text
         assert response.headers["cache-control"] == "no-store"
         assert second.get(url).json()["progress"]["position_seconds"] == 20
-        clock[0] += 1
         writer = second.post(url + "/session", json={}, headers=ORIGIN).json()
         assert writer["progress"]["position_seconds"] == 20
         stale = client.put(
@@ -92,9 +91,6 @@ def test_pacing_errors_do_not_consume_sequence_and_final_retry_is_idempotent(vid
     login(client)
     url = path(identity)
     writer = client.post(url + "/session", json={}, headers=ORIGIN).json()["session_id"]
-    limited = client.post(url + "/session", json={}, headers=ORIGIN)
-    assert limited.status_code == 429 and limited.headers["retry-after"] == "1"
-    assert limited.json()["code"] == "VIDEO_PROGRESS_RATE_LIMITED"
     assert client.put(url, json=body(writer), headers=ORIGIN).status_code == 200
     limited = client.put(url, json=body(writer, 2, 30), headers=ORIGIN)
     assert limited.status_code == 429 and limited.headers["retry-after"] == "5"

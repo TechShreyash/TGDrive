@@ -2015,9 +2015,7 @@ class MongoStore:
     def _begin_progress(self, item_id, *, pdf=False):
         from tgdrive.storage.pdf_progress import PdfProgressError, validate_pdf_state
         from tgdrive.storage.video_progress import (
-            SESSION_INTERVAL_SECONDS,
             VideoProgressError,
-            check_interval,
             validate_video_state,
         )
 
@@ -2027,19 +2025,10 @@ class MongoStore:
         error_type = PdfProgressError if pdf else VideoProgressError
         with self._transaction(write=True):
             node = self._progress_node(item_id, pdf=pdf, write=True)
-            now = time.time()
-            previous = node.get(session_field)
-            check_interval(
-                previous["started_at"] if previous else None,
-                now,
-                SESSION_INTERVAL_SECONDS,
-                error_type=error_type,
-                label=label,
-            )
             writer = {
                 "id": secrets.token_urlsafe(24),
                 "sequence": 0,
-                "started_at": now,
+                "started_at": time.time(),
                 "saved_at": None,
                 "closed": False,
             }

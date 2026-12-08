@@ -277,7 +277,9 @@ Signed-in owners and demo administrators save video and PDF positions in MongoDB
 for continuation on another device, including independently authenticated shared
 or embedded viewers. Share tokens alone grant no access to owner progress.
 Anonymous shares and public-demo sessions keep separate browser-local progress;
-existing local positions are not imported into owner history.
+existing local positions are not imported into owner history. When you start
+watching or navigate the PDF on another device or tab, that viewer takes over
+saving progress. Closing the previous viewer leaves the new bookmark intact.
 
 A thin bar along a video thumbnail's bottom shows its saved position relative to
 its duration, **not which sections were watched**. Old local time-only bookmarks

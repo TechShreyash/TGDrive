@@ -38,7 +38,7 @@ def pdf(app_client, monkeypatch):
 
 
 def test_pdf_cross_context_resume_ordering_and_final_retry(pdf):
-    client, _store, identity, clock = pdf
+    client, _store, identity, _clock = pdf
     url = path(identity)
     assert client.get(url).status_code == 401
     login(client)
@@ -54,7 +54,6 @@ def test_pdf_cross_context_resume_ordering_and_final_retry(pdf):
         limited = client.put(url, json=body(writer, 2, 3), headers=ORIGIN)
         assert limited.status_code == 429 and limited.headers["retry-after"] == "5"
         assert limited.json()["code"] == "PDF_PROGRESS_RATE_LIMITED"
-        clock[0] += 1
         newer = second.post(url + "/session", json={}, headers=ORIGIN).json()
         assert newer["progress"] == saved.json()["progress"]
         conflict = client.put(url, json=body(writer, 9, 1, final=True), headers=ORIGIN)
