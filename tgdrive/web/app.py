@@ -413,6 +413,17 @@ def create_app(
     app.state.runtime = app_runtime
     app.state.sessions = sessions
     app.state.login_limiter = limiter
+    from tgdrive.observability.owner_logs import OwnerLogs
+    from tgdrive.observability.owner_logs_api import register_owner_logs
+
+    logs = getattr(app_runtime, "owner_logs", None)
+    if logs is None:
+        logs = OwnerLogs(settings.resolved_data_dir)
+        # Development and test runtimes can supply their own transfer registry.
+        registry = getattr(getattr(app_runtime, "transfers", None), "registry", None)
+        if registry is not None:
+            registry.owner_logs = logs
+    register_owner_logs(app, logs)
     app.state.thumbnails = ThumbnailCache()
     app.state.posters = ThumbnailCache(max_image_bytes=MAX_POSTER_BYTES)
     from tgdrive.media.generated_thumbnails import CachedThumbnailRepair

@@ -1,0 +1,76 @@
+/* Align dates so an owner can scan the latest outcomes quickly. */
+.owner-logs {
+    max-width: 1040px;
+    min-width: 0;
+}
+
+.owner-logs-toolbar {
+    display: grid;
+    grid-template-columns:
+        minmax(160px, 1fr) minmax(125px, 0.6fr) minmax(150px, 0.6fr)
+        auto;
+    align-items: end;
+    gap: 12px;
+}
+
+.owner-logs-range {
+    color: var(--muted);
+    margin: 16px 0 0;
+    font-size: 14px;
+}
+
+.owner-logs-timeline {
+    list-style: none;
+    padding: 0;
+    margin: 12px 0 16px;
+    border-top: 1px solid var(--line);
+}
+
+.owner-logs-timeline li {
+    display: grid;
+    grid-template-columns: minmax(140px, 0.4fr) minmax(0, 1fr);
+    gap: 16px;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--line);
+}
+
+.owner-logs-timeline time,
+.owner-logs-event > span {
+    color: var(--muted);
+    font-size: 14px;
+}
+
+.owner-logs-event {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.owner-logs-event-title {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+}
+
+.owner-logs-event-title span[data-failed] {
+    color: var(--danger);
+}
+
+.owner-logs-event p {
+    margin: 4px 0 0;
+}
+
+@media (max-width: 720px) {
+    .owner-logs-toolbar {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .owner-logs-toolbar > :first-child {
+        grid-column: 1 / -1;
+    }
+
+    .owner-logs-timeline li {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 4px;
+    }
+}

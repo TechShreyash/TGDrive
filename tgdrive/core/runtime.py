@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 from pymongo.errors import PyMongoError
 
 from tgdrive.core.config import Settings
+from tgdrive.observability.owner_logs import OwnerLogs
 from tgdrive.recovery.backup import RecoveryConflict
 from tgdrive.recovery.mongo_backup import MongoProtection
 from tgdrive.settings.bot_settings import get_bot_settings
@@ -104,7 +105,10 @@ class Runtime:
                 read=settings.remote_read_timeout,
             ),
         )
-        self.registry = TransferRegistry(ttl_seconds=settings.transfer_ttl_seconds)
+        self.owner_logs = OwnerLogs(settings.resolved_data_dir)
+        self.registry = TransferRegistry(
+            ttl_seconds=settings.transfer_ttl_seconds, owner_logs=self.owner_logs
+        )
         self.store: MongoStore | None = None
         self.transfers: TransferManager | None = None
         self.bot_mode: BotMode | None = None
@@ -218,6 +222,7 @@ class Runtime:
                 ttl_seconds=self.settings.transfer_ttl_seconds,
                 mongo=self.mongo.db.jobs,
                 mongo_backend=self.mongo,
+                owner_logs=self.owner_logs,
             )
             await self.registry.fail_interrupted_jobs()
             from tgdrive.settings.performance_preferences import (

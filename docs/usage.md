@@ -12,7 +12,7 @@ If login fails, focus returns to the password field so you can correct it.
 | Find or use files | [Browse](#browse-and-organize) · [Preview and download](#open-preview-and-download) |
 | Give someone access | [Share links](#share-and-revoke) · [Embed](#embed-a-file-or-folder-in-a-website) |
 | Other ways to import | [URL](#import-from-a-url) · [Torrent](#import-a-torrent-or-magnet-link) · [Telegram bot](#upload-through-your-telegram-bot) |
-| Manage work | [Transfers](#transfer-history) · [Preloads](#preload-a-file-for-smoother-playback-and-downloads) · [Settings](#settings-and-connections) |
+| Manage work | [Transfers](#transfer-history) · [Logs](#read-transfer-logs) · [Preloads](#preload-a-file-for-smoother-playback-and-downloads) · [Settings](#settings-and-connections) |
 
 ## Upload files or folders
 
@@ -439,6 +439,19 @@ can obtain the link.
 If blocked, allow TGDrive in your site's frame policy and framing of **`/embed`
 only** in TGDrive's proxy; keep owner pages protected.
 [Browser security policy](reference.md#security-and-privacy).
+
+## Read transfer logs
+
+Open **Logs** in the **Activity** navigation group to review recent completed,
+cancelled, and failed transfers. On a phone, open the navigation menu first.
+Search by filename, outcome, or next step, and narrow the timeline by area
+or date. The newest event appears first and **Oldest available event** shows
+how far the retained history goes.
+
+TGDrive keeps up to 30 days of events in a 256 KiB local history. When space is
+needed, it drops the oldest events. The history survives a restart on the
+same data volume. Signed-in owners can read it during a temporary database or
+Telegram outage while TGDrive is reachable.
 
 ## Transfer history
 

@@ -22,6 +22,7 @@ import {
     Clock,
     FolderClosed,
     ArrowDownUp,
+    Logs as LogsIcon,
     ChartNoAxesCombined,
     Server,
     Database,
@@ -161,6 +162,9 @@ const PerformancePanel = lazy(() =>
         ownerPageUnavailable,
     ),
 );
+const OwnerLogs = lazy(() =>
+    import("../features/logs/OwnerLogs").catch(ownerPageUnavailable),
+);
 const ChannelBackup = lazy(() =>
     import("../features/backup/ChannelBackup").catch(ownerPageUnavailable),
 );
@@ -222,6 +226,7 @@ function getLocation() {
           ? "trash"
           : [
                   "activity",
+                  "logs",
                   "recent",
                   "starred",
                   "shares",
@@ -284,6 +289,7 @@ const DRIVE_NAVIGATION = [
         label: "Activity",
         links: [
             { view: "activity", label: "Transfers", icon: ArrowDownUp },
+            { view: "logs", label: "Logs", icon: LogsIcon },
             { view: "shares", label: "Shared Links", icon: Link },
         ],
     },
@@ -1633,35 +1639,37 @@ export default function App() {
         }
     };
     const title =
-        view === "starred"
-            ? "Starred"
-            : isRecent
-              ? "Recent"
-              : view === "preloads"
-                ? "Preloads"
-                : view === "performance"
-                  ? "Performance"
-                  : view === "trash"
-                    ? "Trash"
-                    : view === "activity"
-                      ? "Transfers"
-                      : view === "shares"
-                        ? "Shared Links"
-                        : view === "connections"
-                          ? "Connections"
-                          : view === "storage"
-                            ? "Backups"
-                            : view === "settings"
-                              ? "Settings"
-                              : isSearch
-                                ? "Search Results"
-                                : isPublic
-                                  ? directory.name && directory.name !== "/"
-                                      ? directory.name
-                                      : "Shared Files"
-                                  : currentPath === "/"
-                                    ? "My Files"
-                                    : directory.name || "Folder";
+        view === "logs"
+            ? "Logs"
+            : view === "starred"
+              ? "Starred"
+              : isRecent
+                ? "Recent"
+                : view === "preloads"
+                  ? "Preloads"
+                  : view === "performance"
+                    ? "Performance"
+                    : view === "trash"
+                      ? "Trash"
+                      : view === "activity"
+                        ? "Transfers"
+                        : view === "shares"
+                          ? "Shared Links"
+                          : view === "connections"
+                            ? "Connections"
+                            : view === "storage"
+                              ? "Backups"
+                              : view === "settings"
+                                ? "Settings"
+                                : isSearch
+                                  ? "Search Results"
+                                  : isPublic
+                                    ? directory.name && directory.name !== "/"
+                                        ? directory.name
+                                        : "Shared Files"
+                                    : currentPath === "/"
+                                      ? "My Files"
+                                      : directory.name || "Folder";
     useEffect(() => {
         document.title =
             (config.recovery_only ? "Storage recovery" : title) + " · TGDrive";
@@ -2009,6 +2017,7 @@ export default function App() {
         path?: string;
         section?: string;
     }) => {
+        if (item.view === "logs" && (!configReady || demoReadOnly)) return null;
         const params = new URLSearchParams();
         if (item.view === "trash") params.set("path", "/trash");
         else if (item.view !== "files") params.set("view", item.view);
@@ -3021,6 +3030,14 @@ export default function App() {
                                 )
                             }
                         />
+                    ) : view === "logs" ? (
+                        demoReadOnly ? (
+                            <ErrorNotice message="Logs are available to the owner." />
+                        ) : (
+                            <Suspense fallback={<OwnerPageLoading />}>
+                                <OwnerLogs />
+                            </Suspense>
+                        )
                     ) : view === "preloads" ? (
                         <Preloads
                             query={scopedQuery}

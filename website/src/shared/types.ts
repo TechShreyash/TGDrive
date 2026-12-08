@@ -194,6 +194,7 @@ export type View =
     | "trash"
     | "shares"
     | "activity"
+    | "logs"
     | "connections"
     | "storage"
     | "settings"
