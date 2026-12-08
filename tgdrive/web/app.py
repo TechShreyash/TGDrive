@@ -11,6 +11,7 @@ import math
 import mimetypes
 import secrets
 import time
+from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from pathlib import Path
 from typing import Annotated, Any, cast
@@ -125,7 +126,7 @@ from tgdrive.web.schemas import (
     TransferRequest,
     TrashRequest,
 )
-from tgdrive.web.share_links import share_unlock
+from tgdrive.web.share_links import share_unlock, unlock_cookie_name
 
 logger = logging.getLogger(__name__)
 RECENT_WRITE_SECONDS = 600
@@ -1141,6 +1142,41 @@ def create_app(
         path = data["path"].rstrip("/") + "/" + data["id"]
         return path, data
 
+    def stored_file_identity(
+        data: dict[str, Any],
+    ) -> tuple[int, int, list[dict[str, Any]] | None]:
+        return data["message_id"], data["size"], data.get("parts")
+
+    def buffered_access_check(
+        request: Request,
+        path: str,
+        auth: str | None,
+        file_data: dict[str, Any] | None = None,
+        *,
+        source_identity: Callable[[dict[str, Any]], object] = stored_file_identity,
+        changed_detail: str = "File changed; refresh the directory",
+    ) -> Callable[[], Awaitable[None]]:
+        expected = source_identity(file_data) if file_data is not None else None
+
+        async def recheck() -> None:
+            _, current = await asyncio.to_thread(authorized_file, request, path, auth)
+            if expected is not None and source_identity(current) != expected:
+                raise HTTPException(409, changed_detail)
+
+        return recheck
+
+    def image_load_scope(
+        request: Request, file_id: str, auth: str | None
+    ) -> tuple[str, bytes]:
+        credentials = (
+            (request.cookies.get(SESSION_COOKIE),)
+            if auth is None
+            else (auth, request.cookies.get(unlock_cookie_name(auth)))
+        )
+        return file_id, hmac.digest(
+            stream_fair_key, repr(credentials).encode(), "sha256"
+        )
+
     from tgdrive.media.compatible_playback import register_compatibility_routes
 
     register_compatibility_routes(app, settings, _runtime, authorized_file)
@@ -1165,6 +1201,7 @@ def create_app(
         path, file_data = await asyncio.to_thread(authorized_file, request, path, auth)
         if auth is None:
             record_opened(_store(request), file_data["id"])
+        recheck = buffered_access_check(request, path, auth)
         try:
             result = await describe_preview(
                 pool=_runtime(request).pool,
@@ -1176,10 +1213,11 @@ def create_app(
                 path=path,
                 auth=auth,
             )
-            await asyncio.to_thread(authorized_file, request, path, auth)
-            return result
         except TelegramFileNotFound as exc:
+            await recheck()
             raise HTTPException(404, exc.public_detail) from exc
+        await recheck()
+        return result
 
     @app.get("/api/v1/books")
     async def zip_preview(
@@ -1208,16 +1246,15 @@ def create_app(
         semaphore = getattr(app.state, "zip_slots", None)
         if semaphore is None:
             semaphore = app.state.zip_slots = asyncio.Semaphore(2)
+        authorize = buffered_access_check(
+            request,
+            path,
+            auth,
+            data,
+            changed_detail="The stored ZIP changed. Reopen it.",
+        )
         app.state.zip_requests = pending + 1
         acquired = False
-
-        async def authorize():
-            _, current = await asyncio.to_thread(authorized_file, request, path, auth)
-            if any(
-                current.get(key) != data.get(key)
-                for key in ("message_id", "size", "parts")
-            ):
-                raise HTTPException(409, "The stored ZIP changed. Reopen it.")
 
         async def fetch(start, count):
             return await read_range(
@@ -1261,7 +1298,11 @@ def create_app(
                         headers={"Retry-After": "2"},
                     ) from exc
                 await authorize()
-                result = await parse_archive(data, fetch, entry)
+                try:
+                    result = await parse_archive(data, fetch, entry)
+                except HTTPException, TelegramFileNotFound:
+                    await authorize()
+                    raise
                 await authorize()
                 return response(cache.put(key, result))
         except TimeoutError as exc:
@@ -1308,12 +1349,9 @@ def create_app(
         }
         version = cache.cached_source_version(**source) if cache is not None else None
 
-        async def recheck():
-            _current_path, current = await asyncio.to_thread(
-                authorized_file, request, path, auth
-            )
-            if file_identity(current) != identity:
-                raise HTTPException(409, "File changed; refresh the directory")
+        recheck = buffered_access_check(
+            request, path, auth, file_data, source_identity=file_identity
+        )
 
         async def load_cover():
             from tgdrive.media.generated_thumbnails import _owned_disk_call, read, save
@@ -1397,6 +1435,7 @@ def create_app(
             thumbnail = await app.state.thumbnails.get(
                 key,
                 load_cover,
+                load_scope=image_load_scope(request, file_data["id"], auth),
                 missing_revision=version.data_revision if version is not None else None,
             )
         except ThumbnailBusy:
@@ -1432,14 +1471,12 @@ def create_app(
         path, file_data = await asyncio.to_thread(authorized_file, request, path, auth)
         headers = {"Cache-Control": "private, no-cache", "Vary": "Cookie"}
 
-        async def authorize():
-            _, current = await asyncio.to_thread(authorized_file, request, path, auth)
-            if any(
-                current.get(key) != file_data.get(key)
-                for key in ("message_id", "size", "parts", "poster")
-            ):
-                raise HTTPException(409, "File changed; refresh the directory")
+        def poster_source(data: dict[str, Any]):
+            return stored_file_identity(data), data.get("poster")
 
+        authorize = buffered_access_check(
+            request, path, auth, file_data, source_identity=poster_source
+        )
         poster = file_data.get("poster")
         if poster is None:
             await authorize()
@@ -1463,7 +1500,9 @@ def create_app(
             )
 
         try:
-            image = await app.state.posters.get(key, load)
+            image = await app.state.posters.get(
+                key, load, load_scope=image_load_scope(request, file_data["id"], auth)
+            )
         except ThumbnailBusy:
             await authorize()
             return JSONResponse(
@@ -1485,9 +1524,10 @@ def create_app(
         path: Annotated[str, Query(min_length=1)],
         auth: Annotated[str | None, Query(max_length=512)] = None,
     ) -> dict[str, Any]:
-        _path, file_data = await asyncio.to_thread(authorized_file, request, path, auth)
+        path, file_data = await asyncio.to_thread(authorized_file, request, path, auth)
         if auth is None:
             record_opened(_store(request), file_data["id"])
+        recheck = buffered_access_check(request, path, auth)
         try:
             result = await describe_media(
                 pool=_runtime(request).pool,
@@ -1497,10 +1537,11 @@ def create_app(
                 file_name=file_data["name"],
                 size=file_data["size"],
             )
-            await asyncio.to_thread(authorized_file, request, _path, auth)
-            return result
         except TelegramFileNotFound as exc:
+            await recheck()
             raise HTTPException(404, exc.public_detail) from exc
+        await recheck()
+        return result
 
     @app.api_route("/file", methods=["GET", "HEAD"])
     async def download_file(

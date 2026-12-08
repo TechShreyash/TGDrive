@@ -298,7 +298,12 @@ offset before resending, following the lost-response procedure above.
 
 ## Previews and media
 
-Access is **Owner** or **Share**; pass `path` and optional `auth` as for `/file`.
+Access is **Owner** or **Share**. Pass `path` and optional `auth` as for `/file`.
+An explicit share uses the link's permissions even in an owner session. Buffered
+previews and ZIP listings recheck access after preparing the response. Cached ZIP
+listings, thumbnails and posters also require current access, including on
+conditional `304` responses. Revoked or expired links are denied. A changed share
+password requires a new unlock.
 
 | Method and route | Purpose | Notes and errors |
 | --- | --- | --- |

@@ -12,7 +12,7 @@ import hashlib
 import inspect
 import time
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Hashable
 from dataclasses import dataclass
 from typing import Any
 
@@ -121,7 +121,7 @@ class ThumbnailCache:
         self._entries: OrderedDict[
             tuple[Any, ...], tuple[float, Thumbnail | None, Any]
         ] = OrderedDict()
-        self._flights: dict[tuple[Any, ...], _Flight] = {}
+        self._flights: dict[tuple[tuple[Any, ...], Hashable], _Flight] = {}
         self._slots = asyncio.Semaphore(2)
         self._closed = False
 
@@ -130,6 +130,7 @@ class ThumbnailCache:
         key: tuple[Any, ...],
         load: Callable[[], Awaitable[Thumbnail | None]],
         *,
+        load_scope: Hashable = None,
         missing_revision: Any = None,
     ) -> Thumbnail | None:
         if self._closed:
@@ -141,12 +142,15 @@ class ThumbnailCache:
                 self._entries.move_to_end(key)
                 return cached[1]
             self._entries.pop(key)
-        flight = self._flights.get(key)
+        # The loader can contain a request's authorization checks. Only callers
+        # with the same scope can share that task; ready images use the source key.
+        flight_key = (key, load_scope)
+        flight = self._flights.get(flight_key)
         while flight is not None and flight.abandoned:
             await asyncio.gather(flight.task, return_exceptions=True)
-            if self._flights.get(key) is flight:
-                self._flights.pop(key, None)
-            flight = self._flights.get(key)
+            if self._flights.get(flight_key) is flight:
+                self._flights.pop(flight_key, None)
+            flight = self._flights.get(flight_key)
         if self._closed:
             raise ThumbnailBusy
         if flight is None:
@@ -155,7 +159,7 @@ class ThumbnailCache:
             flight = _Flight(
                 asyncio.create_task(self._fill(key, load, missing_revision))
             )
-            self._flights[key] = flight
+            self._flights[flight_key] = flight
         flight.waiters += 1
         try:
             return await asyncio.shield(flight.task)
@@ -165,8 +169,8 @@ class ThumbnailCache:
                 flight.abandoned = True
                 flight.task.cancel()
                 await asyncio.gather(flight.task, return_exceptions=True)
-            if flight.task.done() and self._flights.get(key) is flight:
-                self._flights.pop(key, None)
+            if flight.task.done() and self._flights.get(flight_key) is flight:
+                self._flights.pop(flight_key, None)
 
     async def _fill(self, key, load, missing_revision):
         try:
@@ -181,6 +185,10 @@ class ThumbnailCache:
         if result is not None and len(result.content) > self.max_bytes:
             return result
         self._expire()
+        cached = self._entries.pop(key, None)
+        if cached is not None and cached[1] is not None:
+            self._entries[key] = cached
+            return cached[1]
         self._entries[key] = (
             time.monotonic() + (self.ttl if result is not None else self.missing_ttl),
             result,
@@ -200,20 +208,19 @@ class ThumbnailCache:
                 self.bytes -= len(value.content) if value is not None else 0
 
     async def invalidate_file(self, channel: int, message: int):
-        keys = {
-            key
-            for key in (*self._entries, *self._flights)
-            if key[:2] == (channel, message)
-        }
-        tasks = []
-        for key in keys:
-            flight = self._flights.get(key)
-            if flight is not None:
-                flight.task.cancel()
-                tasks.append(flight.task)
-            cached = self._entries.pop(key, None)
-            if cached is not None and cached[1] is not None:
-                self.bytes -= len(cached[1].content)
+        source = (channel, message)
+        tasks = [
+            flight.task
+            for (key, _), flight in self._flights.items()
+            if key[:2] == source
+        ]
+        for task in tasks:
+            task.cancel()
+        for key in list(self._entries):
+            if key[:2] == source:
+                _, image, _ = self._entries.pop(key)
+                if image is not None:
+                    self.bytes -= len(image.content)
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
 

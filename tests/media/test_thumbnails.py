@@ -304,6 +304,38 @@ async def test_thumbnail_cache_singleflight_lru_bytes_and_negative_ttl():
 
 
 @pytest.mark.asyncio
+async def test_separate_thumbnail_loads_share_one_cached_payload():
+    cache = ThumbnailCache()
+    key = (-100, 23)
+    ready, release = asyncio.Event(), asyncio.Event()
+    calls = 0
+
+    async def load():
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            ready.set()
+        await release.wait()
+        return Thumbnail(PNG, "image/png")
+
+    try:
+        async with asyncio.timeout(5):
+            owner = asyncio.create_task(cache.get(key, load, load_scope="owner"))
+            share = asyncio.create_task(cache.get(key, load, load_scope="share"))
+            await ready.wait()
+            release.set()
+            owner_image, share_image = await asyncio.gather(owner, share)
+        assert owner_image is not None and owner_image == share_image
+        assert cache.bytes == len(PNG)
+        assert await cache.get(key, load, load_scope="guest") == owner_image
+        assert calls == 2
+        await cache.invalidate_file(*key)
+        assert cache.bytes == 0
+    finally:
+        await cache.close()
+
+
+@pytest.mark.asyncio
 async def test_thumbnail_cache_limits_work_and_recovers_after_timeout():
     cache = ThumbnailCache(max_pending=2, timeout=0.02)
     entered = asyncio.Event()

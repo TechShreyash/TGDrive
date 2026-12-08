@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
@@ -264,6 +266,58 @@ def test_poster_revoked_while_reading_never_returns_the_body(app_client, monkeyp
     assert response.status_code == 403
     assert response.content != JPEG
     assert len(reads) == 1
+
+
+@pytest.mark.parametrize("kind", ["poster", "thumbnail"])
+def test_owner_can_open_cover_when_concurrent_share_loses_access(
+    app_client, monkeypatch, kind
+):
+    expected = JPEG if kind == "poster" else b"\xff\xd8\xffsmall\xff\xd9"
+    client, store, path, _ = setup_poster(app_client, monkeypatch)
+    fixtures.login(client)
+    token = store.create_share(path)
+    release = asyncio.Event()
+    share_read, owner_waiting = Event(), Event()
+
+    async def read(_pool, _channel, data, start, count, authorize, *, background):
+        share_read.set()
+        await release.wait()
+        await authorize()
+        return JPEG
+
+    async def render(content, *, authorize):
+        await authorize()
+        return expected
+
+    cache = getattr(client.app.state, kind + "s")
+    cache_get = cache.get
+
+    async def observe_requests(*args, **kwargs):
+        if share_read.is_set():
+            owner_waiting.set()
+        return await cache_get(*args, **kwargs)
+
+    monkeypatch.setattr("tgdrive.media.file_range.read_range", read)
+    monkeypatch.setattr(client.app.state.thumbnail_repair, "render_image", render)
+    monkeypatch.setattr(cache, "get", observe_requests)
+    endpoint = f"/api/v1/{kind}"
+    assert client.portal is not None
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        share = workers.submit(
+            client.get, endpoint, params={"path": path, "auth": token}
+        )
+        try:
+            assert share_read.wait(5)
+            owner = workers.submit(client.get, endpoint, params={"path": path})
+            assert owner_waiting.wait(5)
+            store.revoke_share(path)
+        finally:
+            client.portal.call(release.set)
+        denied, allowed = share.result(timeout=5), owner.result(timeout=5)
+
+    assert denied.status_code == 403
+    assert allowed.status_code == 200
+    assert allowed.content == expected
 
 
 def test_older_file_has_no_poster_reads_or_new_cache_writes(app_client, monkeypatch):
