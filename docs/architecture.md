@@ -939,12 +939,12 @@ secret with domain-separated HMAC-SHA256, then verifies against the stored hash.
 
 ## Diagnostic history
 
-Owner Logs retains transfer outcomes in a private local file on the data volume.
-TGDrive records committed lifecycle changes using a safe filename and fixed
-diagnostic categories. It keeps this timeline separate from MongoDB transfer
-history. It prunes the file while running and filters out expired events when
-reading the timeline.
-See [reading transfer logs](usage.md#read-transfer-logs).
+Owner Logs retains transfer outcomes and selected owner actions in a private
+file on the data volume. Transfer events can include a screened filename.
+System events use fixed operation codes and retain their outcome with a
+suggested action. Support copies use allowlisted descriptions and suggestions.
+TGDrive prunes the file while running and filters out expired events when
+reading the timeline. See [reading logs](usage.md#read-logs).
 
 MongoDB retains 31 days of performance history: minute rows for 3 days, merged
 into hourly rows after that; lifetime traffic checkpoints

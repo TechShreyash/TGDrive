@@ -38,14 +38,17 @@ def test_owner_filters_recent_transfer_logs(server, browser, width, theme):
                 json={
                     "events": [
                         {
+                            "event_id": "legacy-1",
                             "at": now - 60,
                             "area": "URL imports",
                             "outcome": "Failed",
                             "filename": "movie.mkv",
                             "code": "REMOTE_HTTP_403",
+                            "summary": "The source returned HTTP 403.",
                             "next_step": "Check source availability before retrying.",
                         },
                         {
+                            "event_id": "legacy-2",
                             "at": now - 3600,
                             "area": "Bot imports",
                             "outcome": "Failed",
@@ -54,29 +57,34 @@ def test_owner_filters_recent_transfer_logs(server, browser, width, theme):
                             "next_step": "Check the storage channel in Connections.",
                         },
                         {
+                            "event_id": "legacy-3",
                             "at": now - 4 * 3600,
                             "area": "Archives",
                             "outcome": "Completed",
                             "filename": "field-recordings.zip",
                         },
                         {
+                            "event_id": "legacy-4",
                             "at": now - 2 * 86400,
                             "area": "Uploads",
                             "outcome": "Completed",
                             "filename": "notes.txt",
                         },
                         {
+                            "event_id": "legacy-5",
                             "at": now - 3 * 86400,
                             "area": "Torrents",
                             "outcome": "Cancelled",
                             "filename": "public-domain-audio",
                         },
                         {
+                            "event_id": "legacy-6",
                             "at": now - 3 * 86400,
                             "area": "Torrents",
                             "outcome": "Failed",
                             "filename": "archive-audio",
                             "code": "IMPORT_INTERRUPTED",
+                            "summary": "TGDrive stopped before this import finished.",
                             "next_step": "Start a new torrent import.",
                         },
                     ],
@@ -89,7 +97,7 @@ def test_owner_filters_recent_transfer_logs(server, browser, width, theme):
             page.get_by_role("button", name="Toggle Navigation").click()
         page.get_by_role("link", name="Logs", exact=True).press("Enter")
         expect(page.get_by_role("heading", name="Logs", exact=True)).to_be_visible()
-        events = page.get_by_role("list", name="Transfer events")
+        events = page.get_by_role("list", name="Recent events")
         expect(events.get_by_role("listitem").first).to_contain_text("movie.mkv")
         expect(events.get_by_role("listitem").first).to_contain_text("Failed")
         expect(events.get_by_role("listitem").first).to_contain_text(
@@ -176,6 +184,7 @@ def test_owner_filters_recent_transfer_logs(server, browser, width, theme):
                 json={
                     "events": [
                         {
+                            "event_id": "legacy-7",
                             "at": now - 60,
                             "area": "Uploads",
                             "outcome": "Completed",
@@ -205,10 +214,155 @@ def test_signed_in_owner_can_open_logs_in_the_recovery_shell(server, desktop):
     page.route("**/api/config", recovery_config)
     login(page, server.url + "/?view=logs")
     expect(page.get_by_role("heading", name="Logs", exact=True)).to_be_visible()
-    expect(
-        page.get_by_text("No transfer events have been recorded yet.")
-    ).to_be_visible()
+    expect(page.get_by_text("No events have been recorded yet.")).to_be_visible()
     expect(
         page.get_by_role("link", name="Storage recovery", exact=True)
     ).to_be_visible()
     expect(page.get_by_role("link", name="My Files", exact=True)).to_have_count(0)
+
+
+@pytest.mark.parametrize(
+    ("width", "clipboard"), [(390, "stub"), (390, "blocked"), (1536, "native")]
+)
+def test_owner_copies_one_support_event(server, browser, width, clipboard):
+    mobile = width < 721
+    page = browser.new_page(
+        viewport={"width": width, "height": 844 if mobile else 695},
+        has_touch=mobile,
+        is_mobile=mobile,
+    )
+    now = time.time()
+    details = (
+        "Time: 2026-12-08T12:00:00+00:00\n"
+        "Area: Connections\n"
+        "Outcome: Failed\n"
+        "Event: A Telegram connection failed its check.\n"
+        "Next step: Open Connections to review the account, channel access, "
+        "and any retry time."
+    )
+    try:
+        if clipboard == "native":
+            page.context.grant_permissions(
+                ["clipboard-read", "clipboard-write"], origin=server.url
+            )
+        else:
+            page.add_init_script(
+                """Object.defineProperty(navigator, "clipboard", {
+                    value: """
+                + (
+                    "{ writeText: async text => window.copiedSupportDetails = text }"
+                    if clipboard == "stub"
+                    else "undefined"
+                )
+                + "});"
+            )
+        page.route(
+            "**/api/v1/logs",
+            lambda route: route.fulfill(
+                json={
+                    "events": [
+                        {
+                            "event_id": "legacy-8",
+                            "at": now - 30,
+                            "area": "Backups",
+                            "outcome": "Completed",
+                            "summary": "TGDrive confirmed a backup.",
+                            "support_text": "This is a different event.",
+                        },
+                        {
+                            "event_id": "legacy-9",
+                            "at": now - 60,
+                            "area": "Connections",
+                            "outcome": "Failed",
+                            "connection_position": 3,
+                            "summary": "A Telegram connection failed its check.",
+                            "next_step": "Open Connections to review the account.",
+                            "support_text": details,
+                        },
+                    ],
+                    "oldest_at": now - 60,
+                }
+            ),
+        )
+        login(page, server.url + "/?view=logs")
+        search = page.get_by_role("searchbox", name="Search logs")
+        search.fill("confirmed a backup")
+        expect(page.get_by_role("list", name="Recent events")).to_contain_text(
+            "TGDrive confirmed a backup."
+        )
+        page.get_by_role("button", name="Clear filters", exact=True).click()
+        events = page.get_by_role("list", name="Recent events")
+        first = events.get_by_role("listitem").first
+        target = events.get_by_role("listitem").filter(has_text="Saved connection 3")
+        copy = target.get_by_role("button", name="Copy Support Details")
+        first.get_by_role("button", name="Copy Support Details").focus()
+        page.keyboard.press("Tab")
+        expect(copy).to_be_focused()
+        if mobile:
+            assert (
+                copy.evaluate("button => button.getBoundingClientRect().height") >= 44
+            )
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.keyboard.press("Enter")
+        if clipboard != "blocked":
+            expect(page.get_by_text("Support details copied.")).to_be_visible()
+            copied = page.evaluate(
+                "navigator.clipboard.readText()"
+                if clipboard == "native"
+                else "window.copiedSupportDetails"
+            )
+            assert copied == details
+            assert "Saved connection 3" not in copied
+            expect(copy).to_be_focused()
+        else:
+            dialog = page.get_by_role("dialog", name="Copy Support Details")
+            report = dialog.get_by_role("textbox", name="Support details")
+            expect(report).to_have_value(details)
+            expect(report).to_be_focused()
+            assert report.evaluate("node => node.selectionEnd") == len(details)
+            page.keyboard.press("Escape")
+            expect(copy).to_be_focused()
+    finally:
+        page.close()
+
+
+def test_identical_log_rows_keep_their_own_copy_controls_after_refresh(server, desktop):
+    _, page = desktop
+    now = time.time()
+    event = {
+        "at": now - 60,
+        "area": "Uploads",
+        "outcome": "Failed",
+        "filename": "notes.txt",
+        "support_text": "The transfer failed.",
+    }
+    events: list[dict[str, str | float]] = [
+        dict(event, event_id="legacy-2"),
+        dict(event, event_id="legacy-1"),
+    ]
+    page.route(
+        "**/api/v1/logs",
+        lambda route: route.fulfill(json={"events": events, "oldest_at": event["at"]}),
+    )
+    login(page, server.url + "/?view=logs")
+    entries = page.get_by_role("listitem").filter(has_text="notes.txt")
+    expect(entries).to_have_count(2)
+    copies = entries.get_by_role("button", name="Copy Support Details", exact=True)
+    first_copy = copies.nth(0).element_handle()
+    second_copy = copies.nth(1).element_handle()
+    events.insert(
+        0,
+        {
+            "event_id": "legacy-3",
+            "at": now - 30,
+            "area": "Sharing",
+            "outcome": "Completed",
+            "summary": "A share link was created.",
+        },
+    )
+    page.get_by_role("button", name="Refresh", exact=True).click()
+    expect(page.get_by_text("A share link was created.", exact=True)).to_be_visible()
+    page.get_by_label("Area", exact=True).select_option(label="Uploads")
+    expect(entries).to_have_count(2)
+    assert copies.nth(0).evaluate("(node, original) => node === original", first_copy)
+    assert copies.nth(1).evaluate("(node, original) => node === original", second_copy)

@@ -122,12 +122,12 @@ class PerformanceSettings:
     async def _apply(self, value):
         from tgdrive.core.governor import constrain, measure
 
+        pool = getattr(self.runtime, "pool", None)
         values = value.model_dump()
         measurements = None
         if value.protected_free_bytes != self.value.protected_free_bytes and (
             value.protected_free_bytes is None
         ):
-            pool = getattr(self.runtime, "pool", None)
             media = getattr(pool, "media_cache_dir", None) or (
                 self.settings.resolved_data_dir / "media-cache"
             )
@@ -145,6 +145,22 @@ class PerformanceSettings:
         }
         for key, item in values.items():
             setattr(self.settings, key, item)
+        if not self._loaded or changed.intersection(
+            {
+                "telegram_upload_pipeline",
+                "telegram_request_limit",
+                "telegram_parts_per_second",
+            }
+        ):
+            main_bot = getattr(getattr(self.runtime, "bot_mode", None), "client", None)
+            for target in (pool, main_bot):
+                configure = getattr(target, "configure_transport", None)
+                if callable(configure):
+                    configure(
+                        upload_pipeline=value.telegram_upload_pipeline,
+                        request_limit=value.telegram_request_limit,
+                        parts_per_second=value.telegram_parts_per_second,
+                    )
         bandwidth = getattr(self.runtime, "bandwidth", None)
         if bandwidth is not None:
             await bandwidth.configure(
@@ -163,7 +179,6 @@ class PerformanceSettings:
                 not self._loaded or "remote_download_concurrency" in changed
             ):
                 await scheduler.configure(value.remote_download_concurrency)
-        pool = getattr(self.runtime, "pool", None)
         if pool is None or not hasattr(pool, "__dict__"):
             self.value = value
             return
@@ -177,22 +192,6 @@ class PerformanceSettings:
                 if not inspect.isawaitable(pending):
                     raise TypeError("Pool setters must be asynchronous")
                 await pending
-        if not self._loaded or changed.intersection(
-            {
-                "telegram_upload_pipeline",
-                "telegram_request_limit",
-                "telegram_parts_per_second",
-            }
-        ):
-            for slot in getattr(pool, "_slots", ()):
-                client = getattr(slot, "client", None)
-                configure = getattr(client, "configure_transport", None)
-                if callable(configure):
-                    configure(
-                        upload_pipeline=value.telegram_upload_pipeline,
-                        request_limit=value.telegram_request_limit,
-                        parts_per_second=value.telegram_parts_per_second,
-                    )
         from tgdrive.media.media_reader import MediaReadCache
         from tgdrive.media.preloading import PreloadManager
 

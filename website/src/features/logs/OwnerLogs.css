@@ -143,6 +143,13 @@
     white-space: nowrap;
 }
 
+.owner-logs-row-details {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 4px;
+}
+
 .owner-logs-outcome {
     font-weight: 650;
 }
@@ -206,7 +213,7 @@
 
     .owner-logs-row {
         grid-template-columns: 26px minmax(0, 1fr);
-        grid-template-areas: "marker event" "marker time";
+        grid-template-areas: "marker event" "marker details";
         gap: 4px 8px;
     }
 
@@ -218,8 +225,16 @@
         grid-area: event;
     }
 
+    .owner-logs-row-details {
+        grid-area: details;
+        flex-direction: row;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        align-items: center;
+        gap: 4px 8px;
+    }
+
     .owner-logs-row time {
-        grid-area: time;
         margin-top: 0;
     }
 }

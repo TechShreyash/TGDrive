@@ -55,7 +55,7 @@ after confirmation. See [rebuild progress and limits](thumbnails.md#rebuild-exis
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| File split size | 2000 MiB | TGDrive's maximum document size for every account. Choose 1–2000; 0 also uses 2000. Existing transfers keep their plan. |
+| File split size | 2000 MiB | TGDrive's maximum document size for every account. Choose 1–2000 (0 also uses 2000). Uploads with a saved plan keep their document sizes. |
 
 | Resource control | Auto | When to change it |
 | --- | --- | --- |
@@ -76,7 +76,10 @@ for outgoing file payloads and **Download to server** for incoming file payloads
 Each starts **Unlimited**. To leave network headroom, select **Custom limit**,
 enter decimal **Mbps** and save. Measure speed where TGDrive runs and start
 around 80% of each measured direction, then adjust during normal work. This
-starting point does not guarantee lower latency. [Coverage and tradeoffs](performance.md#file-transfer-speed-limits).
+starting point does not guarantee lower latency. Saved speeds apply during
+transfers and load again after restart. Storage clients and the main bot share
+the same file payload budgets, including after a client is replaced.
+[Coverage and tradeoffs](performance.md#file-transfer-speed-limits).
 
 ## Cap TGDrive with Docker limits
 

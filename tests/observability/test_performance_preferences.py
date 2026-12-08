@@ -14,6 +14,7 @@ from tgdrive.settings.performance_preferences import (
     PerformancePreferences,
     PerformanceSettings,
 )
+from tgdrive.transfers.bandwidth import FileBandwidth
 from tgdrive.web.app import create_app
 
 
@@ -97,6 +98,37 @@ async def test_policy_persists_conflicts_and_failed_write_is_not_applied(
     await other.preloads.close()
 
 
+async def test_saved_file_speed_and_split_limits_apply_after_restart(
+    tmp_path, mongo_backend
+):
+    state = runtime(mongo_backend)
+    state.bandwidth = FileBandwidth()
+    service = PerformanceSettings(make_settings(tmp_path), state)
+    restarted = runtime(mongo_backend)
+    restarted.bandwidth = FileBandwidth()
+    try:
+        await service.save(
+            {
+                "upload_limit_bytes_per_second": 2_000_000,
+                "download_limit_bytes_per_second": 1_000_000,
+                "upload_split_mib": 512,
+            }
+        )
+        fresh = PerformanceSettings(make_settings(tmp_path), restarted)
+        await fresh.initialize()
+
+        for bandwidth in (state.bandwidth, restarted.bandwidth):
+            status = bandwidth.snapshot()
+            assert status["upload"]["effective_bytes_per_second"] == 2_000_000
+            assert status["download"]["effective_bytes_per_second"] == 1_000_000
+        assert service.settings.upload_split_mib == 512
+        assert fresh.settings.upload_split_mib == 512
+    finally:
+        await state.preloads.close()
+        if hasattr(restarted, "preloads"):
+            await restarted.preloads.close()
+
+
 def test_owner_api_resource_policy_and_share_capability(tmp_path, mongo_backend):
     settings = make_settings(tmp_path)
     store = new_store(tmp_path / "drive")
@@ -153,6 +185,22 @@ def test_owner_api_resource_policy_and_share_capability(tmp_path, mongo_backend)
                 == 409
             )
             assert client.get("/api/v1/preloads").json()["cache"]["files"] == []
+            assert (
+                client.post(
+                    "/api/v1/preloads/clear", json={"file_id": item}
+                ).status_code
+                == 200
+            )
+            logs = client.get("/api/v1/logs")
+            events = logs.json()["events"]
+            assert (events[0]["area"], events[0]["outcome"]) == (
+                "Maintenance",
+                "Completed",
+            )
+            assert {event["outcome"] for event in events[1:]} == {"Failed", "Completed"}
+            assert {event["area"] for event in events[1:]} == {"Settings"}
+            assert item not in logs.text
+            assert "INVALID" not in logs.text
             # HEAD has no provider work; revoked links fail even for owner.
             head = client.head("/file", params={"path": "/" + item})
             assert head.status_code == 200
@@ -269,8 +317,7 @@ async def test_resource_updates_preserve_provider_feedback_and_owner_save_budget
             limit=values["request_limit"], rate=values["parts_per_second"]
         )
 
-    client = SimpleNamespace(configure_transport=Mock(side_effect=configure_transport))
-    state.pool._slots = [SimpleNamespace(client=client)]
+    state.pool.configure_transport = Mock(side_effect=configure_transport)
     state.remote = SimpleNamespace(scheduler=SimpleNamespace(configure=AsyncMock()))
     service = PerformanceSettings(settings, state)
     await service.initialize()
@@ -278,7 +325,7 @@ async def test_resource_updates_preserve_provider_feedback_and_owner_save_budget
         revision = service.etag()
         await scheduler.flood(0)
         assert scheduler.effective_limit == 4 and scheduler.effective_rate == 24
-        client.configure_transport.reset_mock()
+        state.pool.configure_transport.reset_mock()
         state.remote.scheduler.configure.reset_mock()
         state.pool.set_media_per_bot.reset_mock()
         state.pool.set_media_queue_limit.reset_mock()
@@ -301,7 +348,7 @@ async def test_resource_updates_preserve_provider_feedback_and_owner_save_budget
             == 6 * 1024**3
         )
         assert service.value.max_file_size == settings.max_file_size == 6 * 1024**3
-        client.configure_transport.assert_not_called()
+        state.pool.configure_transport.assert_not_called()
         state.remote.scheduler.configure.assert_not_awaited()
         state.pool.set_media_per_bot.assert_not_awaited()
         state.pool.set_media_queue_limit.assert_not_awaited()

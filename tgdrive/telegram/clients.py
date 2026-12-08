@@ -1151,15 +1151,20 @@ class Client:
                 if inspect.isawaitable(value):
                     await value
 
+        async def wait_for_pipeline_slot() -> None:
+            while len(pending) >= self._upload_pipeline:
+                await collect()
+
         try:
             for index in range(part_count):
-                if len(pending) >= self._upload_pipeline:
-                    await collect()
+                await wait_for_pipeline_slot()
                 # FileWindow must outlive reads through repeated cancellation.
                 payload = await _worker(source.read, part_size)
                 expected = min(part_size, length - index * part_size)
                 if len(payload) != expected:
                     raise OSError("Staged file ended before the declared upload length")
+                # The limit can change while the file read is in progress.
+                await wait_for_pipeline_slot()
                 payload = encryption.crypt(nonce, index * part_size, payload)
                 if digest is not None:
                     digest.update(payload)

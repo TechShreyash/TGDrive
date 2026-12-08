@@ -15,6 +15,8 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from tgdrive.core.system_resources import cpu_snapshot, memory_snapshot
+from tgdrive.observability.log_descriptions import SystemOperation
+from tgdrive.observability.owner_logs_api import log_operation
 from tgdrive.settings.performance_preferences import get_performance_settings
 from tgdrive.storage.capacity import measure_capacity
 
@@ -140,7 +142,15 @@ def register_performance_routes(
         value = await service(request)
         return response(await value.snapshot(), ETag=value.etag())
 
-    @app.patch("/api/v1/settings/performance", dependencies=admin)
+    @app.patch(
+        "/api/v1/settings/performance",
+        dependencies=[
+            *admin,
+            Depends(
+                log_operation(SystemOperation.PERFORMANCE_SETTINGS), scope="function"
+            ),
+        ],
+    )
     async def update_preferences(request: Request, changes: dict[str, Any]):
         value = await service(request)
         try:
@@ -196,7 +206,15 @@ def register_performance_routes(
             raise HTTPException(409, str(exc)) from None
         return JSONResponse(job, status_code=202, headers={"Cache-Control": "no-store"})
 
-    @app.post("/api/v1/preloads/clear", dependencies=admin)
+    @app.post(
+        "/api/v1/preloads/clear",
+        dependencies=[
+            *admin,
+            Depends(
+                log_operation(SystemOperation.CLEAR_PRELOAD_CACHE), scope="function"
+            ),
+        ],
+    )
     async def clear(payload: ClearCache, request: Request):
         await service(request)
         await media_manager(request).clear(payload.file_id)

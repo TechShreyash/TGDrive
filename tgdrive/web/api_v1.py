@@ -17,6 +17,8 @@ from tgdrive.core.errors import NotDirectoryError, NotFoundError, TrashedItemErr
 from tgdrive.core.errors import ValidationError as DriveValidationError
 from tgdrive.core.runtime import admission_status
 from tgdrive.core.security import LoginLimiter, verify_password
+from tgdrive.observability.log_descriptions import SystemOperation
+from tgdrive.observability.owner_logs_api import log_operation
 from tgdrive.recovery.backup import RecoveryConflict
 from tgdrive.settings.management_api import register_management_routes
 from tgdrive.storage.demo_files import (
@@ -287,7 +289,13 @@ def register_routes(
             "clients": asdict(health) if health else None,
         }
 
-    @app.post("/api/v1/backup", dependencies=admin)
+    @app.post(
+        "/api/v1/backup",
+        dependencies=[
+            *admin,
+            Depends(log_operation(SystemOperation.BACKUP_NOW), scope="function"),
+        ],
+    )
     async def back_up_now(request: Request) -> dict[str, Any]:
         runtime = get_runtime(request)
         service = getattr(runtime, "backup", None)
@@ -1015,7 +1023,14 @@ def register_routes(
             await asyncio.to_thread(lookup), headers={"Cache-Control": "no-store"}
         )
 
-    @app.post("/api/v1/shares", dependencies=admin, status_code=201)
+    @app.post(
+        "/api/v1/shares",
+        dependencies=[
+            *admin,
+            Depends(log_operation(SystemOperation.SHARE_CREATE), scope="function"),
+        ],
+        status_code=201,
+    )
     async def create_share(payload: ShareCreate, request: Request) -> Response:
         check_path(get_store(request), payload.path, descendants=True)
         password_hash = (
@@ -1071,7 +1086,13 @@ def register_routes(
             created, status_code=201, headers={"Cache-Control": "no-store"}
         )
 
-    @app.patch("/api/v1/shares", dependencies=admin)
+    @app.patch(
+        "/api/v1/shares",
+        dependencies=[
+            *admin,
+            Depends(log_operation(SystemOperation.SHARE_UPDATE), scope="function"),
+        ],
+    )
     async def update_share(payload: ShareUpdate, request: Request) -> dict[str, str]:
         changes = {}
         if "label" in payload.model_fields_set:
@@ -1143,7 +1164,13 @@ def register_routes(
             headers={"Cache-Control": "no-store"},
         )
 
-    @app.delete("/api/v1/shares", dependencies=admin)
+    @app.delete(
+        "/api/v1/shares",
+        dependencies=[
+            *admin,
+            Depends(log_operation(SystemOperation.SHARE_REVOKE), scope="function"),
+        ],
+    )
     async def revoke_share(payload: RevokeShare, request: Request) -> dict[str, Any]:
         def revoke():
             store = get_store(request)
