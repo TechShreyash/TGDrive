@@ -1,4 +1,4 @@
-"""A URL job can restart after atomic local publication but before context commit."""
+"""URL import recovery and staging ownership across retries and restarts."""
 
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ from tests.transfers.test_upload_destinations import folder
 from tgdrive.telegram.client_pool import ClientPool
 from tgdrive.transfers.manager import TransferManager
 from tgdrive.transfers.remote import RemoteClient, RemoteDestinationExists
+from tgdrive.transfers.staging import staging_usage
 from tgdrive.transfers.tasks import TransferStatus
 
 
@@ -44,7 +45,7 @@ def remote(content):
     )
 
 
-@pytest.mark.parametrize("mode", ["retry", "restart_retry", "restart_recover"])
+@pytest.mark.parametrize("mode", ["retry", "restart_retry"])
 async def test_url_retry_replaces_only_own_unpublished_stage_after_publication_crash(
     tmp_path, monkeypatch, mode
 ):
@@ -76,12 +77,6 @@ async def test_url_retry_replaces_only_own_unpublished_stage_after_publication_c
     manager.store.move(target, folder(manager.store, "Other"))
     expected_destination = manager.store.resolve_id(target[1:])
     if mode != "retry":
-        # A true process crash leaves an unfinished row rather than the
-        # synthetic ERROR above; the saved folder identity remains unchanged.
-        if mode == "restart_recover":
-            record.status = TransferStatus.QUEUED
-            record.phase = "interrupted"
-        (await manager.registry.persist(record))
         settings = manager.settings
         await dispose(manager)
         pool = ClientPool([Account("bot-one", ledger), Account("bot-two", ledger)])
@@ -97,11 +92,9 @@ async def test_url_retry_replaces_only_own_unpublished_stage_after_publication_c
         await client.close()
         manager.remote = fresh
     try:
-        if mode == "restart_recover":
+        if mode == "restart_retry":
             await manager.recover()
-            interrupted = manager.registry.get(record.id)
-            assert interrupted.status is TransferStatus.ERROR
-            assert interrupted.task is None
+            assert manager.registry.get(record.id).task is None
         retried = await manager.retry_job(record.id)
         assert retried.task is not None
         await retried.task
@@ -169,4 +162,126 @@ async def test_url_destination_move_while_retrieval_waits_preserves_folder_ident
         assert next(iter(ledger.messages.values())).content == b"one"
     finally:
         release.set()
+        await dispose(manager)
+
+
+@pytest.mark.parametrize("status", [TransferStatus.QUEUED, TransferStatus.RUNNING])
+async def test_restart_fails_unfinished_url_import_and_requires_fresh_submission(
+    tmp_path, monkeypatch, status
+):
+    manager, ledger = await manager_for(tmp_path)
+    url = "https://files.example/source.bin"
+    manager.remote = remote(b"saved")
+    saved = await manager.start_remote(url=url, destination="/", filename=None)
+    assert saved.task is not None
+    await saved.task
+    assert saved.status is TransferStatus.COMPLETED
+    saved_snapshot = saved.as_dict()
+
+    # Journal the last state of an accepted job when the process was stopped.
+    job = await manager.registry.create(
+        "checking_source",
+        context={
+            "kind": "remote",
+            "source_kind": "remote",
+            "url": url,
+            "destination": "/",
+            "name": "source.bin",
+            "staging_size": 3,
+        },
+    )
+    stage = manager.cache_dir / "remote" / job.id
+    stage.mkdir(parents=True)
+    (stage / "source.tmp").write_bytes(b"old")
+    unrelated = manager.cache_dir / "keep.bin"
+    unrelated.write_bytes(b"keep")
+    (stage / "symlink").symlink_to(unrelated)
+    job.context["local_path"] = str(unrelated)
+    await manager.registry.update(job.id, status=status)
+    settings = manager.settings
+    await dispose(manager)
+
+    async def unexpected_delete(*_args, **_kwargs):
+        pytest.fail("Startup must not delete Telegram messages")
+
+    monkeypatch.setattr(Account, "delete_messages", unexpected_delete)
+    pool = ClientPool([Account("bot-one", ledger), Account("bot-two", ledger)])
+    await pool.start()
+    manager = TransferManager(
+        settings=settings,
+        pool=pool,
+        store=reopen_store(tmp_path / "drive"),
+        registry=registry_for(tmp_path),
+        remote=remote(b"fresh"),
+    )
+    messages = dict(ledger.messages)
+    calls = list(ledger.calls)
+    try:
+        await manager.recover()
+        failed = manager.registry.get(job.id)
+        assert failed.status is TransferStatus.ERROR
+        assert failed.task is None
+        assert failed.as_dict()["interrupted_upload_recovery"] == "start_again"
+        assert "new URL import" in failed.error
+        with pytest.raises(ValueError, match="new URL import"):
+            await manager.retry_job(job.id)
+        assert (await manager.cancel_job(job.id)).status is TransferStatus.ERROR
+        assert manager.registry.get(saved.id).as_dict() == saved_snapshot
+        assert ledger.calls == calls and ledger.messages == messages
+        assert not stage.exists()
+        assert unrelated.read_bytes() == b"keep"
+        assert staging_usage(manager) == (0, 0)
+
+        fresh = await manager.start_remote(url=url, destination="/", filename=None)
+        assert fresh.id != job.id
+        assert fresh.task is not None
+        await fresh.task
+        assert fresh.status is TransferStatus.COMPLETED
+        assert {
+            item["name"] for item in manager.store.list_directory("/").values()
+        } == {"source.bin", "source (1).bin"}
+        assert all(ledger.messages[key] == value for key, value in messages.items())
+    finally:
+        await dispose(manager)
+
+
+async def test_restart_cleanup_retries_without_following_staging_root_symlink(tmp_path):
+    manager, _ = await manager_for(tmp_path)
+    job = await manager.registry.create(
+        "checking_source",
+        context={
+            "kind": "remote",
+            "source_kind": "remote",
+            "name": "source.bin",
+            "url": "https://files.example/source.bin",
+            "destination": "/",
+            "staging_size": 4,
+        },
+    )
+    unrelated = manager.cache_dir / "unrelated" / job.id
+    unrelated.mkdir(parents=True)
+    untouched = unrelated / "source.bin"
+    untouched.write_bytes(b"keep")
+    stage_root = manager.cache_dir / "remote"
+    stage_root.symlink_to(unrelated.parent, target_is_directory=True)
+    manager.registry = registry_for(tmp_path)
+    try:
+        await manager.recover()
+        failed = manager.registry.get(job.id)
+        assert failed.status is TransferStatus.ERROR
+        assert untouched.read_bytes() == b"keep"
+        assert stage_root.is_symlink()
+        assert staging_usage(manager) == (4, 0)
+
+        stage_root.unlink()
+        actual_stage = stage_root / job.id
+        actual_stage.mkdir(parents=True)
+        (actual_stage / "partial").write_bytes(b"data")
+        manager.registry = registry_for(tmp_path)
+        await manager.recover()
+        assert manager.registry.get(job.id).as_dict() == failed.as_dict()
+        assert untouched.read_bytes() == b"keep"
+        assert not actual_stage.exists()
+        assert staging_usage(manager) == (0, 0)
+    finally:
         await dispose(manager)

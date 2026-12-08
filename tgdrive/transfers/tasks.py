@@ -47,6 +47,10 @@ _ERROR_UNSET = object()
 UPLOAD_RESTART_ERROR = (
     "TGDrive stopped before this transfer finished. Start a new upload."
 )
+_IMPORT_RESTART_GUIDANCE = {
+    "remote": "Start a new URL import.",
+    "torrent": "Start a new torrent import.",
+}
 BOT_INTAKE_CLEANUP_PENDING = "Temporary plaintext cleanup is pending; review Transfers."
 
 
@@ -248,6 +252,16 @@ class TransferRecord:
         )
 
     @property
+    def remote_import_kind(self) -> str | None:
+        context = self.context
+        if context.get("torrent_parent_id"):
+            return "torrent"
+        for kind in (context.get("source_kind"), context.get("kind")):
+            if kind == "remote" or kind == "torrent":
+                return kind
+        return None
+
+    @property
     def requires_new_upload(self) -> bool:
         return self.context.get("interrupted_upload_recovery") == "start_again"
 
@@ -446,6 +460,7 @@ class TransferRegistry:
         self._records: dict[str, TransferRecord] = {}
         self._interrupted_on_open: set[str] = set()
         self._uploads_on_open: set[str] = set()
+        self._imports_on_open: set[str] = set()
         self._tasks: set[asyncio.Task[None]] = set()
         self._finalizers: set[asyncio.Task[None]] = set()
         self._journal_lock = asyncio.Lock()
@@ -454,7 +469,7 @@ class TransferRegistry:
         self._mongo_backend = mongo_backend
         self._durable: dict[str, dict[str, Any]] = {}
         self._last_progress_commit: dict[str, float] = {}
-        self._logged: dict[str, tuple[TransferStatus, str, bool, float]] = {}
+        self._logged: dict[str, tuple[TransferStatus, str, bool, float, bool]] = {}
         self._history: dict[str, dict[str, Any]] = {}
         self._history_index = (
             TaskHistoryIndex(mongo_backend, mongo)
@@ -513,13 +528,18 @@ class TransferRegistry:
         record = TransferRecord(**item)
         if record.context.get("cancel_requested"):
             record.cancel_event.set()
-        elif not record.terminal and (
-            record.status is TransferStatus.RUNNING
-            or record.phase == "interrupted"
-            or (
-                record.status is TransferStatus.QUEUED
-                and record.started_at is not None
-                and record.phase != "torrent_select"
+        elif (
+            not record.terminal
+            and not record.ordinary_upload
+            and record.remote_import_kind is None
+            and (
+                record.status is TransferStatus.RUNNING
+                or record.phase == "interrupted"
+                or (
+                    record.status is TransferStatus.QUEUED
+                    and record.started_at is not None
+                    and record.phase != "torrent_select"
+                )
             )
         ):
             self._interrupted_on_open.add(record.id)
@@ -533,6 +553,16 @@ class TransferRegistry:
             )
         ):
             self._uploads_on_open.add(record.id)
+        if record.remote_import_kind and (
+            not record.terminal
+            or context.get("interrupted_import_cleanup_pending")
+            or (
+                record.status is TransferStatus.ERROR
+                and record.phase == "interrupted"
+                and not record.requires_new_upload
+            )
+        ):
+            self._imports_on_open.add(record.id)
         self._records[item["id"]] = record
         self._durable[item["id"]] = copy.deepcopy(item)
         self._logged[record.id] = self._log_snapshot(record)
@@ -582,6 +612,72 @@ class TransferRegistry:
                 else:
                     await self._persist(record)
             self._interrupted_on_open.discard(identity)
+
+    @_journalled
+    async def fail_interrupted_imports(self) -> None:
+        async with self._journal_lock:
+            for identity in tuple(self._imports_on_open):
+                child = self._records[identity]
+                parent = self._records.get(child.context.get("torrent_parent_id", ""))
+                if (
+                    parent is not None
+                    and parent.remote_import_kind == "torrent"
+                    and parent.status is TransferStatus.ERROR
+                    and not parent.requires_new_upload
+                ):
+                    # A failed parent can still be waiting on a child's cleanup.
+                    self._imports_on_open.add(parent.id)
+            torrent_parents = {
+                identity
+                for identity in self._imports_on_open
+                if (record := self._records.get(identity)) is not None
+                and record.remote_import_kind == "torrent"
+                and not record.context.get("torrent_parent_id")
+            }
+            if torrent_parents:
+                self._imports_on_open.update(
+                    record.id
+                    for record in self._records.values()
+                    if record.context.get("torrent_parent_id") in torrent_parents
+                    and record.status is TransferStatus.ERROR
+                    and not record.requires_new_upload
+                )
+            # Keep a discoverable cleanup intent if startup stops between rows.
+            ordered = sorted(
+                self._imports_on_open,
+                key=lambda identity: identity not in torrent_parents,
+            )
+            for identity in ordered:
+                record = self.get(identity)
+                if not record.requires_new_upload:
+                    context = record.context
+                    record.status = TransferStatus.ERROR
+                    record.phase = "interrupted"
+                    guidance = _IMPORT_RESTART_GUIDANCE[
+                        record.remote_import_kind or "remote"
+                    ]
+                    record.error = (
+                        f"TGDrive stopped before this transfer finished. {guidance}"
+                    )
+                    record.updated_at = time.time()
+                    context["interrupted_upload_recovery"] = "start_again"
+                    context.pop("restart_retryable", None)
+                    parent = context.get("torrent_parent_id")
+                    if parent not in torrent_parents:
+                        context["interrupted_import_cleanup_pending"] = True
+                    else:
+                        # The parent owns the shared workspace and reservation.
+                        context.pop("local_path", None)
+                    await self._persist(record)
+                self._interrupted_on_open.discard(identity)
+                self._imports_on_open.remove(identity)
+
+    def interrupted_import_staging(self) -> list[TransferRecord]:
+        return [
+            record
+            for record in self._records.values()
+            if record.context.get("interrupted_import_cleanup_pending")
+        ]
 
     @_journalled
     async def fail_interrupted_jobs(self) -> None:
@@ -692,7 +788,7 @@ class TransferRegistry:
     @staticmethod
     def _log_snapshot(
         record: TransferRecord,
-    ) -> tuple[TransferStatus, str, bool, float]:
+    ) -> tuple[TransferStatus, str, bool, float, bool]:
         deadlines = [
             record.context.get(key)
             for key in (
@@ -717,7 +813,13 @@ class TransferRegistry:
             ),
             default=0.0,
         )
-        return record.status, record.phase, record.started_at is not None, retry_at
+        return (
+            record.status,
+            record.phase,
+            record.started_at is not None,
+            retry_at,
+            record.requires_new_upload and record.remote_import_kind is not None,
+        )
 
     def _log_record(
         self, record: TransferRecord, diagnostic: tuple[str, str] | None
@@ -727,10 +829,17 @@ class TransferRegistry:
         previous = self._logged.get(record.id)
         self._logged[record.id] = current
         outcome = _LOG_OUTCOMES.get(record.status)
+        newly_interrupted_import = (
+            previous is not None and current[4] and not previous[4]
+        )
         if (
             self.owner_logs is not None
             and outcome is not None
-            and (previous is None or previous[0] != record.status)
+            and (
+                previous is None
+                or previous[0] != record.status
+                or newly_interrupted_import
+            )
             and not record.context.get("demo_read_only")
         ):
             scope = (
@@ -739,7 +848,15 @@ class TransferRegistry:
                 else record.context.get("source_kind") or record.context.get("kind")
             )
             if outcome == "Failed" and record.requires_new_upload:
-                diagnostic = ("UPLOAD_INTERRUPTED", "Start a new upload.")
+                import_kind = record.remote_import_kind
+                if import_kind is not None:
+                    scope = import_kind
+                    diagnostic = (
+                        "IMPORT_INTERRUPTED",
+                        _IMPORT_RESTART_GUIDANCE[import_kind],
+                    )
+                else:
+                    diagnostic = ("UPLOAD_INTERRUPTED", "Start a new upload.")
             elif outcome == "Failed" and diagnostic is None:
                 diagnostic = ("TRANSFER_FAILED", "Check the transfer in Transfers.")
             self.owner_logs.record(
@@ -817,7 +934,9 @@ class TransferRegistry:
     def _retained(self, record: TransferRecord) -> bool:
         record = record.committed
         context = record.context
-        if _bot_cleanup_pending(context):
+        if _bot_cleanup_pending(context) or context.get(
+            "interrupted_import_cleanup_pending"
+        ):
             return True
         archive_parent = self._records.get(context.get("archive_parent_id", ""))
         if (
@@ -833,6 +952,7 @@ class TransferRegistry:
             parent is not None
             and context.get("torrent_file_index")
             not in parent.committed.context.get("torrent_completed", [])
+            and not parent.committed.requires_new_upload
             and parent.status
             not in {
                 TransferStatus.COMPLETED,
@@ -1353,7 +1473,7 @@ class TransferRegistry:
             ):
                 raise ValueError("An uncertain intake copy cannot be retried.")
             if record.requires_new_upload:
-                raise ValueError(UPLOAD_RESTART_ERROR)
+                raise ValueError(record.error or UPLOAD_RESTART_ERROR)
             if record.status not in {TransferStatus.ERROR, TransferStatus.QUEUED}:
                 raise ValueError("Only failed or interrupted transfers can be retried")
             record.status = TransferStatus.QUEUED
@@ -1642,10 +1762,11 @@ class TransferRegistry:
                     await self.persist(record)
                 else:
                     if retryable:
-                        record.context["restart_retryable"] = True
+                        if record.remote_import_kind is None:
+                            record.context["restart_retryable"] = True
                         recovery = (
                             "Restore the connection and retry this transfer."
-                            if record.ordinary_upload
+                            if record.ordinary_upload or record.remote_import_kind
                             else "Retry this transfer, or restart TGDrive after "
                             "restoring the connection."
                         )

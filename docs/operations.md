@@ -81,8 +81,8 @@ Start the **same deployment**, then check **Transfers**, **Connections** and **B
 | --- | --- |
 | Completed file | Its MongoDB [catalog](reference.md#terms-used-here) and Telegram documents survive a normal restart. |
 | Browser upload | After a server restart, look for the **Failed** transfer in Transfers and start a new upload if the file is missing from My Files. TGDrive reclaims its local staging and leaves any saved file in place. If only the browser or network stopped, resume the existing upload while the same server process is running. |
-| URL import | Retry its server job in Transfers. Remote downloading may restart; expired URLs need replacement. |
-| Torrent import | Retry its server job in Transfers. Keep its [staging](reference.md#terms-used-here) directory and job journal; completed files stay saved. See [torrent recovery](api.md#torrent-imports). |
+| URL import | An unfinished import appears as **Failed** in Transfers after a restart. Start a new URL import if the file is missing from My Files. |
+| Torrent import | An unfinished import appears as **Failed** in Transfers after a restart, including imports waiting for file selection. Start a new torrent import for the files you still need. Files already saved remain in My Files. |
 | Telegram outage | Restore connectivity and observe the displayed retry/cooldown time; restarting does not bypass it. |
 | Database/ownership failure | Restore MongoDB access and stop competing instances before restarting. |
 | Backup/channel copy | Check its status. Only the last confirmed restore point is protected. |
@@ -408,7 +408,7 @@ separate from the surviving-database upgrade.
 | Preload incomplete | Check effective cache tier/free space; full coverage includes integrity overhead. |
 | Copied private URL fails | Use Copy download link or an explicit share; owner URLs require its cookie. |
 | Revoked share still plays | Already received/buffered bytes cannot be recalled. |
-| URL import asks for local file | Find/retry the original server job in Transfers. |
+| URL import interrupted | In Transfers, retry an eligible failed job. After a server restart ends a job, submit a new URL import. |
 
 ## Media cache and slow installations
 

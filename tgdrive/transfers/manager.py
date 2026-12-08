@@ -6,6 +6,7 @@ import asyncio
 import inspect
 import logging
 import math
+import re
 import secrets
 import shutil
 import stat
@@ -199,6 +200,7 @@ class TransferManager:
         )
         self._archive_cleanup_pending: set[str] = set()
         self._settled_startup_uploads = False
+        self._import_cleanup_lock = asyncio.Lock()
 
     def background_slot(self):
         background = getattr(self.pool, "background", None)
@@ -1347,9 +1349,75 @@ class TransferManager:
             await uploads.settle_interrupted()
         self._settled_startup_uploads = True
 
+    @staticmethod
+    def _discard_interrupted_import_stage(directory: Path) -> None:
+        if directory.parent.resolve() != directory.parent:
+            raise OSError("Import staging root is a symlink")
+        if directory.is_symlink():
+            directory.unlink(missing_ok=True)
+            return
+        with suppress(FileNotFoundError):
+            if directory.parent.name == "torrents":
+                from tgdrive.transfers.torrent import lock_torrent_workspace
+
+                with lock_torrent_workspace(directory):
+                    shutil.rmtree(directory)
+            else:
+                shutil.rmtree(directory)
+
+    async def settle_interrupted_imports(self) -> None:
+        await self.registry.fail_interrupted_imports()
+        await self.reclaim_interrupted_import_staging(report_failures=True)
+
+    async def reclaim_interrupted_import_staging(
+        self, *, report_failures: bool = False
+    ) -> None:
+        async with self._import_cleanup_lock:
+            for record in self.registry.interrupted_import_staging():
+                context = record.context
+                identity = context.get("torrent_parent_id", record.id)
+                area = (
+                    "torrents" if record.remote_import_kind == "torrent" else "remote"
+                )
+                # Only delete the job-owned workspace. Journaled paths can be stale.
+                if not isinstance(identity, str) or not re.fullmatch(
+                    r"[A-Za-z0-9_-]{24}", identity
+                ):
+                    if report_failures:
+                        logger.warning(
+                            "Invalid interrupted import staging id=%s", record.id
+                        )
+                    continue
+                directory = self.cache_dir / area / identity
+                had_local_path = context.pop("local_path", None) is not None
+                try:
+                    await _worker(self._discard_interrupted_import_stage, directory)
+                except OSError:
+                    if report_failures:
+                        logger.warning(
+                            "Could not reclaim interrupted import staging id=%s; "
+                            "TGDrive will retry cleanup",
+                            record.id,
+                        )
+                    if had_local_path or context.get("staging_directory") != str(
+                        directory
+                    ):
+                        context["staging_directory"] = str(directory)
+                        await self.registry.persist(record)
+                else:
+                    for key in (
+                        "interrupted_import_cleanup_pending",
+                        "staging_directory",
+                        "staging_size",
+                        "staging_written",
+                    ):
+                        context.pop(key, None)
+                    await self.registry.persist(record)
+
     async def recover(self) -> None:
         if not self._settled_startup_uploads:
             await self.settle_interrupted_uploads()
+        await self.settle_interrupted_imports()
         await self.registry.fail_interrupted_jobs()
         for record in self.registry.list():
             await self._refresh_interrupted_upload_recovery(record)
@@ -1363,8 +1431,8 @@ class TransferManager:
             if row.status is TransferStatus.ERROR
             and row.context.get("restart_retryable") is True
             and not row.bot_intake_copy_uncertain
-            and row.context.get("kind")
-            in {"upload", "remote", "torrent", "delete", "archive", "extract"}
+            and row.remote_import_kind is None
+            and row.context.get("kind") in {"upload", "delete", "archive", "extract"}
             and not row.context.get("cancel_requested")
         ]
         if (

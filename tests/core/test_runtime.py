@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import shutil
 from collections.abc import Awaitable, Callable
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -118,23 +119,35 @@ class FakeBackup:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "writer_running"),
+    [("torrent", False), ("extract", False), ("torrent", True)],
+)
 async def test_startup_tunes_restored_staging_before_transfer_or_bot_admission(
-    tmp_path, monkeypatch, mongo_backend
+    tmp_path, monkeypatch, mongo_backend, kind, writer_running
 ):
     from tgdrive.core import governor
     from tgdrive.transfers.manager import TransferManager
     from tgdrive.transfers.staging import check_staging, staging_usage
+    from tgdrive.transfers.torrent import lock_torrent_workspace
 
     gib = governor.GIB
     config = settings(tmp_path, PRELOAD_MAX_JOBS=8)
-    directory = config.resolved_cache_dir / "torrents" / "restored-job"
+    job_id = "r" * 24
+    area = "torrents" if kind == "torrent" else "archives"
+    directory = config.resolved_cache_dir / area / job_id
+    interrupted = kind == "torrent"
+    reserved = 6 * gib if writer_running or not interrupted else 0
+    remaining = 0 if interrupted else 2 * gib
+    allocated = reserved - remaining
+    expected_budget = 3 * gib + allocated
     directory.mkdir(parents=True)
     mongo_backend.db.jobs = Collection()
     mongo_backend.db.jobs.insert_one(
         {
-            "_id": "restored-job",
+            "_id": job_id,
             "data": {
-                "id": "restored-job",
+                "id": job_id,
                 "phase": "downloading",
                 "status": "queued",
                 "current": 4 * gib,
@@ -142,7 +155,8 @@ async def test_startup_tunes_restored_staging_before_transfer_or_bot_admission(
                 "created_at": 1.0,
                 "updated_at": 1.0,
                 "context": {
-                    "kind": "torrent",
+                    "kind": kind,
+                    "source_kind": kind,
                     "staging_directory": str(directory),
                     "staging_size": 6 * gib,
                     "staging_written": 4 * gib,
@@ -183,21 +197,25 @@ async def test_startup_tunes_restored_staging_before_transfer_or_bot_admission(
 
     async def recover(manager):
         assert manager is runtime.transfers
-        assert staging_usage(manager) == (6 * gib, 2 * gib)
-        assert config.staging_budget_bytes == config.max_file_size == 7 * gib
+        assert manager.registry.get(job_id).status == (
+            "error" if interrupted else "queued"
+        )
+        assert directory.exists() == bool(reserved)
+        assert staging_usage(manager) == (reserved, remaining)
+        assert config.staging_budget_bytes == config.max_file_size == expected_budget
         assert manager.registry.get("b" * 32).status == "error"
         assert config.min_free_bytes == 5 * gib
         assert config.preload_max_jobs == 4
         check_staging(config, manager, 0)
         assert (
             runtime.governor.snapshot()["measurements"]["staging_allocated_bytes"]
-            == 4 * gib
+            == allocated
         )
         admissions.append("recover")
 
     def bot_client(_settings):
         assert admissions == ["recover"]
-        assert config.staging_budget_bytes == 7 * gib
+        assert config.staging_budget_bytes == expected_budget
         admissions.append("bot")
 
     monkeypatch.setattr(governor, "measure", measure)
@@ -209,9 +227,21 @@ async def test_startup_tunes_restored_staging_before_transfer_or_bot_admission(
         lambda _: SimpleNamespace(total=100 * gib, used=92 * gib, free=8 * gib),
     )
     try:
-        await runtime.start()
-        assert runtime.ready
-        assert admissions == ["recover", "bot"]
+        with lock_torrent_workspace(directory) if writer_running else nullcontext():
+            await runtime.start()
+            assert runtime.ready
+            assert admissions == ["recover", "bot"]
+        if writer_running:
+            assert directory.exists()
+            await runtime.governor.tick()
+            manager = runtime.transfers
+            assert manager is not None
+            failed = manager.registry.get(job_id)
+            assert failed.status == "error" and failed.task is None
+            assert not directory.exists()
+            assert staging_usage(manager) == (0, 0)
+            assert config.staging_budget_bytes == 3 * gib
+            assert admissions == ["recover", "bot"]
     finally:
         await runtime.stop()
 
@@ -965,6 +995,89 @@ async def test_cleanup_drains_transfers_before_pool_even_when_replica_close_fail
         release.set()
         await asyncio.gather(task, return_exceptions=True)
         store.close()
+
+
+@pytest.mark.parametrize("torrent_status", ["running", "error"])
+async def test_startup_logs_fresh_submission_guidance_for_interrupted_transfers(
+    tmp_path, mongo_backend, torrent_status
+):
+    torrent_id = "c" * 24
+    jobs = {
+        "a" * 24: {"kind": "upload", "source_kind": "remote", "name": "source.bin"},
+        "b" * 24: {"kind": "upload", "name": "device.bin"},
+        torrent_id: {"kind": "torrent", "name": "Torrent job"},
+        f"{torrent_id}_0": {
+            "kind": "upload",
+            "torrent_parent_id": torrent_id,
+            "torrent_file_index": 0,
+            "name": "torrent-child.bin",
+        },
+    }
+    already_settled_id = "d" * 24
+    mongo_backend.db.jobs = Collection()
+    loaded = jobs | {
+        already_settled_id: {
+            "kind": "torrent",
+            "name": "Previously settled torrent",
+            "interrupted_upload_recovery": "start_again",
+            "interrupted_import_cleanup_pending": True,
+        }
+    }
+    for identity, context in loaded.items():
+        mongo_backend.db.jobs.insert_one(
+            {
+                "_id": identity,
+                "data": {
+                    "id": identity,
+                    "phase": "interrupted"
+                    if identity == already_settled_id
+                    else "uploading",
+                    "status": {
+                        torrent_id: torrent_status,
+                        already_settled_id: "error",
+                    }.get(identity, "running"),
+                    "current": 0,
+                    "total": 5,
+                    "created_at": 1.0,
+                    "updated_at": 2.0,
+                    "context": context,
+                },
+            }
+        )
+    runtime = Runtime(settings(tmp_path), pool=cast(ClientPool, FakePool()))
+    runtime.backup = cast(
+        MongoProtection, FakeBackup(new_store(tmp_path / "drive.json"))
+    )
+    runtime.remote = cast(RemoteClient, FakeRemote())
+    try:
+        await runtime.start()
+        await runtime.owner_logs.flush()
+        events = runtime.owner_logs.read()["events"]
+        assert len(events) == len(jobs)
+        assert all(event.outcome == "Failed" for event in events)
+        assert {
+            event.filename: (event.area, event.code, event.next_step)
+            for event in events
+        } == {
+            "source.bin": (
+                "URL imports",
+                "IMPORT_INTERRUPTED",
+                "Start a new URL import.",
+            ),
+            "device.bin": ("Uploads", "UPLOAD_INTERRUPTED", "Start a new upload."),
+            "Torrent job": (
+                "Torrents",
+                "IMPORT_INTERRUPTED",
+                "Start a new torrent import.",
+            ),
+            "torrent-child.bin": (
+                "Torrents",
+                "IMPORT_INTERRUPTED",
+                "Start a new torrent import.",
+            ),
+        }
+    finally:
+        await runtime.stop()
 
 
 @pytest.mark.parametrize("failed_start", [False, True])

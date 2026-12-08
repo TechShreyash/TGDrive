@@ -38,6 +38,7 @@ const outcomeIcons = {
 
 const explanations: Record<string, string> = {
     UPLOAD_INTERRUPTED: "TGDrive stopped before the upload finished.",
+    IMPORT_INTERRUPTED: "TGDrive stopped before this import finished.",
     RECOVERY_REQUIRED: "Storage recovery is required.",
     DATABASE_UNAVAILABLE: "The database was unavailable.",
     STAGING_FULL: "There was not enough temporary storage.",
