@@ -299,6 +299,20 @@ def create_app(
         )
     configure_logging(settings.log_level)
     app_runtime = runtime or Runtime(settings)
+    from tgdrive.observability.owner_logs import OwnerLogs
+    from tgdrive.observability.owner_logs_api import register_owner_logs
+
+    runtime_logs: OwnerLogs | None = getattr(app_runtime, "owner_logs", None)
+    logs = (
+        runtime_logs
+        if runtime_logs is not None
+        else OwnerLogs(settings.resolved_data_dir)
+    )
+    if runtime_logs is None:
+        # Development and test runtimes can supply their own transfer registry.
+        registry = getattr(getattr(app_runtime, "transfers", None), "registry", None)
+        if registry is not None:
+            registry.owner_logs = logs
     if activation_unavailable:
         app_runtime._activation_unavailable = activation_unavailable
     owner_credential = (
@@ -350,6 +364,8 @@ def create_app(
         @_journalled
         async def close(sampler):
             async with AsyncExitStack() as cleanup:
+                if runtime_logs is None:
+                    cleanup.push_async_callback(logs.close)
                 cleanup.push_async_callback(app_runtime.stop)
                 cleanup.push_async_callback(_app.state.posters.close)
                 cleanup.push_async_callback(_app.state.thumbnails.close)
@@ -414,6 +430,7 @@ def create_app(
     app.state.runtime = app_runtime
     app.state.sessions = sessions
     app.state.login_limiter = limiter
+    register_owner_logs(app, logs)
     app.state.thumbnails = ThumbnailCache()
     app.state.posters = ThumbnailCache(max_image_bytes=MAX_POSTER_BYTES)
     from tgdrive.media.generated_thumbnails import CachedThumbnailRepair

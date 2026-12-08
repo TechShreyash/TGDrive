@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 from pymongo.errors import PyMongoError
 
 from tgdrive.core.config import Settings
+from tgdrive.observability.owner_logs import OwnerLogs
 from tgdrive.recovery.backup import RecoveryConflict
 from tgdrive.recovery.mongo_backup import MongoProtection
 from tgdrive.settings.bot_settings import get_bot_settings
@@ -104,7 +105,10 @@ class Runtime:
                 read=settings.remote_read_timeout,
             ),
         )
-        self.registry = TransferRegistry(ttl_seconds=settings.transfer_ttl_seconds)
+        self.owner_logs = OwnerLogs(settings.resolved_data_dir)
+        self.registry = TransferRegistry(
+            ttl_seconds=settings.transfer_ttl_seconds, owner_logs=self.owner_logs
+        )
         self.store: MongoStore | None = None
         self.transfers: TransferManager | None = None
         self.bot_mode: BotMode | None = None
@@ -140,6 +144,7 @@ class Runtime:
                 raise RuntimeError(
                     "Another TGDrive instance owns this data directory"
                 ) from exc
+            self.owner_logs.start()
             from tgdrive.replication.replica import ChannelReplica
 
             # Database configuration, connectivity and ownership are startup
@@ -218,6 +223,7 @@ class Runtime:
                 ttl_seconds=self.settings.transfer_ttl_seconds,
                 mongo=self.mongo.db.jobs,
                 mongo_backend=self.mongo,
+                owner_logs=self.owner_logs,
             )
             await self.registry.fail_interrupted_jobs()
             from tgdrive.settings.performance_preferences import (
@@ -616,12 +622,18 @@ class Runtime:
                     logger.exception("Failed to close local persistence")
                     failures.append(exc)
         finally:
-            await _worker(self._release_owner_lock)
+            await self._close_owned_logs_and_release()
         if failures:
             logger.error("Shutdown completed with %s error(s)", len(failures))
         else:
             logger.info("TGDrive runtime stopped cleanly")
         return failures
+
+    async def _close_owned_logs_and_release(self) -> None:
+        try:
+            await self.owner_logs.close()
+        finally:
+            await _worker(self._release_owner_lock)
 
     def _release_owner_lock(self) -> None:
         if self._mongo_acquired:
@@ -635,7 +647,7 @@ class Runtime:
     async def _cleanup_failed_start(self) -> None:
         self.ready = False
         async with AsyncExitStack() as cleanup:
-            cleanup.push_async_callback(_worker, self._release_owner_lock)
+            cleanup.push_async_callback(self._close_owned_logs_and_release)
             if self.store is not None:
                 cleanup.callback(self.store.close)
             cleanup.callback(self.registry.close)
