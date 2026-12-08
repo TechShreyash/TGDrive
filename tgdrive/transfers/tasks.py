@@ -599,6 +599,7 @@ class TransferRegistry:
             and not record.ordinary_upload
             and not record.bot_import
             and record.workspace_job_kind is None
+            and record.context.get("kind") != "delete"
             and (
                 record.status is TransferStatus.RUNNING
                 or record.phase == "interrupted"
@@ -1646,11 +1647,17 @@ class TransferRegistry:
                 raise ValueError("An uncertain intake copy cannot be retried.")
             if record.requires_new_upload:
                 raise ValueError(record.error or UPLOAD_RESTART_ERROR)
-            if record.status not in {TransferStatus.ERROR, TransferStatus.QUEUED}:
+            deletion = record.context.get("kind") == "delete"
+            if record.status not in {
+                TransferStatus.ERROR,
+                TransferStatus.QUEUED,
+            } and not (deletion and record.status is TransferStatus.CANCELLED):
                 raise ValueError("Only failed or interrupted transfers can be retried")
             record.status = TransferStatus.QUEUED
             record.error = None
             record.context.pop("restart_retryable", None)
+            if deletion:
+                record.context.pop("cancel_requested", None)
             record._progress_samples.clear()
             record.cancel_event.clear()
             await self._persist(record)
@@ -1665,6 +1672,7 @@ class TransferRegistry:
         total: int = 0,
         transfer_id: str | None = None,
         context: dict[str, Any] | None = None,
+        restoring_deletion: bool = False,
     ) -> TransferRecord:
         async with self._journal_lock:
             await self._prune()
@@ -1673,7 +1681,7 @@ class TransferRegistry:
             if self._shutting_down:
                 raise RuntimeError("Transfer registry is shutting down")
             expired_slots = len(self._records) - self._max_entries + 1
-            if expired_slots > 0:
+            if expired_slots > 0 and not restoring_deletion:
                 terminal = sorted(
                     (
                         r
@@ -1818,7 +1826,10 @@ class TransferRegistry:
             record = self.get(transfer_id)
             if record.phase == "bot_intake_reviewed" or record.requires_new_upload:
                 return record
-            if record.context.get("kind") == "delete" and not record.terminal:
+            if record.context.get("kind") == "delete" and record.status not in {
+                TransferStatus.COMPLETED,
+                TransferStatus.CANCELLED,
+            }:
                 raise ValueError(
                     "Permanent deletion cannot be cancelled after it starts"
                 )

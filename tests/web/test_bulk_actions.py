@@ -218,8 +218,9 @@ def test_delete_selection_preflights_trash_policy_before_creating_jobs(app_clien
     assert store.pending_deletions() == []
 
 
-def test_delete_reports_accepted_items_when_starting_later_items_fails(
-    app_client, monkeypatch
+@pytest.mark.parametrize("accept_first", [False, True])
+def test_delete_reports_all_items_whose_deletion_could_not_start(
+    app_client, monkeypatch, accept_first
 ):
     from tgdrive.transfers.manager import PartialDeletionError
     from tgdrive.transfers.tasks import TransferRecord
@@ -235,8 +236,9 @@ def test_delete_reports_accepted_items_when_starting_later_items_fails(
 
     async def start_deletions(selected):
         assert selected == paths
+        records = [TransferRecord(id="accepted-job", phase="deleting")]
         raise PartialDeletionError(
-            [TransferRecord(id="accepted-job", phase="deleting")], "Catalog unavailable"
+            records if accept_first else [], "Catalog unavailable"
         )
 
     monkeypatch.setattr(runtime.transfers, "start_deletions", start_deletions)
@@ -244,7 +246,14 @@ def test_delete_reports_accepted_items_when_starting_later_items_fails(
         "/api/v1/nodes/bulk", json={"action": "delete", "paths": paths}
     )
     assert response.status_code == 202
-    assert response.json()["results"] == [
-        {"path": paths[0], "id": "accepted-job", "status": "deleting"},
-        {"path": paths[1], "status": "error", "error": "Deletion did not start."},
-    ]
+    results = response.json()["results"]
+    assert results[0] == (
+        {"path": paths[0], "id": "accepted-job", "status": "deleting"}
+        if accept_first
+        else {"path": paths[0], "status": "error", "error": "Deletion did not start."}
+    )
+    assert results[1] == {
+        "path": paths[1],
+        "status": "error",
+        "error": "Deletion did not start.",
+    }

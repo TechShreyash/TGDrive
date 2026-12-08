@@ -32,6 +32,7 @@ from tgdrive.core.errors import (
 from tgdrive.core.security import safe_name
 from tgdrive.media.media_scheduler import media_priority
 from tgdrive.recovery.backup import BackupError
+from tgdrive.settings.managed_settings import SettingsProblem
 from tgdrive.storage.mongo_store import MongoStore
 from tgdrive.storage.store import folder_upload_at_destination
 from tgdrive.telegram.client_pool import ClientPool, current_upload_limit
@@ -1503,6 +1504,29 @@ class TransferManager:
         # still constrain every new upload after a process restart.
         await restore_telegram_cooldowns(self.pool, self.registry.list())
         intents = await asyncio.to_thread(self.store.pending_deletions)
+        pending_deletions = []
+        for intent in intents:
+            if intent["state"] == "pending":
+                pending_deletions.append(intent)
+                continue
+            # The catalog can have recorded a backup failure just before the
+            # transfer worker stopped. Keep that result visible until manual retry.
+            try:
+                record = self.registry.get(intent["id"])
+            except KeyError:
+                continue
+            if not record.terminal:
+                reason = intent["error"]
+                await self.registry.update(
+                    record.id,
+                    status=TransferStatus.ERROR,
+                    error=(
+                        reason
+                        if reason and not reason.isidentifier()
+                        else "Deletion could not finish. "
+                        "Check Channel Backup and retry."
+                    ),
+                )
         restart_jobs = [
             row
             for row in self.registry.list()
@@ -1511,24 +1535,40 @@ class TransferManager:
             and not row.bot_import
             and not row.bot_intake_copy_uncertain
             and row.workspace_job_kind is None
-            and row.context.get("kind") in {"upload", "delete"}
+            and row.context.get("kind") == "upload"
             and not row.context.get("cancel_requested")
         ]
         if (
-            intents
+            pending_deletions
             or restart_jobs
             or any(not row.terminal for row in self.registry.list())
         ):
             await self._verify_lineage()
         for record in restart_jobs:
             await self.registry.retry(record.id)
-        for intent in intents:
+        for intent in pending_deletions:
             try:
-                self.registry.get(intent["id"])
+                record = self.registry.get(intent["id"])
             except KeyError:
-                await self.start_deletion(intent["path"])
+                # The catalog already accepted this deletion. A full transfer
+                # journal cannot revoke its acceptance or keep the root hidden forever.
+                await self._register_deletion(intent, recovering=True)
+            else:
+                if record.status in {TransferStatus.ERROR, TransferStatus.CANCELLED}:
+                    await self.registry.retry(record.id)
+        active_deletions = {intent["id"] for intent in intents}
         for record in self.registry.list():
-            if not record.terminal and (record.task is None or record.task.done()):
+            if (
+                record.status is TransferStatus.ERROR
+                and record.context.get("kind") == "delete"
+                and record.id not in active_deletions
+            ):
+                completed = await asyncio.to_thread(
+                    self.store.deletion_intent, record.id, include_completed=True
+                )
+                if completed is not None and completed["state"] == "completed":
+                    await self._complete_deletion_job(record)
+            elif not record.terminal and (record.task is None or record.task.done()):
                 await self._resume(record)
 
     @_journalled
@@ -1826,11 +1866,32 @@ class TransferManager:
                     self, record, local_path, destination, file_name, size
                 )
 
+    async def _register_deletion(
+        self, intent: dict[str, Any], *, recovering: bool = False
+    ) -> TransferRecord:
+        try:
+            return self.registry.get(intent["id"])
+        except KeyError:
+            item = await asyncio.to_thread(self.store.validate_deletion, intent["path"])
+        return await self.registry.create(
+            "deleting",
+            total=intent.get("message_count", len(intent["message_ids"])),
+            transfer_id=intent["id"],
+            restoring_deletion=recovering,
+            context={
+                "kind": "delete",
+                "deletion_id": intent["id"],
+                "name": item["name"],
+            },
+        )
+
     async def start_deletion(self, path: str) -> TransferRecord:
-        return (await self.start_deletions([path]))[0]
+        return (await self.start_deletions([path], report_partial=False))[0]
 
     @_journalled
-    async def start_deletions(self, paths: list[str]) -> list[TransferRecord]:
+    async def start_deletions(
+        self, paths: list[str], *, report_partial: bool = True
+    ) -> list[TransferRecord]:
         records = []
         protect = getattr(self, "_ensure_replica", None)
         protection = None
@@ -1851,16 +1912,7 @@ class TransferManager:
                     channel_id=self.settings.storage_channel,
                 )
                 try:
-                    record = await self.registry.create(
-                        "deleting",
-                        total=intent.get("message_count", len(intent["message_ids"])),
-                        transfer_id=intent["id"],
-                        context=dict(
-                            kind="delete",
-                            deletion_id=intent["id"],
-                            name=path.rsplit("/", 1)[-1],
-                        ),
-                    )
+                    record = await self._register_deletion(intent)
                 except Exception as exc:
                     try:
                         self.registry.get(intent["id"])
@@ -1879,7 +1931,7 @@ class TransferManager:
                         self.store.confirm_deletion_messages, intent["id"], []
                     )
         except Exception as exc:
-            if records:
+            if records or report_partial:
                 raise PartialDeletionError(records, str(exc)) from exc
             raise
         finally:
@@ -1904,16 +1956,23 @@ class TransferManager:
             self.store.deletion_intent, record.context["deletion_id"]
         )
         if intent is None:
-            await self.registry.update(
-                record.id, status=TransferStatus.COMPLETED, phase="completed"
-            )
+            await self._complete_deletion_job(record)
             return
         try:
             await self._verify_lineage(record)
-            protect = protect or getattr(self, "_ensure_replica", None)
+            protect = protect or self._ensure_replica
             if protect is not None:
                 await self.registry.update(record.id, phase="checking_backup")
-                await protect()
+                try:
+                    await protect()
+                except Exception as exc:
+                    reason = (
+                        str(exc)
+                        if isinstance(exc, (SettingsProblem, BackupError))
+                        else "Backup protection could not be verified. "
+                        "Check Channel Backup and retry permanent deletion."
+                    )
+                    raise TransferError(reason) from exc
             await self.registry.update(
                 record.id, status=TransferStatus.RUNNING, phase="deleting"
             )
@@ -1942,18 +2001,23 @@ class TransferManager:
             await self._verify_lineage(record)
             await self.registry.update(record.id, phase="deleting")
             options = {"return_messages": False} if "message_count" in intent else {}
-            await asyncio.to_thread(self.store.finish_deletion, intent["id"], **options)
-            await self.registry.update(
-                record.id,
-                status=TransferStatus.COMPLETED,
-                phase="completed",
-                current=record.total,
-            )
+            await _worker(self.store.finish_deletion, intent["id"], **options)
         except Exception as exc:
-            await asyncio.to_thread(
-                self.store.fail_deletion, intent["id"], type(exc).__name__
-            )
+            reason = str(exc) if isinstance(exc, TransferError) else type(exc).__name__
+            with suppress(NotFoundError):
+                # A lost completion acknowledgement can leave no active intent.
+                await asyncio.to_thread(self.store.fail_deletion, intent["id"], reason)
             raise
+        await self._complete_deletion_job(record)
+
+    async def _complete_deletion_job(self, record: TransferRecord) -> None:
+        await self.registry.update(
+            record.id,
+            status=TransferStatus.COMPLETED,
+            phase="completed",
+            current=record.total,
+            error=None,
+        )
 
     async def delete_telegram_messages(self, message_ids: list[int]) -> None:
         if not message_ids:
