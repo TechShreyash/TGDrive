@@ -105,7 +105,6 @@ async def test_waiting_background_stage_is_cancellable_without_leaking_admission
         ("/api/v1/thumbnail", b"", True),
         ("/api/v1/poster", b"", True),
         ("/api/v1/media", b"", True),
-        ("/api/v1/playback/segment.ts", b"", True),
     ],
 )
 async def test_preview_intent_reaches_body_pacing_and_releases_pressure_at_first_bytes(

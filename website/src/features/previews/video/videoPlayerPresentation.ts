@@ -13,7 +13,6 @@ type PresentationPlayer = {
         getChapters: () => { start: number }[];
     } | null;
     buildSettingsRoot(): void;
-    syncSettingsRootState(root: ShadowRoot): void;
     updateAudioTrackMenu(): void;
     updateSubtitleTrackMenu(): void;
     updateQualityMenu(): void;
@@ -62,7 +61,7 @@ function updateDiagnosticsAction(player: PresentationPlayer, root: Element) {
     button.dataset.playbackDiagnostics = "";
     const label = document.createElement("span");
     label.className = "movi-settings-row-label";
-    label.textContent = "Copy playback diagnostics";
+    label.textContent = "Playback Diagnostics";
     button.append(label);
     button.addEventListener("click", (event) => {
         event.stopPropagation();
@@ -212,206 +211,12 @@ function updateNativeChoices(player: PresentationPlayer, focusedKey?: string) {
 
 const installed = new WeakSet<object>();
 
-export type VideoQualityControl = {
-    variants: { id: string; label: string }[];
-    selected: string;
-    onChange: (id: string) => void;
-};
-const videoQualities = new WeakMap<PresentationPlayer, VideoQualityControl>();
-type QualityView = {
-    list: HTMLElement;
-    nativeList: HTMLElement | null;
-    nativeHidden: HTMLElement["hidden"];
-    signature: string;
-};
-const qualityViews = new WeakMap<PresentationPlayer, QualityView>();
-
-function qualityOptions(control: VideoQualityControl) {
-    const seen = new Set(["original"]);
-    return [
-        { id: "original", label: "Original" },
-        ...control.variants.filter((variant) => {
-            if (seen.has(variant.id)) return false;
-            seen.add(variant.id);
-            return true;
-        }),
-    ];
-}
-
-function updateQualityRow(player: PresentationPlayer) {
-    const root = player.shadowRoot?.querySelector(".movi-settings-root");
-    if (!root) return;
-    const control = videoQualities.get(player);
-    let row = root.querySelector<HTMLElement>('[data-page="quality"]');
-    if (!control?.variants.length) {
-        if (
-            row?.classList.contains("is-static") ||
-            row?.dataset.advancedQuality
-        )
-            row.remove();
-        return;
-    }
-    if (!(row instanceof HTMLButtonElement)) {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.className = "movi-settings-row";
-        button.dataset.page = "quality";
-        if (row) {
-            button.append(...Array.from(row.childNodes));
-            row.replaceWith(button);
-        } else {
-            const icon = player.shadowRoot
-                ?.querySelector(".movi-quality-btn svg")
-                ?.cloneNode(true) as SVGElement | undefined;
-            if (icon) {
-                icon.classList.add("movi-settings-icon");
-                button.append(icon);
-            }
-            const label = document.createElement("span");
-            label.className = "movi-settings-row-label";
-            label.textContent = "Quality";
-            const value = document.createElement("span");
-            value.className = "movi-settings-row-value";
-            button.append(label, value);
-            root.insertBefore(button, root.querySelector(".movi-settings-row"));
-        }
-        row = button;
-    }
-    row.dataset.advancedQuality = "true";
-    row.removeAttribute("aria-disabled");
-    row.setAttribute("aria-label", "Quality");
-    if (!row.querySelector(".movi-settings-chevron")) {
-        const chevron = root.querySelector(
-            '.movi-settings-row[data-page="speed"] .movi-settings-chevron',
-        );
-        if (chevron) row.append(chevron.cloneNode(true));
-    }
-    setText(
-        row.querySelector(".movi-settings-row-value"),
-        qualityOptions(control).find((option) => option.id === control.selected)
-            ?.label || "Original",
-    );
-}
-
-function restoreQualityView(player: PresentationPlayer) {
-    const view = qualityViews.get(player);
-    if (!view) return;
-    view.list.remove();
-    if (view.nativeList) view.nativeList.hidden = view.nativeHidden;
-    qualityViews.delete(player);
-}
-
-function updateQualityChoices(player: PresentationPlayer) {
-    const control = videoQualities.get(player);
-    const body = player.shadowRoot?.querySelector(".movi-settings-page-body");
-    if (!control?.variants.length || !body) return;
-    let view = qualityViews.get(player);
-    if (!view) {
-        const list = document.createElement("div");
-        list.className = "advanced-quality-list";
-        list.setAttribute("role", "group");
-        list.setAttribute("aria-label", "Video quality");
-        const nativeList =
-            body.querySelector<HTMLElement>(".movi-quality-list");
-        view = {
-            list,
-            nativeList,
-            nativeHidden: nativeList?.hidden || false,
-            signature: "",
-        };
-        if (nativeList) nativeList.hidden = true;
-        body.append(list);
-        qualityViews.set(player, view);
-    }
-    const options = qualityOptions(control);
-    const signature = JSON.stringify(options);
-    if (view.signature !== signature) {
-        const focused = player.shadowRoot?.activeElement as HTMLElement | null;
-        const focusedId = view.list.contains(focused)
-            ? focused?.dataset.qualityId
-            : undefined;
-        view.list.replaceChildren();
-        for (const option of options) {
-            const button = document.createElement("button");
-            button.type = "button";
-            button.className = "movi-settings-choice advanced-quality-choice";
-            button.dataset.qualityId = option.id;
-            const label = document.createElement("span");
-            label.textContent = option.label;
-            const check = document.createElementNS(
-                "http://www.w3.org/2000/svg",
-                "svg",
-            );
-            check.classList.add("movi-settings-check");
-            check.setAttribute("viewBox", "0 0 24 24");
-            check.setAttribute("aria-hidden", "true");
-            check.setAttribute("fill", "none");
-            check.setAttribute("stroke", "currentColor");
-            check.setAttribute("stroke-width", "2");
-            const path = document.createElementNS(
-                "http://www.w3.org/2000/svg",
-                "path",
-            );
-            path.setAttribute("d", "m5 12 4 4L19 6");
-            check.append(path);
-            button.append(label, check);
-            button.addEventListener("click", (event) => {
-                event.stopPropagation();
-                const latest = videoQualities.get(player);
-                player.closeSettingsMenu();
-                player.focus({ preventScroll: true });
-                if (latest && latest.selected !== option.id)
-                    latest.onChange(option.id);
-            });
-            view.list.append(button);
-        }
-        view.signature = signature;
-        if (focusedId)
-            Array.from(view.list.querySelectorAll<HTMLButtonElement>("button"))
-                .find((button) => button.dataset.qualityId === focusedId)
-                ?.focus({ preventScroll: true });
-    }
-    for (const button of view.list.querySelectorAll<HTMLButtonElement>(
-        "button",
-    )) {
-        const selected = button.dataset.qualityId === control.selected;
-        button.classList.toggle("is-active", selected);
-        button.setAttribute("aria-pressed", String(selected));
-        button
-            .querySelector<SVGElement>("svg")
-            ?.style.setProperty("visibility", selected ? "visible" : "hidden");
-    }
-}
-
-/** Server variants stay in React; this only presents them in Movi's existing menu. */
-export function setVideoQualityControl(
-    player: MoviElement,
-    control?: VideoQualityControl,
-) {
-    const presentation = player as unknown as PresentationPlayer;
-    if (control?.variants.length) videoQualities.set(presentation, control);
-    else videoQualities.delete(presentation);
-    updateQualityRow(presentation);
-    if (presentation._settingsPage === "quality") {
-        if (control?.variants.length) updateQualityChoices(presentation);
-        else presentation.closeSettingsPage(false);
-    }
-}
-
-export function clearVideoQualityControl(player: MoviElement) {
-    const presentation = player as unknown as PresentationPlayer;
-    videoQualities.delete(presentation);
-    restoreQualityView(presentation);
-    updateQualityRow(presentation);
-}
-
-/** Keep native Movi surfaces, adding TGDrive quality choices and accessibility.
+/** Keep native Movi surfaces, adding TGDrive accessibility support.
  */
 export function installVideoPresentation(constructor: typeof MoviElement) {
     const prototype = constructor.prototype as unknown as PresentationPlayer;
     if (installed.has(prototype)) return;
     const buildSettings = prototype.buildSettingsRoot;
-    const syncSettings = prototype.syncSettingsRootState;
     const openSettings = prototype.openSettingsPage;
     const closeSettings = prototype.closeSettingsPage;
     const generateTimeline = prototype.generateTimelineStrip;
@@ -496,18 +301,11 @@ export function installVideoPresentation(constructor: typeof MoviElement) {
 
     prototype.buildSettingsRoot = function () {
         buildSettings.call(this);
-        updateQualityRow(this);
         updateCompactActions(this);
-    };
-    prototype.syncSettingsRootState = function (root) {
-        syncSettings.call(this, root);
-        updateQualityRow(this);
     };
     prototype.openSettingsPage = function (page) {
         openSettings.call(this, page);
         updateNativeChoices(this);
-        if (page === "quality" && videoQualities.get(this)?.variants.length)
-            updateQualityChoices(this);
         // The native root row becomes hidden when a subpage opens. Keep focus in
         // the menu so keyboard navigation and Escape continue to reach the player.
         const choices = this.shadowRoot?.querySelectorAll<HTMLElement>(
@@ -530,7 +328,6 @@ export function installVideoPresentation(constructor: typeof MoviElement) {
     };
     prototype.closeSettingsPage = function (animate) {
         const page = this._settingsPage;
-        restoreQualityView(this);
         closeSettings.call(this, animate);
         if (page && animate !== false)
             this.shadowRoot

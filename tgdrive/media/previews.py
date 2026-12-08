@@ -332,7 +332,11 @@ async def describe_media(
         if callable(describe):
             description = describe(message)
             if isinstance(description, dict):
-                return description
+                return (
+                    description
+                    if getattr(message, "photo", None) is not None
+                    else {**description, "variants": []}
+                )
         return {
             "original": {
                 "id": "original",

@@ -6,6 +6,7 @@ import pytest
 
 from tests.browser.test_browser_e2e import (
     ARTIFACTS,
+    ROOT,
     Server,
     expect,
     login,
@@ -56,6 +57,37 @@ def test_video_plays_while_the_rest_of_its_response_is_held(server: Server, desk
         )
     finally:
         server.control("/progressive-video?release=1", method="POST")
+
+
+def test_encrypted_original_can_play_and_seek_across_parts(server, desktop):
+    _, page = desktop
+    source = server.control("/encrypted-video", method="POST")
+    login(page, server.url)
+    original = (ROOT / "tests/fixtures/multitrack.mkv").read_bytes()
+    start = source["boundary"] - 32
+    end = source["boundary"] + 32
+    response = page.request.get(
+        server.url + "/file",
+        params={"path": source["path"], "preview": "1"},
+        headers={"Range": f"bytes={start}-{end}"},
+    )
+    assert response.status == 206
+    assert response.headers["content-range"] == f"bytes {start}-{end}/{len(original)}"
+    assert response.body() == original[start : end + 1]
+
+    page.get_by_role("button", name="Preview samples", exact=True).dblclick()
+    page.get_by_role("button", name=source["name"], exact=True).dblclick()
+    player = preview_dialog(page).locator("movi-player")
+    page.wait_for_function("()=>document.querySelector('movi-player')?.duration>4")
+    player.locator("button.movi-play-pause").click()
+    frame_time = (
+        "document.querySelector('movi-player')?.player?.videoRenderer"
+        "?.getLastPresentedTime()"
+    )
+    page.wait_for_function(f"()=>{frame_time}>0.3")
+    player.evaluate("el => { el.currentTime = 2.8 }")
+    page.wait_for_function(f"()=>{frame_time}>3.2")
+    expect(page.locator(".advanced-state")).to_have_count(0)
 
 
 @pytest.mark.parametrize(

@@ -4,6 +4,7 @@ import base64
 import re
 import shutil
 import subprocess
+import time
 
 import pytest
 
@@ -14,12 +15,16 @@ pytestmark = pytest.mark.e2e
 pytest_plugins = ("tests.browser.test_browser_e2e",)
 
 
-@pytest.mark.parametrize("refill_timing", ["delayed-pause", "stale-wait", "user-pause"])
+@pytest.mark.parametrize(
+    "refill_timing",
+    ["delayed-pause", "stale-wait", "user-pause", "connection-reset", "server-error"],
+)
 def test_mkv_range_refill_keeps_wait_visible_until_frames_present(
     server, desktop, tmp_path, refill_timing
 ):
     _, page = desktop
     media = tmp_path / "range-refill.mkv"
+    dimensions = "1920x1080" if refill_timing == "server-error" else "640x360"
     ffmpeg = shutil.which("ffmpeg")
     assert ffmpeg is not None
     subprocess.run(  # noqa: S603 - fixed self-generated media fixture
@@ -30,7 +35,7 @@ def test_mkv_range_refill_keeps_wait_visible_until_frames_present(
             "-f",
             "lavfi",
             "-i",
-            "testsrc2=size=640x360:rate=24",
+            f"testsrc2=size={dimensions}:rate=24",
             "-f",
             "lavfi",
             "-i",
@@ -66,16 +71,28 @@ def test_mkv_range_refill_keeps_wait_visible_until_frames_present(
     )
     _serve_media(page, media.read_bytes())
     held = []
+    range_starts = []
+    range_times = []
     blocked = True
 
     def hold_after_first_range(route):
         match = re.match(r"bytes=(\d+)-", route.request.headers.get("range", ""))
+        if match:
+            range_starts.append(int(match[1]))
+            range_times.append(time.monotonic())
         if blocked and match and int(match[1]) >= 4 * 1024 * 1024:
             held.append(route)
         else:
             route.fallback()
 
     page.route("**/file?*", hold_after_first_range)
+    if refill_timing == "user-pause":
+        page.route(
+            "**/api/v1/file-status?*",
+            lambda route: route.fulfill(
+                json={"phase": "waiting_for_telegram" if blocked else None}
+            ),
+        )
     login(page, server.url)
     poster = page.evaluate(
         "()=>document.createElement('canvas').toDataURL('image/jpeg').split(',')[1]"
@@ -98,18 +115,73 @@ def test_mkv_range_refill_keeps_wait_visible_until_frames_present(
     expect(status).to_be_visible(timeout=12000)
     assert held, "Playback must be waiting on an actual HTTP range"
 
+    if refill_timing in {"connection-reset", "server-error"}:
+        interrupted_at = int(
+            held[0].request.headers["range"].split("=")[1].split("-")[0]
+        )
+        range_starts.clear()
+        range_times.clear()
+        interrupted_time = time.monotonic()
+        if refill_timing == "server-error":
+            held[0].fulfill(
+                status=503,
+                headers={"Retry-After": "8"},
+                body="Temporary server error",
+            )
+            expect(status).to_contain_text(
+                "The server returned an error while delivering video data."
+            )
+        else:
+            held[0].abort("connectionreset")
+        blocked = False
+        for route in held[1:]:
+            route.fallback()
+        # Present frames that need the missing bytes without a manual retry.
+        page.wait_for_function(
+            """() => {
+                const el = document.querySelector('movi-player');
+                return el?.player?.videoRenderer.getLastPresentedTime() > 8;
+            }""",
+            timeout=20000,
+        )
+        assert range_starts[0] == interrupted_at
+        expect(status).to_have_count(0)
+        if refill_timing == "server-error":
+            assert range_times[0] - interrupted_time >= 7.9
+            assert (
+                player.evaluate(
+                    "el => el.player.trackManager.getActiveVideoTrack().height"
+                )
+                == 1080
+            )
+            player.hover()
+            player.locator(".movi-settings-btn").click()
+            player.get_by_role(
+                "button", name="Playback Diagnostics", exact=True
+            ).click()
+            report = page.get_by_role(
+                "textbox", name="Playback Diagnostics"
+            ).input_value()
+            assert "Video dimensions: 1920 \N{MULTIPLICATION SIGN} 1080" in report
+            assert "Last reported problem: The server returned an error" in report
+        return
+
     if refill_timing == "user-pause":
+        expect(status).to_contain_text("Waiting for a Telegram download slot.")
         page.context.grant_permissions(["clipboard-read", "clipboard-write"])
         player.locator(".movi-settings-btn").click()
-        player.get_by_role(
-            "button", name="Copy playback diagnostics", exact=True
-        ).click()
+        player.get_by_role("button", name="Playback Diagnostics", exact=True).click()
+        dialog = page.get_by_role("dialog", name="Playback Diagnostics", exact=True)
+        dialog.get_by_role("button", name="Copy Report", exact=True).click()
         expect(
             page.get_by_text("Playback diagnostics copied.", exact=True)
         ).to_be_visible()
         report = page.evaluate("navigator.clipboard.readText()")
         assert "Last buffering transition: entered at" in report
         assert "Audio context: suspended" in report
+        assert "Player message: Waiting for a Telegram download slot." in report
+        page.keyboard.press("Escape")
+        expect(dialog).to_have_count(0)
         player.locator("button.movi-play-pause").click()
         expect(player).to_have_js_property("paused", True)
         paused = player.evaluate("el => el.currentTime")
@@ -129,6 +201,7 @@ def test_mkv_range_refill_keeps_wait_visible_until_frames_present(
             arg=paused,
             timeout=12000,
         )
+        expect(status).to_have_count(0)
         return
 
     player.evaluate(

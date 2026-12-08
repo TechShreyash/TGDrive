@@ -181,8 +181,6 @@ _PREVIEW_PATHS = {
     "/api/v1/thumbnail",
     "/api/v1/poster",
     "/api/v1/media",
-    "/api/v1/playback/compatibility.m3u8",
-    "/api/v1/playback/segment.ts",
 }
 
 

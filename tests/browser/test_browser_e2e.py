@@ -707,9 +707,25 @@ def test_queued_deletion_is_not_reported_complete_early(
     expect(page.get_by_role("dialog")).to_contain_text(
         "You cannot restore them after deletion."
     )
-    page.get_by_role("dialog").get_by_role(
-        "button", name="Delete Permanently", exact=True
-    ).click()
+    failed_refreshes = []
+
+    def trash_refresh(route):
+        if not failed_refreshes:
+            failed_refreshes.append(True)
+            route.fulfill(status=503, json={"detail": "Temporary listing failure"})
+        else:
+            route.continue_()
+
+    trash_listing = re.compile(r"/api/v1/trash\?.*\blimit=")
+    page.route(trash_listing, trash_refresh)
+    with page.expect_response(
+        lambda response: trash_listing.search(response.url) and response.status == 200
+    ):
+        page.get_by_role("dialog").get_by_role(
+            "button", name="Delete Permanently", exact=True
+        ).click()
+    page.unroute(trash_listing, trash_refresh)
+    assert failed_refreshes
     expect(page.get_by_role("dialog")).to_have_count(0)
     expect(
         page.get_by_role("region", name="File Deletion").get_by_role("status")
@@ -717,6 +733,7 @@ def test_queued_deletion_is_not_reported_complete_early(
     expect(page.get_by_role("button", name="Private folder", exact=True)).to_have_count(
         0
     )
+    expect(page.get_by_role("heading", name="Trash Is Empty")).to_be_visible()
     expect(page.get_by_text("Permanently deleted 1 item.", exact=True)).to_have_count(0)
     page.locator(".drive-nav").get_by_role("link", name="My Files", exact=True).click()
     expect(page.get_by_role("region", name="File Deletion")).to_have_count(0)
@@ -727,25 +744,11 @@ def test_queued_deletion_is_not_reported_complete_early(
     deletion_id = next(
         key for key, value in records.items() if value["phase"] == "deleting"
     )
-    failed_refreshes = []
-
-    def trash_refresh(route):
-        if not failed_refreshes:
-            failed_refreshes.append(True)
-            route.fulfill(status=503, json={"detail": "Temporary listing failure"})
-        else:
-            route.continue_()
-
-    page.route("**/api/v1/trash*", trash_refresh)
-    with page.expect_response(
-        lambda response: "/api/v1/trash" in response.url and response.status == 200
-    ):
-        server.finish(deletion_id)
+    server.finish(deletion_id)
     expect(page.get_by_role("region", name="File Deletion")).to_have_count(0)
     expect(page.get_by_role("heading", name="Trash Is Empty")).to_be_visible(
         timeout=10000
     )
-    assert failed_refreshes
 
 
 @pytest.mark.parametrize("automatic_dismissal", [False, True])
@@ -1819,151 +1822,6 @@ def test_enhanced_video_delayed_startup_shows_status_and_recovers(
         for route in pending:
             route.continue_()
         page.unroute("**/file?*", hold_media)
-
-
-def test_enhanced_video_quality_switch_restores_settled_paused_position(
-    server: Server, desktop: tuple[Any, Any]
-) -> None:
-    _, page = desktop
-    media_requests: list[str] = []
-    page.on(
-        "request",
-        lambda request: (
-            media_requests.append(request.url)
-            if "/file?" in request.url and request.method == "GET"
-            else None
-        ),
-    )
-    login(page, server.url)
-    page.get_by_role("button", name="Preview samples", exact=True).dblclick()
-    page.get_by_role("button", name="multitrack.mkv", exact=True).dblclick()
-    dialog = preview_dialog(page)
-    player = dialog.locator("movi-player")
-    expect(player).to_be_visible(timeout=30000)
-    expect(dialog.locator(".advanced-state")).to_have_count(0, timeout=30000)
-    assert player.evaluate("element=>element.duration") > 4
-    assert player.evaluate("element=>element.paused")
-    # Seek the real FFmpeg/WebCodecs engine while paused; no state/event stub is
-    # used. A later engine startup seek-to-zero used to overwrite this position.
-    player.evaluate(
-        "async element=>{await element.pause();await element.player.seek(3);}"
-    )
-
-    def wait_for_restored_position() -> None:
-        deadline = time.monotonic() + 15
-        state = None
-        while time.monotonic() < deadline:
-            state = player.evaluate(
-                "element=>({time:element.currentTime,paused:element.paused})"
-            )
-            if abs(state["time"] - 3) < 0.2:
-                return
-            page.wait_for_timeout(100)
-        pytest.fail(f"Real video engine did not restore the saved 3s position: {state}")
-
-    wait_for_restored_position()
-    expect(dialog.locator(".preview-quality")).to_have_count(0)
-
-    def switch_source(value: str) -> None:
-        player.hover()
-        settings = player.locator("button.movi-settings-btn")
-        if not settings.is_visible():
-            player.locator("button.movi-more-btn").click()
-        settings.click()
-        player.locator('.movi-settings-row[data-page="quality"]').click()
-        menu = player.locator(".movi-settings-menu")
-        expect(menu.locator(".movi-settings-page-title")).to_have_text("Quality")
-        labels = {
-            "original": "Original",
-            "fixture-same-bytes": "Fixture alternate source",
-        }
-        expect(menu.get_by_role("button", name="Original", exact=True)).to_be_visible()
-        player.evaluate("element=>window.previousResumePlayer=element")
-        menu.get_by_role("button", name=labels[value], exact=True).click()
-        deadline = time.monotonic() + 15
-        replaced = False
-        while time.monotonic() < deadline:
-            replaced = page.evaluate("""() => {
-              const element=document.querySelector('movi-player');
-              return Boolean(element &&
-                element!==window.previousResumePlayer && element.player);
-            }""")
-            if replaced:
-                break
-            page.wait_for_timeout(100)
-        assert replaced, "Changing quality must initialize a fresh real engine"
-        expect(dialog.locator(".advanced-state")).to_have_count(0, timeout=30000)
-
-    for value in ("fixture-same-bytes", "original"):
-        switch_source(value)
-        wait_for_restored_position()
-        assert player.evaluate("element=>element.paused"), (
-            "Switching source while paused must not start playback"
-        )
-        # Observe beyond metadata/ready so an asynchronous initializer seek-to-zero
-        # cannot pass this regression by briefly reporting the restored position.
-        deadline = time.monotonic() + 2
-        samples = []
-        while time.monotonic() < deadline:
-            samples.append(
-                player.evaluate(
-                    "element=>({time:element.currentTime,paused:element.paused})"
-                )
-            )
-            page.wait_for_timeout(100)
-        assert samples and all(
-            abs(sample["time"] - 3) < 0.2 and sample["paused"] for sample in samples
-        ), samples
-    # A genuine user play action must also survive engine replacement. Keep
-    # enough of the five-second fixture remaining to observe resumed progress.
-    player.evaluate(
-        "async element=>{await element.pause();await element.player.seek(1);}"
-    )
-    player.locator("button.movi-play-pause").click()
-    deadline = time.monotonic() + 10
-    state = None
-    while time.monotonic() < deadline:
-        state = player.evaluate(
-            "element=>({time:element.currentTime,paused:element.paused})"
-        )
-        if not state["paused"] and state["time"] > 1.05:
-            break
-        page.wait_for_timeout(50)
-    assert state is not None
-    assert not state["paused"] and state["time"] > 1.05
-    saved_time = state["time"]
-    switch_source("fixture-same-bytes")
-    deadline = time.monotonic() + 15
-    resumed_time = None
-    while time.monotonic() < deadline:
-        state = player.evaluate(
-            "element=>({time:element.currentTime,paused:element.paused})"
-        )
-        if not state["paused"] and state["time"] >= saved_time - 0.25:
-            resumed_time = state["time"]
-            break
-        page.wait_for_timeout(50)
-    assert resumed_time is not None, state
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:
-        state = player.evaluate(
-            "element=>({time:element.currentTime,paused:element.paused})"
-        )
-        if not state["paused"] and state["time"] > resumed_time + 0.2:
-            break
-        page.wait_for_timeout(50)
-    assert not state["paused"] and state["time"] > resumed_time + 0.2, state
-    player.evaluate("element=>element.pause()")
-    assert any("quality=fixture-same-bytes" in url for url in media_requests)
-    with page.expect_download() as result:
-        dialog.get_by_role("link", name="Download Original", exact=True).click()
-    assert (
-        Path(result.value.path()).read_bytes()
-        == (ROOT / "tests/fixtures/multitrack.mkv").read_bytes()
-    )
-    page.evaluate("delete window.previousResumePlayer")
-    dialog.get_by_role("button", name="Close Preview", exact=True).click()
-    expect(player).to_have_count(0)
 
 
 def test_unsupported_details_are_compact_explicit_and_shared_readonly(

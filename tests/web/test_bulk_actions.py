@@ -218,8 +218,9 @@ def test_delete_selection_preflights_trash_policy_before_creating_jobs(app_clien
     assert store.pending_deletions() == []
 
 
-def test_delete_reports_accepted_items_when_starting_later_items_fails(
-    app_client, monkeypatch
+@pytest.mark.parametrize("accept_first", [False, True])
+def test_delete_reports_all_items_whose_deletion_could_not_start(
+    app_client, monkeypatch, accept_first
 ):
     from tgdrive.transfers.manager import PartialDeletionError
     from tgdrive.transfers.tasks import TransferRecord
@@ -235,8 +236,9 @@ def test_delete_reports_accepted_items_when_starting_later_items_fails(
 
     async def start_deletions(selected):
         assert selected == paths
+        records = [TransferRecord(id="accepted-job", phase="deleting")]
         raise PartialDeletionError(
-            [TransferRecord(id="accepted-job", phase="deleting")], "Catalog unavailable"
+            records if accept_first else [], "Catalog unavailable"
         )
 
     monkeypatch.setattr(runtime.transfers, "start_deletions", start_deletions)
@@ -244,7 +246,73 @@ def test_delete_reports_accepted_items_when_starting_later_items_fails(
         "/api/v1/nodes/bulk", json={"action": "delete", "paths": paths}
     )
     assert response.status_code == 202
-    assert response.json()["results"] == [
-        {"path": paths[0], "id": "accepted-job", "status": "deleting"},
-        {"path": paths[1], "status": "error", "error": "Deletion did not start."},
-    ]
+    results = response.json()["results"]
+    assert results[0] == (
+        {"path": paths[0], "id": "accepted-job", "status": "deleting"}
+        if accept_first
+        else {"path": paths[0], "status": "error", "error": "Deletion did not start."}
+    )
+    assert results[1] == {
+        "path": paths[1],
+        "status": "error",
+        "error": "Deletion did not start.",
+    }
+
+
+def test_bulk_delete_confirmation_retries_a_backup_blocked_job(
+    app_client, monkeypatch, tmp_path
+):
+    from unittest.mock import AsyncMock
+
+    from tests.support.transfer_fixtures import Telegram, manager_for
+    from tgdrive.settings.managed_settings import SettingsProblem
+    from tgdrive.telegram.client_pool import ClientPool
+    from tgdrive.transfers.tasks import TransferRegistry, TransferStatus
+
+    client, store, runtime, _ = app_client
+    manager = manager_for(
+        tmp_path, ClientPool([Telegram()]), store=store, registry=TransferRegistry()
+    )
+    protect = AsyncMock(
+        side_effect=SettingsProblem("The backup channel is unavailable.")
+    )
+    manager._ensure_replica = protect
+    item = store.add_file("/", "blocked.txt", 771, 12)
+    path = "/" + item["id"]
+    store.set_trashed(path, True)
+    login(client)
+    assert client.portal is not None
+
+    async def wait_for_job(identity):
+        record = manager.registry.get(identity)
+        assert record.task is not None
+        await record.task
+        return record.status
+
+    with monkeypatch.context() as production_deletion:
+        production_deletion.setattr(runtime, "transfers", manager)
+        try:
+            first = client.post(
+                "/api/v1/nodes/bulk", json={"action": "delete", "paths": [path]}
+            )
+            assert first.status_code == 202
+            [initial] = first.json()["results"]
+            identity = initial["id"]
+            assert client.portal.call(wait_for_job, identity) is TransferStatus.ERROR
+            assert set(store.list_trash()) == {item["id"]}
+
+            protect.side_effect = None
+            second = client.post(
+                "/api/v1/nodes/bulk", json={"action": "delete", "paths": [path]}
+            )
+            assert second.status_code == 202
+            assert second.json()["results"] == [
+                {"path": path, "id": identity, "status": "deleting"}
+            ]
+            assert (
+                client.portal.call(wait_for_job, identity) is TransferStatus.COMPLETED
+            )
+            assert protect.await_count == 2
+            assert store.list_trash() == {}
+        finally:
+            client.portal.call(manager.close)
