@@ -123,6 +123,9 @@ jobs:
             - name: Install locked frontend dependencies
               run: npm ci --prefix website
 
+            - name: Check authored frontend formatting
+              run: npm run format:check --prefix website
+
             - name: Typecheck, test, build, and audit frontend
               run: |
                   npm run typecheck --prefix website
