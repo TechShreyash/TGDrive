@@ -184,7 +184,11 @@ class BotIntake:
             next_check = None
             now = time.time()
             for row in reversed(self.manager.registry.list()):
-                if not _idle(row) or not _bot_cleanup_pending(row.committed.context):
+                if (
+                    not _idle(row)
+                    or not _bot_cleanup_pending(row.committed.context)
+                    or row.committed.bot_intake_review_required
+                ):
                     continue
                 plan = row.context["bot_intake"]
                 if not plan.get("message_id"):
@@ -206,7 +210,7 @@ class BotIntake:
                     self._cleaning = None
                     self._changed.set()
                 # If even the durable retry update failed, back off in memory.
-                if not cleaned:
+                if not cleaned and not row.committed.bot_intake_review_required:
                     deadline = max(now + 30, _deadline(plan.get("retry_at")))
                     plan["retry_at"] = deadline
                     next_check = min(next_check or deadline, deadline)

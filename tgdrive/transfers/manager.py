@@ -1353,7 +1353,56 @@ class TransferManager:
             self.registry.upload_staging_reclaimed(record.id)
         if uploads is not None:
             await uploads.settle_interrupted()
+        await self.registry.fail_interrupted_bot_imports()
+        await self.reclaim_interrupted_bot_staging(report_failures=True)
         self._settled_startup_uploads = True
+
+    async def reclaim_interrupted_bot_staging(
+        self, *, report_failures: bool = False
+    ) -> None:
+        from tgdrive.transfers.multipart_transfer import discard_upload_stage
+
+        async with self._import_cleanup_lock:
+            for record in self.registry.interrupted_bot_staging():
+                context = record.context
+                directory = self.cache_dir / "bot-imports"
+                stored = context.get("local_path")
+                if isinstance(stored, str):
+                    name = Path(stored).name
+                    target = directory / name
+                    # Legacy bot receipts have only the path and the first half
+                    # of the operation identifier.
+                    if not (
+                        target == Path(stored)
+                        and re.fullmatch(r"[0-9a-f]{64}\.part", name)
+                        and record.id == name[:32]
+                        and context.get("bot_operation_id", name[:-5]) == name[:-5]
+                    ):
+                        if report_failures:
+                            logger.warning(
+                                "Invalid interrupted bot staging id=%s", record.id
+                            )
+                        continue
+                    try:
+                        if await _worker(directory.is_symlink):
+                            raise OSError("Bot staging root is a symlink")
+                        await _worker(discard_upload_stage, target, self.cache_dir)
+                    except OSError:
+                        if report_failures:
+                            logger.warning(
+                                "Could not reclaim interrupted bot staging id=%s; "
+                                "TGDrive will retry cleanup",
+                                record.id,
+                            )
+                        continue
+                for key in (
+                    "interrupted_bot_cleanup_pending",
+                    "local_path",
+                    "staging_size",
+                    "staging_written",
+                ):
+                    context.pop(key, None)
+                await self.registry.persist(record)
 
     @staticmethod
     def _discard_interrupted_import_stage(directory: Path) -> None:
@@ -1436,6 +1485,7 @@ class TransferManager:
             for row in self.registry.list()
             if row.status is TransferStatus.ERROR
             and row.context.get("restart_retryable") is True
+            and not row.bot_import
             and not row.bot_intake_copy_uncertain
             and row.remote_import_kind is None
             and row.context.get("kind") in {"upload", "delete", "archive", "extract"}

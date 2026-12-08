@@ -253,10 +253,10 @@ async def cleanup_shared(mode, record):
         plan = _plan(mode, record)
         if plan.get("cleaned") or not plan.get("dispatched"):
             return True
-        if not plan.get("message_id"):
-            return False  # Unknown dispatches must never become guessed deletions.
-        await _channel_guard(mode, plan, deleting=True)
+        if not plan.get("message_id") or plan.get("review_required"):
+            return False
         if not plan.get("deleted"):
+            await _channel_guard(mode, plan, deleting=True)
             async with asyncio.timeout(45):
                 message = await mode.client.get_messages(
                     plan["channel"], message_ids=plan["message_id"]
@@ -283,6 +283,11 @@ async def cleanup_shared(mode, record):
                 phase="queued",
             )
         return True
+    except SharedIntakeError:
+        plan["review_required"] = True
+        await mode.transfers.registry.persist(record)
+        logger.warning("Temporary Telegram copy needs owner review id=%s", record.id)
+        return False
     except Exception as error:
         delay = max(30, getattr(error, "seconds", 0))
         record.context["bot_intake"]["retry_at"] = time.time() + delay

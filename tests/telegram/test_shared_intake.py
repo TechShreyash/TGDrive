@@ -203,27 +203,31 @@ async def test_known_copy_timeout_exposes_retry_after_cleanup(tmp_path, monkeypa
         await dispose(manager)
 
 
-async def test_terminal_cleanup_failure_survives_restart_and_saved_deadline(tmp_path):
+async def test_successful_import_cleanup_survives_restart_and_preserves_saved_file(
+    tmp_path,
+):
     mode, manager, client, _, source, row, _ = await shared(tmp_path)
     try:
         await _copy(mode, row, source)
         await manager.registry.update(
-            row.id, status=TransferStatus.CANCELLED, phase="cancelled"
+            row.id, status=TransferStatus.COMPLETED, phase="completed"
         )
+        saved = manager.store.add_file("/", "saved.bin", 88, 8)
         client.delete_messages.side_effect = ConnectionError("offline")
         assert not await cleanup_shared(mode, row)
         deadline = row.context["bot_intake"]["retry_at"]
         assert deadline > time.time()
-        assert row.as_dict()["phase"] == "cancelled"
+        assert row.as_dict()["phase"] == "completed"
         assert await manager.registry.clear_history() == 0
         assert not row.history_hidden
         await manager.registry.prune(now=time.time() + 10**9)
         await manager.close()
         manager.registry.close()
         manager.registry = registry_for(tmp_path)
+        await manager.recover()
         restored = manager.registry.get(row.id)
         assert restored.context["bot_intake"]["retry_at"] == deadline
-        assert restored.as_dict()["phase"] == "cancelled"
+        assert restored.as_dict()["phase"] == "completed"
         client.delete_messages.reset_mock()
         assert mode.intake is not None
         mode.intake.start()
@@ -240,12 +244,70 @@ async def test_terminal_cleanup_failure_survives_restart_and_saved_deadline(tmp_
         async with asyncio.timeout(3):
             while not restored.context["bot_intake"].get("cleaned"):  # noqa: ASYNC110 - bounded journal observation.
                 await asyncio.sleep(0.01)
-        assert restored.status is TransferStatus.CANCELLED
-        assert restored.as_dict()["phase"] == "cancelled"
+        assert restored.status is TransferStatus.COMPLETED
+        assert restored.as_dict()["phase"] == "completed"
         client.copy_media.assert_awaited_once()
         client.delete_messages.assert_awaited_once_with(CHANNEL, 77)
+        assert client.sources[(1, source.id)] is source
+        assert manager.store.get_file("/" + saved["id"]) == saved
     finally:
         await mode.stop()
+        await dispose(manager)
+
+
+@pytest.mark.parametrize("status", [TransferStatus.RUNNING, TransferStatus.CANCELLED])
+async def test_restarted_unsuccessful_import_preserves_confirmed_copy_for_review(
+    tmp_path, status
+):
+    mode, manager, client, _, source, row, target = await shared(tmp_path)
+    try:
+        await _copy(mode, row, source)
+        await manager.registry.update(row.id, status=status, phase=status.value)
+        if status is TransferStatus.RUNNING:
+            target.write_bytes(b"interrupted download")
+        await manager.close()
+        manager.registry.close()
+        manager.registry = registry_for(tmp_path)
+        private_lookup = client.get_messages
+        client.get_messages = AsyncMock(wraps=private_lookup)
+        await manager.recover()
+        await mode.start()
+        restored = manager.registry.get(row.id)
+        assert restored.status is (
+            TransferStatus.ERROR if status is TransferStatus.RUNNING else status
+        )
+        assert restored.bot_intake_review_required
+        assert await manager.registry.clear_history() == 0
+        assert not restored.history_hidden
+        assert not target.exists()
+        assert (CHANNEL, 77) in client.sources
+        assert client.sources[(1, source.id)] is source
+        client.delete_messages.assert_not_awaited()
+        await manager.review_bot_intake(row.id)
+        assert not restored.bot_intake_review_required
+        assert (CHANNEL, 77) in client.sources
+        client.get_messages.assert_not_awaited()
+        client.delete_messages.assert_not_awaited()
+    finally:
+        await manager.close()
+        await mode.stop()
+        await dispose(manager)
+
+
+async def test_successful_import_keeps_unverifiable_copy_for_owner_review(tmp_path):
+    mode, manager, client, _, source, row, _ = await shared(tmp_path)
+    try:
+        await _copy(mode, row, source)
+        await manager.registry.update(
+            row.id, status=TransferStatus.COMPLETED, phase="completed"
+        )
+        client.sources[(CHANNEL, 77)].native.message = "A different caption"
+        assert not await cleanup_shared(mode, row)
+        assert row.bot_intake_review_required
+        assert row.status is TransferStatus.COMPLETED
+        assert await manager.registry.clear_history() == 0
+        client.delete_messages.assert_not_awaited()
+    finally:
         await dispose(manager)
 
 
