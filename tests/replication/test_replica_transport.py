@@ -920,6 +920,15 @@ async def test_publish_verifies_remote_capsule_then_pins_backup(tmp_path):
     )
     assert result == 902 and MAIN not in native.pins
 
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    await transport.verify_capsule(BACKUP, 901, source.stat().st_size, digest)
+    native.body = bytes(source.stat().st_size)
+    with pytest.raises(ReplicaTransportError, match="checksum") as error:
+        await transport.verify_capsule(BACKUP, 901, source.stat().st_size, digest)
+    assert error.value.code == "REPLICA_VERIFY_FAILED"
+    assert len(native.uploads) == 2
+    assert native.pins[BACKUP] == 901
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stage", ["open", "hash"])

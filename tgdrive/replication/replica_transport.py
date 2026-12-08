@@ -807,6 +807,28 @@ class ReplicaTransport:
             )
         return digest.hexdigest()
 
+    async def _verify_capsule(self, channel, message_id, size, digest, filename):
+        _, document = await self._get(channel, message_id)
+        if (
+            self._capsule(document, filename) != size
+            or await self._read_to(document, None, size) != digest
+        ):
+            raise ReplicaTransportError(
+                "The remote recovery archive checksum did not match. "
+                "The previous confirmed recovery point has been preserved.",
+                "REPLICA_VERIFY_FAILED",
+            )
+
+    async def verify_capsule(
+        self, channel: int, message_id: int, size: int, digest: str
+    ) -> None:
+        """Recheck the acknowledged encrypted file without staging another copy."""
+        self._ready()
+        channel, message_id = _channel(channel), _message(message_id)
+        async with self._lock, self._guard(180):
+            await self.inspect(channel, writable=False)
+            await self._verify_capsule(channel, message_id, size, digest, BACKUP_NAME)
+
     async def _publish(
         self,
         channel: int,
@@ -864,16 +886,7 @@ class ReplicaTransport:
                 ),
             )
             identity = await self._sent(channel, result, random_id)
-            _, document = await self._get(channel, identity)
-            if (
-                self._capsule(document, filename) != size
-                or await self._read_to(document, None, size) != digest
-            ):
-                raise ReplicaTransportError(
-                    "The remote recovery archive checksum did not match. "
-                    "The previous confirmed recovery point has been preserved.",
-                    "REPLICA_VERIFY_FAILED",
-                )
+            await self._verify_capsule(channel, identity, size, digest, filename)
             if pin:
                 await self._request(
                     "messages.updatePinnedMessage",

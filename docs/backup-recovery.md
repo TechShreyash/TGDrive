@@ -275,8 +275,10 @@ backup channel**. Wait for **Backup confirmed**. Nothing is erased in Telegram.
 
 **Pause** keeps progress; **Resume** and **Retry** reuse copies already
 confirmed. Progress is saved in MongoDB, so a restart or a new server continues
-the same work. Telegram wait times survive restarts. Missing parts or wrong sizes
-stop confirmation and keep the last confirmed backup.
+the same work. Telegram wait times survive restarts and apply to manual recovery
+requests. Before advancing the recovery point, TGDrive verifies the copied files,
+checks the encrypted archives against the expected checksum, and checks the pins.
+A failed check keeps the last confirmed backup visible.
 
 **Activity and report → Download report** omits tokens and keys, but file names
 and channel IDs can still be private.

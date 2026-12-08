@@ -605,14 +605,9 @@ export default function ChannelBackup({
                 <div ref={actionErrorSummary} tabIndex={-1}>
                     <ErrorNotice
                         message={
-                            actionError.message +
-                            (showsPreviousCandidate
-                                ? " Still showing the previously inspected option for revision " +
-                                  candidate.revision +
-                                  " on channel " +
-                                  candidate.channel +
-                                  "."
-                                : "")
+                            showsPreviousCandidate
+                                ? `${actionError.message.trimEnd().replace(/[^.!?]$/, "$&.")} Still showing the previously inspected option for revision ${candidate.revision} on channel ${candidate.channel}.`
+                                : actionError.message
                         }
                     />
                 </div>

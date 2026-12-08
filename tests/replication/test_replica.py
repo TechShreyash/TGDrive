@@ -147,6 +147,15 @@ class Transport:
                 "Remote verification failed.", "REPLICA_VERIFY_FAILED"
             )
 
+    async def verify_capsule(self, channel, message_id, size, digest):
+        await self.verify(channel, message_id, size)
+        content = self.remote.messages[channel, message_id]
+        if hashlib.sha256(content).hexdigest() != digest:
+            raise ReplicaTransportError(
+                "The remote recovery archive checksum did not match.",
+                "REPLICA_VERIFY_FAILED",
+            )
+
     async def download(self, channel, message_id, destination, *, outstanding_bytes=0):
         identity = message_id or self.remote.pins[channel]
         content = self.remote.messages[channel, identity]
@@ -333,6 +342,57 @@ async def test_file_inspection_keeps_saved_provider_wait_before_new_requests(tmp
         await dispose(replica, store)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["inspect_channel", "prepare_recovery"])
+async def test_manual_channel_recovery_respects_saved_provider_deadline(
+    tmp_path, monkeypatch, action
+):
+    from tgdrive.settings.managed_settings import SettingsProblem
+
+    configured, store, remote, replica, config = setup(tmp_path)
+
+    async def limited_download(*args, **kwargs):
+        raise ReplicaTransportError(
+            "Telegram requested a pause.",
+            "REPLICA_FLOOD_WAIT",
+            retry_after=120,
+        )
+
+    try:
+        await replica._sync(config)
+        key = replica.key()
+        await replica.inspect_recovery(BACKUP, TOKEN, key)
+        candidate = replica.status()["recovery_candidate"]
+        with monkeypatch.context() as context:
+            context.setattr(Transport, "download", limited_download)
+            with pytest.raises(
+                ReplicaTransportError, match="Telegram requested a pause"
+            ):
+                await replica.inspect_recovery(BACKUP, TOKEN, key)
+        deadline = replica.status()["error"]["retry_at"]
+        assert deadline > time.time()
+        runtime = replica.runtime
+        await replica.close()
+        replica = ChannelReplica(configured, runtime, transport_factory=remote.factory)
+        previous_instances = list(remote.instances)
+        previous_calls = list(remote.calls)
+
+        with pytest.raises(SettingsProblem, match="retry time") as error:
+            if action == "inspect_channel":
+                await replica.inspect_recovery(BACKUP, TOKEN, key)
+            else:
+                await replica.recover_to(BACKUP, "", str(BACKUP), catalog_only=True)
+
+        assert error.value.status == 409
+        assert replica.status()["error"]["retry_at"] == deadline
+        assert replica.status()["recovery_candidate"] == candidate
+        assert replica.journal.get("recovery") is None
+        assert remote.instances == previous_instances
+        assert remote.calls == previous_calls
+    finally:
+        await dispose(replica, store)
+
+
 def journal_record(journal: ReplicaJournal, key: str):
     record = journal.get(key)
     assert isinstance(record, dict)
@@ -403,7 +463,7 @@ def enable_staged_capture(replica, store, *, large=False):
         backend.db.identities.insert_many(
             {"_id": f"identity-{index}", "name": "x" * 2000} for index in range(10_001)
         )
-    del replica._capture
+    replica.__dict__.pop("_capture", None)
 
 
 @pytest.mark.asyncio
@@ -2302,6 +2362,119 @@ async def test_capsule_publication_response_loss_recovers_after_process_restart(
         )
         assert remote_bundle(remote, replica)["catalog"] == store.export()
         assert len([call for call in remote.calls if call[0] == "copy"]) == 1
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("staged", [False, True], ids=["legacy", "staged"])
+async def test_resumed_backup_reverifies_acknowledged_recovery_file(tmp_path, staged):
+    configured, store, remote, replica, config = setup(tmp_path)
+    if staged:
+        enable_staged_capture(replica, store)
+    try:
+        await replica._sync(config)
+        confirmed = replica.status()["restore_point"]
+        confirmed_file = replica.backup_file()
+        assert confirmed_file is not None
+
+        store.create_folder("/", "Added since the last confirmed backup")
+        if staged:
+            enable_staged_capture(replica, store)
+        remote.publish_error_channel = configured.storage_channel
+        with pytest.raises(ReplicaTransportError, match="Primary unavailable"):
+            await replica._sync(config)
+        new_message = remote.pins[BACKUP]
+        assert new_message != confirmed["backup_message_id"]
+        assert replica.status()["restore_point"] == confirmed
+        assert replica.backup_file() == confirmed_file
+
+        new_file = remote.messages[BACKUP, new_message]
+        remote.messages[BACKUP, new_message] = bytes([new_file[0] ^ 1]) + new_file[1:]
+        remote.publish_error_channel = None
+        publications = [call for call in remote.calls if call[0] == "publish"]
+
+        with pytest.raises(ReplicaTransportError, match="checksum"):
+            await replica._sync(config)
+
+        assert replica.status()["restore_point"] == confirmed
+        assert replica.status()["protected_revision"] == confirmed["revision"]
+        assert replica.backup_file() == confirmed_file
+        assert [call for call in remote.calls if call[0] == "publish"] == publications
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("staged", [False, True], ids=["legacy", "staged"])
+async def test_pause_after_final_publication_reuses_both_acknowledgements(
+    tmp_path, monkeypatch, staged
+):
+    configured, store, remote, replica, config = setup(tmp_path)
+    if staged:
+        enable_staged_capture(replica, store)
+    try:
+        await replica._sync(config)
+        confirmed = replica.status()["restore_point"]
+        store.create_folder("/", "The next revision")
+        if staged:
+            enable_staged_capture(replica, store)
+        original_publish = Transport.publish
+
+        async def pause_on_source(self, channel, path, **kwargs):
+            message = await original_publish(self, channel, path, **kwargs)
+            if channel == configured.storage_channel:
+                await replica.action("pause")
+            return message
+
+        monkeypatch.setattr(Transport, "publish", pause_on_source)
+        await replica._sync(config)
+        new_pins = dict(remote.pins)
+        assert new_pins[BACKUP] != confirmed["backup_message_id"]
+        assert replica.status()["phase"] == "paused"
+        assert replica.status()["restore_point"] == confirmed
+        assert replica.status()["protected_revision"] == confirmed["revision"]
+        publications = [call for call in remote.calls if call[0] == "publish"]
+
+        replica.update(phase="idle")
+        await replica._sync(config)
+        assert remote.pins == new_pins
+        assert [call for call in remote.calls if call[0] == "publish"] == publications
+        assert (
+            replica.status()["restore_point"]["backup_message_id"] == new_pins[BACKUP]
+        )
+        assert replica.status()["protected_revision"] == store.revision
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_backup_rechecks_the_first_pin_after_final_publication(
+    tmp_path, monkeypatch
+):
+    from tgdrive.settings.managed_settings import SettingsProblem
+
+    configured, store, remote, replica, config = setup(tmp_path)
+    try:
+        await replica._sync(config)
+        confirmed = replica.status()["restore_point"]
+        store.create_folder("/", "The next revision")
+        original_publish = Transport.publish
+
+        async def replace_first_pin(self, channel, path, **kwargs):
+            message = await original_publish(self, channel, path, **kwargs)
+            if channel == configured.storage_channel:
+                remote.pins[BACKUP] = confirmed["backup_message_id"]
+            return message
+
+        monkeypatch.setattr(Transport, "publish", replace_first_pin)
+        with pytest.raises(SettingsProblem) as error:
+            await replica._sync(config)
+
+        assert error.value.code == "REPLICA_PIN_CHANGED"
+        assert replica.status()["restore_point"] == confirmed
+        assert replica.status()["protected_revision"] == confirmed["revision"]
+        assert remote.pins[BACKUP] == confirmed["backup_message_id"]
     finally:
         await dispose(replica, store)
 
