@@ -5,8 +5,9 @@
 For maintainers publishing **2.0.0** and later releases. For installation, use
 [Setup](setup.md) for the prebuilt image and GitHub's tagged source.
 
-Agents follow the [approval rules](../AGENTS.md#owner-approval-rules): get authorization
-for checks and for each specific push. Building an artifact does not publish it.
+Run the [development checks](development.md#validation-commands) before release.
+Agents need owner approval for each specific push, including the release tag.
+See the [owner approval rules](../AGENTS.md#owner-approval-rules).
 
 **Contents**
 
