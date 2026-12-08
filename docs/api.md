@@ -389,11 +389,13 @@ Use [transfer history](#transfer-history) for older work and see
 ## Owner Logs
 
 `GET /api/v1/logs` returns `events` newest first and `oldest_at` in Unix
-seconds, or `null` when the timeline is empty. Each event includes `at`,
-`area`, and `outcome`. It can include a `filename`, a diagnostic `code`,
-a `summary`, and a `next_step`. The `support_text` field is assembled
-from fixed descriptions and suggested actions, plus the timestamp, area,
-and outcome. It omits filenames, paths, URLs, identifiers, and credentials.
+seconds, or `null` when the timeline is empty. Each event includes an
+`event_id`, `at`, `area`, and `outcome`. It can include a `filename`, a
+diagnostic `code`, a `summary`, and a `next_step`. Connection checks can
+include `connection_position`, the account's position in the saved list.
+The `support_text` field is assembled from fixed descriptions and suggested
+actions, plus the timestamp, area, and outcome. It omits filenames, paths,
+URLs, account positions, identifiers, and credentials.
 Logs require a signed-in owner. Public-demo sessions receive `403`. The owner
 can read retained events during a MongoDB or Telegram outage.
 

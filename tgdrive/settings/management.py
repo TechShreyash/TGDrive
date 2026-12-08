@@ -425,12 +425,18 @@ class ConnectionManager:
                 if callable(retry) and revision == self._applied_revision:
                     await retry()
                 gate = asyncio.Semaphore(2)
-                for row in rows:
+                for position, row in enumerate(rows, 1):
                     if not row.enabled:
                         continue
                     task = asyncio.create_task(
                         self._check_connection(
-                            revision, api_id, api_hash, row, gate, owner_logs
+                            revision,
+                            api_id,
+                            api_hash,
+                            row,
+                            gate,
+                            owner_logs,
+                            connection_position=position,
                         )
                     )
                     self._check_tasks.add(task)
@@ -438,14 +444,26 @@ class ConnectionManager:
         return await self.snapshot()
 
     async def _check_connection(
-        self, revision, api_id, api_hash, row, gate, owner_logs: OwnerLogs | None
+        self,
+        revision,
+        api_id,
+        api_hash,
+        row,
+        gate,
+        owner_logs: OwnerLogs | None,
+        *,
+        connection_position: int,
     ):
         state = self._checks[row.id]
         name = _runtime_name(row)
 
         def record_outcome(outcome: Literal["Completed", "Failed"]) -> None:
             if owner_logs is not None and self._checks.get(row.id) is state:
-                owner_logs.record_system(SystemOperation.CONNECTION_CHECK, outcome)
+                owner_logs.record_system(
+                    SystemOperation.CONNECTION_CHECK,
+                    outcome,
+                    connection_position=connection_position,
+                )
 
         try:
             deadline = 0.0

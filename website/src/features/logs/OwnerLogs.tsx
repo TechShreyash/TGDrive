@@ -25,12 +25,14 @@ import { formatTimestamp, getTimezone } from "../../shared/types";
 import "./OwnerLogs.css";
 
 interface LogEvent {
+    event_id: string;
     at: number;
     area: string;
     outcome: "Failed" | "Completed" | "Cancelled";
     filename?: string | null;
     code?: string | null;
     next_step?: string | null;
+    connection_position?: number | null;
     summary: string | null;
     support_text: string;
 }
@@ -49,6 +51,12 @@ const outcomeIcons = {
     Completed: CircleCheck,
     Cancelled: CircleMinus,
 };
+
+function connectionLabel(event: LogEvent): string | null {
+    return event.connection_position == null
+        ? null
+        : "Saved connection " + event.connection_position;
+}
 
 export default function OwnerLogs() {
     const [snapshot, setSnapshot] = useState<LogSnapshot | null>(null);
@@ -152,6 +160,7 @@ export default function OwnerLogs() {
                     event.outcome,
                     event.code,
                     event.summary,
+                    connectionLabel(event),
                     event.next_step,
                 ]
                     .join(" ")
@@ -291,22 +300,17 @@ export default function OwnerLogs() {
                         const Icon = outcomeIcons[event.outcome];
                         const title =
                             event.filename || event.summary || event.area;
-                        const titleId = eventIdPrefix + index + "-title";
-                        const timeId = eventIdPrefix + index + "-time";
+                        const id = eventIdPrefix + event.event_id;
+                        const titleId = id + "-title";
+                        const timeId = id + "-time";
+                        const connectionId = id + "-connection";
+                        const connection = connectionLabel(event);
                         const nextStep =
                             event.next_step &&
                             event.next_step.charAt(0).toUpperCase() +
                                 event.next_step.slice(1);
                         return (
-                            <li
-                                key={JSON.stringify([
-                                    event.at,
-                                    event.area,
-                                    event.outcome,
-                                    event.code,
-                                    event.filename,
-                                ])}
-                            >
+                            <li key={event.event_id}>
                                 {day !== previousDay && (
                                     <h2 className="owner-logs-day">{day}</h2>
                                 )}
@@ -330,6 +334,11 @@ export default function OwnerLogs() {
                                             </span>
                                             {title !== event.area && (
                                                 <span>{event.area}</span>
+                                            )}
+                                            {connection && (
+                                                <span id={connectionId}>
+                                                    {connection}
+                                                </span>
                                             )}
                                         </div>
                                         {event.summary &&
@@ -362,9 +371,13 @@ export default function OwnerLogs() {
                                                         aria-hidden="true"
                                                     />
                                                 }
-                                                aria-describedby={
-                                                    titleId + " " + timeId
-                                                }
+                                                aria-describedby={[
+                                                    titleId,
+                                                    connection && connectionId,
+                                                    timeId,
+                                                ]
+                                                    .filter(Boolean)
+                                                    .join(" ")}
                                                 onClick={() =>
                                                     void copySupportDetails(
                                                         event.support_text,

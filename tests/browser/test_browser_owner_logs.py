@@ -38,6 +38,7 @@ def test_owner_filters_recent_transfer_logs(server, browser, width, theme):
                 json={
                     "events": [
                         {
+                            "event_id": "legacy-1",
                             "at": now - 60,
                             "area": "URL imports",
                             "outcome": "Failed",
@@ -47,6 +48,7 @@ def test_owner_filters_recent_transfer_logs(server, browser, width, theme):
                             "next_step": "Check source availability before retrying.",
                         },
                         {
+                            "event_id": "legacy-2",
                             "at": now - 3600,
                             "area": "Bot imports",
                             "outcome": "Failed",
@@ -55,24 +57,28 @@ def test_owner_filters_recent_transfer_logs(server, browser, width, theme):
                             "next_step": "Check the storage channel in Connections.",
                         },
                         {
+                            "event_id": "legacy-3",
                             "at": now - 4 * 3600,
                             "area": "Archives",
                             "outcome": "Completed",
                             "filename": "field-recordings.zip",
                         },
                         {
+                            "event_id": "legacy-4",
                             "at": now - 2 * 86400,
                             "area": "Uploads",
                             "outcome": "Completed",
                             "filename": "notes.txt",
                         },
                         {
+                            "event_id": "legacy-5",
                             "at": now - 3 * 86400,
                             "area": "Torrents",
                             "outcome": "Cancelled",
                             "filename": "public-domain-audio",
                         },
                         {
+                            "event_id": "legacy-6",
                             "at": now - 3 * 86400,
                             "area": "Torrents",
                             "outcome": "Failed",
@@ -178,6 +184,7 @@ def test_owner_filters_recent_transfer_logs(server, browser, width, theme):
                 json={
                     "events": [
                         {
+                            "event_id": "legacy-7",
                             "at": now - 60,
                             "area": "Uploads",
                             "outcome": "Completed",
@@ -214,38 +221,48 @@ def test_signed_in_owner_can_open_logs_in_the_recovery_shell(server, desktop):
     expect(page.get_by_role("link", name="My Files", exact=True)).to_have_count(0)
 
 
-@pytest.mark.parametrize("clipboard_available", [True, False])
-def test_owner_copies_one_support_event_at_phone_width(
-    server, browser, clipboard_available
-):
+@pytest.mark.parametrize(
+    ("width", "clipboard"), [(390, "stub"), (390, "blocked"), (1536, "native")]
+)
+def test_owner_copies_one_support_event(server, browser, width, clipboard):
+    mobile = width < 721
     page = browser.new_page(
-        viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True
+        viewport={"width": width, "height": 844 if mobile else 695},
+        has_touch=mobile,
+        is_mobile=mobile,
     )
     now = time.time()
     details = (
         "Time: 2026-12-08T12:00:00+00:00\n"
-        "Area: URL imports\n"
+        "Area: Connections\n"
         "Outcome: Failed\n"
-        "Event: The source returned HTTP 403.\n"
-        "Next step: Check source availability and access before retrying."
+        "Event: A Telegram connection failed its check.\n"
+        "Next step: Open Connections to review the account, channel access, "
+        "and any retry time."
     )
     try:
-        page.add_init_script(
-            """Object.defineProperty(navigator, "clipboard", {
-                value: """
-            + (
-                "{ writeText: async text => { window.copiedSupportDetails = text; } }"
-                if clipboard_available
-                else "undefined"
+        if clipboard == "native":
+            page.context.grant_permissions(
+                ["clipboard-read", "clipboard-write"], origin=server.url
             )
-            + "});"
-        )
+        else:
+            page.add_init_script(
+                """Object.defineProperty(navigator, "clipboard", {
+                    value: """
+                + (
+                    "{ writeText: async text => window.copiedSupportDetails = text }"
+                    if clipboard == "stub"
+                    else "undefined"
+                )
+                + "});"
+            )
         page.route(
             "**/api/v1/logs",
             lambda route: route.fulfill(
                 json={
                     "events": [
                         {
+                            "event_id": "legacy-8",
                             "at": now - 30,
                             "area": "Backups",
                             "outcome": "Completed",
@@ -253,12 +270,13 @@ def test_owner_copies_one_support_event_at_phone_width(
                             "support_text": "This is a different event.",
                         },
                         {
+                            "event_id": "legacy-9",
                             "at": now - 60,
-                            "area": "URL imports",
+                            "area": "Connections",
                             "outcome": "Failed",
-                            "filename": "private-movie.mkv",
-                            "summary": "The source returned HTTP 403.",
-                            "next_step": "Link https://example.invalid/private",
+                            "connection_position": 3,
+                            "summary": "A Telegram connection failed its check.",
+                            "next_step": "Open Connections to review the account.",
                             "support_text": details,
                         },
                     ],
@@ -275,17 +293,26 @@ def test_owner_copies_one_support_event_at_phone_width(
         page.get_by_role("button", name="Clear filters", exact=True).click()
         events = page.get_by_role("list", name="Recent events")
         first = events.get_by_role("listitem").first
-        target = events.get_by_role("listitem").filter(has_text="private-movie.mkv")
+        target = events.get_by_role("listitem").filter(has_text="Saved connection 3")
         copy = target.get_by_role("button", name="Copy Support Details")
         first.get_by_role("button", name="Copy Support Details").focus()
         page.keyboard.press("Tab")
         expect(copy).to_be_focused()
-        assert copy.evaluate("button => button.getBoundingClientRect().height") >= 44
+        if mobile:
+            assert (
+                copy.evaluate("button => button.getBoundingClientRect().height") >= 44
+            )
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         page.keyboard.press("Enter")
-        if clipboard_available:
+        if clipboard != "blocked":
             expect(page.get_by_text("Support details copied.")).to_be_visible()
-            assert page.evaluate("window.copiedSupportDetails") == details
+            copied = page.evaluate(
+                "navigator.clipboard.readText()"
+                if clipboard == "native"
+                else "window.copiedSupportDetails"
+            )
+            assert copied == details
+            assert "Saved connection 3" not in copied
             expect(copy).to_be_focused()
         else:
             dialog = page.get_by_role("dialog", name="Copy Support Details")
@@ -297,3 +324,45 @@ def test_owner_copies_one_support_event_at_phone_width(
             expect(copy).to_be_focused()
     finally:
         page.close()
+
+
+def test_identical_log_rows_keep_their_own_copy_controls_after_refresh(server, desktop):
+    _, page = desktop
+    now = time.time()
+    event = {
+        "at": now - 60,
+        "area": "Uploads",
+        "outcome": "Failed",
+        "filename": "notes.txt",
+        "support_text": "The transfer failed.",
+    }
+    events: list[dict[str, str | float]] = [
+        dict(event, event_id="legacy-2"),
+        dict(event, event_id="legacy-1"),
+    ]
+    page.route(
+        "**/api/v1/logs",
+        lambda route: route.fulfill(json={"events": events, "oldest_at": event["at"]}),
+    )
+    login(page, server.url + "/?view=logs")
+    entries = page.get_by_role("listitem").filter(has_text="notes.txt")
+    expect(entries).to_have_count(2)
+    copies = entries.get_by_role("button", name="Copy Support Details", exact=True)
+    first_copy = copies.nth(0).element_handle()
+    second_copy = copies.nth(1).element_handle()
+    events.insert(
+        0,
+        {
+            "event_id": "legacy-3",
+            "at": now - 30,
+            "area": "Sharing",
+            "outcome": "Completed",
+            "summary": "A share link was created.",
+        },
+    )
+    page.get_by_role("button", name="Refresh", exact=True).click()
+    expect(page.get_by_text("A share link was created.", exact=True)).to_be_visible()
+    page.get_by_label("Area", exact=True).select_option(label="Uploads")
+    expect(entries).to_have_count(2)
+    assert copies.nth(0).evaluate("(node, original) => node === original", first_copy)
+    assert copies.nth(1).evaluate("(node, original) => node === original", second_copy)

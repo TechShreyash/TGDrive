@@ -1418,6 +1418,42 @@ async def test_refresh_checks_all_enabled_saved_clients_bounded_and_isolates_fai
     assert result["revision"] == 0
 
 
+async def test_owner_logs_distinguish_multiple_failed_connections(managed):
+    from tgdrive.observability.owner_logs import OwnerLogs
+
+    manager, runtime, settings, _ = managed
+    manager.active = [
+        ManagedClient(
+            id=f"local-bot-{index}",
+            label=f"Private account {index}",
+            kind="bot",
+            enabled=index != 1,
+            credential=SecretStr(f"{123450 + index}:" + "x" * 30),
+        )
+        for index in range(1, 4)
+    ]
+    runtime.pool = SimpleNamespace(status=AsyncMock(return_value=()))
+    manager.verifier = AsyncMock(
+        side_effect=SettingsProblem("Provider data https://example.invalid/private")
+    )
+    logs = OwnerLogs(settings.resolved_data_dir)
+    await manager.refresh_connections(owner_logs=logs)
+    await asyncio.gather(*manager._check_tasks)
+    await logs.flush()
+    events = logs.read()["events"]
+    assert {event.connection_position for event in events} == {2, 3}
+    assert len(events) == 2
+    for event in events:
+        assert event.outcome == "Failed"
+        assert event.connection_position is not None
+        copy = event.format_support_details()
+        assert f"Saved connection {event.connection_position}" not in copy
+        assert "Telegram connection failed its check." in copy
+    text = logs.path.read_text()
+    for private in ("Private account", "local-bot-", "example.invalid", "123452:"):
+        assert private not in text
+
+
 @pytest.mark.asyncio
 async def test_refresh_cancels_on_close_and_hides_results_after_configuration_change(
     managed,

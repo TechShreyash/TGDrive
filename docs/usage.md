@@ -449,7 +449,8 @@ share changes, backups, connection checks, settings changes, and maintenance.
 On a phone, open the navigation menu first. Search by filename, outcome, or
 next step. Narrow the timeline by area or date, or choose **Failures only**.
 The newest event appears first and **Oldest available event** shows how far
-the retained history goes.
+the retained history goes. The number on a connection check is its position
+in the saved Connections list at the time of the check.
 
 Choose **Copy Support Details** on an event to copy its time, outcome, and
 suggested action. The copied text omits private filenames, paths, URLs, and

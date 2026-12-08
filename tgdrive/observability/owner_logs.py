@@ -14,6 +14,7 @@ from threading import Lock
 from time import time
 from typing import Literal, TypedDict
 from unicodedata import category
+from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -84,12 +85,16 @@ def _filename(value: object) -> str | None:
 class LogEvent(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
+    event_id: str | None = Field(
+        default=None, pattern=r"^(?:[0-9a-f]{32}|legacy-[0-9]+)$"
+    )
     at: float = Field(ge=0, le=253402300799)
     area: Area
     outcome: Outcome
     filename: str | None = Field(default=None, max_length=160)
     code: str | None = Field(default=None, max_length=64, pattern=r"^[A-Z0-9_]+$")
     next_step: str | None = Field(default=None, max_length=160)
+    connection_position: int | None = Field(default=None, ge=1)
 
     def _description(self) -> tuple[str | None, str]:
         code = self.code or ""
@@ -173,16 +178,19 @@ class OwnerLogs:
         outcome: Outcome,
         name: object,
         diagnostic: tuple[str, str] | None = None,
+        connection_position: int | None = None,
     ) -> None:
         code, next_step = diagnostic or (None, None)
         try:
             event = LogEvent(
+                event_id=uuid4().hex,
                 at=time(),
                 area=area,
                 outcome=outcome,
                 filename=_filename(name),
                 code=code,
                 next_step=next_step,
+                connection_position=connection_position,
             )
         except ValidationError:
             logger.warning("Could not retain an invalid event for owner Logs")
@@ -192,7 +200,11 @@ class OwnerLogs:
             self._writer = asyncio.create_task(self._drain(), name="owner-logs-write")
 
     def record_system(
-        self, operation: SystemOperation, outcome: Literal["Failed", "Completed"]
+        self,
+        operation: SystemOperation,
+        outcome: Literal["Failed", "Completed"],
+        *,
+        connection_position: int | None = None,
     ) -> None:
         details = SYSTEM_OPERATIONS[operation]
         next_step = (
@@ -205,6 +217,7 @@ class OwnerLogs:
             outcome=outcome,
             name=None,
             diagnostic=(operation.value, next_step),
+            connection_position=connection_position,
         )
 
     async def flush(self) -> None:
@@ -269,19 +282,22 @@ class OwnerLogs:
             original = b""
         cutoff = time() - RETENTION_SECONDS
         events: list[LogEvent] = []
-        for line in original[:MAX_BYTES].splitlines():
+        for line_number, line in enumerate(original[:MAX_BYTES].splitlines(), 1):
             try:
                 event = LogEvent.model_validate_json(line)
             except ValidationError:
                 continue
             if event.at > cutoff:
+                # Use the original line position until the next write preserves the ID.
+                if event.event_id is None:
+                    event.event_id = f"legacy-{line_number}"
                 events.append(event)
         events.extend(event for event in added if event.at > cutoff)
         events.sort(key=lambda event: event.at)
         encoded: list[bytes] = []
         size = 0
         for event in reversed(events):
-            line = event.model_dump_json().encode("utf-8") + b"\n"
+            line = event.model_dump_json(exclude_none=True).encode("utf-8") + b"\n"
             if size + len(line) > MAX_BYTES:
                 break
             encoded.append(line)

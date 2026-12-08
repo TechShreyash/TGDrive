@@ -78,3 +78,28 @@ async def test_support_details_use_known_phrases_instead_of_private_event_fields
     assert "Event: The transfer failed." in support
     assert "Next step: Check the transfer in Transfers." in support
     assert "private" not in support.lower()
+
+
+async def test_identical_events_keep_distinct_ids_when_the_log_is_read_again(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(owner_logs, "time", lambda: 1_800_000_000)
+    logs = owner_logs.OwnerLogs(tmp_path)
+    # Older installations already have rows without IDs, including tied timestamps.
+    legacy = (
+        '{"at":1800000000,"area":"Uploads","outcome":"Completed",'
+        '"filename":"movie.mkv"}'
+    )
+    logs.path.write_text((legacy + "\n") * 2)
+    legacy_ids = [event.event_id for event in logs.read()["events"]]
+    assert len(set(legacy_ids)) == 2
+    for _ in range(2):
+        logs.record(area="Uploads", outcome="Completed", name="movie.mkv")
+    await logs.flush()
+    reopened = owner_logs.OwnerLogs(tmp_path)
+    events = reopened.read()["events"]
+    assert len({event.event_id for event in events}) == 4
+    assert [event.event_id for event in events[-2:]] == legacy_ids
+    for event in events:
+        assert event.event_id is not None
+        assert event.event_id not in event.format_support_details()
