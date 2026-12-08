@@ -5,8 +5,10 @@ import uuid
 
 import pytest
 from fastapi.testclient import TestClient
+from pymongo.errors import ConnectionFailure
 
 from tests.support.app_fixtures import FakeRuntime, login, make_settings
+from tests.support.app_fixtures import app_client as app_client
 from tests.support.mongo_fixtures import new_store, reopen_store, store_from_payload
 from tgdrive.core.errors import (
     CorruptStoreError,
@@ -361,3 +363,51 @@ def test_route_detects_changed_tree_and_does_not_create_another_root(client):
     assert response.status_code == 409
     assert response.json()["code"] == "FOLDER_TREE_CONFLICT"
     assert store.export() == before
+
+
+def test_prepared_upload_receipt_survives_trash_and_catalog_outage(
+    app_client, monkeypatch
+):
+    http, store, _runtime, _settings = app_client
+    login(http)
+    request = payload()
+    tree = http.post("/api/v1/folders/tree", json=request).json()
+    root_path = tree["folders"][""]
+    monkeypatch.setattr("tgdrive.transfers.uploads.CHUNK_SIZE", 3)
+    receipt_request = {
+        "name": "photo.jpg",
+        "parent_id": tree["folders"]["Child"],
+        "total_size": 6,
+        "folder_upload": {
+            "id": request["client_request_id"],
+            "name": tree["root"]["name"],
+            "root_path": root_path,
+            "created_at": 0.0,
+        },
+    }
+    created = http.post("/api/v1/uploads", json=receipt_request)
+    assert created.status_code == 201
+    receipt_url = "/api/v1/uploads/" + created.json()["id"]
+    headers = {"Content-Type": "application/octet-stream", "Upload-Offset": "0"}
+    assert http.patch(receipt_url, content=b"one", headers=headers).status_code == 204
+    headers["Upload-Offset"] = "3"
+
+    store.set_trashed(root_path, True)
+    assert http.post("/api/v1/uploads", json=receipt_request).status_code == 404
+    trashed = http.patch(receipt_url, content=b"two", headers=headers)
+    assert trashed.status_code == 409
+    assert http.head(receipt_url).headers["Upload-Offset"] == "3"
+    store.set_trashed(root_path, False)
+
+    def unavailable(*_args, **_kwargs):
+        raise ConnectionFailure("injected catalog outage")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store.db.nodes, "aggregate", unavailable)
+        response = http.patch(receipt_url, content=b"two", headers=headers)
+        assert response.status_code == 503
+        assert response.json()["code"] == "DATABASE_UNAVAILABLE"
+    assert http.head(receipt_url).headers["Upload-Offset"] == "3"
+    restored = http.patch(receipt_url, content=b"two", headers=headers)
+    assert restored.status_code == 204
+    assert restored.headers["Upload-Offset"] == "6"

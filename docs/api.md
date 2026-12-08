@@ -289,6 +289,13 @@ and reconciliation are in [the transfer pipeline](architecture.md#from-a-browser
 | `POST /api/v1/uploads/{upload_id}/complete` | Hand the file to a server job | `202 {id, job}`; repeats return the same job |
 | `POST /api/v1/uploads/{upload_id}/cancel` | Cancel the receipt | |
 
+For a prepared folder upload, use the preparation's `client_request_id` as
+`folder_upload.id` and its root and child paths for `folder_upload.root_path`
+and `parent_id`. Receipt creation resolves both paths by their final folder
+IDs, so a moved upload root or ancestor keeps the same destinations. The saved
+preparation supplies the group name and creation time when it is available.
+The response returns the accepted paths and group metadata.
+
 Send exactly `chunk_size` bytes (8 MiB) per request, except a smaller last chunk,
 and wait for each acknowledgment. After a lost response, read the offset with
 `GET` or `HEAD` before resending. Call `complete` only when the offset equals

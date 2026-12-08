@@ -936,6 +936,69 @@ async def test_new_folder_receipts_follow_moved_root_and_ancestor(
         manager.store.close()
 
 
+async def test_prepared_folder_owns_group_identity_at_receipt_and_handoff(tmp_path):
+    uploads, manager = make(tmp_path)
+    store = manager.store
+    destination = store.create_folder("/", "Destination")
+    destination_path = "/" + destination["id"]
+    request_id = "prepared-folder-upload"
+    tree = store.prepare_folder_tree(
+        destination_path, "Photos", [["Nested"]], request_id
+    )
+    original_root = tree["folders"][""]
+    original_parent = tree["folders"]["Nested"]
+    requested = {
+        "id": request_id,
+        "name": "Stale browser title",
+        "root_path": original_root,
+        "created_at": 0.0,
+    }
+    try:
+        wrong_root = store.create_folder("/", "Different folder")
+        wrong_path = "/" + wrong_root["id"]
+        with pytest.raises(UploadError, match="prepared root"):
+            await uploads.create_async(
+                "wrong.bin",
+                wrong_path,
+                3,
+                folder_upload=requested | {"root_path": wrong_path},
+            )
+
+        target = store.create_folder("/", "Moved here")
+        target_path = "/" + target["id"]
+        store.move(destination_path, target_path)
+        current_destination = store.resolve_id(destination["id"])
+        store.rename(current_destination, "Renamed destination")
+
+        receipt = await uploads.create_async(
+            "actual.bin", original_parent, 3, folder_upload=requested
+        )
+        assert receipt["parent_id"] == target_path + original_parent
+        folder = receipt["folder_upload"]
+        assert folder["id"] == request_id
+        assert folder["name"] == "Photos"
+        assert folder["root_path"] == target_path + original_root
+        assert folder["created_at"] > 0
+        await uploads.append(receipt["id"], 0, b"one")
+
+        store.move(folder["root_path"], "/")
+        current_root = "/" + tree["root"]["id"]
+        current_parent = current_root + "/" + original_parent.rsplit("/", 1)[1]
+        store.rename(current_root, "Renamed photos")
+        inspected = await uploads.inspect(receipt["id"])
+        assert inspected["folder_upload"] == folder | {"root_path": current_root}
+        assert inspected["parent_id"] == current_parent
+        job = await uploads.complete(receipt["id"])
+        assert (await uploads.complete(receipt["id"])).id == job.id
+        history = await manager.registry.history()
+        assert history["jobs"][0]["folder_upload"] == inspected["folder_upload"]
+        assert history["jobs"][0]["destination"] == current_parent
+    finally:
+        uploads.close()
+        manager.registry.close()
+        store.close()
+
+
 async def test_receipt_append_refuses_unavailable_backing_without_losing_staged_bytes(
     tmp_path, monkeypatch
 ):

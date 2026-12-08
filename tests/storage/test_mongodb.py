@@ -384,19 +384,25 @@ def test_atomic_batch_rollback_and_savepoint(store, backend):
 
 
 def test_folder_manifest_retry_move_search_and_uniqueness(store):
-    result = store.prepare_folder_tree(
-        "/", "Root", [["Inner"]], "folder-request-id-12345"
-    )
-    assert (
-        store.prepare_folder_tree("/", "Root", [["Inner"]], "folder-request-id-12345")
-        == result
-    )
+    request_id = "folder-request-id-12345"
+    result = store.prepare_folder_tree("/", "Root", [["Inner"]], request_id)
+    assert store.prepare_folder_tree("/", "Root", [["Inner"]], request_id) == result
     inner = result["folders"]["Inner"]
     item = store.add_file(inner, "100%_notes.txt", 43, 7)
     destination = store.create_folder("/", "Destination")
     store.move(path(result["root"]), path(destination))
-    current = store.upload_destination(inner, directory_id=inner.rsplit("/", 1)[-1])
-    assert current["path"].startswith(path(destination))
+    current, group = store.bind_folder_upload(
+        inner,
+        {
+            "id": request_id,
+            "name": "Old title",
+            "root_path": path(result["root"]),
+            "created_at": 0.0,
+        },
+    )
+    assert current["path"] == path(destination) + inner
+    assert group["root_path"] == path(destination) + path(result["root"])
+    assert group["name"] == "Root"
     matches = store.search_page("%_")
     assert len(matches["items"]) == 1 and matches["items"][0]["id"] == item["id"]
     assert matches["items"][0]["parent_names"] == ["Destination", "Root", "Inner"]

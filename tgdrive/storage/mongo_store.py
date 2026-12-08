@@ -60,6 +60,7 @@ from tgdrive.storage.store import (
     ROOT_ID,
     SCHEMA_VERSION,
     FolderTreeConflictError,
+    FolderUploadDestinationError,
     _FileNode,
     _fold,
     _folder_manifest,
@@ -1521,6 +1522,47 @@ class MongoStore:
             )
             self._bump(folders=len(rows))
             return copy.deepcopy(result)
+
+    def bind_folder_upload(
+        self, parent_path: str, metadata: dict[str, Any]
+    ) -> tuple[dict[str, str], dict[str, Any]]:
+        """Bind a new file receipt to its prepared folder and current parent."""
+        root_parts, root_path = _normalize_path(metadata["root_path"])
+        if not root_parts:
+            raise FolderUploadDestinationError(
+                "A folder upload requires a non-root folder"
+            )
+        root_id = root_parts[-1]
+        parent_parts, parent_path = _normalize_path(parent_path)
+        with self._transaction(snapshot=True):
+            prepared = self._one(
+                "preparations", {"_id": metadata["id"]}, {"result.root": 1}
+            )
+            if prepared is not None:
+                root = prepared["result"]["root"]
+                if root["id"] != root_id:
+                    raise FolderUploadDestinationError(
+                        "The folder upload does not match its prepared root"
+                    )
+                metadata = metadata | {
+                    "name": root["name"],
+                    "created_at": datetime.fromisoformat(
+                        root["upload_date"]
+                    ).timestamp(),
+                }
+
+            # The browser may still hold paths from before an ancestor moved.
+            current_root = self.upload_destination(root_path, directory_id=root_id)
+            parent = self.upload_destination(
+                parent_path,
+                directory_id=parent_parts[-1] if parent_parts else ROOT_ID,
+            )
+            root_path, parent_path = current_root["path"], parent["path"]
+            if parent_path != root_path and not parent_path.startswith(root_path + "/"):
+                raise FolderUploadDestinationError(
+                    "The file is outside its folder upload"
+                )
+            return parent, metadata | {"root_path": root_path}
 
     def rename(self, path, new_name):
         name = _normalize_name(new_name)

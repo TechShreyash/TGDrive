@@ -393,6 +393,10 @@ class FolderTreeConflictError(ValidationError):
     """An idempotent folder preparation cannot safely be reused."""
 
 
+class FolderUploadDestinationError(ValidationError):
+    """A file destination does not match its folder upload."""
+
+
 def _folder_manifest(
     destination: object, root_name: object, folders: object
 ) -> dict[str, Any]:
