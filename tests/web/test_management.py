@@ -645,7 +645,7 @@ async def test_status_uses_published_slots_while_new_client_is_connecting(
         async def start(self):
             connecting.set()
             await release.wait()
-            await super().start()
+            return await super().start()
 
     def build_client(*, bot_token, **_kwargs):
         name = "storage-bot-" + bot_token.split(":", 1)[0]
