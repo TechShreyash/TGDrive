@@ -598,9 +598,11 @@ holds scheduled audio and the playback clock. Fetching and decoding
 continue until the coordinated readiness gate can resume both. The renderer
 gets a fresh frame deadline when it restarts. When sound and picture are
 bound, the refill keeps queued pictures following the last displayed frame.
-Advancing pictures clear the wait. Intentional pauses and seeks, background
-audio, audio-only playback and completed video tails
-remain independent; picture-in-picture still requires advancing pictures.
+Advancing pictures clear the wait. A hidden tab can keep playing audio while
+it suspends picture rendering. This does not trigger a picture wait. On return,
+the player gives the renderer a fresh deadline. Picture-in-picture still
+requires advancing pictures. Intentional pauses and seeks, audio-only playback
+and completed video tails remain independent.
 
 Video-only files apply decoder backpressure rather than reading ahead for a
 nonexistent audio track. At end-of-file, both decoding paths drain pending
