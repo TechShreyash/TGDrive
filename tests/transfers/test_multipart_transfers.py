@@ -308,11 +308,14 @@ async def test_lost_response_replays_same_sender_random_id_skips_confirmed_parts
 async def test_process_restart_closes_ambiguous_part_without_telegram_cleanup(tmp_path):
     manager, ledger = await manager_for(tmp_path)
     ledger.hold = True
-    source = staged(manager, b"abcdefghij")
-    record = await manager.enqueue_upload(source, "/", "ten.bin", 10)
+    cast(SimpleNamespace, manager.settings).bot_upload_limit = 4 * 1024**2
+    manager.settings.upload_split_mib = 2
+    payload = b"a" * (2 * 1024**2 + 10)
+    source = staged(manager, payload)
+    record = await manager.enqueue_upload(source, "/", "old.bin", len(payload))
     await asyncio.wait_for(ledger.dispatched.wait(), 2)
     plan = [
-        (part["random_id"], part["sha256"])
+        (part["random_id"], part["sha256"], part["size"])
         for part in record.context["multipart_plan"]["parts"]
     ]
     identity = record.id
@@ -325,6 +328,7 @@ async def test_process_restart_closes_ambiguous_part_without_telegram_cleanup(tm
     ledger.release.set()
     pool = ClientPool([Account("bot-one", ledger), Account("bot-two", ledger)])
     await pool.start()
+    manager.settings.upload_split_mib = 1
     recovered = TransferManager(
         settings=manager.settings,
         pool=pool,
@@ -340,13 +344,25 @@ async def test_process_restart_closes_ambiguous_part_without_telegram_cleanup(tm
         with pytest.raises(ValueError, match="Start a new upload"):
             await recovered.retry_job(identity)
         assert [
-            (part["random_id"], part["sha256"])
+            (part["random_id"], part["sha256"], part["size"])
             for part in row.context["multipart_plan"]["parts"]
         ] == plan
         assert ledger.requests == requests
         assert ledger.messages == messages
         assert recovered.store.list_directory("/") == {}
         assert not source.exists()
+
+        new_upload = await recovered.enqueue_upload(
+            staged(recovered, payload), "/", "new.bin", len(payload)
+        )
+        assert new_upload.task is not None
+        await asyncio.wait_for(new_upload.task, 2)
+        assert new_upload.status == TransferStatus.COMPLETED
+        assert [part["size"] for part in stored(recovered)["parts"]] == [
+            1024**2,
+            1024**2,
+            10,
+        ]
     finally:
         await dispose(recovered)
 

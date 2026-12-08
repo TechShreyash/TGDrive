@@ -864,6 +864,88 @@ describe("opaque paths and Unicode filenames", () => {
 });
 
 describe("ambiguous completion and verification cancellation", () => {
+    it("uses the server's folder destination and completed status at handoff", async () => {
+        const selected = {
+            id: "the-preparation",
+            name: "Photos",
+            root_path: "/original/photos",
+            created_at: 456,
+        };
+        const acknowledged = {
+            ...selected,
+            root_path: "/moved/photos",
+            created_at: 123,
+        };
+        const accepted = { ...acknowledged, root_path: "/accepted/photos" };
+        const manager = managerForTest();
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async (input: string, options: RequestInit = {}) => {
+                if (input === "/api/v1/jobs")
+                    return Response.json({ jobs: [] });
+                if (input === "/api/v1/uploads")
+                    return Response.json({
+                        id: "item",
+                        offset: 0,
+                        total_size: 4,
+                        chunk_size: 4,
+                        parent_id: "/moved/photos/child",
+                        folder_upload: acknowledged,
+                    });
+                if (options.method === "PATCH") {
+                    expect(manager.snapshot()[0]).toMatchObject({
+                        destination: "/moved/photos/child",
+                        folderUpload: acknowledged,
+                    });
+                    return new Response(null, {
+                        status: 204,
+                        headers: { "Upload-Offset": "4" },
+                    });
+                }
+                if (input.endsWith("/complete"))
+                    return Response.json({
+                        id: "item",
+                        job: {
+                            id: "item",
+                            status: "completed",
+                            phase: "completed",
+                            current: 4,
+                            total: 4,
+                            destination: "/accepted/photos/child",
+                            folder_upload: accepted,
+                        },
+                    });
+                throw new Error("Unexpected request " + input);
+            }),
+        );
+        try {
+            manager.setEnabled(true);
+            manager.addEntries(
+                [
+                    {
+                        file: new File(["abcd"], "original.bin"),
+                        destination: "/original/photos/child",
+                        relativePath: "Photos/child/original.bin",
+                    },
+                ],
+                1024,
+                true,
+                { name: selected.name, folderUpload: selected },
+            );
+            await vi.waitFor(() =>
+                expect(manager.snapshot()[0]).toMatchObject({
+                    jobId: "item",
+                    state: "completed",
+                    destination: "/accepted/photos/child",
+                    folderUpload: accepted,
+                    batchCreatedAt: 123000,
+                }),
+            );
+        } finally {
+            manager.setEnabled(false);
+        }
+    });
+
     it("reattaches a server-accepted upload after its complete response is lost", async () => {
         let accepted = false;
         vi.stubGlobal(

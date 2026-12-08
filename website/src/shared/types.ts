@@ -122,6 +122,7 @@ export interface TransferTaskHistoryPage {
 }
 export interface UploadSnapshot {
     folder_upload?: FolderUploadMetadata;
+    parent_id?: string;
     id: string;
     offset: number;
     total_size: number;

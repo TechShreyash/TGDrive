@@ -33,6 +33,7 @@ from tgdrive.core.security import safe_name
 from tgdrive.media.media_scheduler import media_priority
 from tgdrive.recovery.backup import BackupError
 from tgdrive.storage.mongo_store import MongoStore
+from tgdrive.storage.store import folder_upload_at_destination
 from tgdrive.telegram.client_pool import ClientPool, current_upload_limit
 from tgdrive.transfers.remote import (
     REMOTE_MAX_ATTEMPTS,
@@ -1112,11 +1113,14 @@ class TransferManager:
         size: int,
         *,
         transfer_id: str | None = None,
+        destination_id: str | None = None,
         folder_upload: dict[str, Any] | None = None,
     ) -> TransferRecord:
         if self._check_upload_allowed is not None:
             await _worker(self._check_upload_allowed)
-        binding = await _worker(self.store.upload_destination, destination)
+        binding = await _worker(
+            self.store.upload_destination, destination, directory_id=destination_id
+        )
         destination = binding["path"]
         context: dict[str, Any] = dict(
             kind="upload",
@@ -1127,7 +1131,9 @@ class TransferManager:
             size=size,
         )
         if folder_upload is not None:
-            context["folder_upload"] = dict(folder_upload)
+            context["folder_upload"] = folder_upload_at_destination(
+                folder_upload, destination
+            )
         record = await self.registry.create(
             "queued", total=size, transfer_id=transfer_id, context=context
         )

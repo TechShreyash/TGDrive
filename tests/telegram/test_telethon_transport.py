@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from itertools import count
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -15,7 +17,11 @@ from telethon.errors import (
     FilerefUpgradeNeededError,
 )
 
+from tgdrive.media import media_scheduler
+from tgdrive.media.media_scheduler import MediaScheduler
+from tgdrive.telegram import clients
 from tgdrive.telegram.clients import Client, TelegramMessage
+from tgdrive.transfers.bandwidth import FileBandwidth, PayloadBudget
 
 MIB = 1024**2
 CHANNEL = -1001234567890
@@ -206,6 +212,133 @@ async def test_send_replays_real_raw_request_with_the_persisted_random_id(
         for call in cast(AsyncMock, client._upload_parts).await_args_list
     )
     native.get_messages.assert_awaited_once_with(CHANNEL, ids=77)
+
+
+@pytest.mark.parametrize("pause_during_read", [False, True])
+async def test_upload_pipeline_reduction_drains_parts_before_admitting_more(
+    tmp_path, monkeypatch, pause_during_read
+):
+    sent = [asyncio.Event() for _ in range(3)]
+    first_collected = asyncio.Event()
+    release = [asyncio.Event() for _ in range(3)]
+    reads = count()
+    read_started = asyncio.Event()
+    resume_read = asyncio.Event()
+    read_finished = asyncio.Event()
+    submitted = []
+
+    class MultipartTransport(NativeTransport):
+        async def __call__(self, request: Any) -> Any:
+            if isinstance(request, functions.upload.SaveFilePartRequest):
+                index = request.file_part
+                submitted.append(index)
+                sent[index].set()
+                await release[index].wait()
+                return True
+            return await super().__call__(request)
+
+    async def progress(acknowledged, _length):
+        if acknowledged == MIB // 2:
+            first_collected.set()
+
+    async def read_part(call, *args):
+        if pause_during_read and next(reads) == 1:
+            read_started.set()
+            await resume_read.wait()
+            read_finished.set()
+        return call(*args)
+
+    clock = count()
+    monkeypatch.setattr(clients, "_worker", read_part)
+    monkeypatch.setattr(
+        media_scheduler, "time", SimpleNamespace(monotonic=lambda: next(clock))
+    )
+    client = Client.__new__(Client)
+    client.native = cast(Any, MultipartTransport())
+    client._media_scheduler = MediaScheduler()
+    client.configure_transport(upload_pipeline=2, request_limit=8, parts_per_second=48)
+    staged = tmp_path / "file.bin"
+    staged.write_bytes(b"a" * (3 * MIB // 2))
+
+    async with asyncio.timeout(2), asyncio.TaskGroup() as tasks:
+        send = tasks.create_task(
+            client.send_staged(
+                CHANNEL,
+                staged,
+                file_name=staged.name,
+                random_id=17,
+                progress=progress,
+                generate_thumbnail=False,
+            )
+        )
+        try:
+            await sent[0 if pause_during_read else 1].wait()
+            if pause_during_read:
+                await read_started.wait()
+            client.configure_transport(
+                upload_pipeline=1, request_limit=8, parts_per_second=48
+            )
+            if pause_during_read:
+                resume_read.set()
+                await read_finished.wait()
+                expected = [0]
+            else:
+                release[0].set()
+                await first_collected.wait()
+                expected = [0, 1]
+            # Give the producer's newly scheduled RPC, if any, one turn to run.
+            await asyncio.sleep(0)
+            assert submitted == expected
+        finally:
+            resume_read.set()
+            for part in release:
+                part.set()
+
+    assert send.result().id == 77
+    assert submitted == [0, 1, 2]
+
+
+async def test_native_bot_download_uses_live_shared_payload_limit():
+    first_progress = asyncio.Event()
+    allow_next_report = asyncio.Event()
+    second_report = asyncio.Event()
+    reported = []
+
+    async def download(_message, *, file, progress_callback):
+        await progress_callback(512, 1536)
+        first_progress.set()
+        await allow_next_report.wait()
+        second_report.set()
+        await progress_callback(1536, 1536)
+        return file
+
+    limits = FileBandwidth()
+    limits.download = PayloadBudget(clock=lambda: 0.0)
+    client = transport_client(SimpleNamespace(download_media=download))
+    client.bind_bandwidth(limits)
+
+    async with asyncio.timeout(2), asyncio.TaskGroup() as tasks:
+        result = tasks.create_task(
+            client.download_media(
+                native_message(),
+                file_name="photo.part",
+                progress=lambda size, _: reported.append(size),
+            )
+        )
+        try:
+            await first_progress.wait()
+            await limits.configure(None, 1024)
+            allow_next_report.set()
+            await second_report.wait()
+            assert reported == [512]
+            assert limits.snapshot()["download"]["waiting"] == 1
+        finally:
+            allow_next_report.set()
+            await limits.configure(None, None)
+
+    assert result.result() == "photo.part"
+    assert reported == [512, 1536]
+    assert limits.snapshot()["download"]["admitted_bytes"] == 1536
 
 
 @pytest.mark.asyncio

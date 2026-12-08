@@ -311,6 +311,19 @@ class ClientPool:
             self._uploads_per_bot = value
             self._leases.notify_all()
 
+    def configure_transport(
+        self, *, upload_pipeline: int, request_limit: int, parts_per_second: float
+    ) -> None:
+        # Retiring clients can still carry requests until their leases end.
+        for slot in (*self._slots, *self._retiring):
+            configure = getattr(slot.client, "configure_transport", None)
+            if callable(configure):
+                configure(
+                    upload_pipeline=upload_pipeline,
+                    request_limit=request_limit,
+                    parts_per_second=parts_per_second,
+                )
+
     @property
     def state(self) -> PoolState:
         return self._state

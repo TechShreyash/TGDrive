@@ -748,7 +748,7 @@ def register_routes(
         await require_admin(request)
         check_receipt(get_store(request), uploads(request).get_unchecked(upload_id))
         record = await uploads(request).complete(upload_id)
-        return {"id": record.id, "job": record.as_dict()}
+        return {"id": record.id, "job": job_snapshot(record, request)}
 
     @app.post("/api/v1/uploads/{upload_id}/cancel", dependencies=admin)
     async def cancel_upload(upload_id: str, request: Request) -> dict[str, Any]:

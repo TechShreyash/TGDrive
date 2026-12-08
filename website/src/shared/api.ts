@@ -478,7 +478,7 @@ export const api = {
     cancelUpload: (id: string) =>
         request("/api/v1/uploads/" + encodeURIComponent(id) + "/cancel", {}),
     completeUpload: (id: string) =>
-        request<{ id: string }>(
+        request<{ id: string; job: Job }>(
             "/api/v1/uploads/" + encodeURIComponent(id) + "/complete",
             {},
         ),

@@ -38,6 +38,7 @@ import {
 import { historyStatus } from "./transferHistory";
 import {
     botCleanupPending,
+    folderUploadLocationLabel,
     transferBlocksRetry,
     uploadRestartFailed,
     isArchiveTransfer,
@@ -1151,22 +1152,8 @@ export function BatchTransfer({
         const source = batch.items.find(
             (item) => item.location?.available && item.location.folder_label,
         );
-        if (source?.location?.folder_label) {
-            const root = source.folderUpload?.root_path
-                .split("/")
-                .filter(Boolean);
-            const destination = source.destination.split("/").filter(Boolean);
-            const depth = source.relativePath
-                ? Math.max(0, source.relativePath.split("/").length - 2)
-                : root &&
-                    root.every((name, index) => destination[index] === name)
-                  ? destination.length - root.length
-                  : 0;
-            const names = source.location.folder_label.split(" / ");
-            locationLabel = names
-                .slice(0, Math.max(1, names.length - depth))
-                .join(" / ");
-        }
+        if (source)
+            locationLabel = folderUploadLocationLabel(source) ?? locationLabel;
     }
     if (batch.cancelled === batch.count) locationLabel = "";
     const showProgress =

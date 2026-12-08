@@ -44,7 +44,15 @@ class Manager:
         self.enqueued = 0
 
     async def enqueue_upload(
-        self, source, destination, name, size, *, transfer_id, folder_upload=None
+        self,
+        source,
+        destination,
+        name,
+        size,
+        *,
+        transfer_id,
+        destination_id=None,
+        folder_upload=None,
     ):
         self.enqueued += 1
         job = await self.registry.create("queued", transfer_id=transfer_id, total=size)
@@ -52,6 +60,7 @@ class Manager:
             kind="upload",
             local_path=str(source),
             destination=destination,
+            destination_id=destination_id,
             name=name,
             size=size,
         )
@@ -355,6 +364,46 @@ async def test_failed_offset_commit_replays_written_bytes_safely(
     assert [chunk["sha256"] for chunk in data["checksums"]] == [
         hashlib.sha256(expected).hexdigest()
     ]
+
+
+async def test_unknown_chunk_commit_recovers_refreshed_folder_path(
+    tmp_path, monkeypatch
+):
+    uploads, manager = make(tmp_path)
+    store = manager.store
+    tree = store.prepare_folder_tree("/", "Photos", [], "prepared-chunk-recovery")
+    root_path = tree["folders"][""]
+    item = uploads.create(
+        "one.bin",
+        root_path,
+        3,
+        folder_upload={
+            "id": "prepared-chunk-recovery",
+            "name": "Photos",
+            "root_path": root_path,
+            "created_at": 0.0,
+        },
+    )
+    target = store.create_folder("/", "Moved here")
+    target_path = "/" + target["id"]
+    store.move(root_path, target_path)
+    current_root = target_path + root_path
+    write = uploads._mongo_backend.write
+
+    def lose_ack(collection, method, *args, **kwargs):
+        result = write(collection, method, *args, **kwargs)
+        if method == "update_one":
+            raise ConnectionFailure("unknown chunk commit")
+        return result
+
+    monkeypatch.setattr(uploads._mongo_backend, "write", lose_ack)
+    with pytest.raises(ConnectionFailure, match="unknown chunk commit"):
+        await uploads.append(item["id"], 0, b"one")
+    store.set_trashed(current_root, True)
+    recovered = await uploads.inspect(item["id"])
+    assert recovered["offset"] == 3
+    assert recovered["parent_id"] == current_root
+    assert recovered["folder_upload"]["root_path"] == current_root
 
 
 async def test_receipt_cancellation_waits_for_disk_write_then_cannot_resurrect(
@@ -934,6 +983,79 @@ async def test_new_folder_receipts_follow_moved_root_and_ancestor(
         uploads.close()
         manager.registry.close()
         manager.store.close()
+
+
+async def test_prepared_folder_owns_group_identity_at_receipt_and_handoff(tmp_path):
+    uploads, manager = make(tmp_path)
+    store = manager.store
+    destination = store.create_folder("/", "Destination")
+    destination_path = "/" + destination["id"]
+    request_id = "prepared-folder-upload"
+    tree = store.prepare_folder_tree(
+        destination_path, "Photos", [["A"], ["A", "Nested"]], request_id
+    )
+    original_root = tree["folders"][""]
+    original_parent = tree["folders"]["A/Nested"]
+    child_id = original_parent.rsplit("/", 1)[1]
+    requested = {
+        "id": request_id,
+        "name": "Stale browser title",
+        "root_path": original_root,
+        "created_at": 0.0,
+    }
+    try:
+        wrong_root = store.create_folder("/", "Different folder")
+        wrong_path = "/" + wrong_root["id"]
+        with pytest.raises(UploadError, match="prepared root"):
+            await uploads.create_async(
+                "wrong.bin",
+                wrong_path,
+                3,
+                folder_upload=requested | {"root_path": wrong_path},
+            )
+
+        target = store.create_folder("/", "Moved here")
+        target_path = "/" + target["id"]
+        store.move(destination_path, target_path)
+        current_destination = store.resolve_id(destination["id"])
+        store.rename(current_destination, "Renamed destination")
+        store.move(target_path + original_parent, target_path + original_root)
+
+        receipt = await uploads.create_async(
+            "actual.bin", original_parent, 3, folder_upload=requested
+        )
+        assert receipt["parent_id"] == target_path + original_root + "/" + child_id
+        folder = receipt["folder_upload"]
+        assert folder["id"] == request_id
+        assert folder["name"] == "Photos"
+        assert folder["root_path"] == target_path + original_root
+        assert folder["created_at"] > 0
+        unprepared = store.create_folder(folder["root_path"], "Other folder")
+        with pytest.raises(UploadError, match="outside"):
+            await uploads.create_async(
+                "unprepared.bin",
+                folder["root_path"] + "/" + unprepared["id"],
+                3,
+                folder_upload=requested,
+            )
+        await uploads.append(receipt["id"], 0, b"one")
+
+        store.move(folder["root_path"], "/")
+        current_root = "/" + tree["root"]["id"]
+        current_parent = current_root + "/" + child_id
+        store.rename(current_root, "Renamed photos")
+        inspected = await uploads.inspect(receipt["id"])
+        assert inspected["folder_upload"] == folder | {"root_path": current_root}
+        assert inspected["parent_id"] == current_parent
+        job = await uploads.complete(receipt["id"])
+        assert (await uploads.complete(receipt["id"])).id == job.id
+        history = await manager.registry.history()
+        assert history["jobs"][0]["folder_upload"] == inspected["folder_upload"]
+        assert history["jobs"][0]["destination"] == current_parent
+    finally:
+        uploads.close()
+        manager.registry.close()
+        store.close()
 
 
 async def test_receipt_append_refuses_unavailable_backing_without_losing_staged_bytes(

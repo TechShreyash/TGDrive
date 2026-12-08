@@ -355,6 +355,10 @@ and cancellation. Resolving a moved destination updates the inspected copy;
 the next durable write saves it. GET/HEAD cannot replace a newer acknowledged
 offset or checksum journal. Expiry cleanup leaves staged bytes owned by an
 accepted job for that job's completion/cancellation path.
+Folder receipt admission reads the preparation and resolves the upload root and
+file destination in one catalog snapshot. The receipt carries the accepted
+group metadata through job handoff. Its destination ID remains stable if the
+folder later moves.
 
 Browser recovery metadata is saved per transfer, and finished-job dismissals per
 job, so another tab cannot replace the whole recovery list. Malformed entries

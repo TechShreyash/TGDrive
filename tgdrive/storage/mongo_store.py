@@ -60,6 +60,7 @@ from tgdrive.storage.store import (
     ROOT_ID,
     SCHEMA_VERSION,
     FolderTreeConflictError,
+    FolderUploadDestinationError,
     _FileNode,
     _fold,
     _folder_manifest,
@@ -1106,7 +1107,7 @@ class MongoStore:
         with self._transaction():
             if directory_id is not None:
                 _validate_id(directory_id, allow_root=True)
-                path = self._path(directory_id)
+                path = "/" if directory_id == ROOT_ID else "/" + directory_id
             node, path, chain = self._resolve(path)
             if node["kind"] != "folder":
                 raise NotDirectoryError("Upload destination must be a folder")
@@ -1459,18 +1460,26 @@ class MongoStore:
                 if not hmac.compare_digest(prior["fingerprint"], fingerprint):
                     raise FolderTreeConflictError("Folder request id was already used")
                 result = prior["result"]
+                mapping = {}
                 try:
                     for relative, path in result["folders"].items():
-                        node, _, chain = self._resolve(path)
+                        identity = path.rsplit("/", 1)[-1]
+                        node, current_path, chain = self._resolve("/" + identity)
                         self._visible(chain)
                         self._mutable(chain)
+                        parent_id = _parent_path(path).rsplit("/", 1)[-1] or ROOT_ID
                         expected = (
                             relative.rsplit("/", 1)[-1]
                             if relative
                             else result["root"]["name"]
                         )
-                        if node["kind"] != "folder" or node["name"] != expected:
+                        if (
+                            node["kind"] != "folder"
+                            or node["name"] != expected
+                            or node["parent_id"] != parent_id
+                        ):
                             raise ValidationError("Prepared folder changed")
+                        mapping[relative] = current_path
                 except (
                     NotFoundError,
                     NotDirectoryError,
@@ -1480,7 +1489,10 @@ class MongoStore:
                     raise FolderTreeConflictError(
                         "The prepared folder tree changed"
                     ) from None
-                return copy.deepcopy(result)
+                return {
+                    "root": result["root"] | {"path": _parent_path(mapping[""])},
+                    "folders": mapping,
+                }
             parent = self.upload_destination(manifest["destination"])
             root_name = self._available(parent["id"], manifest["root_name"], "folder")
             mapping, rows, root = {}, [], None
@@ -1497,6 +1509,7 @@ class MongoStore:
                     parent_id,
                     segments[-1] if segments else root_name,
                     "folder",
+                    folder_preparation_root_id=rows[0]["_id"] if rows else identity,
                 )
                 rows.append(node)
                 mapping["/".join(segments)] = _join_path(parent_path, identity)
@@ -1521,6 +1534,66 @@ class MongoStore:
             )
             self._bump(folders=len(rows))
             return copy.deepcopy(result)
+
+    def bind_folder_upload(
+        self, parent_path: str, metadata: dict[str, Any]
+    ) -> tuple[dict[str, str], dict[str, Any]]:
+        """Bind a new file receipt to its prepared folder and current parent."""
+        root_parts, root_path = _normalize_path(metadata["root_path"])
+        if not root_parts:
+            raise FolderUploadDestinationError(
+                "A folder upload requires a non-root folder"
+            )
+        root_id = root_parts[-1]
+        parent_parts, parent_path = _normalize_path(parent_path)
+        with self._transaction(snapshot=True):
+            prepared = self._one(
+                "preparations", {"_id": metadata["id"]}, {"result.root": 1}
+            )
+            if prepared is not None:
+                root = prepared["result"]["root"]
+                if root["id"] != root_id:
+                    raise FolderUploadDestinationError(
+                        "The folder upload does not match its prepared root"
+                    )
+                metadata = metadata | {
+                    "name": root["name"],
+                    "created_at": datetime.fromisoformat(
+                        root["upload_date"]
+                    ).timestamp(),
+                }
+
+            # The browser may still hold paths from before an ancestor moved.
+            current_root = self.upload_destination(root_path, directory_id=root_id)
+            parent = self.upload_destination(
+                parent_path,
+                directory_id=parent_parts[-1] if parent_parts else ROOT_ID,
+            )
+            root_path, parent_path = current_root["path"], parent["path"]
+            if parent_path != root_path and not parent_path.startswith(root_path + "/"):
+                raise FolderUploadDestinationError(
+                    "The file is outside its folder upload"
+                )
+            if prepared is not None and parent["id"] != root_id:
+                member = self._one(
+                    "nodes", {"_id": parent["id"]}, {"folder_preparation_root_id": 1}
+                )
+                if (member or {}).get("folder_preparation_root_id") != root_id:
+                    # Older or imported catalog rows can lack the fast membership check.
+                    saved = self._one(
+                        "preparations",
+                        {"_id": metadata["id"]},
+                        {"result.folders": 1},
+                    )
+                    assert saved is not None  # Same snapshot as the preparation above.
+                    if not any(
+                        path.rsplit("/", 1)[-1] == parent["id"]
+                        for path in saved["result"]["folders"].values()
+                    ):
+                        raise FolderUploadDestinationError(
+                            "The file is outside its prepared folder upload"
+                        )
+            return parent, metadata | {"root_path": root_path}
 
     def rename(self, path, new_name):
         name = _normalize_name(new_name)
@@ -3543,9 +3616,12 @@ class MongoStore:
         }:
             raise ValidationError("invalid prepared root")
         _validate_id(root["id"])
+        parent = _validate_path(root["path"])
         if (
             _normalize_name(root["name"]) != root["name"]
-            or root["path"] != normalized["destination"]
+            or parent != root["path"]
+            or normalized["destination"]
+            not in {parent, "/" + parent.rsplit("/", 1)[-1]}
             or type(root["size"]) is not int
             or root["size"] != 0
             or root["type"] != "folder"
