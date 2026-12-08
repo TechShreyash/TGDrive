@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { historyStatus, mergeHistory, visibleHistory } from "./transferHistory";
 import { canCancelTransfer, fromJob, type Transfer } from "./transfers";
 import type { Job } from "../../shared/types";
+import { folderUploadLocationLabel } from "./transferTasks";
 
 function local(change: Partial<Transfer> = {}): Transfer {
     return {
@@ -215,6 +216,46 @@ it("retains the current catalog destination when live progress replaces history"
     );
     expect(rows).toHaveLength(1);
     expect(rows[0].location).toEqual(location);
+});
+
+it("shows the prepared root when a destination's depth changed", () => {
+    const folderUpload = {
+        id: "the-preparation",
+        name: "Photos",
+        root_path: "/current/photos",
+        created_at: 123,
+    };
+    const destination = "/current/photos/b";
+    const [row] = mergeHistory(
+        [
+            job({
+                destination: "/previous/photos/a/b",
+                folder_upload: folderUpload,
+                location: {
+                    available: true,
+                    folder_path: destination,
+                    folder_label: "My Files / Current / Photos / B",
+                },
+            }),
+        ],
+        [
+            local({
+                jobId: "server",
+                state: "completed",
+                relativePath: "Photos/A/B/file.bin",
+                destination: "/previous/photos/a/b",
+                folderUpload: {
+                    ...folderUpload,
+                    root_path: "/previous/photos",
+                },
+            }),
+        ],
+        "completed",
+    );
+    expect(row.destination).toBe(destination);
+    expect(row.folderUpload).toEqual(folderUpload);
+    expect(row.relativePath).toBe("Photos/A/B/file.bin");
+    expect(folderUploadLocationLabel(row)).toBe("My Files / Current / Photos");
 });
 
 it("filters whole folders instead of extracting matching children into duplicate groups", () => {

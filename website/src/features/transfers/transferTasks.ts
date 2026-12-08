@@ -1,3 +1,4 @@
+import type { FolderUploadMetadata } from "../../shared/types";
 import type { Transfer } from "./transfers";
 
 type BotIntakeState = Pick<
@@ -57,4 +58,29 @@ export function transferTaskId(item: Transfer): string {
 /** The final catalog id lets the server resolve a folder after it moves. */
 export function transferFolderDestination(item: Transfer): string {
     return item.folderUpload?.root_path || item.destination;
+}
+
+export function folderUploadFields(folderUpload: FolderUploadMetadata) {
+    return {
+        folderUpload,
+        batchId: folderUpload.id,
+        batchName: folderUpload.name,
+        batchCreatedAt: folderUpload.created_at * 1000,
+    };
+}
+
+export function folderUploadLocationLabel(item: Transfer): string | undefined {
+    const label = item.location?.folder_label;
+    if (!item.location?.available || !label) return;
+    const rootId = item.folderUpload?.root_path.split("/").at(-1);
+    const folders = (item.location.folder_path || item.destination)
+        .split("/")
+        .filter(Boolean);
+    const rootIndex = rootId ? folders.indexOf(rootId) : -1;
+    return rootIndex < 0
+        ? label
+        : label
+              .split(" / ")
+              .slice(0, rootIndex + 2)
+              .join(" / ");
 }

@@ -183,6 +183,33 @@ describe("confirmed atomic folder preparation", () => {
             ),
         ).rejects.toThrow("invalid");
     });
+    it("accepts the server's current ancestry for a stable nested destination", async () => {
+        const parent = "/new-ancestor/target";
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async () =>
+                Response.json({
+                    root: { ...response.root, path: parent },
+                    folders: {
+                        "": parent + "/root-id",
+                        alpha: parent + "/root-id/alpha-id",
+                    },
+                }),
+            ),
+        );
+        const plan = planFolderUpload([picked("Project/alpha/a.txt")], 100);
+        for (const destination of ["/target", "/old-ancestor/target"]) {
+            const prepared = await prepareFolderUpload(
+                plan,
+                destination,
+                "stable-key",
+                new AbortController().signal,
+            );
+            expect(prepared.entries[0].destination).toBe(
+                parent + "/root-id/alpha-id",
+            );
+        }
+    });
 });
 
 describe("folder confirmation", () => {

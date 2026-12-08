@@ -195,9 +195,10 @@ subfolders in one step, before any file is sent:
 `201` returns the `root` item and a `folders` map from relative path to full ID
 path. The root uses keep-both naming and never merges with an existing folder.
 Repeating the same ID and payload returns the same folders, even after a
-restart. A changed payload or a moved, renamed or trashed tree returns
-`409 FOLDER_TREE_CONFLICT`. Persist the request ID before sending and reuse it
-after an uncertain response.
+restart. Their paths follow the selected destination if it or an ancestor
+moves. A changed payload or a prepared folder that was moved, renamed, trashed
+or removed returns `409 FOLDER_TREE_CONFLICT`. Persist the request ID before
+sending and reuse it after an uncertain response.
 
 ## Move and bulk actions
 
@@ -288,6 +289,13 @@ and reconciliation are in [the transfer pipeline](architecture.md#from-a-browser
 | `PATCH /api/v1/uploads/{upload_id}` | Raw `application/octet-stream` chunk with `Upload-Offset` | `204`; `409 UPLOAD_OFFSET_CHANGED`; `413` chunk above 8 MiB; `415` wrong content type; `422` invalid offset/chunk; empty `499` on a disconnected chunk body |
 | `POST /api/v1/uploads/{upload_id}/complete` | Hand the file to a server job | `202 {id, job}`; repeats return the same job |
 | `POST /api/v1/uploads/{upload_id}/cancel` | Cancel the receipt | |
+
+For a prepared folder upload, use the preparation's `client_request_id` as
+`folder_upload.id` and its root and child paths for `folder_upload.root_path`
+and `parent_id`. Receipt creation resolves both paths by their final folder
+IDs, so a moved upload root or ancestor keeps the same destinations. When
+available, the saved preparation supplies the allowed folder IDs, group name
+and creation time. The response returns the accepted paths and group metadata.
 
 Send exactly `chunk_size` bytes (8 MiB) per request, except a smaller last chunk,
 and wait for each acknowledgment. After a lost response, read the offset with

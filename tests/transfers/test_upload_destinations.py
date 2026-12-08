@@ -153,6 +153,57 @@ async def test_move_during_receipt_verification_uses_latest_path(receipt, monkey
         await asyncio.gather(work, return_exceptions=True)
 
 
+async def test_prepared_receipt_rebinds_after_a_move_during_handoff(
+    tmp_path, monkeypatch
+):
+    manager, ledger = await manager_for(tmp_path)
+    ledger.hold = True
+    uploads, _ = make(tmp_path, manager=manager)
+    manager.uploads = uploads
+    store = manager.store
+    destination = folder(store, "Destination")
+    outer = folder(store, "Moved here")
+    request_id = "folder-handoff-move"
+    tree = store.prepare_folder_tree(destination, "Photos", [["Nested"]], request_id)
+    receipt = uploads.create(
+        "file.bin",
+        tree["folders"]["Nested"],
+        3,
+        folder_upload={
+            "id": request_id,
+            "name": "Photos",
+            "root_path": tree["folders"][""],
+            "created_at": 0.0,
+        },
+    )
+    await uploads.append(receipt["id"], 0, b"one")
+    entered, release = threading.Event(), threading.Event()
+
+    def check_allowed():
+        entered.set()
+        assert release.wait(2), "Enqueue was not released"
+
+    monkeypatch.setattr(manager, "_check_upload_allowed", check_allowed)
+    work = asyncio.create_task(uploads.complete(receipt["id"]))
+    try:
+        assert await asyncio.to_thread(entered.wait, 1)
+        store.move(destination, outer)
+        release.set()
+        job = await work
+        expected_parent = outer + tree["folders"]["Nested"]
+        expected_root = outer + tree["folders"][""]
+        assert job.context["destination"] == expected_parent
+        assert job.context["folder_upload"]["root_path"] == expected_root
+        accepted = uploads.get_unchecked(receipt["id"])
+        assert accepted["parent_id"] == expected_parent
+        assert accepted["folder_upload"]["root_path"] == expected_root
+    finally:
+        release.set()
+        ledger.release.set()
+        await asyncio.gather(work, return_exceptions=True)
+        await dispose(manager)
+
+
 async def test_receipt_trash_blocks_writes_but_restore_or_cancel_remains_available(
     receipt,
 ):
@@ -296,6 +347,41 @@ def test_store_destination_binding_requires_a_folder_and_honors_live_ancestry():
         with pytest.raises(TrashedItemError):
             store.upload_destination(target, directory_id=target.rsplit("/", 1)[1])
         assert store.upload_destination("/") == {"id": "root", "path": "/"}
+        assert store.upload_destination(target, directory_id="root") == {
+            "id": "root",
+            "path": "/",
+        }
+    finally:
+        store.close()
+
+
+def test_store_destination_binding_uses_one_ancestry_read_during_move(monkeypatch):
+    store = new_store()
+    try:
+        parent = folder(store, "Parent")
+        target = folder(store, "Target", parent)
+        identity = target.rsplit("/", 1)[1]
+        other = folder(store, "Moved here")
+        aggregate = store.db.nodes.aggregate
+        moved = False
+
+        def move_after_read(*args, **kwargs):
+            nonlocal moved
+            rows = list(aggregate(*args, **kwargs))
+            if not moved:
+                moved = True
+                store.move(parent, other)
+            return rows
+
+        monkeypatch.setattr(store.db.nodes, "aggregate", move_after_read)
+        assert store.upload_destination(target, directory_id=identity) == {
+            "id": identity,
+            "path": target,
+        }
+        assert store.upload_destination(target, directory_id=identity) == {
+            "id": identity,
+            "path": other + target,
+        }
     finally:
         store.close()
 

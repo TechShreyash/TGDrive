@@ -5,6 +5,7 @@ import { ErrorNotice, Modal, Spinner } from "../../shared/components";
 import { transfers } from "./transfers";
 import {
     formatBytes,
+    itemLink,
     itemPath,
     type DriveItem,
     type FolderTreeRequest,
@@ -151,20 +152,12 @@ export async function prepareFolderUpload(
         result.root.type !== "folder" ||
         typeof result.root.id !== "string" ||
         typeof result.root.path !== "string" ||
+        !result.root.path.startsWith("/") ||
+        itemLink(result.root.path) !== itemLink(destination) ||
         typeof rootPath !== "string" ||
-        !rootPath.startsWith("/") ||
         !result.root.id ||
+        result.root.id.includes("/") ||
         typeof result.root.name !== "string" ||
-        !rootPath.startsWith(
-            (destination === "/" ? "" : destination.replace(/\/$/, "")) + "/",
-        ) ||
-        rootPath
-            .slice(
-                (destination === "/" ? "" : destination.replace(/\/$/, ""))
-                    .length + 1,
-            )
-            .includes("/") ||
-        rootPath === "/" ||
         itemPath(result.root) !== rootPath
     )
         throw new Error(

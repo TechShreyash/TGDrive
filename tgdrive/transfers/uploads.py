@@ -19,7 +19,10 @@ from weakref import WeakValueDictionary
 
 from tgdrive.core.errors import DriveError
 from tgdrive.core.security import safe_name
-from tgdrive.storage.store import ROOT_ID, _normalize_path
+from tgdrive.storage.store import (
+    FolderUploadDestinationError,
+    folder_upload_at_destination,
+)
 from tgdrive.transfers.staging import (
     StorageUnavailable,
     check_staging_capacity,
@@ -239,6 +242,10 @@ class ResumableUploads:
                 "Restore it or cancel this upload."
             ) from exc
         item.update(parent_node_id=binding["id"], parent_id=binding["path"])
+        if folder_upload := item.get("folder_upload"):
+            item["folder_upload"] = folder_upload_at_destination(
+                folder_upload, binding["path"]
+            )
         return binding["path"]
 
     def _refresh_chunk(self, upload_id: str) -> dict[str, Any]:
@@ -322,33 +329,19 @@ class ResumableUploads:
                 ).model_dump()
             except ValueError:
                 raise UploadError("Invalid folder upload metadata", 422) from None
-            root_parts, original_root = _normalize_path(folder_upload["root_path"])
-            if not root_parts or root_parts[-1] == ROOT_ID:
-                raise UploadError("A folder upload requires a non-root folder", 422)
-            # Browser queue entries retain their original paths. Bind both
-            # opaque identities again so moving the folder or an ancestor does
-            # not strand files that have not created a receipt yet.
-            root = self.manager.store.upload_destination(
-                original_root, directory_id=root_parts[-1]
-            )
-            parent_parts, original_parent = _normalize_path(parent_id)
-            binding = self.manager.store.upload_destination(
-                original_parent,
-                directory_id=parent_parts[-1] if parent_parts else ROOT_ID,
-            )
-            parent_id = binding["path"]
-            root_path = root["path"]
-            if parent_id != root_path and not parent_id.startswith(root_path + "/"):
-                raise UploadError("The file is outside its folder upload", 422)
-            folder_upload["root_path"] = root_path
+            try:
+                binding, folder_upload = self.manager.store.bind_folder_upload(
+                    parent_id, folder_upload
+                )
+            except FolderUploadDestinationError as exc:
+                raise UploadError(str(exc), 422) from exc
         else:
             binding = self.manager.store.upload_destination(parent_id)
-            parent_id = binding["path"]
         upload_id = secrets.token_hex(16)
         item = {
             "id": upload_id,
             "name": safe_name(name),
-            "parent_id": parent_id,
+            "parent_id": binding["path"],
             "parent_node_id": binding["id"],
             "total_size": total_size,
             "offset": 0,
@@ -565,6 +558,8 @@ class ResumableUploads:
                     "parent_id": item["parent_id"],
                     "parent_node_id": item["parent_node_id"],
                 }
+                if "folder_upload" in item:
+                    updated["folder_upload"] = item["folder_upload"]
                 self._uncertain_chunks.add(upload_id)
                 result = self._mongo_backend.write(
                     self._mongo,
@@ -705,12 +700,16 @@ class ResumableUploads:
                 item["name"],
                 item["total_size"],
                 transfer_id=upload_id,
+                destination_id=item["parent_node_id"],
                 **(
                     {"folder_upload": copy.deepcopy(item["folder_upload"])}
                     if item.get("folder_upload") is not None
                     else {}
                 ),
             )
+            item["parent_id"] = record.context["destination"]
+            if "folder_upload" in item:
+                item["folder_upload"] = record.context["folder_upload"]
             item["state"] = "queued"
             await self._owned_worker(self._save, item)
             logger.info(

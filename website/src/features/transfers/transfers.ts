@@ -15,6 +15,7 @@ import type {
 import {
     botCleanupPending,
     botIntakeBlocksRetry,
+    folderUploadFields,
     isArchiveTransfer,
     isServerImport,
     transferTaskId,
@@ -333,6 +334,7 @@ function jobNeedsBotIntakeCleanup(job: Job): boolean {
 }
 
 export function fromJob(job: Job, previousKind?: string): Partial<Transfer> {
+    const folderDestination = job.location?.folder_path || job.destination;
     const state: TransferState =
         job.status === "completed"
             ? "completed"
@@ -519,10 +521,10 @@ export function fromJob(job: Job, previousKind?: string): Partial<Transfer> {
             : {}),
         ...(job.folder_upload
             ? {
-                  folderUpload: job.folder_upload,
-                  batchId: job.folder_upload.id,
-                  batchName: job.folder_upload.name,
-                  batchCreatedAt: job.folder_upload.created_at * 1000,
+                  ...folderUploadFields(job.folder_upload),
+                  ...(folderDestination
+                      ? { destination: folderDestination }
+                      : {}),
               }
             : {}),
         ...(job.location ? { location: job.location } : {}),
@@ -2255,6 +2257,13 @@ export class TransferManager {
         offset = snapshot.offset;
         if (controller.signal.aborted)
             throw new DOMException("Upload paused", "AbortError");
+        if (snapshot.folder_upload)
+            this.update(item.key, {
+                ...folderUploadFields(snapshot.folder_upload),
+                ...(snapshot.parent_id
+                    ? { destination: snapshot.parent_id }
+                    : {}),
+            });
         if (offset) {
             this.update(item.key, {
                 state: "verifying",
@@ -2434,9 +2443,12 @@ export class TransferManager {
         if (
             item.jobId ||
             ["cancelling", "cancelled", "completed"].includes(item.state)
-        )
+        ) {
             this.update(item.key, { jobId: result.id, file: undefined });
-        else
+        } else {
+            const accepted = result.job ? fromJob(result.job, item.kind) : {};
+            if (accepted.state && terminal.has(accepted.state))
+                accepted.finishedAt ??= Date.now();
             this.update(item.key, {
                 jobId: result.id,
                 state: "uploading",
@@ -2444,7 +2456,18 @@ export class TransferManager {
                 current: 0,
                 total: item.size,
                 file: undefined,
+                ...accepted,
             });
+            if (
+                accepted.state === "completed" ||
+                accepted.stage === "backup_pending"
+            )
+                window.dispatchEvent(
+                    new CustomEvent("tgdrive:files-changed", {
+                        detail: { deletion: false },
+                    }),
+                );
+        }
         this.scheduleJobsRefresh();
     }
     private async poll() {
