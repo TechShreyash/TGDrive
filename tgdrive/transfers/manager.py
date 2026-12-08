@@ -1292,6 +1292,7 @@ class TransferManager:
         context = record.context
         if (
             record.status is not TransferStatus.ERROR
+            or record.requires_new_upload
             or record.phase != "interrupted"
             or context.get("kind") != "upload"
             or context.get("source_kind") not in {None, "upload"}
@@ -1307,7 +1308,27 @@ class TransferManager:
             await self.registry.persist(record)
         return guidance
 
+    async def settle_interrupted_uploads(self) -> None:
+        from tgdrive.transfers.multipart_transfer import discard_upload_stage
+
+        for record in self.registry.uploads_interrupted_on_open():
+            await self.registry.fail_interrupted_upload(record.id)
+            path = record.context.get("local_path")
+            if record.requires_new_upload and path:
+                try:
+                    await _worker(discard_upload_stage, Path(path), self.cache_dir)
+                except OSError:
+                    logger.warning(
+                        "Could not reclaim interrupted upload staging id=%s; "
+                        "check the staging drive and restart TGDrive",
+                        record.id,
+                    )
+        uploads = getattr(self, "uploads", None)
+        if uploads is not None:
+            await uploads.settle_interrupted()
+
     async def recover(self) -> None:
+        await self.settle_interrupted_uploads()
         await self.registry.fail_interrupted_jobs()
         for record in self.registry.list():
             await self._refresh_interrupted_upload_recovery(record)
@@ -1345,6 +1366,8 @@ class TransferManager:
     @_journalled
     async def cancel_job(self, job_id: str) -> TransferRecord:
         record = self.registry.get(job_id)
+        if record.requires_new_upload:
+            return record
         if record.status not in {
             TransferStatus.COMPLETED,
             TransferStatus.CANCELLED,

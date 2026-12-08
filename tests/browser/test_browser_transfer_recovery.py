@@ -64,12 +64,17 @@ def test_interrupted_uploads_show_the_right_recovery_action(
                 "phase": "interrupted",
                 "current": 4,
                 "total": 4,
-                "error": "TGDrive stopped while this transfer was running.",
+                "error": (
+                    "TGDrive stopped before this transfer finished. Start a new upload."
+                    if guidance == "start_again"
+                    else "TGDrive stopped while this transfer was running."
+                ),
                 "interrupted_upload_recovery": guidance,
             }
             for name, guidance in (
                 ("staged", "staged"),
                 ("missing", "original_required"),
+                ("ended", "start_again"),
             )
         ]
         held = []
@@ -105,6 +110,7 @@ def test_interrupted_uploads_show_the_right_recovery_action(
         login(page, server.url + "/?view=activity")
         staged = page.get_by_role("listitem").filter(has_text="staged.bin")
         missing = page.get_by_role("listitem").filter(has_text="missing.bin")
+        ended = page.get_by_role("listitem").filter(has_text="ended.bin")
         expect(staged).to_contain_text("Interrupted by restart")
         expect(staged.get_by_role("button", name="Retry staged.bin")).to_have_count(0)
         assert held
@@ -119,6 +125,10 @@ def test_interrupted_uploads_show_the_right_recovery_action(
         )
         expect(missing.get_by_role("button", name="Retry missing.bin")).to_have_count(0)
         expect(missing.get_by_role("button", name="Cancel missing.bin")).to_be_visible()
+        expect(ended).to_have_attribute("data-status", "error")
+        expect(ended).to_contain_text("Start a new upload")
+        expect(ended.get_by_role("button", name="Retry ended.bin")).to_have_count(0)
+        expect(ended.get_by_role("button", name="Cancel ended.bin")).to_have_count(0)
         expect(staged).to_contain_text("TGDrive stopped")
         expect(staged).not_to_contain_text("99%")
         page.screenshot(

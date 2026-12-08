@@ -26,7 +26,7 @@ from tgdrive.transfers.staging import (
     reserve_staging,
     staging_usage,
 )
-from tgdrive.transfers.tasks import _journalled
+from tgdrive.transfers.tasks import UPLOAD_RESTART_ERROR, _journalled
 from tgdrive.web.schemas import FolderUploadMetadata
 
 logger = logging.getLogger(__name__)
@@ -34,6 +34,7 @@ _worker = _journalled(asyncio.to_thread)
 
 CHUNK_SIZE = 8 * 1024 * 1024
 _ACTIVE = {"receiving", "queued", "cancelling"}
+_SETTLED = {"finished", "cancelled", "failed"}
 _ID = re.compile(r"[0-9a-f]{32}")
 
 
@@ -71,6 +72,54 @@ class ResumableUploads:
         self._creation_lock = asyncio.Lock()
         self._pending: dict[str, dict[str, Any]] = {}
         self._reconcile_finished()
+        self._interrupted_on_open = {
+            identity
+            for identity, item in self._items.items()
+            if item["state"] in _ACTIVE
+        }
+
+    async def settle_interrupted(self) -> None:
+        from tgdrive.transfers.multipart_transfer import discard_upload_stage
+
+        for identity in tuple(self._interrupted_on_open):
+            item = self.get_unchecked(identity)
+            if item["state"] not in _ACTIVE:
+                self._interrupted_on_open.remove(identity)
+                continue
+            path = self.root / (identity + ".part")
+            if self._existing_job(identity) is None:
+                context = dict(
+                    kind="upload",
+                    name=item.get("name") or "Upload",
+                    destination=item.get("parent_id") or "/",
+                    destination_id=item.get("parent_node_id"),
+                    local_path=str(path),
+                )
+                if item.get("folder_upload") is not None:
+                    context["folder_upload"] = item["folder_upload"]
+                await self.manager.registry.create(
+                    "interrupted",
+                    transfer_id=identity,
+                    total=item["total_size"],
+                    context=context,
+                )
+                await self.manager.registry.fail_interrupted_upload(
+                    identity, received=item["offset"]
+                )
+            else:
+                await self.manager.registry.fail_interrupted_upload(identity)
+            try:
+                await self._owned_worker(discard_upload_stage, path, self.root)
+            except OSError:
+                logger.warning(
+                    "Could not reclaim interrupted receipt staging id=%s; "
+                    "check the staging drive and restart TGDrive",
+                    identity,
+                )
+                continue
+            item["state"] = "failed"
+            await self._owned_worker(self._save, item)
+            self._interrupted_on_open.remove(identity)
 
     def close(self) -> None:
         """The shared MongoDB backend owns its connection lifecycle."""
@@ -106,12 +155,12 @@ class ResumableUploads:
                 deadline > now
                 or upload_id in self._pending
                 or self.locks.get(upload_id) is not None
-                or self._items[upload_id]["state"] not in {"finished", "cancelled"}
+                or self._items[upload_id]["state"] not in _SETTLED
             ):
                 continue
             record = self._existing_job(upload_id)
             if record is not None and (
-                str(record.status) not in {"completed", "cancelled"}
+                str(record.status) not in {"completed", "cancelled", "error"}
                 or (record.task is not None and not record.task.done())
             ):
                 continue
@@ -122,7 +171,7 @@ class ResumableUploads:
         from datetime import UTC, datetime
 
         document = {"_id": item["id"], "data": item}
-        if item["state"] in {"finished", "cancelled"}:
+        if item["state"] in _SETTLED:
             document["purge_at"] = datetime.fromtimestamp(
                 max(item["expires_at"], time.time() + 86400), UTC
             )
@@ -166,10 +215,7 @@ class ResumableUploads:
         item = copy.deepcopy(self._items.get(upload_id))
         if item is None:
             raise UploadError("Upload session not found", 404)
-        if item.get("id") != upload_id or item.get("state") not in _ACTIVE | {
-            "finished",
-            "cancelled",
-        }:
+        if item.get("id") != upload_id or item.get("state") not in _ACTIVE | _SETTLED:
             raise UploadError("Stored upload session is invalid", 500)
         return item
 
@@ -201,6 +247,8 @@ class ResumableUploads:
     def get(self, upload_id: str) -> dict[str, Any]:
         # Server callers hold the receipt lock through any expiry cleanup.
         item = self._refresh_chunk(upload_id)
+        if item["state"] == "failed" or upload_id in self._interrupted_on_open:
+            raise UploadError(UPLOAD_RESTART_ERROR, 410, code="UPLOAD_INTERRUPTED")
         # Inspection remains available when a folder is trashed/deleted, so owners
         # can cancel the receipt; active chunks/complete enforce the binding below.
         with suppress(UploadError):
@@ -684,7 +732,7 @@ class ResumableUploads:
     async def cancel(self, upload_id: str) -> dict[str, Any]:
         async with self.locks.setdefault(upload_id, asyncio.Lock()):
             item = await self._owned_worker(self._refresh_chunk, upload_id)
-            if item["state"] in {"finished", "cancelled"}:
+            if item["state"] in _SETTLED or upload_id in self._interrupted_on_open:
                 return item
             if item["state"] == "receiving" and self._existing_job(upload_id) is None:
                 await self._owned_worker(self._cancel_receiving, item)
@@ -708,6 +756,8 @@ class ResumableUploads:
             if exc.status == 404:
                 return
             raise
+        if item["state"] == "failed":
+            return
         item["state"] = (
             "cancelled" if item["state"] in {"cancelled", "cancelling"} else "finished"
         )

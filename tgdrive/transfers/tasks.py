@@ -43,6 +43,9 @@ _BYTE_PHASES = frozenset(
     }
 )
 _ERROR_UNSET = object()
+UPLOAD_RESTART_ERROR = (
+    "TGDrive stopped before this transfer finished. Start a new upload."
+)
 BOT_INTAKE_CLEANUP_PENDING = "Temporary plaintext cleanup is pending; review Transfers."
 
 
@@ -224,6 +227,22 @@ class TransferRecord:
     @property
     def committed(self) -> TransferRecord:
         return self._committed or self
+
+    @property
+    def ordinary_upload(self) -> bool:
+        context = self.context
+        return (
+            context.get("kind") in {"receiving", "upload"}
+            and context.get("source_kind") in {None, "upload"}
+            and not any(
+                context.get(key)
+                for key in ("bot_source", "archive_parent_id", "torrent_parent_id")
+            )
+        )
+
+    @property
+    def requires_new_upload(self) -> bool:
+        return self.context.get("interrupted_upload_recovery") == "start_again"
 
     @property
     def terminal(self) -> bool:
@@ -417,6 +436,7 @@ class TransferRegistry:
         self.demo_mode = demo_mode
         self._records: dict[str, TransferRecord] = {}
         self._interrupted_on_open: set[str] = set()
+        self._uploads_on_open: list[str] = []
         self._tasks: set[asyncio.Task[None]] = set()
         self._finalizers: set[asyncio.Task[None]] = set()
         self._journal_lock = asyncio.Lock()
@@ -494,6 +514,16 @@ class TransferRegistry:
             )
         ):
             self._interrupted_on_open.add(record.id)
+        context = record.context
+        if record.ordinary_upload and (
+            not record.terminal
+            or record.requires_new_upload
+            or (
+                record.status is TransferStatus.ERROR
+                and (record.phase == "interrupted" or context.get("restart_retryable"))
+            )
+        ):
+            self._uploads_on_open.append(record.id)
         self._records[item["id"]] = record
         self._durable[item["id"]] = copy.deepcopy(item)
         self._logged[record.id] = self._log_snapshot(record)
@@ -504,6 +534,31 @@ class TransferRegistry:
                 self._mongo_backend.write, self._mongo, operation, *args, **kwargs
             )
         return await asyncio.to_thread(getattr(self._mongo, operation), *args, **kwargs)
+
+    def uploads_interrupted_on_open(self) -> list[TransferRecord]:
+        return [
+            self._records[key] for key in self._uploads_on_open if key in self._records
+        ]
+
+    @_journalled
+    async def fail_interrupted_upload(
+        self, identity: str, *, received: int | None = None
+    ) -> None:
+        async with self._journal_lock:
+            record = self.get(identity)
+            if record.status in {TransferStatus.COMPLETED, TransferStatus.CANCELLED}:
+                return
+            if not record.requires_new_upload:
+                record.status = TransferStatus.ERROR
+                record.phase = "interrupted"
+                record.error = UPLOAD_RESTART_ERROR
+                record.updated_at = time.time()
+                if received is not None:
+                    record.current = received
+                record.context["interrupted_upload_recovery"] = "start_again"
+                record.context.pop("restart_retryable", None)
+                await self._persist(record)
+            self._interrupted_on_open.discard(identity)
 
     @_journalled
     async def fail_interrupted_jobs(self) -> None:
@@ -749,15 +804,21 @@ class TransferRegistry:
             for deadline in deadlines
         ):
             return True
-        if record.context.get("kind") in {
-            "upload",
-            "remote",
-            "torrent",
-            "archive",
-            "extract",
-            "pdf_password",
-            "delete",
-        } and record.status not in {TransferStatus.COMPLETED, TransferStatus.CANCELLED}:
+        if (
+            not record.requires_new_upload
+            and record.context.get("kind")
+            in {
+                "upload",
+                "remote",
+                "torrent",
+                "archive",
+                "extract",
+                "pdf_password",
+                "delete",
+            }
+            and record.status
+            not in {TransferStatus.COMPLETED, TransferStatus.CANCELLED}
+        ):
             return True
         source = record.context.get("local_path")
         directory = record.context.get("staging_directory")
@@ -1240,6 +1301,8 @@ class TransferRegistry:
                 and "marker" not in record.context["bot_intake"]
             ):
                 raise ValueError("An uncertain intake copy cannot be retried.")
+            if record.requires_new_upload:
+                raise ValueError(UPLOAD_RESTART_ERROR)
             if record.status not in {TransferStatus.ERROR, TransferStatus.QUEUED}:
                 raise ValueError("Only failed or interrupted transfers can be retried")
             record.status = TransferStatus.QUEUED
@@ -1405,7 +1468,7 @@ class TransferRegistry:
     async def cancel(self, transfer_id: str) -> TransferRecord:
         async with self._journal_lock:
             record = self.get(transfer_id)
-            if record.phase == "bot_intake_reviewed":
+            if record.phase == "bot_intake_reviewed" or record.requires_new_upload:
                 return record
             if record.context.get("kind") == "delete" and not record.terminal:
                 raise ValueError(
@@ -1524,17 +1587,18 @@ class TransferRegistry:
                 else:
                     if retryable:
                         record.context["restart_retryable"] = True
+                        recovery = (
+                            "Restore the connection and retry this transfer."
+                            if record.ordinary_upload
+                            else "Retry this transfer, or restart TGDrive after "
+                            "restoring the connection."
+                        )
+                        error = "The connection was interrupted. " + recovery
                     else:
                         record.context.pop("restart_retryable", None)
+                        error = str(exc) or type(exc).__name__
                     await self.update(
-                        record.id,
-                        status=TransferStatus.ERROR,
-                        error=(
-                            "The connection was interrupted. Retry this transfer, "
-                            "or restart TGDrive after restoring the connection."
-                            if retryable
-                            else str(exc) or type(exc).__name__
-                        ),
+                        record.id, status=TransferStatus.ERROR, error=error
                     )
             finally:
                 await self._settle_cancelled(record)

@@ -341,7 +341,7 @@ async def test_insufficient_checkpoint_keeps_staging_and_retryable_phase(
         await pool.stop()
 
 
-async def test_shutdown_during_checkpoint_waits_for_retry_without_media_resend(
+async def test_shutdown_during_checkpoint_keeps_catalogued_file_and_fails_transfer(
     tmp_path,
 ):
     client = MediaClient()
@@ -354,7 +354,7 @@ async def test_shutdown_during_checkpoint_waits_for_retry_without_media_resend(
         await asyncio.Event().wait()
 
     manager = manager_for(tmp_path, pool, interrupted_checkpoint)
-    source = staged_file(tmp_path)
+    source = staged_file(manager.cache_dir)
     record = await manager.enqueue_upload(source, "/", "one.bin", source.stat().st_size)
     await asyncio.wait_for(entered.wait(), 2)
     required = record.context["catalog_revision"]
@@ -382,12 +382,10 @@ async def test_shutdown_during_checkpoint_waits_for_retry_without_media_resend(
         confirmed.assert_not_awaited()
         assert len(client.sent) == 1
 
-        resumed = await recovered.retry_job(record.id)
-        assert resumed.task is not None
-        await resumed.task
-        assert resumed.status == TransferStatus.COMPLETED
-        confirmed.assert_awaited_once_with(required)
-        assert len(client.sent) == 1
+        with pytest.raises(ValueError, match="Start a new upload"):
+            await recovered.retry_job(record.id)
+        confirmed.assert_not_awaited()
+        assert len(recovered.store.list_directory("/")) == 1
         assert client.deleted == []
         assert not source.exists()
     finally:

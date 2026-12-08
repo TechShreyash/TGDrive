@@ -1652,16 +1652,18 @@ function TransferRow({
         !(item.state === "error" && item.stage === "interrupted") &&
         !waiting &&
         meter.fraction !== undefined;
-    const interruptionHelp = item.interruptedUploadRecovery
-        ? {
-              staged: "Retry uses the file already staged on the server.",
-              finish_saving: "Retry finishes saving the existing upload.",
-              original_required:
-                  "The staged file is missing. Cancel this transfer, then upload the original again.",
-              restore_staging:
-                  "Restore the staged file on the server before retrying this upload.",
-          }[item.interruptedUploadRecovery]
-        : undefined;
+    const interruptionHelp =
+        item.interruptedUploadRecovery &&
+        item.interruptedUploadRecovery !== "start_again"
+            ? {
+                  staged: "Retry uses the file already staged on the server.",
+                  finish_saving: "Retry finishes saving the existing upload.",
+                  original_required:
+                      "The staged file is missing. Cancel this transfer, then upload the original again.",
+                  restore_staging:
+                      "Restore the staged file on the server before retrying this upload.",
+              }[item.interruptedUploadRecovery]
+            : undefined;
     const needsOriginal =
         !["remote", "torrent"].includes(item.kind || "") &&
         (item.state === "awaiting_file" ||

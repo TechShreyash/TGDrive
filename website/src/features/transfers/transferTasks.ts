@@ -22,7 +22,8 @@ export function transferBlocksRetry(
 ): boolean {
     return (
         botIntakeBlocksRetry(item) ||
-        item.interruptedUploadRecovery === "original_required"
+        item.interruptedUploadRecovery === "original_required" ||
+        item.interruptedUploadRecovery === "start_again"
     );
 }
 

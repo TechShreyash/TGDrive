@@ -314,6 +314,7 @@ export function canCancelTransfer(item: Transfer): boolean {
         !item.historyOnly &&
         item.kind !== "delete" &&
         item.stage !== "backup_pending" &&
+        item.interruptedUploadRecovery !== "start_again" &&
         !botIntakeBlocksRetry(item) &&
         !["completed", "cancelled"].includes(item.state)
     );
@@ -2177,7 +2178,7 @@ export class TransferManager {
                 expireSession(head.status);
                 throw new ApiError(
                     head.status === 404 || head.status === 410
-                        ? "This upload has expired. Cancel it and start a new upload."
+                        ? "This upload is no longer available. Start a new upload."
                         : "Could not check the upload position. Try Again.",
                     head.status,
                     "",

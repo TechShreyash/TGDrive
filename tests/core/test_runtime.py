@@ -183,20 +183,21 @@ async def test_startup_tunes_restored_staging_before_transfer_or_bot_admission(
 
     async def recover(manager):
         assert manager is runtime.transfers
-        assert staging_usage(manager) == (10 * gib, 3 * gib)
-        assert config.staging_budget_bytes == config.max_file_size == 10 * gib
+        assert staging_usage(manager) == (6 * gib, 2 * gib)
+        assert config.staging_budget_bytes == config.max_file_size == 7 * gib
+        assert manager.registry.get("b" * 32).status == "error"
         assert config.min_free_bytes == 5 * gib
         assert config.preload_max_jobs == 4
         check_staging(config, manager, 0)
         assert (
             runtime.governor.snapshot()["measurements"]["staging_allocated_bytes"]
-            == 7 * gib
+            == 4 * gib
         )
         admissions.append("recover")
 
     def bot_client(_settings):
         assert admissions == ["recover"]
-        assert config.staging_budget_bytes == 10 * gib
+        assert config.staging_budget_bytes == 7 * gib
         admissions.append("bot")
 
     monkeypatch.setattr(governor, "measure", measure)
