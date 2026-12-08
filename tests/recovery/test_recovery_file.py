@@ -282,6 +282,7 @@ def test_invalid_unified_files_never_expose_restore_state(source, monkeypatch, d
         "schema_number",
         "starred_string",
         "parts_object",
+        "empty_parts",
         "nonfinite_number",
         "noncanonical_bson",
         "nonfinite_decimal",
@@ -302,6 +303,8 @@ def test_catalog_validation_matches_bounded_and_disk_readers(
         file["starred"] = "false"
     elif damage == "parts_object":
         file["parts"] = {}
+    elif damage == "empty_parts":
+        file["parts"] = []
     elif damage == "nonfinite_number":
         database["jobs"][0]["bad"] = "raw nonfinite number"
     elif damage == "noncanonical_bson":
@@ -338,6 +341,25 @@ def test_catalog_validation_matches_bounded_and_disk_readers(
     with pytest.raises(ValueError):
         staged_snapshot.stage_snapshot(plaintext, index)
     assert not index.exists()
+
+
+def test_both_readers_accept_historical_null_parts_for_single_message(source, tmp_path):
+    value = json_util.loads(open_raw(encode_bundle(bundle(source), KEY)))
+    file = next(row for row in value["database"]["nodes"] if row["kind"] == "file")
+    file["parts"] = None
+    raw = json_util.dumps(value).encode()
+
+    bounded = decode_bundle(seal_raw(raw), KEY)
+    recovered = next(files_in(bounded["catalog"]))
+    assert "parts" not in recovered
+    assert recovered["message_id"] == 41
+
+    plaintext = tmp_path / "snapshot.json"
+    plaintext.write_bytes(raw)
+    staged = staged_snapshot.stage_snapshot(plaintext, tmp_path / "snapshot.sqlite")
+    recovered = next(row for row in staged.nodes() if row["kind"] == "file")
+    assert recovered["parts"] is None
+    assert recovered["message_id"] == 41
 
 
 def test_capture_uses_one_shared_mongodb_snapshot_session(source, monkeypatch):

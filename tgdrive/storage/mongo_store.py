@@ -3233,9 +3233,7 @@ class MongoStore:
         if row["kind"] == "file":
             value.update(message_id=row["message_id"], size=row["size"])
             parts, checksum = row.get("parts"), row.get("sha256")
-            if parts is not None and not isinstance(parts, list):
-                raise ValidationError("file parts must be an array")
-            if parts:
+            if parts is not None:
                 value["parts"] = parts
             if checksum is not None:
                 value["sha256"] = checksum
