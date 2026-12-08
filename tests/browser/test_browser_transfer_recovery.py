@@ -129,7 +129,6 @@ def test_interrupted_uploads_show_the_right_recovery_action(
         login(page, server.url + "/?view=activity")
         staged = page.get_by_role("listitem").filter(has_text="staged.bin")
         missing = page.get_by_role("listitem").filter(has_text="missing.bin")
-        ended = page.get_by_role("listitem").filter(has_text="ended.bin")
         expect(staged).to_contain_text("Interrupted by restart")
         expect(staged.get_by_role("button", name="Retry staged.bin")).to_have_count(0)
         assert held
@@ -148,6 +147,7 @@ def test_interrupted_uploads_show_the_right_recovery_action(
         expect(stopped.locator(".transfer-batch-status")).to_have_text("1 failed")
         if stopped.get_by_role("button", name="Show Files", exact=True).count():
             stopped.get_by_role("button", name="Show Files", exact=True).click()
+        ended = stopped.get_by_role("listitem").filter(has_text="ended.bin")
         expect(ended).to_have_attribute("data-status", "error")
         expect(ended).to_contain_text("Failed · interrupted by restart")
         expect(ended).to_contain_text("Start a new upload")
