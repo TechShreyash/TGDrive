@@ -112,7 +112,7 @@ def test_pdf_writes_are_ordered_paced_idempotent_and_do_not_bump_revision(
     store, identity, _clock = pdf
     revision = store.revision
     assert store.pdf_progress(identity) is None
-    first = store.begin_pdf_progress(identity)
+    first = store.begin_pdf_progress(identity, store.pdf_progress_generation(identity))
     writer = first["session_id"]
     assert first["progress"] is None
     writes = []
@@ -141,7 +141,7 @@ def test_pdf_writes_are_ordered_paced_idempotent_and_do_not_bump_revision(
     with pytest.raises(PdfProgressError) as closed:
         store.save_pdf_progress(identity, writer, 3, 1, 3)
     assert closed.value.code == "PDF_PROGRESS_SESSION_CHANGED"
-    second = store.begin_pdf_progress(identity)
+    second = store.begin_pdf_progress(identity, store.pdf_progress_generation(identity))
     assert second["progress"] == final
     with pytest.raises(PdfProgressError) as replaced:
         store.save_pdf_progress(identity, writer, 99, 1, 3, final=True)
@@ -156,7 +156,9 @@ def test_pdf_writes_are_ordered_paced_idempotent_and_do_not_bump_revision(
 
 def test_pdf_move_trash_delete_and_writer_fencing(pdf, monkeypatch):
     store, identity, _clock = pdf
-    writer = store.begin_pdf_progress(identity)["session_id"]
+    writer = store.begin_pdf_progress(
+        identity, store.pdf_progress_generation(identity)
+    )["session_id"]
     saved = store.save_pdf_progress(identity, writer, 1, 2, 3)
     folder = store.create_folder("/", "Moved")
     store.move("/" + identity, "/" + folder["id"])
@@ -179,5 +181,5 @@ def test_pdf_move_trash_delete_and_writer_fencing(pdf, monkeypatch):
     deletion = store.begin_deletion("/" + identity, channel_id=-1001234567890)
     store.finish_deletion(deletion["id"])
     with pytest.raises(NotFoundError):
-        store.begin_pdf_progress(identity)
+        store.begin_pdf_progress(identity, store.pdf_progress_generation(identity))
     assert store.db.nodes.find_one({"_id": identity}) is None

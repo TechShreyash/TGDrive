@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from tests.support.app_fixtures import app_client as app_client
 from tests.support.app_fixtures import login
 from tests.web.test_demo_admin_auth import ADMIN, VISITOR, auth_client, sign_in
+from tests.web.test_video_progress import begin_session
 
 ORIGIN = {"Origin": "https://testserver"}
 
@@ -45,7 +46,7 @@ def test_pdf_cross_context_resume_ordering_and_final_retry(pdf):
     with TestClient(client.app, base_url="https://testserver") as second:
         login(second)
         assert client.get(url).json() == {"progress": None}
-        first = client.post(url + "/session", json={}, headers=ORIGIN).json()
+        first = begin_session(client, url + "/session").json()
         assert first["save_interval_seconds"] == 5
         writer = first["session_id"]
         saved = client.put(url, json=body(writer), headers=ORIGIN)
@@ -54,7 +55,7 @@ def test_pdf_cross_context_resume_ordering_and_final_retry(pdf):
         limited = client.put(url, json=body(writer, 2, 3), headers=ORIGIN)
         assert limited.status_code == 429 and limited.headers["retry-after"] == "5"
         assert limited.json()["code"] == "PDF_PROGRESS_RATE_LIMITED"
-        newer = second.post(url + "/session", json={}, headers=ORIGIN).json()
+        newer = begin_session(second, url + "/session").json()
         assert newer["progress"] == saved.json()["progress"]
         conflict = client.put(url, json=body(writer, 9, 1, final=True), headers=ORIGIN)
         assert conflict.status_code == 409
@@ -74,6 +75,20 @@ def test_pdf_cross_context_resume_ordering_and_final_retry(pdf):
         assert "session_id" not in client.get(url).text
 
 
+def test_pdf_stale_activation_cannot_replace_a_new_writer(pdf):
+    client, _store, identity, _clock = pdf
+    login(client)
+    url = path(identity) + "/session"
+    first = client.get(url)
+    assert first.status_code == 200
+    assert first.json() == {"generation": None}
+    request = {"expected_generation": first.json()["generation"]}
+    assert client.post(url, json=request, headers=ORIGIN).status_code == 200
+    rejected = client.post(url, json=request, headers=ORIGIN)
+    assert rejected.status_code == 409
+    assert rejected.json()["code"] == "PDF_PROGRESS_SESSION_CHANGED"
+
+
 @pytest.mark.parametrize(
     "change",
     [
@@ -91,7 +106,7 @@ def test_invalid_pdf_request_never_writes(pdf, change):
     client, store, identity, _clock = pdf
     login(client)
     url = path(identity)
-    writer = client.post(url + "/session", json={}, headers=ORIGIN).json()["session_id"]
+    writer = begin_session(client, url + "/session").json()["session_id"]
     assert (
         client.put(url, json=body(writer) | change, headers=ORIGIN).status_code == 422
     )
@@ -102,7 +117,7 @@ def test_pdf_share_queries_and_public_listing_never_disclose_owner_progress(pdf)
     client, store, identity, _clock = pdf
     login(client)
     url = path(identity)
-    writer = client.post(url + "/session", json={}, headers=ORIGIN).json()["session_id"]
+    writer = begin_session(client, url + "/session").json()["session_id"]
     assert client.put(url, json=body(writer), headers=ORIGIN).status_code == 200
     folder = store.create_folder("/", "Shared")
     store.move("/" + identity, "/" + folder["id"])
@@ -130,7 +145,7 @@ def test_pdf_demo_owner_boundary(tmp_path, password, allowed):
         identity = runtime.store.add_file("/", "reading.pdf", 7, 3)["id"]
         sign_in(client, password)
         assert client.get(path(identity)).status_code == (200 if allowed else 403)
-        begin = client.post(path(identity) + "/session", json={}, headers=ORIGIN)
+        begin = begin_session(client, path(identity) + "/session")
         assert begin.status_code == (200 if allowed else 403)
         if not allowed:
             assert begin.json()["code"] == "PDF_PROGRESS_OWNER_ONLY"

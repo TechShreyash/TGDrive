@@ -122,6 +122,8 @@ describe("owner PDF progress", () => {
         vi.useFakeTimers();
         const writes: Record<string, unknown>[] = [];
         const fetcher = vi.fn(async (_url: string, options: RequestInit) => {
+            if (options.method === "GET")
+                return Response.json({ generation: null });
             if (options.method === "POST")
                 return Response.json({
                     session_id: "a".repeat(32),

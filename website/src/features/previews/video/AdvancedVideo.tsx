@@ -6,6 +6,7 @@ import {
     useRef,
     useState,
 } from "react";
+import { createLocalProgressWriter } from "../localProgressWriter";
 import { createPortal } from "react-dom";
 import { Copy, LoaderCircle, Play, RefreshCw } from "lucide-react";
 import { Button, Group, Textarea } from "@mantine/core";
@@ -297,6 +298,9 @@ export default function AdvancedVideo({
     const progressWriter = useRef<ReturnType<
         typeof createVideoProgressWriter
     > | null>(null);
+    const localWriter = useRef<ReturnType<
+        typeof createLocalProgressWriter
+    > | null>(null);
     const progressAccess = useRef(progressMode);
     progressAccess.current = progressMode;
     const progressActive = useRef(false);
@@ -321,6 +325,8 @@ export default function AdvancedVideo({
                 progressWriter.current = newProgressWriter();
             progressWriter.current?.start();
         }
+        if (manual || playbackHasStarted.current)
+            void localWriter.current?.start().catch(() => {});
         flushProgress.current?.();
     };
     const finalizeProgress = () => {
@@ -361,6 +367,11 @@ export default function AdvancedVideo({
         setContinueTime(null);
         progressWriter.current =
             progressMode === "server" ? newProgressWriter() : null;
+        const deviceWriter =
+            progressMode === "share" || progressMode === "demo"
+                ? createLocalProgressWriter("video", progressMode, fileId)
+                : null;
+        localWriter.current = deviceWriter;
         if (progressMode === "server") {
             if (manualPosition.current) {
                 acceptCurrentProgress();
@@ -411,13 +422,18 @@ export default function AdvancedVideo({
             if (progressMode === "share" || progressMode === "demo") {
                 const saved = closingPosition.current?.();
                 if (saved)
-                    saveVideoPosition(
-                        fileId,
-                        saved.time,
-                        progressMode,
-                        saved.duration,
-                    );
+                    void deviceWriter
+                        ?.save(() => {
+                            saveVideoPosition(
+                                fileId,
+                                saved.time,
+                                progressMode,
+                                saved.duration,
+                            );
+                        })
+                        .catch(() => {});
             }
+            deviceWriter?.close();
             finalizeProgress();
             decision.current = "pending";
         };
@@ -623,8 +639,14 @@ export default function AdvancedVideo({
             const access = progressAccess.current;
             if (access === "server")
                 progressWriter.current?.save(time, lastPlayback.duration);
-            else if (access === "share" || access === "demo")
-                saveVideoPosition(fileId, time, access, lastPlayback.duration);
+            else if (access === "share" || access === "demo") {
+                const { duration } = lastPlayback;
+                void localWriter.current
+                    ?.save(() => {
+                        saveVideoPosition(fileId, time, access, duration);
+                    })
+                    .catch(() => {});
+            }
             lastSavedAt = now;
         };
         const startWatching = (played = false) => {
@@ -660,6 +682,8 @@ export default function AdvancedVideo({
                     progressWriter.current = newProgressWriter();
                 progressWriter.current?.start();
             }
+            if (decision.current === "ready" && playbackHasStarted.current)
+                void localWriter.current?.start().catch(() => {});
             finished = false;
             if (decision.current === "ready") setContinueTime(null);
         };
@@ -796,6 +820,7 @@ export default function AdvancedVideo({
         const closeProgress = () => {
             flushPosition();
             progressWriter.current?.close();
+            localWriter.current?.close();
             playbackHasStarted.current = false;
         };
         const onVisibilityChange = () => {

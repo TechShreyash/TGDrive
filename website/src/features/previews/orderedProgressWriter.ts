@@ -15,6 +15,7 @@ export function createOrderedProgressWriter<Snapshot extends object>(
     onProblem: (message: string) => void,
     onSaved?: (value: unknown) => void,
 ) {
+    const generationRead = new AbortController();
     const prefix = kind.toUpperCase() + "_PROGRESS_";
     const subject = kind === "video" ? "video" : "PDF";
     const sessionName = kind === "video" ? "playback" : "reading";
@@ -106,16 +107,41 @@ export function createOrderedProgressWriter<Snapshot extends object>(
     };
     const begin = () => {
         if (beginning || closed || stopped) return;
-        beginning = request<{
-            session_id: string;
-            progress: unknown;
-            save_interval_seconds: number;
-        }>(
+        beginning = request<{ generation: string | null }>(
             url + "/session",
-            {},
-            { method: "POST", keepalive: true, notifySessionExpiry: false },
+            undefined,
+            {
+                cache: "no-store",
+                signal: generationRead.signal,
+                notifySessionExpiry: false,
+            },
         )
+            .then(({ generation }) => {
+                if (closed) return;
+                if (
+                    generation !== null &&
+                    (typeof generation !== "string" ||
+                        !/^[0-9a-f]{64}$/.test(generation))
+                )
+                    throw new Error(
+                        "The progress generation could not be verified.",
+                    );
+                return request<{
+                    session_id: string;
+                    progress: unknown;
+                    save_interval_seconds: number;
+                }>(
+                    url + "/session",
+                    { expected_generation: generation },
+                    {
+                        method: "POST",
+                        keepalive: true,
+                        notifySessionExpiry: false,
+                    },
+                );
+            })
             .then((result) => {
+                if (!result) return;
                 if (
                     !/^[A-Za-z0-9_-]{32}$/.test(result.session_id) ||
                     !Number.isFinite(result.save_interval_seconds) ||
@@ -149,6 +175,7 @@ export function createOrderedProgressWriter<Snapshot extends object>(
         close() {
             if (closed) return;
             closed = true;
+            generationRead.abort();
             clearTimeout(timer);
             if (!latest || !beginning) return;
             const finish = (async () => {

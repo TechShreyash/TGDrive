@@ -118,6 +118,77 @@ def test_owner_pdf_page_crosses_contexts_without_device_import(
         other_context.close()
 
 
+def test_pdf_pointer_and_boundary_scroll_do_not_claim_progress(server, desktop):
+    _, page = desktop
+    login(page, server.url)
+    page.get_by_role("button", name="Preview samples", exact=True).press("Enter")
+    activations = []
+    page.on(
+        "request",
+        lambda request: (
+            activations.append(request)
+            if request.method == "POST"
+            and request.url.endswith("/pdf-progress/session")
+            else None
+        ),
+    )
+    dialog, identity = _open_pdf(page)
+    assert_rendered_pdf_page(page, "long.pdf", 1)
+    region = dialog.get_by_role("region", name="long.pdf PDF pages")
+    region.click()
+    region.hover()
+    page.mouse.wheel(0, -300)
+    expect(dialog.get_by_label("Page", exact=True)).to_have_value("1")
+    assert page.request.get(
+        server.url + f"/api/v1/files/{identity}/pdf-progress"
+    ).json() == {"progress": None}
+    assert activations == []
+    _page(dialog, 5)
+    _saved(page, server, identity, 5)
+    assert len(activations) == 1
+
+
+def test_anonymous_pdf_tabs_keep_newer_local_position(server, browser, desktop):
+    _, owner = desktop
+    login(owner, server.url)
+    owner.get_by_role("button", name="Preview samples", exact=True).press("Enter")
+    _, identity = _open_pdf(owner)
+    share = owner.request.post(
+        server.url + "/api/v1/shares", data={"path": "/" + identity}
+    ).json()
+    url = server.url + "/embed?path=/" + identity + "&auth=" + share["auth"]
+    context = browser.new_context()
+    key = "tgdrive.pdf.positions.v1:share"
+    try:
+        older = context.new_page()
+        older.goto(url)
+        _page(preview_dialog(older), 4)
+        older.wait_for_function(
+            "([key,id])=>JSON.parse(localStorage.getItem(key))?.[id]?.page_number===4",
+            arg=[key, identity],
+        )
+        newer = context.new_page()
+        newer.goto(url)
+        expect(preview_dialog(newer).get_by_label("Page", exact=True)).to_have_value(
+            "4"
+        )
+        _page(preview_dialog(newer), 8)
+        newer.wait_for_function(
+            "([key,id])=>JSON.parse(localStorage.getItem(key))?.[id]?.page_number===8",
+            arg=[key, identity],
+        )
+        older.goto("about:blank")
+        newer.reload()
+        expect(preview_dialog(newer).get_by_label("Page", exact=True)).to_have_value(
+            "8"
+        )
+        assert owner.request.get(
+            server.url + f"/api/v1/files/{identity}/pdf-progress"
+        ).json() == {"progress": None}
+    finally:
+        context.close()
+
+
 def test_pdf_manual_navigation_wins_over_late_saved_page(server, desktop):
     _, page = desktop
     page.add_init_script("""{

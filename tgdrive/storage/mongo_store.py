@@ -2006,13 +2006,29 @@ class MongoStore:
                 result[node["_id"]] = copy.deepcopy(node["video_progress"])
             return result
 
-    def begin_video_progress(self, item_id):
-        return self._begin_progress(item_id)
+    @staticmethod
+    def _writer_generation(writer):
+        return (
+            hashlib.sha256(writer["id"].encode("ascii")).hexdigest() if writer else None
+        )
 
-    def begin_pdf_progress(self, item_id):
-        return self._begin_progress(item_id, pdf=True)
+    def video_progress_generation(self, item_id):
+        with self._transaction(snapshot=True):
+            node = self._progress_node(item_id)
+            return self._writer_generation(node.get("video_progress_session"))
 
-    def _begin_progress(self, item_id, *, pdf=False):
+    def pdf_progress_generation(self, item_id):
+        with self._transaction(snapshot=True):
+            node = self._progress_node(item_id, pdf=True)
+            return self._writer_generation(node.get("pdf_progress_session"))
+
+    def begin_video_progress(self, item_id, expected_generation):
+        return self._begin_progress(item_id, expected_generation)
+
+    def begin_pdf_progress(self, item_id, expected_generation):
+        return self._begin_progress(item_id, expected_generation, pdf=True)
+
+    def _begin_progress(self, item_id, expected_generation, *, pdf=False):
         from tgdrive.storage.pdf_progress import PdfProgressError, validate_pdf_state
         from tgdrive.storage.video_progress import (
             VideoProgressError,
@@ -2025,6 +2041,12 @@ class MongoStore:
         error_type = PdfProgressError if pdf else VideoProgressError
         with self._transaction(write=True):
             node = self._progress_node(item_id, pdf=pdf, write=True)
+            previous = node.get(session_field)
+            if self._writer_generation(previous) != expected_generation:
+                raise error_type(
+                    f"Another {label} reader took over progress. Reopen this file.",
+                    code=f"{label.upper()}_PROGRESS_SESSION_CHANGED",
+                )
             writer = {
                 "id": secrets.token_urlsafe(24),
                 "sequence": 0,

@@ -138,6 +138,8 @@ describe("bounded thumbnail video progress", () => {
         vi.stubGlobal(
             "fetch",
             vi.fn(async (_url: string, options: RequestInit) => {
+                if (options.method === "GET")
+                    return Response.json({ generation: null });
                 if (options.method === "POST")
                     return Response.json({
                         session_id: "a".repeat(32),
@@ -335,7 +337,11 @@ describe("owner server video progress", () => {
             writes.push(body);
             return Response.json({ progress: { ...body, updated_at: 1000 } });
         });
-        vi.stubGlobal("fetch", fetcher);
+        vi.stubGlobal("fetch", (url: string, options: RequestInit) =>
+            options.method === "GET"
+                ? Promise.resolve(Response.json({ generation: null }))
+                : fetcher(url, options),
+        );
         return { fetcher, writes };
     }
     it("loads only owner API data without importing device-local history or share authority", async () => {
@@ -424,6 +430,24 @@ describe("owner server video progress", () => {
         expect(writes).toHaveLength(3);
         expect(stored.size).toBe(0);
     });
+    it("does not send a delayed activation after closing during its generation read", async () => {
+        vi.useFakeTimers();
+        let release!: (response: Response) => void;
+        const fetcher = vi.fn(
+            () =>
+                new Promise<Response>((resolve) => {
+                    release = resolve;
+                }),
+        );
+        vi.stubGlobal("fetch", fetcher);
+        const writer = createVideoProgressWriter("file", vi.fn());
+        writer.start();
+        writer.save(8, 100);
+        writer.close();
+        release(Response.json({ generation: null }));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(fetcher).toHaveBeenCalledTimes(1);
+    });
     it("retains the owned closing save when session creation finishes after close", async () => {
         vi.useFakeTimers();
         let release!: (value: Response) => void;
@@ -431,6 +455,8 @@ describe("owner server video progress", () => {
         vi.stubGlobal(
             "fetch",
             vi.fn(async (_url: string, options: RequestInit) => {
+                if (options.method === "GET")
+                    return Response.json({ generation: null });
                 if (options.method === "POST")
                     return new Promise<Response>((resolve) => {
                         release = resolve;
@@ -445,6 +471,7 @@ describe("owner server video progress", () => {
         const writer = createVideoProgressWriter("file", vi.fn());
         writer.start();
         writer.save(8, 100);
+        await vi.advanceTimersByTimeAsync(0);
         writer.close();
         release(Response.json(session));
         await vi.advanceTimersByTimeAsync(0);
@@ -568,17 +595,18 @@ describe("owner server video progress", () => {
     it("does not reclaim a writer or publish a closing save after a conflict", async () => {
         vi.useFakeTimers();
         const problem = vi.fn();
-        const fetcher = vi.fn(async (_url: string, options: RequestInit) =>
-            options.method === "POST"
-                ? Response.json(session)
-                : Response.json(
-                      {
-                          code: "VIDEO_PROGRESS_SESSION_CHANGED",
-                          detail: "Newer writer",
-                      },
-                      { status: 409 },
-                  ),
-        );
+        const fetcher = vi.fn(async (_url: string, options: RequestInit) => {
+            if (options.method === "GET")
+                return Response.json({ generation: null });
+            if (options.method === "POST") return Response.json(session);
+            return Response.json(
+                {
+                    code: "VIDEO_PROGRESS_SESSION_CHANGED",
+                    detail: "Newer writer",
+                },
+                { status: 409 },
+            );
+        });
         vi.stubGlobal("fetch", fetcher);
         const writer = createVideoProgressWriter("file", problem);
         writer.start();
@@ -591,16 +619,21 @@ describe("owner server video progress", () => {
         await vi.advanceTimersByTimeAsync(10000);
         writer.close();
         await vi.advanceTimersByTimeAsync(0);
-        expect(fetcher).toHaveBeenCalledTimes(2);
+        expect(fetcher).toHaveBeenCalledTimes(3);
     });
     it("does not claim ownership later after a rejected activation", async () => {
         vi.useFakeTimers();
         const problem = vi.fn();
-        const fetcher = vi.fn(async () =>
-            Response.json(
-                { code: "VIDEO_PROGRESS_RATE_LIMITED", detail: "Wait" },
-                { status: 429, headers: { "Retry-After": "1" } },
-            ),
+        const fetcher = vi.fn(async (_url: string, options: RequestInit) =>
+            options.method === "GET"
+                ? Response.json({ generation: null })
+                : Response.json(
+                      {
+                          code: "VIDEO_PROGRESS_SESSION_CHANGED",
+                          detail: "Newer writer",
+                      },
+                      { status: 409 },
+                  ),
         );
         vi.stubGlobal("fetch", fetcher);
         const writer = createVideoProgressWriter("file", problem);
@@ -610,9 +643,9 @@ describe("owner server video progress", () => {
         writer.start();
         writer.close();
         await vi.advanceTimersByTimeAsync(0);
-        expect(fetcher).toHaveBeenCalledTimes(1);
+        expect(fetcher).toHaveBeenCalledTimes(2);
         expect(problem).toHaveBeenCalledWith(
-            expect.stringContaining("progress could not be saved"),
+            expect.stringContaining("Another playback session"),
         );
     });
     it("paces regular rate rejections and clears the problem only after an acknowledged save", async () => {
@@ -622,6 +655,8 @@ describe("owner server video progress", () => {
         vi.stubGlobal(
             "fetch",
             vi.fn(async (_url: string, options: RequestInit) => {
+                if (options.method === "GET")
+                    return Response.json({ generation: null });
                 if (options.method === "POST") return Response.json(session);
                 if (++attempts === 1)
                     return Response.json(
