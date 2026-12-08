@@ -260,18 +260,32 @@ async def test_live_entry_serializes_full_pipeline_and_keeps_only_active_claim(
         await dispose(manager)
 
 
-async def test_accepted_intake_survives_reloaded_journal_and_discards_partial_bytes(
-    tmp_path,
-):
+@pytest.mark.parametrize("stage", ["queued", "receiving", "published", "legacy retry"])
+async def test_restarted_bot_intake_fails_and_a_new_message_imports(tmp_path, stage):
     mode, manager, client = await configured_intake(tmp_path)
     source = client.source(1)
     try:
-        # Accept into the journal before starting its background worker.
         await mode._file(mode.client, source)
         record = manager.registry.list()[0]
         path = Path(record.context["local_path"])
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"partial")
+        poster = path.with_name(path.name + ".poster.jpg")
+        poster.write_bytes(b"poster")
+        unowned = path.parent / "keep.part"
+        unowned.write_bytes(b"keep")
+        record.context.update(staging_size=40, staging_written=7)
+        saved = None
+        if stage == "published":
+            saved = manager.store.add_file("/", "kept.bin", 88, 8)
+            record.context.update(kind="upload", metadata_committed=True)
+        if stage == "legacy retry":
+            record.context.update(kind="upload", restart_retryable=True)
+        status = {
+            "queued": TransferStatus.QUEUED,
+            "legacy retry": TransferStatus.ERROR,
+        }.get(stage, TransferStatus.RUNNING)
+        await manager.registry.update(record.id, status=status, phase=stage)
         await manager.close()
         await mode.stop()
         manager.registry.close()
@@ -282,18 +296,107 @@ async def test_accepted_intake_survives_reloaded_journal_and_discards_partial_by
             store=manager.store,
             transfers=manager,
         )
+        replacement.folder_settings.value = mode.folder_settings.value
         await manager.recover()
         await replacement.start()
         try:
+            old = manager.registry.get(record.id)
+            assert old.status is TransferStatus.ERROR
+            assert old.as_dict()["phase"] == "interrupted"
+            assert old.as_dict()["interrupted_upload_recovery"] == "start_again"
+            assert old.error and "Send the attachment again" in old.error
+            assert old.task is None
+            assert client.downloads == []
+            assert not path.exists() and not poster.exists()
+            assert unowned.read_bytes() == b"keep"
+            assert staging_usage(manager) == (0, 0)
+            with pytest.raises(ValueError, match="Send the attachment again"):
+                await manager.retry_job(old.id)
+            await replacement._file(replacement.client, source)
+            assert len(manager.registry.list()) == 1
+            await replacement._file(replacement.client, client.source(2))
             await settled(replacement.intake)
-            assert client.downloads == [1]
-            assert manager.registry.get(record.id).status is TransferStatus.COMPLETED
-            assert not path.exists()
-            assert len(manager.store.list_directory("/")) == 1
+            assert client.downloads == [2]
+            assert old.status is TransferStatus.ERROR
+            assert len(manager.store.list_directory("/")) == (2 if saved else 1)
+            if saved:
+                assert manager.store.get_file("/" + saved["id"]) == saved
         finally:
             await manager.close()
             await replacement.stop()
     finally:
+        await dispose(manager)
+
+
+@pytest.mark.parametrize("evidence", ["send_started", "bot_copy_message_id"])
+async def test_restarted_unencrypted_copy_tells_owner_to_check_my_files(
+    tmp_path, monkeypatch, evidence
+):
+    mode, manager, client = await configured_intake(tmp_path, encrypted=False)
+    source = client.source(1)
+    try:
+        await mode._file(mode.client, source)
+        row = manager.registry.list()[0]
+        saved = manager.store.add_file("/", "saved.bin", 88, 8)
+        row.context[evidence] = True if evidence == "send_started" else 88
+        await manager.registry.update(row.id, status=TransferStatus.RUNNING)
+        await manager.close()
+        manager.registry.close()
+        manager.registry = registry_for(tmp_path)
+        client.get_messages = AsyncMock(wraps=client.get_messages)
+        delete = AsyncMock()
+        monkeypatch.setattr(client, "delete_messages", delete, raising=False)
+        await manager.recover()
+        await mode.start()
+        restored = manager.registry.get(row.id)
+        assert restored.status is TransferStatus.ERROR
+        assert restored.requires_new_upload
+        assert restored.error and "Check My Files" in restored.error
+        assert not restored.bot_intake_review_required
+        assert manager.store.get_file("/" + saved["id"]) == saved
+        client.get_messages.assert_not_awaited()
+        assert client.copies == []
+        delete.assert_not_awaited()
+    finally:
+        await manager.close()
+        await mode.stop()
+        await dispose(manager)
+
+
+async def test_interrupted_bot_staging_cleanup_retries_after_disk_error(
+    tmp_path, monkeypatch
+):
+    mode, manager, client = await configured_intake(tmp_path)
+    try:
+        await mode._file(mode.client, client.source(1))
+        record = manager.registry.list()[0]
+        path = Path(record.context["local_path"])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"partial")
+        await manager.close()
+        manager.registry.close()
+        manager.registry = registry_for(tmp_path)
+
+        unlink = Path.unlink
+
+        def blocked(candidate, *args, **kwargs):
+            if candidate == path:
+                raise PermissionError("simulated staging error")
+            return unlink(candidate, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "unlink", blocked)
+            await manager.recover()
+            assert path.read_bytes() == b"partial"
+
+        restored = manager.registry.get(record.id)
+        assert restored.status is TransferStatus.ERROR
+        assert staging_usage(manager) == (7, 0)
+        await manager.reclaim_interrupted_bot_staging()
+        assert not path.exists()
+        assert staging_usage(manager) == (0, 0)
+    finally:
+        await mode.stop()
         await dispose(manager)
 
 

@@ -447,6 +447,11 @@ class BotMode:
             ),
         )
         record = await self.intake.submit(operation[:32], size, context)
+        if record.requires_new_upload:
+            await self._feedback(
+                message, None, f"<b>Import failed</b>\n{escape(record.error or '')}"
+            )
+            return
         folder = escape(record.context["bot_folder_label"])
         encryption = "On" if record.context["bot_encrypt"] else "Off"
         await self._feedback(

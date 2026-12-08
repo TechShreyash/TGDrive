@@ -213,6 +213,12 @@ class Governor:
     async def tick(self) -> None:
         service = self._service()
         manager = getattr(self.runtime, "transfers", None)
+        reclaim_bot = getattr(manager, "reclaim_interrupted_bot_staging", None)
+        if reclaim_bot is not None:
+            try:
+                await reclaim_bot()
+            except DatabaseUnavailable:
+                logger.warning("Could not save interrupted bot staging cleanup")
         reclaim = getattr(manager, "reclaim_interrupted_workspace_staging", None)
         if reclaim is not None:
             try:

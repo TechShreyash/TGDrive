@@ -496,6 +496,7 @@ remain available to choose originals, retry or cancel once the endpoints are rea
 **Clear history** removes finished entries across all pages, ignoring the current
 filter/search. It cannot be undone. It keeps stored files, active work and uploads
 still needing originals, including failed uploads with resumable [receipts](reference.md#terms-used-here).
+Bot imports that still have a temporary copy to clean up or review remain visible.
 Folders with unfinished files retain their rows until cleared after completion.
 Server history clears for all devices; browser-only history clears here.
 
@@ -782,11 +783,11 @@ Transfers when Telegram can deliver its reply. Use that action to continue the
 same import.
 
 Reprocessing the same incoming message reuses its transfer instead of downloading
-twice. After restart, files still waiting to start resume when the main bot
-reconnects. An interrupted running import shows **Failed** and waits for **Retry**.
-An incomplete download restarts from zero. A fully received upload retains its
-staged file for retry. Telegram must still retain the source attachment and allow
-the bot to read it.
+twice. A restart ends queued and active bot imports. They appear under **Failed**
+and TGDrive clears their local staging. Send the attachment as a new Telegram
+message to start another import. If an unencrypted import was interrupted
+after sending began, check My Files before resending. Files already saved there
+stay available.
 
 ### Pooled bot imports and temporary copies
 
@@ -809,14 +810,16 @@ pressure. Existing work can continue. The main bot reads the original private
 attachment when pooled receipt is unavailable or a temporary copy still needs
 attention.
 
-TGDrive journals the identity of each temporary copy and retries confirmed
-deletions independently of the import. A saved file appears under **Successful**
-even when there is a cleanup notice. If Telegram did not confirm a copy, look
-for the tagged temporary message in the storage channel and remove it if you
-can identify it. In **Transfers**, use **Review temporary copy** to confirm that you reviewed the channel.
-TGDrive keeps the original job outcome. Confirmation does not send a new copy
-or delete any messages. The original private-chat attachment is preserved.
-Pending cleanup remains visible after a restart and when clearing history.
+A saved file appears under **Successful** while cleanup is pending. After a
+restart, TGDrive deletes a temporary Telegram copy only when the import succeeded
+and the copy's identity can be verified. Unfinished imports release local staging
+and leave any remaining Telegram copy for you to review.
+
+When **Transfers** shows **Review temporary copy**, check the storage channel
+for the tagged temporary message. Remove it only if you can identify it.
+Confirming the review clears the notice and keeps the transfer's result.
+The original private-chat attachment and files saved in My Files remain intact.
+Clearing history keeps rows that still need cleanup or review.
 
 
 If the bot says **Upload could not be confirmed**, check the drive before
