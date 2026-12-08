@@ -429,8 +429,10 @@ member. Newer tasks come first, with task identity breaking timestamp ties.
 
 Start a cursor traversal without either cursor field. When `has_more` is true,
 pass the returned `next_before` and `next_before_id` as `before` and `before_id`
-with the same filter and limit. Use the returned ID as written, including the
-`folder:` prefix for folder cursors. Start again to see changes to the history.
+with the same filter and limit. Use the returned ID as written, including its
+`job:` or `folder:` prefix. Cursors saved before grouped paging have no prefix
+and continue in the original job order until the end of that traversal. Start
+again without a cursor to see the current grouped history.
 
 ## Recent files
 

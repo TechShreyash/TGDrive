@@ -7,9 +7,15 @@ import secrets
 from typing import Any
 
 from pymongo import UpdateOne
+from pymongo.client_session import ClientSession
 
 from tgdrive.transfers.task_history import (
     STATUS_RANKS,
+    HistoryJob,
+    HistoryPage,
+    HistoryQuery,
+    ProjectedTask,
+    TaskPosition,
     cursor_page,
     observe_task,
     ordered_members,
@@ -308,54 +314,28 @@ class TaskHistoryIndex:
             return next(cursor, {}).get("total", 0), None
 
     def numbered(
-        self,
-        live,
-        *,
-        status,
-        page,
-        limit,
-        query,
-        offset,
-        exclude_folders,
-        cursor=False,
-        before=None,
-    ):
+        self, live: list[HistoryJob], options: HistoryQuery
+    ) -> HistoryPage | None:
         with self.backend.client.start_session(snapshot=True) as session:
             head = self._header(session)
             if head is None or not head["ready"] or "total_tasks" not in head:
                 return None
             return self._numbered(
-                session,
-                head["generation"],
-                live,
-                status=status,
-                page=page,
-                limit=limit,
-                query=query,
-                offset=offset,
-                excluded={"folder:" + identity for identity in exclude_folders},
-                archived_total=head["total_tasks"],
-                cursor=cursor,
-                before=before,
+                session, head["generation"], live, options, head["total_tasks"]
             )
 
     def _numbered(
         self,
-        session,
-        generation,
-        live,
-        *,
-        status,
-        page,
-        limit,
-        query,
-        offset,
-        excluded,
-        archived_total,
-        cursor,
-        before,
-    ):
-        overlays = {}
+        session: ClientSession,
+        generation: str,
+        live: list[HistoryJob],
+        options: HistoryQuery,
+        archived_total: int,
+    ) -> HistoryPage:
+        status, query, limit = options.status, options.query, options.limit
+        page, offset, before = options.page, options.offset, options.before
+        excluded = {"folder:" + identity for identity in options.exclude_folders}
+        overlays: dict[str, ProjectedTask] = {}
         for row in live:
             observe_task(overlays, row, query, excluded)
 
@@ -413,14 +393,13 @@ class TaskHistoryIndex:
                 {"created_at": at, "task_id": {"$lt": identity}},
             ]
         search = self._search_tasks(filters, query, generation) if query else None
-        if cursor:
+        if options.cursor:
             window = self._page(session, filters, search, extra, 0, limit + 1)
             selected = [row["task_id"] for row in window[:limit]]
             jobs = self._members(session, selected, live)
             return cursor_page(
                 jobs,
                 task_key(window[limit - 1]) if len(window) > limit else None,
-                len(window) > limit,
             )
         requested_offset = (page - 1) * limit if offset is None else offset
         search_rows = None
@@ -459,7 +438,9 @@ class TaskHistoryIndex:
             "next_offset": min(total, offset + limit),
         }
 
-    def _members(self, session, selected, live):
+    def _members(
+        self, session: ClientSession, selected: list[str], live: list[HistoryJob]
+    ) -> list[HistoryJob]:
         if not selected:
             return []
         with self.jobs.find(
@@ -469,7 +450,17 @@ class TaskHistoryIndex:
         ) as cursor:
             return ordered_members(selected, (row["summary"] for row in cursor), live)
 
-    def _page(self, session, filters, search, extra, offset, limit, *, rows=None):
+    def _page(
+        self,
+        session: ClientSession,
+        filters: dict[str, Any],
+        search: list[dict[str, Any]] | None,
+        extra: list[ProjectedTask],
+        offset: int,
+        limit: int,
+        *,
+        rows: list[TaskPosition] | None = None,
+    ) -> list[TaskPosition]:
         skip, size = _page_window(offset, limit, extra)
         if rows is None:
             if search is not None:

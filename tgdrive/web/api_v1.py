@@ -46,6 +46,7 @@ from tgdrive.storage.store import (
 )
 from tgdrive.telegram.client_pool import current_upload_limit
 from tgdrive.transfers.manager import PartialDeletionError
+from tgdrive.transfers.task_history import HistoryPage
 from tgdrive.transfers.transfer_locations import enrich_locations, locate_transfer
 from tgdrive.transfers.uploads import CHUNK_SIZE, ResumableUploads, UploadError
 from tgdrive.web.archive_api import ArchivePassword
@@ -814,7 +815,7 @@ def register_routes(
         before_id: str | None = Query(
             default=None,
             max_length=135,
-            pattern=r"^(?:folder:)?[A-Za-z0-9_-]{1,128}$",
+            pattern=r"^(?:(?:job|folder):)?[A-Za-z0-9_-]{1,128}$",
         ),
         q: str = Query(default="", max_length=MAX_NAME_LENGTH),
         page: int | None = Query(default=None, ge=1),
@@ -825,9 +826,13 @@ def register_routes(
             raise HTTPException(400, "Use either a numbered page or a history cursor")
         response.headers["Cache-Control"] = "no-store"
         registry = get_manager(request).registry
+        result: HistoryPage
         if page is not None:
             result = await registry.task_history(
-                status=status, limit=limit, page=page, query=q
+                status=status,
+                limit=limit,
+                page=page,
+                query=q,
             )
         else:
             result = await registry.history(
@@ -849,7 +854,7 @@ def register_routes(
             for row in result["jobs"]:
                 row["queue"] = estimate(row["id"])
         await asyncio.to_thread(enrich_locations, get_store(request), result["jobs"])
-        return result
+        return dict(result)
 
     @app.delete("/api/v1/transfers/history", dependencies=admin)
     async def clear_transfer_history(
@@ -885,7 +890,7 @@ def register_routes(
             for row in result["jobs"]:
                 row["queue"] = estimate(row["id"])
         await asyncio.to_thread(enrich_locations, get_store(request), result["jobs"])
-        return result
+        return dict(result)
 
     @app.post("/api/v1/transfers/location", dependencies=admin)
     async def transfer_location(

@@ -7,18 +7,20 @@ import copy
 import errno
 import logging
 import math
+import re
 import secrets
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from functools import wraps
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from aiohttp import ClientConnectionError, ClientPayloadError
+from pymongo.client_session import ClientSession
 from pymongo.collection import Collection
 from pymongo.errors import PyMongoError
 from telethon.errors import RpcCallFailError, ServerError, TimedOutError
@@ -29,10 +31,18 @@ from tgdrive.storage.mongo import DatabaseUnavailable
 from tgdrive.transfers.task_history import (
     FOLDER_KINDS,
     STATUS_RANKS,
-    cursor_anchor,
+    CursorHistoryPage,
+    HistoryCursor,
+    HistoryJob,
+    HistoryPage,
+    HistoryQuery,
+    NumberedHistoryPage,
+    ProjectedTask,
     cursor_page,
     fold_name,
     folder_identity,
+    job_key,
+    legacy_statuses,
     observe_task,
     ordered_members,
     task_identity,
@@ -1254,19 +1264,72 @@ class TransferRegistry:
         self._last_progress_commit.pop(transfer_id, None)
         self._logged.pop(transfer_id, None)
 
-    async def history(self, *, status="all", before=None, limit=50, query=""):
-        return await self._read_history(
-            status=status,
-            limit=limit,
-            page=1,
-            offset=None,
-            query=query,
-            cursor=True,
-            before=cursor_anchor(before),
-            exclude_folders=(),
+    async def history(
+        self,
+        *,
+        status: str = "all",
+        before: HistoryCursor | None = None,
+        limit: int = 50,
+        query: str = "",
+    ) -> CursorHistoryPage:
+        result = await self._read_history(
+            HistoryQuery(
+                status=status, limit=limit, query=query, cursor=True, before=before
+            )
         )
+        return cast(CursorHistoryPage, result)
 
-    def _task_archive_rows(self, selected=None, *, session=None):
+    def _legacy_history(
+        self, live: list[HistoryJob], options: HistoryQuery, before: HistoryCursor
+    ) -> CursorHistoryPage:
+        """Continue an in-flight traversal using the original ungrouped cursor."""
+        statuses = legacy_statuses(options.status)
+
+        def matches(row: HistoryJob) -> bool:
+            return (
+                row.get("kind") != "delete"
+                and row["status"] in statuses
+                and job_key(row) < before
+                and options.query in fold_name(row.get("name", ""))
+            )
+
+        if self._mongo is None:
+            archived = (
+                copy.deepcopy(row)
+                for row in list(self._history.values())
+                if matches(row)
+            )
+        else:
+            at, identity = before
+            archive_filter: dict[str, Any] = {
+                "archived": True,
+                "status": {"$in": list(statuses)},
+                "$or": [
+                    {"created_at": {"$lt": at}},
+                    {"created_at": at, "_id": {"$lt": identity}},
+                ],
+            }
+            if options.query:
+                archive_filter["search_name"] = {"$regex": re.escape(options.query)}
+            cursor = (
+                self._mongo.find(archive_filter)
+                .sort([("created_at", -1), ("_id", -1)])
+                .limit(options.limit + 1)
+            )
+            try:
+                archived = iter([row["summary"] for row in cursor])
+            finally:
+                cursor.close()
+        members = {row["id"]: row for row in archived}
+        members.update((row["id"], row) for row in live if matches(row))
+        ordered = sorted(members.values(), key=job_key, reverse=True)
+        jobs = ordered[: options.limit]
+        anchor = job_key(jobs[-1]) if len(ordered) > options.limit else None
+        return cursor_page(jobs, anchor)
+
+    def _task_archive_rows(
+        self, selected: set[str] | None = None, *, session: ClientSession | None = None
+    ) -> Iterator[HistoryJob]:
         """Only read full summaries for selected tasks."""
         if self._mongo is not None:
             query: dict[str, Any] = {"archived": True}
@@ -1317,21 +1380,13 @@ class TransferRegistry:
                 yield copy.deepcopy(row)
 
     def _numbered_history(
-        self,
-        live,
-        *,
-        status,
-        page,
-        limit,
-        query,
-        offset,
-        exclude_folders,
-        cursor=False,
-        before=None,
-    ):
+        self, live: list[HistoryJob], options: HistoryQuery
+    ) -> HistoryPage:
         live_ids = {row["id"] for row in live}
-        tasks = {}
-        excluded = {"folder:" + identity for identity in exclude_folders}
+        tasks: dict[str, ProjectedTask] = {}
+        excluded = {"folder:" + identity for identity in options.exclude_folders}
+        status, query, limit = options.status, options.query, options.limit
+        page, offset, before = options.page, options.offset, options.before
 
         # Read task summaries and selected members from the same MongoDB view
         # while the index is rebuilding.
@@ -1378,11 +1433,9 @@ class TransferRegistry:
             )
             jobs = ordered_members(selected, archived, live)
         has_more = offset + limit < total
-        if cursor:
+        if options.cursor:
             return cursor_page(
-                jobs,
-                task_key(tasks[selected[-1]]) if selected else None,
-                has_more,
+                jobs, task_key(tasks[selected[-1]]) if has_more else None
             )
         return {
             "jobs": jobs,
@@ -1398,43 +1451,38 @@ class TransferRegistry:
     async def task_history(
         self,
         *,
-        status="all",
-        page=1,
-        limit=20,
-        query="",
-        offset=None,
-        exclude_folders=(),
-    ):
-        return await self._read_history(
-            status=status,
-            page=page,
-            limit=limit,
-            query=query,
-            offset=offset,
-            exclude_folders=tuple(exclude_folders),
+        status: str = "all",
+        page: int = 1,
+        limit: int = 20,
+        query: str = "",
+        offset: int | None = None,
+        exclude_folders: Iterable[str] = (),
+    ) -> NumberedHistoryPage:
+        result = await self._read_history(
+            HistoryQuery(
+                status=status,
+                page=page,
+                limit=limit,
+                query=query,
+                offset=offset,
+                exclude_folders=tuple(exclude_folders),
+            )
         )
+        return cast(NumberedHistoryPage, result)
 
-    async def _read_history(
-        self,
-        *,
-        status,
-        page,
-        limit,
-        query,
-        offset,
-        exclude_folders,
-        cursor=False,
-        before=None,
-    ):
+    async def _read_history(self, options: HistoryQuery) -> HistoryPage:
         if (
-            status not in STATUS_RANKS
-            or type(page) is not int
-            or page < 1
-            or type(limit) is not int
-            or not 1 <= limit <= 200
-            or not isinstance(query, str)
-            or len(query) > 255
-            or (offset is not None and (type(offset) is not int or offset < 0))
+            options.status not in STATUS_RANKS
+            or type(options.page) is not int
+            or options.page < 1
+            or type(options.limit) is not int
+            or not 1 <= options.limit <= 200
+            or not isinstance(options.query, str)
+            or len(options.query) > 255
+            or (
+                options.offset is not None
+                and (type(options.offset) is not int or options.offset < 0)
+            )
         ):
             raise ValueError("Invalid transfer history page")
         # Progress and recovery contexts belong to the event loop. The worker
@@ -1444,19 +1492,13 @@ class TransferRegistry:
             for record in self.list()
             if record.history_visible
         ]
-        options: dict[str, Any] = dict(
-            status=status,
-            page=page,
-            limit=limit,
-            query=fold_name(query.strip()),
-            offset=offset,
-            exclude_folders=exclude_folders,
-            cursor=cursor,
-            before=before,
-        )
+        options = replace(options, query=fold_name(options.query.strip()))
+        before = options.before
+        if before is not None and not before[1].startswith(("job:", "folder:")):
+            return await asyncio.to_thread(self._legacy_history, live, options, before)
         if self._history_index is not None:
             result = await asyncio.to_thread(
-                self._history_index.numbered, live, **options
+                self._history_index.numbered, live, options
             )
             if result is not None:
                 return result
@@ -1468,7 +1510,7 @@ class TransferRegistry:
                 self._history_builder = asyncio.create_task(
                     self._rebuild_history_index(), name="transfer-history-index"
                 )
-        return await asyncio.to_thread(self._numbered_history, live, **options)
+        return await asyncio.to_thread(self._numbered_history, live, options)
 
     async def _rebuild_history_index(self):
         index = self._history_index

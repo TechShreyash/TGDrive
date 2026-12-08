@@ -9,9 +9,9 @@ import hashlib
 import os
 import secrets
 from contextlib import closing, contextmanager
+from dataclasses import replace
 from functools import partial
 from types import SimpleNamespace
-from typing import Any
 from unittest.mock import Mock
 
 import pytest
@@ -750,7 +750,7 @@ async def test_archived_search_casefold_and_cursor_are_literal(backend):
     await registry.prune(now=time.time() + 2)
     first = await registry.history(query="STRASSE [.*]", limit=2)
     assert [row["name"] for row in first["jobs"]] == names[1:3][::-1]
-    assert first["has_more"]
+    assert first["has_more"] is True
     second = await registry.history(
         query="strasse [.*]",
         limit=2,
@@ -1160,6 +1160,7 @@ async def test_indexed_numbered_history_matches_legacy_across_rebuild_and_archiv
     import time
 
     from tgdrive.transfers import task_history_index
+    from tgdrive.transfers.task_history import HistoryQuery
     from tgdrive.transfers.task_history_index import HISTORY_INDEX
 
     monkeypatch.setattr(task_history_index, "_BATCH", 2)
@@ -1224,11 +1225,9 @@ async def test_indexed_numbered_history_matches_legacy_across_rebuild_and_archiv
     created.created_at = 18
     await registry.update(created.id, status=TransferStatus.RUNNING)
     live = [registry.history_snapshot(record) for record in registry.list()]
-    pending: dict[str, Any] = dict(
-        status="all", page=1, limit=2, query="", offset=None, exclude_folders=()
-    )
-    legacy = registry._numbered_history(live, **pending)
-    assert index.numbered(live, **pending) is None
+    pending = HistoryQuery(limit=2)
+    legacy = registry._numbered_history(live, pending)
+    assert index.numbered(live, pending) is None
     # Reopen on the durable backfill cursor and complete the index.
     registry.close()
     registry = TransferRegistry(
@@ -1251,15 +1250,15 @@ async def test_indexed_numbered_history_matches_legacy_across_rebuild_and_archiv
             no_count.setattr(
                 type(reopened_index.tasks), "count_documents", unexpected_count
             )
-            assert reopened_index.numbered(live, **pending) == legacy
+            assert reopened_index.numbered(live, pending) == legacy
 
         with monkeypatch.context() as counted:
             aggregate = Mock(wraps=reopened_index.jobs.aggregate)
             counted.setattr(reopened_index.jobs, "aggregate", aggregate)
-            options: dict[str, Any] = pending | {"query": "nested"}
-            assert reopened_index.numbered(
-                live, **options
-            ) == registry._numbered_history(live, **options)
+            options = replace(pending, query="nested")
+            assert reopened_index.numbered(live, options) == registry._numbered_history(
+                live, options
+            )
             archive_searches = [
                 call
                 for call in aggregate.call_args_list
@@ -1267,11 +1266,13 @@ async def test_indexed_numbered_history_matches_legacy_across_rebuild_and_archiv
             ]
             assert len(archive_searches) == 1
 
-        for outside in ({"page": 10**22}, {"offset": 10**22}):
-            options = pending | {"query": "nested"} | outside
-            assert reopened_index.numbered(
-                live, **options
-            ) == registry._numbered_history(live, **options)
+        for options in (
+            replace(pending, query="nested", page=10**22),
+            replace(pending, query="nested", offset=10**22),
+        ):
+            assert reopened_index.numbered(live, options) == registry._numbered_history(
+                live, options
+            )
 
         for status in ("all", "finished", "running", "completed", "error", "cancelled"):
             for query in ("", "strasse", "[*.txt]", "śummer", "nested", "no matches"):
@@ -1283,17 +1284,18 @@ async def test_indexed_numbered_history_matches_legacy_across_rebuild_and_archiv
                     (1, 4),
                     (1, 99),
                 ):
-                    options = pending | {
-                        "status": status,
-                        "query": query,
-                        "page": page,
-                        "offset": offset,
-                    }
+                    options = replace(
+                        pending,
+                        status=status,
+                        query=query,
+                        page=page,
+                        offset=offset,
+                    )
                     reopened_index = registry._history_index
                     assert reopened_index is not None
                     assert reopened_index.numbered(
-                        live, **options
-                    ) == registry._numbered_history(live, **options)
+                        live, options
+                    ) == registry._numbered_history(live, options)
 
         for status, query, expected in (
             (
@@ -1327,7 +1329,14 @@ async def test_indexed_numbered_history_matches_legacy_across_rebuild_and_archiv
                 assert [row["id"] for row in page["jobs"]] == identities
                 assert [row["id"] for row in numbered["jobs"]] == identities
                 assert page["has_more"] == (number < len(expected))
-                before = (page["next_before"], page["next_before_id"])
+                if page["has_more"] is True:
+                    before = page["next_before"], page["next_before_id"]
+
+        raw_cursor = await registry.history(
+            query="nested", before=(33, "scan-d"), limit=1
+        )
+        assert [row["id"] for row in raw_cursor["jobs"]] == ["scan-e"]
+        assert raw_cursor["next_before_id"] == "scan-e"
 
         # The derived collection and members change together when clearing.
         assert await registry.clear_history(exclude_folders=(other["id"],)) == 3
