@@ -120,6 +120,23 @@ def test_first_setup_applies_initial_connections_without_a_restart(
     assert tuple(row.id for row in manager.active) == settings.managed_client_ids
 
 
+def test_recovery_shell_session_survives_clean_catalog_initialization(
+    tmp_path, monkeypatch
+):
+    from tests.support.app_fixtures import make_settings
+    from tests.support.mongo_fixtures import register_test_backend
+    from tgdrive.core.security import SessionManager
+
+    settings = make_settings(tmp_path)
+    backend = register_test_backend(monkeypatch, settings)
+    sessions = SessionManager(b"k" * 32, 300, mongo_backend=backend)
+    token = sessions.create(recovery_shell=True)
+
+    assert initialize_if_empty(settings, cast(MongoBackend, backend))
+    assert backend.db.catalog.find_one({"_id": "catalog"}) is not None
+    assert SessionManager(b"k" * 32, 300, mongo_backend=backend).verify(token)
+
+
 def test_archive_restore_pause_blocks_old_writers_but_allows_restore_transaction():
     backend = object.__new__(MongoBackend)
     backend._write_lock = RLock()

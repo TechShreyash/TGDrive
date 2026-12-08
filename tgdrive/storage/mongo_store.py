@@ -390,17 +390,20 @@ class MongoStore:
         root = cls._node(ROOT_ID, None, "/", "folder")
 
         def initialize(session):
-            collections = _TABLES
-            if initial_settings is not None:
-                from tgdrive.recovery.mongo_backup import COLLECTIONS
+            from tgdrive.storage.mongo import database_is_empty
 
-                collections = COLLECTIONS
+            if initial_settings is not None:
                 backend.fence(session)
             if backend.db.catalog.find_one({"_id": "catalog"}, session=session):
                 raise FileExistsError("MongoDB already contains a TGDrive catalog")
-            if any(
-                backend.db[name].find_one({}, session=session) for name in collections
-            ):
+            clean = (
+                database_is_empty(backend, session=session)
+                if initial_settings is not None
+                else not any(
+                    backend.db[name].find_one({}, session=session) for name in _TABLES
+                )
+            )
+            if not clean:
                 raise CorruptStoreError("MongoDB contains incomplete catalog state")
             backend.db.catalog.insert_one(metadata, session=session)
             backend.db.nodes.insert_one(root, session=session)
