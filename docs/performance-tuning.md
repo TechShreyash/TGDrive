@@ -82,10 +82,13 @@ and unavailable readings appear separately from a reading with no observed waits
 **Accounts** shows account availability, active requests, queues and cooldowns.
 **Server resources** shows host disk, RAM, cache, and temporary upload storage.
 Temporary upload storage shows the staging budget and sampled reservations.
-Live readings update every five seconds while Performance is visible. Upload space updates while Server resources is open. Returning to the page requests a fresh reading.
+Live readings update every five seconds while Performance is visible. Expired
+live values show **Unavailable**, including while a refresh is pending. You can
+inspect timestamped chart history when live readings are delayed or unavailable. Upload space updates while Server
+resources is open. Returning to the page requests a fresh reading.
 **TGDrive library**, above the Overview charts, shows file and folder counts,
-the stored size in Telegram, and Trash totals. It updates with the live
-Performance snapshot. Open Trash to review deleted items.
+the stored size in Telegram, and Trash totals. The catalog inventory has its
+own sample. Open Trash to review deleted items.
 **Tuning** shows applied rules, links to the relevant settings, and
 **All-time totals** when recorded history is available.
 Hover or tap a chart to inspect a sample. With keyboard focus on a chart, use Left or Right to step between samples, Home or End to jump and Escape to clear. Rolling history updates every minute. A custom range keeps its selected dates.
@@ -109,9 +112,11 @@ readings expire after 15 seconds, even while a refresh is pending. The
 Performance reading's window includes time spent waiting for its response. If
 neither source has a current reading, upload disk capacity shows **Unavailable**.
 **Available after reserve** shows measured free space after the reserve. Other
-processes can change free space between readings. The upload reservation
-timestamp identifies the last successful settings refresh. Filesystem measurement
-details show what the operating system or VM reports.
+processes can change free space between readings. Upload reservations use a
+separate measurement. Their timestamp identifies the last successful reservation
+sample. The live count is unavailable after that sample expires or a reservation
+check fails. Filesystem measurement details show what the operating system or VM
+reports.
 
 Compare measurements over the same observation window, with the same workload,
 cache coverage and container limits. Check the observation time: stale, missing

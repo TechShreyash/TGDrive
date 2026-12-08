@@ -20,6 +20,7 @@ from tests.browser.test_browser_e2e import (  # noqa: E402
     desktop,  # noqa: F401 - shared pytest fixture
     expect,
     login,
+    open_admin,
     server,  # noqa: F401 - shared pytest fixture
     set_appearance,
 )
@@ -454,9 +455,42 @@ def test_cache_settings_groups_and_scoped_save(server, desktop):
     )
 
 
+def test_saved_timezone_refreshes_configuration_and_performance(server, desktop):
+    _, page = desktop
+    login(page, server.url + "/?view=settings&section=regional")
+    timezone = page.get_by_role("textbox", name="Timezone", exact=True)
+    initial = timezone.input_value()
+    zone = "Europe/London" if initial == "UTC" else "UTC"
+    timezone.fill(zone)
+
+    with (
+        page.expect_response(
+            lambda response: (
+                response.request.method == "PATCH"
+                and response.url.endswith("/api/v1/settings/performance")
+            )
+        ) as saved,
+        page.expect_response(
+            lambda response: response.url.endswith("/api/config")
+        ) as config,
+    ):
+        page.get_by_role("button", name="Save Performance Settings").click()
+    assert saved.value.ok, saved.value.text()
+    assert config.value.ok and config.value.json()["timezone"] == zone
+    expect(page.get_by_text("Timezone saved for this installation.")).to_be_visible()
+
+    open_admin(page)
+    page.get_by_role("link", name="Performance", exact=True).click()
+    page.get_by_label("Time range", exact=True).select_option("custom")
+    expect(
+        page.get_by_text(f"Chart timestamps use {zone}.", exact=False)
+    ).to_be_visible()
+
+
 def measured_snapshot(page, server):
     snapshot = page.request.get(server.url + "/api/v1/performance").json()
     now = time.time()
+    snapshot.update(reported_at=now, drive_sampled_at=now)
     snapshot["server"].update(
         at=now,
         sampled_at=now,
@@ -910,6 +944,11 @@ def test_performance_failed_poll_preserves_context_and_recovers(server, desktop)
     _, page = desktop
     login(page, server.url)
     snapshot = measured_snapshot(page, server)
+    at = snapshot["server"]["at"]
+    snapshot["telegram"]["history"] = [
+        {"at": at - 3, "active": 0, "queued": 0},
+        {"at": at, "active": 0, "queued": 0},
+    ]
     fail = False
 
     def respond(route):
@@ -935,13 +974,190 @@ def test_performance_failed_poll_preserves_context_and_recovers(server, desktop)
     )
     page.get_by_role("tab", name="Accounts", exact=True).click()
     expect(page.get_by_role("tabpanel", name="Accounts", exact=True)).to_contain_text(
-        "347 MiB"
+        "Account readings unavailable."
+    )
+    expect(page.get_by_role("region", name="Recent Telegram load")).to_contain_text(
+        "Recorded samples show no Telegram operations."
     )
     page.get_by_role("tab", name="Overview", exact=True).click()
     fail = False
     page.clock.fast_forward(5100)
     expect(page.locator(".network-readings dd")).to_have_text(["16 Mbps", "8 Mbps"])
     expect(page.locator("#performance").get_by_role("alert")).not_to_be_visible()
+
+
+def recorded_history(snapshot):
+    now = snapshot["server"]["at"]
+    recorded_samples = [
+        {**sample, "at": now - 180 + 60 * index}
+        for index, sample in enumerate(snapshot["server"]["history"][:2])
+    ]
+    return {
+        "samples": recorded_samples,
+        "bucket_seconds": 60,
+        "earliest_at": recorded_samples[0]["at"],
+        "tracked_since": recorded_samples[0]["at"],
+        "totals": {},
+    }
+
+
+def test_performance_history_loads_without_a_live_snapshot(server, desktop):
+    _, page = desktop
+    login(page, server.url)
+    recorded = recorded_history(measured_snapshot(page, server))
+    pending = []
+    page.route("**/api/v1/performance", lambda route: pending.append(route))
+    page.route(
+        "**/api/v1/performance/history?*", lambda route: route.fulfill(json=recorded)
+    )
+    with page.expect_request("**/api/v1/performance"):
+        page.goto(server.url + "/?view=performance")
+
+    try:
+        page.get_by_label("Time range", exact=True).select_option("hour")
+        expect(page.get_by_text("Recorded averages", exact=False)).to_be_visible()
+        expect(page.locator(".network-readings dd")).to_have_text(
+            ["Unavailable", "Unavailable"]
+        )
+        page.get_by_role("button", name="Inspect Server network samples").press("Home")
+        reading = page.locator(".performance-network-chart .performance-chart-tooltip")
+        expect(reading).to_be_visible()
+        before = reading.inner_text()
+        pending.pop().fulfill(status=503, json={"detail": "Snapshot unavailable"})
+        expect(page.locator("#performance").get_by_role("alert")).to_contain_text(
+            "Snapshot unavailable"
+        )
+        expect(reading).to_have_text(before, use_inner_text=True)
+    finally:
+        for route in pending:
+            route.fulfill(status=503, json={"detail": "End of fixture"})
+
+
+def test_performance_staging_loads_without_a_live_snapshot(server, desktop):
+    _, page = desktop
+    login(page, server.url)
+    snapshot = measured_snapshot(page, server)
+    management = page.request.get(server.url + "/api/v1/settings").json()
+    management["stats"].update(
+        staging_reserved_bytes=2 * 1024**3,
+        staging_budget_bytes=8 * 1024**3,
+        disk_capacity=snapshot["resource_summary"]["storage"]["cache"],
+    )
+    pending = []
+    refreshing = False
+
+    def settings(route):
+        if refreshing:
+            pending.append(route)
+        else:
+            route.fulfill(json=management)
+
+    page.clock.install()
+    page.route("**/api/v1/settings", settings)
+    page.route(
+        "**/api/v1/performance",
+        lambda route: route.fulfill(
+            status=503, json={"detail": "Snapshot unavailable"}
+        ),
+    )
+    page.goto(server.url + "/?view=performance")
+    expect(page.locator("#performance").get_by_role("alert")).to_contain_text(
+        "Snapshot unavailable"
+    )
+    page.get_by_role("tab", name="Server resources", exact=True).click()
+    staging = page.get_by_role("region", name="Temporary upload storage")
+    reservations = staging.get_by_text(
+        "Upload staging reservations", exact=True
+    ).locator("..")
+    headroom = staging.get_by_text("Available after reserve", exact=True).locator("..")
+    expect(reservations).to_contain_text("2 GiB / 8 GiB")
+    expect(headroom).to_contain_text("25 GiB")
+
+    try:
+        refreshing = True
+        with page.expect_request("**/api/v1/settings"):
+            page.clock.fast_forward(5_100)
+        expect(reservations).to_contain_text("2 GiB / 8 GiB")
+        page.clock.fast_forward(10_100)
+        expect(reservations).to_contain_text("Unavailable")
+        expect(headroom).to_contain_text("Unavailable")
+    finally:
+        for route in pending:
+            route.fulfill(status=503, json={"detail": "End of fixture"})
+
+
+def test_performance_live_readings_expire_independently_of_chart_history(
+    server, desktop
+):
+    _, page = desktop
+    login(page, server.url)
+    snapshot = measured_snapshot(page, server)
+    now = snapshot["server"]["at"]
+    snapshot["drive"].update(files=123, folders=12, total_bytes=456)
+    snapshot["drive_sampled_at"] = now - 10
+    snapshot["resource_summary"]["sampled_at"] = now - 5
+    recorded = recorded_history(snapshot)
+    pending = []
+    polling = False
+
+    def performance(route):
+        if polling:
+            pending.append(route)
+        else:
+            route.fulfill(json=snapshot)
+
+    page.clock.install()
+    page.route(
+        "**/api/v1/performance/history?*", lambda route: route.fulfill(json=recorded)
+    )
+    page.route("**/api/v1/performance", performance)
+    page.goto(server.url + "/?view=performance")
+    library = page.get_by_role("region", name="TGDrive library")
+    rates = page.locator(".network-readings dd")
+    page.get_by_label("Time range", exact=True).select_option("hour")
+    expect(page.get_by_text("Recorded averages", exact=False)).to_be_visible()
+    expect(library).to_contain_text("123")
+    expect(rates).to_have_text(["16 Mbps", "8 Mbps"])
+    inspect = page.get_by_role("button", name="Inspect Server network samples")
+    inspect.press("Home")
+    chart = page.locator(".performance-network-chart")
+    reading = chart.locator(".performance-chart-tooltip")
+    expect(reading).to_be_visible()
+    before = reading.inner_text()
+
+    try:
+        polling = True
+        with page.expect_request("**/api/v1/performance"):
+            page.clock.fast_forward(5_100)
+        expect(library).to_contain_text("Library figures unavailable")
+        expect(rates).to_have_text(["16 Mbps", "8 Mbps"])
+
+        resources = page.get_by_role("tab", name="Server resources", exact=True)
+        resources.click()
+        disk = page.get_by_role("region", name="Disk and caches")
+        expect(disk).to_contain_text("25 GiB available after reserve")
+        page.clock.fast_forward(5_100)
+        expect(disk).not_to_contain_text("25 GiB available after reserve")
+        verified = disk.get_by_text("Verified free disk space", exact=True)
+        expect(verified.locator("..")).to_contain_text("Unavailable")
+
+        page.get_by_role("tab", name="Overview", exact=True).click()
+        expect(rates).to_have_text(["16 Mbps", "8 Mbps"])
+        page.clock.fast_forward(5_100)
+        expect(rates).to_have_text(["Unavailable", "Unavailable"])
+        inspect.press("Home")
+        expect(reading).to_have_text(before, use_inner_text=True)
+        pending.pop().fulfill(status=503, json={"detail": "Snapshot unavailable"})
+        expect(page.locator("#performance").get_by_role("alert")).to_contain_text(
+            "Snapshot unavailable"
+        )
+        expect(reading).to_have_text(before, use_inner_text=True)
+        page.get_by_label("Time range", exact=True).select_option("live")
+        cpu = page.get_by_role("region", name="System CPU", exact=True)
+        expect(cpu.locator('[title="Current reading"]')).to_contain_text("Unavailable")
+    finally:
+        for route in pending:
+            route.fulfill(status=503, json={"detail": "End of fixture"})
 
 
 def test_performance_poll_waits_for_the_pending_snapshot(server, desktop):
@@ -1416,7 +1632,7 @@ def test_upload_headroom_respects_staging_capacity_sources(
         ("verified", "unavailable_reservations"),
     ],
 )
-def test_upload_headroom_refresh_keeps_reservations_when_settings_fails(
+def test_upload_headroom_refresh_preserves_reservation_timestamp_on_failure(
     server, desktop, performance_reading, settings_reading
 ):
     _, page = desktop
@@ -1497,7 +1713,11 @@ def test_upload_headroom_refresh_keeps_reservations_when_settings_fails(
         page.clock.fast_forward(5100)
     expect(staging).to_contain_text("Upload reservation readings are unavailable.")
     expect(reservation_time).to_have_text(previous_time)
-    expect(staging).to_contain_text("2 GiB / 8 GiB")
+    reservations = staging.get_by_text(
+        "Upload staging reservations", exact=True
+    ).locator("..")
+    expect(reservations).to_contain_text("Unavailable")
+    expect(staging).not_to_contain_text("2 GiB / 8 GiB")
     if settings_reading == "unavailable_reservations":
         expect(headroom).to_have_text("18 GiB")
         expect(filesystem_free).to_have_text("72 GiB")
@@ -1532,6 +1752,7 @@ def test_upload_headroom_expires_with_refresh_pending(
     gib = 1024**3
     management = page.request.get(server.url + "/api/v1/settings").json()
     management["stats"].update(
+        staging_sampled_at=management["stats"]["reported_at"] - 7,
         staging_reserved_bytes=2 * gib,
         staging_budget_bytes=8 * gib,
         disk_capacity={
@@ -1568,6 +1789,10 @@ def test_upload_headroom_expires_with_refresh_pending(
     )
     reservation_time = staging.get_by_text(re.compile(r"^Upload reservations checked "))
     expect(headroom).to_have_text("18 GiB")
+    reservations = staging.get_by_text(
+        "Upload staging reservations", exact=True
+    ).locator("..")
+    expect(reservations).to_contain_text("2 GiB / 8 GiB")
     original_time = reservation_time.inner_text()
     if pending_source == "settings":
         # Continue reporting the visible filesystem when its backing probe fails.
@@ -1608,7 +1833,7 @@ def test_upload_headroom_expires_with_refresh_pending(
             "63 GiB" if pending_source == "settings" else "Unavailable"
         )
         expect(reservation_time).to_have_text(original_time)
-        expect(staging).to_contain_text("2 GiB / 8 GiB")
+        expect(reservations).to_contain_text("Unavailable")
         if pending_source == "performance":
             # A successful response delayed past its deadline cannot revive the reading.
             page.clock.fast_forward(5300 + sample_age_seconds * 1000)
@@ -1620,11 +1845,17 @@ def test_upload_headroom_expires_with_refresh_pending(
                 },
             }
             summary["sampled_at"] = snapshot["server"]["at"]
+            last_reading = page.locator(".performance-update span")
+            previous_reading = last_reading.inner_text()
+            snapshot["reported_at"] += 30
             held_requests.pop().fulfill(json=snapshot)
+            expect(last_reading).not_to_have_text(previous_reading)
             media = page.get_by_role("region", name="Disk and caches", exact=True)
-            expect(
-                media.get_by_text("26 GiB available after reserve").first
-            ).to_be_visible()
+            verified = media.get_by_text(
+                "Verified free disk space", exact=True
+            ).locator("..")
+            expect(verified).to_contain_text("Unavailable")
+            expect(media).not_to_contain_text("26 GiB available after reserve")
             expect(headroom).to_have_text("Unavailable")
             expect(filesystem_free).to_have_text("Unavailable")
     finally:

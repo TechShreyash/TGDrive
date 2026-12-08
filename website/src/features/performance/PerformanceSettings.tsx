@@ -234,9 +234,6 @@ export default function PerformanceSettings({
             );
             setConflict(false);
             onSaved?.(value);
-            window.dispatchEvent(
-                new Event("tgdrive:performance-settings-changed"),
-            );
         } catch (cause) {
             if (
                 category === "regional" &&

@@ -434,6 +434,9 @@ export interface ManagementStats {
     failed_jobs: number;
     staging_budget_bytes: number;
     staging_reserved_bytes: number | null;
+    staging_sampled_at?: number;
+    disk_sampled_at?: number;
+    reported_at?: number;
     free_disk_bytes: number | null;
     disk_capacity?: StorageCapacity;
 }
