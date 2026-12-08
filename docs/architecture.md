@@ -248,6 +248,11 @@ ones connect without a restart. Adding accounts is allowed while work runs;
 removing, disabling or replacing one requires settled jobs/upload receipts and
 valid ownership. It does not require a Telegram database backup.
 
+Pool health follows the configured account and its credentials across changes
+in row order. The owner snapshot reports both the saved and applied revisions.
+The browser keeps the newer configuration when a status read or save returns
+late.
+
 Secrets are write-only; omitted replacements keep saved values. Premium login uses
 owner-bound five-minute in-memory challenges. Codes/passwords are not stored;
 sessions enter private settings, never the browser. Cancelled, expired or unsaved

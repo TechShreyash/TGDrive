@@ -50,7 +50,7 @@ type ClientFactory = Callable[
     [], TelegramClientLifecycle | Awaitable[TelegramClientLifecycle]
 ]
 type ClientSource = TelegramClientLifecycle | ClientFactory
-type ClientConfiguration = tuple[Any, str | None, ClientSource]
+type ClientConfiguration = tuple[str | None, str | None, ClientSource]
 type ClientEntry = ClientSource | ClientConfiguration
 
 
@@ -131,6 +131,7 @@ class ClientStatus:
     identity_retry_at: float | None = None
     error: str | None = None
     error_code: str | None = None
+    configuration_key: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,7 +163,7 @@ class _ClientSlot:
     error: BaseException | None = None
     needs_stop: bool = False
     # Credential identity used by ``reconfigure`` to keep unchanged clients.
-    key: Any = None
+    key: str | None = None
     # Account name known before start (bots), so leases can wait for it.
     identity: str | None = None
     starting: bool = False
@@ -1375,6 +1376,7 @@ class ClientPool:
                     )
                     else None,
                     error_code=problem.code if problem else None,
+                    configuration_key=slot.key,
                 )
                 for slot in self._slots
             )

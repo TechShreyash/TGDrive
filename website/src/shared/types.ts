@@ -436,6 +436,7 @@ export interface ManagementStats {
 }
 export interface ManagementSettings {
     revision: number;
+    applied_revision: number;
     api_id: number;
     api_hash_configured: boolean;
     storage_channel: number;

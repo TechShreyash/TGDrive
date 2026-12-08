@@ -147,6 +147,10 @@ omit a row to remove it. Limits: 50 rows, at least one enabled bot, labels 1–8
 characters. Account errors include `TELEGRAM_CREDENTIALS_REVOKED`,
 `TELEGRAM_CHANNEL_ACCESS` and `TELEGRAM_ACCOUNT_REMOVED`.
 
+`revision` identifies the saved configuration and `applied_revision` identifies
+the configuration represented by `active_clients`. The saved rows report their
+live health when these revisions match. Match connection rows by `id`.
+
 ## Listing and metadata
 
 | Method and route | Access | Purpose | Notes and errors |

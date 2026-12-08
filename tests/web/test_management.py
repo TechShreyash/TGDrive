@@ -501,6 +501,84 @@ async def test_clean_confirmed_watermark_can_repair_broken_old_credentials(manag
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("remove_first", [False, True], ids=["reorder", "remove"])
+async def test_held_status_read_uses_the_new_applied_connections(managed, remove_first):
+    manager, runtime, _, _ = managed
+    first = (await manager.snapshot())["clients"][0]
+    settings = await manager.save(
+        SettingsChange.model_validate(
+            {
+                "expected_revision": 0,
+                "clients": [
+                    {"id": first["id"], "label": "First bot", "kind": "bot"},
+                    {"label": "Second bot", "kind": "bot", "credential": SECOND_TOKEN},
+                ],
+            }
+        )
+    )
+    first, second = settings["clients"]
+    statuses = {
+        "storage-bot-123456": SimpleNamespace(
+            name="storage-bot-123456", connected=False, healthy=False, active_leases=1
+        ),
+        "storage-bot-654321": SimpleNamespace(
+            name="storage-bot-654321", connected=True, healthy=True, active_leases=2
+        ),
+    }
+    current = tuple(statuses.values())
+    entered = asyncio.Event()
+    resume = asyncio.Event()
+
+    async def status():
+        observed = current
+        if not entered.is_set():
+            entered.set()
+            await resume.wait()
+        return observed
+
+    async def reconfigure(bots, _users):
+        nonlocal current
+        current = tuple(
+            SimpleNamespace(**vars(statuses[name]), configuration_key=key)
+            for key, name, _ in reversed(bots)
+        )
+
+    runtime.pool = SimpleNamespace(status=status, reconfigure=reconfigure)
+    held = asyncio.create_task(manager.snapshot())
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        desired = [second] if remove_first else [second, first]
+        saved = await manager.save(
+            SettingsChange.model_validate(
+                {
+                    "expected_revision": 1,
+                    "clients": [
+                        {key: row[key] for key in ("id", "label", "kind")}
+                        for row in desired
+                    ],
+                }
+            )
+        )
+    finally:
+        resume.set()
+        delayed = await asyncio.wait_for(held, 2)
+    for snapshot in (saved, delayed):
+        assert snapshot["revision"] == 2
+        assert snapshot["applied_revision"] == 2
+        assert [row["id"] for row in snapshot["active_clients"]] == [
+            row["id"] for row in desired
+        ]
+        assert [
+            (row["id"], row["connected"], row["active_leases"])
+            for row in snapshot["clients"]
+        ] == (
+            [(second["id"], True, 2)]
+            if remove_first
+            else [(second["id"], True, 2), (first["id"], False, 1)]
+        )
+
+
+@pytest.mark.asyncio
 async def test_replaced_account_is_not_shown_connected_before_restart(managed):
     manager, runtime, _, _ = managed
     runtime.pool = SimpleNamespace(
@@ -535,6 +613,7 @@ async def test_replaced_account_is_not_shown_connected_before_restart(managed):
     )
     assert result["clients"][0]["connected"] is None
     assert not result["clients"][0]["healthy"]
+    assert result["applied_revision"] == 0
     assert result["active_clients"][0]["connected"] is True
 
 
