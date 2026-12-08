@@ -47,12 +47,13 @@ _ERROR_UNSET = object()
 UPLOAD_RESTART_ERROR = (
     "TGDrive stopped before this transfer finished. Start a new upload."
 )
+_RESTART_PDF_HINT = "Start a new PDF password operation."
 _WORKSPACE_RESTART_GUIDANCE = {
     "remote": "Start a new URL import.",
     "torrent": "Start a new torrent import.",
     "archive": "Create the ZIP again.",
     "extract": "Start a new extraction.",
-    "pdf_password": "Start a new PDF password operation.",
+    "pdf_password": _RESTART_PDF_HINT,
 }
 _ARCHIVE_KINDS = ("archive", "extract", "pdf_password")
 BOT_INTAKE_CLEANUP_PENDING = "Temporary plaintext cleanup is pending; review Transfers."
