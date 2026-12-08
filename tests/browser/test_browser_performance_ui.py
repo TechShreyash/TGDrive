@@ -1006,7 +1006,7 @@ def test_performance_history_loads_without_a_live_snapshot(server, desktop):
     login(page, server.url)
     recorded = recorded_history(measured_snapshot(page, server))
     pending = []
-    page.route("**/api/v1/performance", pending.append)
+    page.route("**/api/v1/performance", lambda route: pending.append(route))
     page.route(
         "**/api/v1/performance/history?*", lambda route: route.fulfill(json=recorded)
     )
@@ -1028,6 +1028,59 @@ def test_performance_history_loads_without_a_live_snapshot(server, desktop):
             "Snapshot unavailable"
         )
         expect(reading).to_have_text(before, use_inner_text=True)
+    finally:
+        for route in pending:
+            route.fulfill(status=503, json={"detail": "End of fixture"})
+
+
+def test_performance_staging_loads_without_a_live_snapshot(server, desktop):
+    _, page = desktop
+    login(page, server.url)
+    snapshot = measured_snapshot(page, server)
+    management = page.request.get(server.url + "/api/v1/settings").json()
+    management["stats"].update(
+        staging_reserved_bytes=2 * 1024**3,
+        staging_budget_bytes=8 * 1024**3,
+        disk_capacity=snapshot["resource_summary"]["storage"]["cache"],
+    )
+    pending = []
+    refreshing = False
+
+    def settings(route):
+        if refreshing:
+            pending.append(route)
+        else:
+            route.fulfill(json=management)
+
+    page.clock.install()
+    page.route("**/api/v1/settings", settings)
+    page.route(
+        "**/api/v1/performance",
+        lambda route: route.fulfill(
+            status=503, json={"detail": "Snapshot unavailable"}
+        ),
+    )
+    page.goto(server.url + "/?view=performance")
+    expect(page.locator("#performance").get_by_role("alert")).to_contain_text(
+        "Snapshot unavailable"
+    )
+    page.get_by_role("tab", name="Server resources", exact=True).click()
+    staging = page.get_by_role("region", name="Temporary upload storage")
+    reservations = staging.get_by_text(
+        "Upload staging reservations", exact=True
+    ).locator("..")
+    headroom = staging.get_by_text("Available after reserve", exact=True).locator("..")
+    expect(reservations).to_contain_text("2 GiB / 8 GiB")
+    expect(headroom).to_contain_text("25 GiB")
+
+    try:
+        refreshing = True
+        with page.expect_request("**/api/v1/settings"):
+            page.clock.fast_forward(5_100)
+        expect(reservations).to_contain_text("2 GiB / 8 GiB")
+        page.clock.fast_forward(10_100)
+        expect(reservations).to_contain_text("Unavailable")
+        expect(headroom).to_contain_text("Unavailable")
     finally:
         for route in pending:
             route.fulfill(status=503, json={"detail": "End of fixture"})
