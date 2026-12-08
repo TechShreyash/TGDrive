@@ -1,3 +1,9 @@
+import {
+    fileRequestStatusUrl,
+    readFileRequestStatus,
+    watchFileRequestStatus,
+    type FileRequestStatus,
+} from "./fileRequestStatus";
 import AdvancedVideo from "./video/AdvancedVideo";
 import type { VideoProgressMode } from "./video/videoWatchProgress";
 import { videoPosterUrl } from "./video/videoPoster";
@@ -11,6 +17,7 @@ import {
 import {
     lazy,
     Suspense,
+    useCallback,
     useEffect,
     useRef,
     useState,
@@ -241,21 +248,6 @@ function safePdfUrl(value?: string): string | undefined {
         /* An invalid descriptor cannot become an iframe navigation. */
     }
 }
-type FileRequestStatus = {
-    queue?: {
-        position: number;
-        estimated_wait_seconds: number | null;
-    } | null;
-    phase?:
-        | "checking_file"
-        | "waiting_for_telegram"
-        | "receiving"
-        | "retry_wait"
-        | "error"
-        | null;
-    retry_after?: number | null;
-    code?: string | null;
-};
 export function previewRetryDelay(status: FileRequestStatus, retries: number) {
     if (
         retries >= 2 ||
@@ -449,42 +441,18 @@ export default function Preview({
         // The player's own readiness state is authoritative for video. A server
         // transfer queue can stay busy while cached video is already playing.
         if (kind === "video" || (!nativeKind && !descriptor)) return;
-        const controller = new AbortController();
-        const params = new URLSearchParams({
-            path,
-            request_id: mediaRequestId(path, auth),
-        });
-        if (auth) params.set("auth", auth);
-        let timer: ReturnType<typeof setTimeout>;
-        const poll = async () => {
-            try {
-                const data = await request<FileRequestStatus>(
-                    "/api/v1/file-status?" + params,
-                    undefined,
-                    { signal: controller.signal, notifySessionExpiry: !auth },
-                );
-                if (!controller.signal.aborted) {
+        return watchFileRequestStatus(
+            fileRequestStatusUrl(path, mediaRequestId(path, auth), auth),
+            (status, error) => {
+                if (status) {
                     checkingUnlock.current = false;
-                    setFileStatus(data);
-                }
-            } catch (error) {
-                if (
-                    auth &&
-                    !controller.signal.aborted &&
-                    isShareAccessFailure(error)
-                )
+                    setFileStatus(status);
+                } else if (auth && isShareAccessFailure(error)) {
                     setLoadError(error);
-                /* Previews remain usable if queue diagnostics are unavailable. */
-            }
-            if (!controller.signal.aborted) timer = setTimeout(poll, 2500);
-        };
-        void poll();
-        return () => {
-            controller.abort();
-            clearTimeout(timer);
-        };
+                }
+            },
+        );
     }, [path, auth, kind, nativeKind, descriptor, shareAttempt]);
-
     const [wrap, setWrap] = useState(true);
     const [variants, setVariants] = useState<{ id: string; label: string }[]>(
         [],
@@ -502,19 +470,10 @@ export default function Preview({
         if (!failed || (kind !== "image" && kind !== "audio")) return;
         const controller = new AbortController();
         let timer: ReturnType<typeof setTimeout> | undefined;
-        const params = new URLSearchParams({
-            path,
-            request_id: mediaRequestId(path, auth),
-        });
-        if (auth) params.set("auth", auth);
-        void request<FileRequestStatus>(
-            "/api/v1/file-status?" + params,
-            undefined,
-            {
-                signal: controller.signal,
-                timeoutMs: 10000,
-                notifySessionExpiry: !auth,
-            },
+        void readFileRequestStatus(
+            fileRequestStatusUrl(path, mediaRequestId(path, auth), auth),
+            controller.signal,
+            10000,
         )
             .then((status) => {
                 if (controller.signal.aborted) return;
@@ -567,46 +526,41 @@ export default function Preview({
     const src =
         fileUrl(path, auth) +
         "&preview=1" +
-        (quality === "original"
+        (kind !== "image" || quality === "original"
             ? ""
             : "&quality=" + encodeURIComponent(quality));
-    const videoAccessCheck = useRef<AbortController | null>(null);
-    useEffect(
-        () => () => {
-            videoAccessCheck.current?.abort();
-            videoAccessCheck.current = null;
-        },
-        [src, attempt],
-    );
-    function checkVideoShareAccess() {
-        if (!auth || videoAccessCheck.current) return;
-        const controller = new AbortController();
-        videoAccessCheck.current = controller;
-        void request(
-            "/api/v1/embed?" + new URLSearchParams({ path, auth }),
-            undefined,
-            {
-                signal: controller.signal,
-                timeoutMs: 10000,
-                notifySessionExpiry: false,
-            },
-        )
-            .catch((error) => {
+    const confirmVideoShareAccess = useCallback(() => {
+        checkingUnlock.current = false;
+    }, []);
+    const checkVideoShareAccess = useCallback(
+        async (signal: AbortSignal) => {
+            if (!auth) return;
+            try {
+                await request(
+                    "/api/v1/embed?" + new URLSearchParams({ path, auth }),
+                    undefined,
+                    {
+                        cache: "no-store",
+                        signal,
+                        timeoutMs: 10000,
+                        notifySessionExpiry: false,
+                    },
+                );
+                if (!signal.aborted) confirmVideoShareAccess();
+            } catch (error) {
                 if (
-                    !controller.signal.aborted &&
+                    !signal.aborted &&
                     publicShareFailure(error).kind !== "retry"
                 )
                     setLoadError(error);
-            })
-            .finally(() => {
-                if (videoAccessCheck.current === controller)
-                    videoAccessCheck.current = null;
-            });
-    }
+            }
+        },
+        [path, auth, confirmVideoShareAccess],
+    );
     useEffect(() => {
         setVariants([]);
         setQuality("original");
-        if (kind !== "image" && kind !== "video") return;
+        if (kind !== "image") return;
         const controller = new AbortController();
         const params = new URLSearchParams({ path });
         if (auth) params.set("auth", auth);
@@ -922,7 +876,7 @@ export default function Preview({
                     </section>
                 ) : (
                     <>
-                        {kind !== "video" && variants.length > 0 && (
+                        {kind === "image" && variants.length > 0 && (
                             <label
                                 className="preview-quality"
                                 hidden={fullscreen && toolbarCollapsed}
@@ -1043,16 +997,9 @@ export default function Preview({
                                     onPlaybackFailure={
                                         auth ? checkVideoShareAccess : undefined
                                     }
-                                    qualityControl={
-                                        variants.length > 0
-                                            ? {
-                                                  variants,
-                                                  selected: quality,
-                                                  onChange: (value) => {
-                                                      setFailed(false);
-                                                      setQuality(value);
-                                                  },
-                                              }
+                                    onPlaybackReady={
+                                        auth
+                                            ? confirmVideoShareAccess
                                             : undefined
                                     }
                                 />

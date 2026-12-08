@@ -327,9 +327,7 @@ password requires a new unlock.
 | --- | --- | --- |
 | `GET /api/v1/preview` | `kind`: `text`, `pdf`, `video`, `archive` or `unsupported` | Text is at most 256 KiB |
 | `GET /api/v1/books` | ZIP contents | ZIP returns `kind: archive` and entries with `name`, `directory`, uncompressed `size` and `encrypted`. [Preview limits](architecture.md#pdf-and-zip-preview-internals) |
-| `GET /api/v1/media` | Original plus real stored variants | `/file?quality=<id>` picks one; unknown IDs `404` |
-| `GET /api/v1/playback/compatibility.m3u8` | Short-window compatible video manifest | Owner/share access; path and optional auth; resource limits can return 413, 422 or 503 |
-| `GET /api/v1/playback/segment.ts` | One H.264/AAC compatible segment | Use signed URLs from the manifest; authorization rechecked; changed file 409, invalid signature 403, out-of-range segment 416 |
+| `GET /api/v1/media` | Original metadata and stored image variants | `/file?quality=<id>` selects an image variant. Unsupported IDs return `404` |
 | `GET /api/v1/thumbnail` | Cover JPEG up to 128 KiB | `204` none; `304` unchanged; `503 THUMBNAIL_BUSY` with `Retry-After: 5` |
 | `GET /api/v1/poster` | Stored video poster up to 1 MiB | `204` none; `304`; `503 POSTER_BUSY` with `Retry-After: 5` |
 | `GET /api/v1/file-status` | `request_id`: queue estimate, size, `phase`, `retry_after` | `TELEGRAM_QUEUE_FULL` matches a `503` from `/file` |

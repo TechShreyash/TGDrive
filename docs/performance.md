@@ -696,8 +696,13 @@ At speeds other than 1×, enhanced playback accounts for the pitch-preserving
 audio processing delay when aligning the picture with the sound.
 
 Seeking inside retained source bytes reuses them while decoding from a suitable
-keyframe. A seek outside the retained window fetches its new range. Closing the
-preview cancels its source requests. This is browser memory, separate from the
+keyframe. A seek outside the retained window cancels the previous range reader
+and waits for it to finish before starting the new range. If a range request to
+TGDrive loses its connection during playback, the player retries from the
+missing bytes. If an HTTP 429 or 503 response includes a valid `Retry-After`,
+the current range waits before retrying. A seek can cancel that range and
+request the bytes it needs. Repeated failures can still interrupt playback.
+Closing the preview cancels its source requests. This is browser memory, separate from the
 server cache and manual whole-file preloads. This is a byte-based target, not a
 strict 90-second limit measured from the displayed frame. Retained packets,
 variable bitrate, required reads and in-flight responses can extend coverage.
@@ -720,44 +725,23 @@ warm-cache stalls to Telegram or raising budgets.
 Compressed read-ahead counts only bytes inside the current source window.
 Moving to a distant position must fetch its first range even while the demuxer
 still reports its old read position; skipped file bytes are not buffered data.
+Short requests made while locating a keyframe fall back to normal range delivery
+if the first byte takes more than six seconds or progress stops for 15 seconds.
+Both paths validate the response's byte range before using its data and honor
+server-provided retry delays. A newer seek cancels the previous keyframe request.
 The loading overlay shows time spent waiting and bytes received for that seek,
 rather than repeating a cumulative count from earlier playback. It remains a
 waiting state until actual playback frames advance. Source delivery, codec/device
 support and decoding still affect seek latency.
 
-## Compatible video playback
+### Diagnosing playback waits
 
-When original video decoding fails, **Play compatible version** requests an
-authorized HLS rendition generated from short source windows. The browser keeps
-its existing player, position identity and original download action. Conversion
-outputs are not retained as a second stored video.
-
-The fallback covers MP4/M4V, MOV, 3GP, MKV, WebM, AVI, WMV/ASF, MPEG program
-streams including VOB, MPEG transport streams (TS/MTS/M2TS), FLV, and Ogg video.
-Files named `.ts` or `.mts` open the video viewer only when their contents
-match an MPEG transport stream.
-
-The server permits one native conversion at a time with a bounded waiting queue.
-Each six-second segment uses at most 256 MiB of source fetches and produces at
-most 8 MiB of output; metadata probing has the same bounded source reader.
-A difficult file layout can exhaust this budget and require downloading the
-original. Finite videos up to 24 hours use a 4K pixel budget, including portrait:
-each side is at most 3840 pixels, with at most 8,294,400 pixels in total.
-The worker has a 512 MiB address-space ceiling, a 20-second CPU limit and a
-35-second active native-work timeout. Queue admission can add up to 15 seconds;
-cancellation cleanup is joined, and paced delivery can take longer. This is not
-an end-to-end response deadline. Admission requires at least 640 MiB of measured
-available memory; unavailable memory readings also refuse conversion. These
-bounds constrain conversion work; they do not guarantee that every codec can be
-converted on every server.
-
-Output uses H.264 up to 1280 by 720, with the first audio track in AAC when present. Embedded
-subtitle rendering, alternate tracks and original quality alternatives are not
-provided in the compatible rendition. Browser Media Source support is required.
-The installed FFmpeg tools perform conversion; no additional browser decoder is
-downloaded. Source reads and output delivery retain current authorization and
-file-transfer speed limits. Closing the request or losing access cancels owned
-conversion work.
+Original playback streams the uploaded bytes at their stored resolution. The
+player can identify a browser-reported offline state, Telegram work queued by
+TGDrive, HTTP delivery errors, or decoding that is falling behind. If delivery
+stops without more specific evidence, it shows that it is waiting for video data.
+The report includes the last observed problem after playback resumes, so a user
+can share it even after a brief interruption.
 
 The file grid can revalidate up to four visible thumbnails concurrently.
 The server still limits cold thumbnail generation to two concurrent fills.

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -72,27 +74,80 @@ def test_file_status_reports_metadata_and_origin_admission_separately(app_client
     path = "/" + file["id"]
     params = {"path": path, "auth": store.create_share(path), "request_id": "viewer"}
     queue = None
-    runtime.pool = SimpleNamespace(
-        queue_estimate=lambda _id: queue,
-        _request_files={
-            "viewer": dict(
-                file=(settings.storage_channel, 77, 5),
-                phase="checking_file",
-                code=None,
-                retry_at=None,
-            )
-        },
+    runtime.pool = SimpleNamespace(queue_estimate=lambda _id: queue)
+    progress = client.app.state.file_requests.begin(
+        "viewer", (settings.storage_channel, 77, 5), "bytes=0-4"
     )
     status = client.get("/api/v1/file-status", params=params).json()
     assert status["phase"] == "checking_file" and status["queue"] is None
     queue = dict(position=2, queued_operations=1, active_operations=0)
     status = client.get("/api/v1/file-status", params=params).json()
     assert status["phase"] == "waiting_for_telegram" and status["queue"] == queue
-    runtime.pool._request_files["viewer"]["phase"] = "receiving"
+    progress["phase"] = "receiving"
     queue = None
     assert (
         client.get("/api/v1/file-status", params=params).json()["phase"] == "receiving"
     )
+
+
+def test_prefetch_does_not_erase_overlapping_range_failure(app_client, monkeypatch):
+    client, store, runtime, _ = app_client
+    file = store.add_file("/", "original.mkv", 77, 8)
+    path = "/" + file["id"]
+    params = {"path": path, "auth": store.create_share(path), "request_id": "viewer"}
+    runtime.pool = SimpleNamespace(queue_estimate=lambda _id: None)
+    main_started, finish_main = Event(), Event()
+    release = AsyncMock()
+
+    async def stream(**kwargs):
+        if kwargs["request"].headers["range"] == "bytes=4-7":
+            return Response(b"next", status_code=206)
+
+        async def body():
+            yield b"a"
+            main_started.set()
+            assert await asyncio.to_thread(finish_main.wait, 5)
+            raise MediaQueueFull(retry_after=8)
+
+        return await _prime_response(
+            body(),
+            release=release,
+            status=206,
+            mime_type="video/x-matroska",
+            headers={},
+            request_status=kwargs["request_status"],
+        )
+
+    monkeypatch.setattr("tgdrive.web.app.stream_telegram_file", stream)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        main = executor.submit(
+            client.get, "/file", params=params, headers={"Range": "bytes=0-3"}
+        )
+        try:
+            assert main_started.wait(5)
+            prefetch = client.get(
+                "/file", params=params, headers={"Range": "bytes=4-7"}
+            )
+            assert prefetch.status_code == 206
+        finally:
+            finish_main.set()
+        failure = main.exception(timeout=5)
+        assert failure is not None and isinstance(failure.__cause__, MediaQueueFull)
+
+    status = client.get("/api/v1/file-status", params=params).json()
+    assert status["phase"] == "retry_wait"
+    assert status["code"] == "TELEGRAM_QUEUE_FULL"
+    assert 0 < status["retry_after"] <= 8
+
+    async def recovered(**_kwargs):
+        return Response(b"main", status_code=206)
+
+    monkeypatch.setattr("tgdrive.web.app.stream_telegram_file", recovered)
+    assert (
+        client.get("/file", params=params, headers={"Range": "bytes=0-3"}).status_code
+        == 206
+    )
+    assert client.get("/api/v1/file-status", params=params).json()["code"] is None
 
 
 @pytest.mark.asyncio

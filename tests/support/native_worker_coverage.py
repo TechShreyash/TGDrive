@@ -8,7 +8,6 @@ import os
 import runpy
 import sys
 from pathlib import Path
-from typing import NoReturn
 
 from coverage import Coverage
 
@@ -39,14 +38,6 @@ def main():
                 output,
             )
 
-    if module == "tgdrive.media.compatibility_worker":
-        original = os.execvpe
-
-        def trace_before_exec(program, arguments, environment) -> NoReturn:
-            flush()
-            original(program, arguments, environment)
-
-        os.execvpe = trace_before_exec
     if module == "tgdrive.media.archive_preview_worker":
         print_result = builtins.print
 

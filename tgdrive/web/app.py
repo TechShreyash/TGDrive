@@ -7,7 +7,6 @@ import hashlib
 import hmac
 import inspect
 import logging
-import math
 import mimetypes
 import secrets
 import time
@@ -59,6 +58,7 @@ from tgdrive.core.security import (
     demo_admin_session_key,
     verify_password,
 )
+from tgdrive.media.file_requests import FileRequests
 from tgdrive.media.posters import load_poster, poster_identity
 from tgdrive.media.previews import describe_media, describe_preview
 from tgdrive.media.streaming import (
@@ -1186,12 +1186,6 @@ def create_app(
             stream_fair_key, repr(credentials).encode(), "sha256"
         )
 
-    from tgdrive.media.compatible_playback import register_compatibility_routes
-
-    register_compatibility_routes(
-        app, settings, _runtime, authorized_file, file_access_check
-    )
-
     @app.get("/api/v1/embed")
     async def embed_file(
         request: Request,
@@ -1586,29 +1580,13 @@ def create_app(
         if auth is None and request.method == "GET":
             record_opened(_store(request), file_data["id"])
 
-        pool = _runtime(request).pool
         progress = None
         if request_id and request.method == "GET":
-            requests = getattr(pool, "_request_files", None)
-            if requests is None:
-                requests = {}
-                try:
-                    pool._request_files = requests
-                except AttributeError:
-                    requests = None
-            if requests is not None:
-                progress = requests[request_id] = dict(
-                    file=(
-                        settings.storage_channel,
-                        file_data["message_id"],
-                        file_data["size"],
-                    ),
-                    phase="checking_file",
-                    code=None,
-                    retry_at=None,
-                )
-                while len(requests) > 4096:
-                    requests.pop(next(iter(requests)))
+            progress = app.state.file_requests.begin(
+                request_id,
+                (settings.storage_channel, file_data["message_id"], file_data["size"]),
+                request.headers.get("range", ""),
+            )
 
         authorize = file_access_check(
             request,
@@ -1705,41 +1683,12 @@ def create_app(
         _, data = await asyncio.to_thread(authorized_file, request, path, auth)
         pool = _runtime(request).pool
         estimate = getattr(pool, "queue_estimate", None)
-        request_files = getattr(pool, "_request_files", None)
-        progress = (
-            request_files.get(request_id) if isinstance(request_files, dict) else None
-        )
-        if progress is not None and progress["file"] != (
-            settings.storage_channel,
-            data["message_id"],
-            data["size"],
-        ):
-            progress = None
-        queue = (
-            estimate(request_id)
-            if progress is not None and callable(estimate)
-            else None
-        )
-        phase = progress["phase"] if progress is not None else None
-        if (
-            isinstance(queue, dict)
-            and queue.get("queued_operations")
-            and not queue.get("active_operations")
-            and phase in {"checking_file", "receiving"}
-        ):
-            phase = "waiting_for_telegram"
         return JSONResponse(
-            {
-                "queue": queue,
-                "size": data["size"],
-                "phase": phase,
-                "code": progress["code"] if progress is not None else None,
-                "retry_after": (
-                    max(0, math.ceil(progress["retry_at"] - time.monotonic()))
-                    if progress is not None and progress["retry_at"] is not None
-                    else None
-                ),
-            },
+            app.state.file_requests.status(
+                request_id,
+                (settings.storage_channel, data["message_id"], data["size"]),
+                estimate,
+            ),
             headers={"Cache-Control": "no-store"},
         )
 
@@ -1790,6 +1739,7 @@ def create_app(
     from tgdrive.observability.traffic import TrafficCounters, TrafficMiddleware
 
     app.state.traffic = TrafficCounters()
+    app.state.file_requests = FileRequests()
     from tgdrive.observability.telemetry_history import TelemetryHistory
 
     app.state.telemetry_history = TelemetryHistory(settings.resolved_data_dir)

@@ -36,6 +36,10 @@ export function moviPlayerBuild() {
                 return fileURLToPath(
                     new URL("./movi-demux-queue.js", import.meta.url),
                 );
+            if (id === "virtual:tgdrive-movi-range-delivery")
+                return fileURLToPath(
+                    new URL("./movi-range-delivery.js", import.meta.url),
+                );
             if (id === SLIM_MODULE) return entry;
             return null;
         },

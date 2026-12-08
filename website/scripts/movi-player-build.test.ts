@@ -1,3 +1,4 @@
+import * as rangeDelivery from "./movi-range-delivery.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
     mkdtempSync,
@@ -36,12 +37,575 @@ afterEach(() => {
         rmSync(path, { recursive: true, force: true });
 });
 
+function httpSource(
+    fetchRange: (
+        url: string,
+        request: RequestInit,
+    ) => Response | Promise<Response>,
+    network?: EventTarget & { navigator: { onLine: boolean } },
+) {
+    const sourceWithConstants = (marker: string) => {
+        const start = patched.indexOf(marker);
+        expect(start).toBeGreaterThan(-1);
+        return patched.slice(start, patched.indexOf("\n}\n", start) + 2);
+    };
+    const makeSource = new Function(
+        "g",
+        "crossOriginIsolated",
+        "fetch",
+        "location",
+        "self",
+        "rangeDelivery",
+        `${sourceWithConstants('const oA = "LRUCache"')}
+         ${sourceWithConstants('const QA = "HttpSource"')}
+         return HttpSource;`,
+    );
+    const logger = { info() {}, warn() {}, debug() {}, error() {} };
+    const fetchWithRangeHeaders = async (url: string, request: RequestInit) => {
+        const response = await fetchRange(url, request);
+        if (response.status !== 206 || response.headers.has("Content-Range"))
+            return response;
+        const range = new Headers(request.headers).get("Range");
+        const match = /^bytes=(\d+)-(\d+)$/.exec(range ?? "");
+        if (!match) return response;
+        const headers = new Headers(response.headers);
+        headers.set(
+            "Content-Range",
+            "bytes " + match[1] + "-" + match[2] + "/*",
+        );
+        return new Response(response.body, { status: 206, headers });
+    };
+    return makeSource(
+        logger,
+        false,
+        fetchWithRangeHeaders,
+        new URL("https://drive.example"),
+        network,
+        rangeDelivery,
+    );
+}
+
 describe("reviewed Movi build transform", () => {
     it("keeps the published recipe output byte-identical before the build-only overlay", () => {
         expect(historical).toBe(installed);
         expect(patched).not.toBe(historical);
         expect(production.map).toBeNull();
     });
+    it("delivers the seek range when the previous reader was held at its prefetch gate", async () => {
+        const offset = 4 * 1024 * 1024;
+        const targetCancelled = vi.fn();
+        let deliver!: () => void;
+        const fetchRange = (_url: string, request: RequestInit) => {
+            const target =
+                new Headers(request.headers).get("Range") ===
+                `bytes=${offset}-${offset}`;
+            return new Response(
+                new ReadableStream({
+                    start(controller) {
+                        if (target)
+                            deliver = () => {
+                                controller.enqueue(Uint8Array.of(42));
+                                controller.close();
+                            };
+                    },
+                    cancel() {
+                        if (target) targetCancelled();
+                    },
+                }),
+                { status: 206 },
+            );
+        };
+        const Source = httpSource(fetchRange);
+        const source = new Source("/file", {});
+        source.size = offset + 1;
+        vi.useFakeTimers();
+        try {
+            source.setPrefetchThrottle(true);
+            await source.startStream(0);
+            await vi.advanceTimersByTimeAsync(0);
+            expect(source.reader).toBeTruthy();
+            source.setPrefetchThrottle(false);
+            const seeking = source.startStream(offset);
+            await vi.advanceTimersByTimeAsync(150);
+            await seeking;
+            expect(deliver).toBeTypeOf("function");
+            expect(targetCancelled).not.toHaveBeenCalled();
+            deliver();
+            await vi.advanceTimersByTimeAsync(0);
+            expect(new Uint8Array(await source.read(offset, 1))).toEqual(
+                Uint8Array.of(42),
+            );
+        } finally {
+            source.close();
+            vi.useRealTimers();
+        }
+    });
+    it("resumes at the delivered offset across consecutive same-origin failures", async () => {
+        let interrupt!: () => void;
+        const ranges: (string | null)[] = [];
+        const Source = httpSource(async (_url, request) => {
+            expect(request.method ?? "GET").toBe("GET");
+            ranges.push(new Headers(request.headers).get("Range"));
+            if (ranges.length === 1) {
+                return new Response(
+                    new ReadableStream({
+                        start(controller) {
+                            controller.enqueue(Uint8Array.of(1, 2));
+                            interrupt = () =>
+                                controller.error(
+                                    new TypeError("Failed to fetch"),
+                                );
+                        },
+                    }),
+                    { status: 206 },
+                );
+            }
+            if (ranges.length < 5) throw new TypeError("Failed to fetch");
+            return new Response(Uint8Array.of(3, 4), { status: 206 });
+        });
+        const source = new Source("/file", {});
+        source.size = 4;
+        vi.useFakeTimers();
+        try {
+            await source.startStream(0);
+            await vi.advanceTimersByTimeAsync(0);
+            expect(source.atomicGetWritePos()).toBe(2);
+            interrupt();
+            await vi.advanceTimersByTimeAsync(30_000);
+            expect(ranges).toEqual([
+                "bytes=0-3",
+                ...Array(4).fill("bytes=2-3"),
+            ]);
+            expect(new Uint8Array(await source.read(0, 4))).toEqual(
+                Uint8Array.of(1, 2, 3, 4),
+            );
+        } finally {
+            source.close();
+            vi.useRealTimers();
+        }
+    });
+    it("bounds retries when 206 responses end without delivering bytes", async () => {
+        const fetchRange = vi.fn(
+            () => new Response(new Uint8Array(), { status: 206 }),
+        );
+        const Source = httpSource(fetchRange);
+        const source = new Source("/file", {});
+        source.size = 4;
+        vi.useFakeTimers();
+        try {
+            await source.startStream(0);
+            await vi.advanceTimersByTimeAsync(120_000);
+            expect(fetchRange).toHaveBeenCalledTimes(11);
+            expect(source.fatalError?.message).toContain(
+                "before delivering any data",
+            );
+        } finally {
+            source.close();
+            vi.useRealTimers();
+        }
+    });
+    it.each([
+        [429, "8"],
+        [503, "8"],
+        [503, "Mon, 01 Jan 2024 00:00:08 GMT"],
+    ])(
+        "honors HTTP %s Retry-After %s through a pending media read",
+        async (status, hint) => {
+            const network = Object.assign(new EventTarget(), {
+                navigator: { onLine: true },
+            });
+            const fetchRange = vi
+                .fn()
+                .mockImplementationOnce(
+                    () =>
+                        new Response(null, {
+                            status,
+                            headers: { "Retry-After": hint },
+                        }),
+                )
+                .mockImplementationOnce(
+                    () => new Response(Uint8Array.of(1, 2), { status: 206 }),
+                );
+            const Source = httpSource(fetchRange, network);
+            const source = new Source("/file", {});
+            source.size = 2;
+            vi.useFakeTimers();
+            try {
+                vi.setSystemTime(new Date("2024-01-01T00:00:00Z"));
+                await source.startStream(0);
+                const pending = source.waitForData(0, 2);
+                await vi.advanceTimersByTimeAsync(1000);
+                network.dispatchEvent(new Event("online"));
+                await vi.advanceTimersByTimeAsync(6999);
+                expect(fetchRange).toHaveBeenCalledTimes(1);
+                await vi.advanceTimersByTimeAsync(251);
+                expect(fetchRange).toHaveBeenCalledTimes(2);
+                expect(await pending).toBe(true);
+            } finally {
+                await source.stopStream();
+                source.close();
+                vi.useRealTimers();
+            }
+        },
+    );
+
+    it("cancels a server-directed wait when switching to a different range", async () => {
+        const offset = 4 * 1024 * 1024;
+        const ranges: (string | null)[] = [];
+        const Source = httpSource((_url, request) => {
+            ranges.push(new Headers(request.headers).get("Range"));
+            return ranges.length === 1
+                ? new Response(null, {
+                      status: 503,
+                      headers: { "Retry-After": "8" },
+                  })
+                : new Response(Uint8Array.of(42), { status: 206 });
+        });
+        const source = new Source("/file", {});
+        source.size = offset + 1;
+        vi.useFakeTimers();
+        try {
+            await source.startStream(0);
+            await vi.advanceTimersByTimeAsync(100);
+            await source.startStream(offset);
+            await vi.advanceTimersByTimeAsync(8000);
+            expect(ranges).toHaveLength(2);
+            expect(ranges[1]).toBe(`bytes=${offset}-${offset}`);
+            expect(new Uint8Array(await source.read(offset, 1))).toEqual(
+                Uint8Array.of(42),
+            );
+        } finally {
+            await source.stopStream();
+            source.close();
+            vi.useRealTimers();
+        }
+    });
+    it("counts Retry-After from the arrival of a prefetched response", async () => {
+        const boundary = 4 * 1024 * 1024;
+        let finishFirst!: () => void;
+        const fetchRange = vi
+            .fn()
+            .mockImplementationOnce(
+                () =>
+                    new Response(
+                        new ReadableStream({
+                            start(controller) {
+                                controller.enqueue(
+                                    new Uint8Array(boundary / 2),
+                                );
+                                finishFirst = () => {
+                                    controller.enqueue(
+                                        new Uint8Array(boundary / 2),
+                                    );
+                                    controller.close();
+                                };
+                            },
+                        }),
+                        { status: 206 },
+                    ),
+            )
+            .mockImplementationOnce(
+                () =>
+                    new Response(null, {
+                        status: 503,
+                        headers: { "Retry-After": "8" },
+                    }),
+            )
+            .mockImplementationOnce(
+                () => new Response(Uint8Array.of(42), { status: 206 }),
+            );
+        const Source = httpSource(fetchRange);
+        const source = new Source("/file", {});
+        source.size = boundary + 1;
+        source.resizeBuffer(source.size);
+        vi.useFakeTimers();
+        try {
+            await source.startStream(0);
+            await vi.advanceTimersByTimeAsync(5000);
+            expect(fetchRange).toHaveBeenCalledTimes(2);
+            finishFirst();
+            await vi.advanceTimersByTimeAsync(2999);
+            expect(fetchRange).toHaveBeenCalledTimes(2);
+            await vi.advanceTimersByTimeAsync(1);
+            expect(fetchRange).toHaveBeenCalledTimes(3);
+            expect(source.atomicGetWritePos()).toBe(boundary + 1);
+        } finally {
+            source.close();
+            vi.useRealTimers();
+        }
+    });
+    it.each(["headers", "body", "ignored range", "wrong offset"])(
+        "recovers a distant probe when the one-off request stalls or fails at %s",
+        async (failure) => {
+            const offset = 4 * 1024 * 1024;
+            const payload = Uint8Array.of(42, 23);
+            const requests: (string | null)[] = [];
+            const Source = httpSource((_url, request) => {
+                requests.push(new Headers(request.headers).get("Range"));
+                if (requests.length === 1)
+                    return new Response(new ReadableStream(), { status: 206 });
+                if (requests.length === 2) {
+                    if (failure === "ignored range")
+                        return new Response(Uint8Array.of(13, 37));
+                    if (failure === "wrong offset")
+                        return new Response(Uint8Array.of(13, 37), {
+                            status: 206,
+                            headers: {
+                                "Content-Range": `bytes 0-1/${offset + 2}`,
+                            },
+                        });
+                    const signal = request.signal!;
+                    if (failure === "headers") {
+                        return new Promise((_resolve, reject) =>
+                            signal.addEventListener(
+                                "abort",
+                                () => reject(signal.reason),
+                                { once: true },
+                            ),
+                        );
+                    }
+                    return new Response(
+                        new ReadableStream({
+                            start(controller) {
+                                signal.addEventListener(
+                                    "abort",
+                                    () => controller.error(signal.reason),
+                                    { once: true },
+                                );
+                            },
+                        }),
+                        {
+                            status: 206,
+                            headers: {
+                                "Content-Range": `bytes ${offset}-${offset + 1}/${offset + 2}`,
+                            },
+                        },
+                    );
+                }
+                return new Response(payload, { status: 206 });
+            });
+            const source = new Source("/file", {});
+            source.size = offset + payload.length;
+            vi.useFakeTimers();
+            try {
+                await source.startStream(0);
+                await vi.advanceTimersByTimeAsync(0);
+                source.setProbeMode(true);
+                let received: Uint8Array | undefined;
+                const pending = source
+                    .read(offset, payload.length)
+                    .then((bytes: ArrayBuffer) => {
+                        received = new Uint8Array(bytes);
+                    });
+                void pending.catch(() => {});
+                await vi.advanceTimersByTimeAsync(6500);
+                expect(requests.slice(1)).toEqual(
+                    Array(2).fill(`bytes=${offset}-${offset + 1}`),
+                );
+                expect(received).toEqual(payload);
+            } finally {
+                source.close();
+                vi.useRealTimers();
+            }
+        },
+    );
+
+    it("honors a server retry delay before falling back from a seek probe", async () => {
+        const offset = 4 * 1024 * 1024;
+        const fetchRange = vi
+            .fn()
+            .mockImplementationOnce(
+                () => new Response(new ReadableStream(), { status: 206 }),
+            )
+            .mockImplementationOnce(
+                () =>
+                    new Response(null, {
+                        status: 503,
+                        headers: { "Retry-After": "8" },
+                    }),
+            )
+            .mockImplementationOnce(
+                () => new Response(Uint8Array.of(42), { status: 206 }),
+            );
+        const Source = httpSource(fetchRange);
+        const source = new Source("/file", {});
+        source.size = offset + 1;
+        vi.useFakeTimers();
+        try {
+            await source.startStream(0);
+            source.setProbeMode(true);
+            const pending = source.read(offset, 1);
+            void pending.catch(() => {});
+            await vi.advanceTimersByTimeAsync(7999);
+            expect(source.lastRangeHttpStatus).toBe(503);
+            expect(fetchRange).toHaveBeenCalledTimes(2);
+            await vi.advanceTimersByTimeAsync(251);
+            expect(fetchRange).toHaveBeenCalledTimes(3);
+            expect(new Uint8Array(await pending)).toEqual(Uint8Array.of(42));
+        } finally {
+            source.close();
+            vi.useRealTimers();
+        }
+    });
+
+    it("rejects the wrong offset on both the seek probe and ordinary fallback", async () => {
+        const offset = 4 * 1024 * 1024;
+        const wrongRange = () =>
+            new Response(Uint8Array.of(13, 37), {
+                status: 206,
+                headers: {
+                    "Content-Range": `bytes ${offset - 2}-${offset - 1}/${offset + 2}`,
+                },
+            });
+        const fetchRange = vi
+            .fn()
+            .mockImplementationOnce(
+                () => new Response(new ReadableStream(), { status: 206 }),
+            )
+            .mockImplementationOnce(wrongRange)
+            .mockImplementationOnce(wrongRange)
+            .mockImplementationOnce(
+                () =>
+                    new Response(Uint8Array.of(42, 23), {
+                        status: 206,
+                        headers: {
+                            "Content-Range": `bytes ${offset}-${offset + 1}/${offset + 2}`,
+                        },
+                    }),
+            );
+        const Source = httpSource(fetchRange);
+        const source = new Source("/file", {});
+        source.size = offset + 2;
+        vi.useFakeTimers();
+        try {
+            await source.startStream(0);
+            source.setProbeMode(true);
+            const pending = source.read(offset, 2);
+            void pending.catch(() => {});
+            await vi.advanceTimersByTimeAsync(2000);
+            expect(new Uint8Array(await pending)).toEqual(
+                Uint8Array.of(42, 23),
+            );
+            expect(fetchRange).toHaveBeenCalledTimes(4);
+        } finally {
+            source.close();
+            vi.useRealTimers();
+        }
+    });
+
+    it("keeps a valid distant probe while its body is making progress", async () => {
+        const offset = 4 * 1024 * 1024;
+        let body!: ReadableStreamDefaultController<Uint8Array>;
+        const fetchRange = vi
+            .fn()
+            .mockImplementationOnce(
+                () => new Response(new ReadableStream(), { status: 206 }),
+            )
+            .mockImplementationOnce(
+                () =>
+                    new Response(
+                        new ReadableStream<Uint8Array>({
+                            start(controller) {
+                                body = controller;
+                            },
+                        }),
+                        {
+                            status: 206,
+                            headers: {
+                                "Content-Range": `bytes ${offset}-${offset + 1}/${offset + 2}`,
+                            },
+                        },
+                    ),
+            );
+        const Source = httpSource(fetchRange);
+        const source = new Source("/file", {});
+        source.size = offset + 2;
+        vi.useFakeTimers();
+        try {
+            await source.startStream(0);
+            await vi.advanceTimersByTimeAsync(0);
+            source.setProbeMode(true);
+            const pending = source.read(offset, 2);
+            void pending.catch(() => {});
+            await vi.advanceTimersByTimeAsync(5000);
+            body.enqueue(Uint8Array.of(42));
+            await vi.advanceTimersByTimeAsync(14000);
+            expect(fetchRange).toHaveBeenCalledTimes(2);
+            body.enqueue(Uint8Array.of(23));
+            expect(new Uint8Array(await pending)).toEqual(
+                Uint8Array.of(42, 23),
+            );
+        } finally {
+            source.close();
+            vi.useRealTimers();
+        }
+    });
+
+    it.each(["waiting for headers", "waiting to retry"])(
+        "releases a probe %s when a newer seek starts",
+        async (phase) => {
+            const offset = 4 * 1024 * 1024;
+            const latest = 6 * 1024 * 1024;
+            const fetchRange = vi
+                .fn(
+                    (_url: string, _request: RequestInit) =>
+                        new Response(new ReadableStream(), { status: 206 }),
+                )
+                .mockImplementationOnce(
+                    () => new Response(new ReadableStream(), { status: 206 }),
+                )
+                .mockImplementationOnce((_url, request) =>
+                    phase === "waiting to retry"
+                        ? new Response(null, {
+                              status: 503,
+                              headers: { "Retry-After": "8" },
+                          })
+                        : new Promise((_resolve, reject) => {
+                              const signal = request.signal!;
+                              signal.addEventListener(
+                                  "abort",
+                                  () => reject(signal.reason),
+                                  { once: true },
+                              );
+                          }),
+                )
+                .mockImplementationOnce(
+                    () =>
+                        new Response(Uint8Array.of(42), {
+                            status: 206,
+                            headers: {
+                                "Content-Range": `bytes ${latest}-${latest}/${latest + 1}`,
+                            },
+                        }),
+                );
+            const Source = httpSource(fetchRange);
+            const source = new Source("/file", {});
+            source.size = latest + 1;
+            vi.useFakeTimers();
+            try {
+                await source.startStream(0);
+                await vi.advanceTimersByTimeAsync(0);
+                source.setProbeMode(true);
+                source.hintSeek(offset);
+                let aborted = false;
+                void source.read(offset, 1).catch((error: Error) => {
+                    aborted = error.name === "AbortError";
+                });
+                await vi.advanceTimersByTimeAsync(50);
+                source.hintSeek(latest);
+                await vi.advanceTimersByTimeAsync(0);
+                expect(aborted).toBe(true);
+                expect(fetchRange).toHaveBeenCalledTimes(2);
+                expect(new Uint8Array(await source.read(latest, 1))).toEqual(
+                    Uint8Array.of(42),
+                );
+            } finally {
+                source.close();
+                vi.useRealTimers();
+            }
+        },
+    );
+
     it("bounds decoded desktop WebCodecs pictures on memory-constrained clients", () => {
         const start = patched.indexOf("  videoQueueCapFrames(A2, I2, g2) {");
         const end = patched.indexOf("  hasPictureToCarryARewind(", start);

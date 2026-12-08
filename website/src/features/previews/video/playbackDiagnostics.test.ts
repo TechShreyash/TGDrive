@@ -1,0 +1,69 @@
+import { describe, expect, it } from "vitest";
+import {
+    playbackDeliveryStatus,
+    playbackFileStatusUrl,
+    playbackWaitMessage,
+} from "./playbackDiagnostics";
+
+describe("playback wait evidence", () => {
+    it("looks up the authorized range request without forwarding unrelated query parameters", () => {
+        const origin = "https://drive.example";
+        expect(
+            playbackFileStatusUrl(
+                "/file?path=%2Fid&auth=share&request_id=viewer&preview=1",
+                origin,
+            ),
+        ).toBe("/api/v1/file-status?path=%2Fid&request_id=viewer&auth=share");
+        expect(
+            playbackFileStatusUrl(
+                "https://other.example/file?path=id&request_id=viewer",
+                origin,
+            ),
+        ).toBeNull();
+    });
+
+    it("recognizes an active queue and drops an expired queue-full response", () => {
+        const retry = { phase: "retry_wait", code: "TELEGRAM_QUEUE_FULL" };
+        expect(playbackDeliveryStatus({ phase: "waiting_for_telegram" })).toBe(
+            "telegram-queue",
+        );
+        expect(playbackDeliveryStatus({ ...retry, retry_after: 3 })).toBe(
+            "telegram-busy",
+        );
+        expect(playbackDeliveryStatus({ ...retry, retry_after: 0 })).toBeNull();
+        expect(playbackDeliveryStatus({ phase: "receiving" })).toBeNull();
+    });
+
+    it("requires data around the playhead before attributing a wait to decoding", () => {
+        const buffer = {
+            ranges: [{ start: 2, end: 12 }],
+            received: 100,
+            bytesPerSecond: 20,
+            measured: true,
+            decodedSeconds: 0,
+            decodeBound: true,
+            deliveryWaiting: false,
+            softwareDecoding: true,
+        };
+        const wait = {
+            offline: false,
+            delivery: null,
+            decodingWait: true,
+            buffer,
+        };
+        expect(playbackWaitMessage({ ...wait, position: 1 })).toBeNull();
+        expect(playbackWaitMessage({ ...wait, position: 4 })).toContain(
+            "decoding",
+        );
+        expect(
+            playbackWaitMessage({
+                ...wait,
+                position: 4,
+                buffer: { ...buffer, deliveryWaiting: true },
+            }),
+        ).toBeNull();
+        expect(
+            playbackWaitMessage({ ...wait, position: 4, offline: true }),
+        ).toContain("offline");
+    });
+});
