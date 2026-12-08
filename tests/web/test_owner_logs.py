@@ -52,11 +52,19 @@ def test_logs_show_committed_failure_during_provider_outage(app_client, monkeypa
 
         await registry.spawn(job.id, broken)
 
+    nonce = "Q7dZ9-kLt2P5g_jN4X1s6TBY"
+    redacted_names = [
+        "https://shared.invalid/?auth=private-filename",
+        "eyJzdWIiOiJvd25lciJ9." + "s" * 43,
+        "Q7dZ9-kLt2P5g_jN4X1s6TBYvqRywz8U",
+        nonce,
+        nonce + ".txt",
+        "1" + "A" * 351 + "=",
+        "1" + "A" * 367 + "=.txt",
+    ]
     client.portal.call(fail, "movie.mkv")
-    client.portal.call(fail, "https://shared.invalid/?auth=private-filename")
-    client.portal.call(fail, "eyJzdWIiOiJvd25lciJ9." + "s" * 43)
-    client.portal.call(fail, "Q7dZ9-kLt2P5g_jN4X1s6TBYvqRywz8U")
-    client.portal.call(fail, "Q7dZ9-kLt2P5g_jN4X1s6TBY")
+    for name in redacted_names:
+        client.portal.call(fail, name)
     unavailable = Mock(side_effect=AssertionError("Logs contacted a provider"))
     monkeypatch.setattr(runtime.mongo, "write", unavailable)
     monkeypatch.setattr(runtime.mongo.db.sessions, "find", unavailable)
@@ -65,10 +73,7 @@ def test_logs_show_committed_failure_during_provider_outage(app_client, monkeypa
     assert response.status_code == 200
     body = response.json()
     assert [event["filename"] for event in body["events"]] == [
-        None,
-        None,
-        None,
-        None,
+        *([None] * len(redacted_names)),
         "movie.mkv",
     ]
     assert {event["outcome"] for event in body["events"]} == {"Failed"}
@@ -76,7 +81,9 @@ def test_logs_show_committed_failure_during_provider_outage(app_client, monkeypa
     assert body["oldest_at"] == body["events"][-1]["at"]
     retained = OwnerLogs(settings.resolved_data_dir)
     assert retained.read()["events"][-1].filename == "movie.mkv"
-    assert "private" not in retained.path.read_text()
+    document = retained.path.read_text()
+    assert "private" not in document
+    assert all(name not in document for name in redacted_names)
     unavailable.assert_not_called()
 
 

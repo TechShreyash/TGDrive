@@ -47,3 +47,15 @@ async def test_owner_logs_discard_oldest_at_the_disk_limit_and_expire(
         assert read() == {"events": [], "oldest_at": None}
     finally:
         await reopened.close()
+
+    reopened.path.unlink()
+    abandoned = reopened.path.with_suffix(".tmp")
+    abandoned.write_bytes(b"interrupted initial replacement")
+    checked.clear()
+    reopened.start()
+    try:
+        await asyncio.wait_for(checked.wait(), timeout=2)
+        assert not abandoned.exists()
+        assert not reopened.path.exists()
+    finally:
+        await reopened.close()

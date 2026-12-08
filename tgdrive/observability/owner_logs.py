@@ -57,8 +57,12 @@ def _filename(value: object) -> str | None:
     if not clean or _SECRET_NAME.search(clean):
         return None
 
-    # An 18-byte session nonce is encoded as 24 URL-safe characters.
-    if re.fullmatch(r"[A-Za-z0-9_-]{24}", clean):
+    # A session nonce has 24 URL-safe characters. A Telethon StringSession
+    # starts with its version and has a padded IPv4 or IPv6 payload.
+    stem = clean.partition(".")[0]
+    if re.fullmatch(r"[A-Za-z0-9_-]{24}", stem) or re.fullmatch(
+        r"1(?:[A-Za-z0-9_-]{351}|[A-Za-z0-9_-]{367})=?", stem
+    ):
         return None
     if re.fullmatch(r"[A-Za-z0-9_-]{32,}", clean) and len(set(clean)) >= 14:
         return None
@@ -139,6 +143,10 @@ class OwnerLogs:
 
     async def _maintain(self) -> None:
         """Remove expired events even when no owner has the page open."""
+        try:
+            await asyncio.to_thread(self._remove_abandoned_write)
+        except OSError:
+            logger.warning("Could not remove unfinished owner Logs storage")
         while not self._stopping.is_set():
             try:
                 snapshot = await asyncio.to_thread(self.read, prune=True)
@@ -152,6 +160,10 @@ class OwnerLogs:
                 delay = 60
             with suppress(TimeoutError):
                 await asyncio.wait_for(self._stopping.wait(), timeout=delay)
+
+    def _remove_abandoned_write(self) -> None:
+        with self._lock:
+            self.path.with_suffix(".tmp").unlink(missing_ok=True)
 
     async def _drain(self) -> None:
         while self._pending:
