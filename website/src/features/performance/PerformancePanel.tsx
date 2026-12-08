@@ -18,10 +18,13 @@ import StreamMemoryFact from "./StreamMemoryFact";
 import PerformanceOverview, {
     NetworkMeasurementHelp,
     NetworkReadings,
-    useCurrentPerformance,
 } from "./PerformanceOverview";
 import SettingHelp from "../../shared/SettingHelp";
-import { measuredNumber, megabits } from "./performanceReadings";
+import {
+    measuredNumber,
+    megabits,
+    sampleDeadline,
+} from "./performanceReadings";
 import { cachedFileComplete } from "./Preloads";
 import {
     performanceApi,
@@ -97,11 +100,9 @@ const TUNING_DESCRIPTIONS: Record<string, string> = {
 function AutomaticTuning({
     tuning,
     current,
-    serverAt,
 }: {
     tuning: PerformanceSnapshot["tuning"];
     current: boolean;
-    serverAt: number;
 }) {
     const groups = tuning
         ? TUNING_CATEGORIES.map(({ title, keys }) => ({
@@ -109,11 +110,7 @@ function AutomaticTuning({
               keys: keys.filter((key) => key in tuning.values),
           })).filter(({ keys }) => keys.length > 0)
         : [];
-    const sampledAt = tuning?.measurements?.sampled_at;
-    const stale =
-        !current ||
-        (sampledAt != null &&
-            serverAt - sampledAt > 3 * (tuning?.interval_seconds ?? 5));
+    const stale = !current;
     const hasValues = tuning && groups.length > 0;
 
     return (
@@ -805,9 +802,8 @@ export function loadPoints(
 }
 const LIVE_POLL_MS = 5000;
 const HISTORY_POLL_MS = 60000;
-const STAGING_CAPACITY_MAX_AGE_MS = 15000;
 
-function useCurrentStagingCapacity(expiresAtMs: number | null) {
+function useCurrentSample(expiresAtMs: number | null) {
     const [expiredAtMs, setExpiredAtMs] = useState<number | null>(null);
 
     useEffect(() => {
@@ -876,17 +872,22 @@ export default function PerformancePanel({
 }: {
     maxFileSizeBytes?: number;
 } = {}) {
-    const [snapshot, setSnapshot] = useState<PerformanceSnapshot | null>(null);
-    const [performanceStagingExpiresAtMs, setPerformanceStagingExpiresAtMs] =
-        useState<number | null>(null);
+    const [reading, setReading] = useState<{
+        snapshot: PerformanceSnapshot;
+        requestedAtMs: number;
+    } | null>(null);
+    const snapshot = reading?.snapshot;
     const [error, setError] = useState("");
-    const [usage, setUsage] = useState<ManagementStats | null>(null);
+    const [reservations, setReservations] = useState<{
+        stats: ManagementStats;
+        sampledAt: number;
+        deadline: number | null;
+    } | null>(null);
     const [settingsStorage, setSettingsStorage] = useState<{
         stats: ManagementStats;
-        checkedAtMs: number;
+        deadline: number | null;
     } | null>(null);
     const [usageError, setUsageError] = useState("");
-    const [usageUpdatedAt, setUsageUpdatedAt] = useState<number | null>(null);
     const [loading, setLoading] = useState(true);
     const [range, setRange] = useState<HistoryRange>(savedHistoryRange);
     const [customStart, setCustomStart] = useState(() =>
@@ -913,30 +914,12 @@ export default function PerformancePanel({
     const [view, setView] = useState("server");
     const resourcesTab = useRef<HTMLButtonElement>(null);
     const accountsTab = useRef<HTMLButtonElement>(null);
-    const current = useCurrentPerformance(snapshot, error);
     const loadSnapshot = useCallback(async (signal: AbortSignal) => {
-        // Storage is sampled during this request. Charging the full wait keeps
-        // a slow response from reviving expired capacity without comparing clocks.
         const requestedAtMs = Date.now();
         try {
             const value = await performanceApi.snapshot(signal);
             if (signal.aborted) return false;
-            setSnapshot(value);
-            const storageSampledAtSeconds = value.resource_summary?.sampled_at;
-            const storageAgeMs =
-                storageSampledAtSeconds == null
-                    ? null
-                    : Math.max(
-                          0,
-                          (value.server.at - storageSampledAtSeconds) * 1000,
-                      );
-            setPerformanceStagingExpiresAtMs(
-                storageAgeMs === null || !Number.isFinite(storageAgeMs)
-                    ? null
-                    : requestedAtMs +
-                          STAGING_CAPACITY_MAX_AGE_MS -
-                          storageAgeMs,
-            );
+            setReading({ snapshot: value, requestedAtMs });
             setError("");
             return true;
         } catch (cause) {
@@ -978,17 +961,33 @@ export default function PerformancePanel({
         [range, customBounds, rangeKey],
     );
     const loadUsage = useCallback(async (signal: AbortSignal) => {
+        const requestedAtMs = Date.now();
         try {
             const value = await api.settings(signal);
             if (signal.aborted) return false;
-            const checkedAtMs = Date.now();
-            setSettingsStorage({ stats: value.stats, checkedAtMs });
-            if (value.stats.staging_reserved_bytes === null) {
+            const stats = value.stats;
+            const reportedAt = stats.reported_at ?? 0;
+            setSettingsStorage({
+                stats,
+                deadline: sampleDeadline(
+                    requestedAtMs,
+                    reportedAt,
+                    stats.disk_sampled_at ?? reportedAt,
+                ),
+            });
+            if (stats.staging_reserved_bytes === null) {
                 setUsageError("Upload reservation readings are unavailable.");
                 return false;
             }
-            setUsage(value.stats);
-            setUsageUpdatedAt(checkedAtMs / 1000);
+            setReservations({
+                stats,
+                sampledAt: stats.staging_sampled_at ?? requestedAtMs / 1000,
+                deadline: sampleDeadline(
+                    requestedAtMs,
+                    reportedAt,
+                    stats.staging_sampled_at ?? reportedAt,
+                ),
+            });
             setUsageError("");
             return true;
         } catch (cause) {
@@ -1009,6 +1008,57 @@ export default function PerformancePanel({
         range === "custom" ? null : HISTORY_POLL_MS,
         range !== "custom" || customBounds !== null,
     );
+    const reportedAt = snapshot?.reported_at ?? snapshot?.server.at;
+    const deadline = (
+        sampledAt: number | null | undefined,
+        maxAgeSeconds?: number,
+    ) =>
+        reading && reportedAt != null
+            ? sampleDeadline(
+                  reading.requestedAtMs,
+                  reportedAt,
+                  sampledAt,
+                  maxAgeSeconds == null ? undefined : maxAgeSeconds * 1000,
+              )
+            : null;
+    const countersFresh = useCurrentSample(
+        deadline(
+            snapshot?.server.sampled_at,
+            snapshot?.server.stale_after_seconds,
+        ),
+    );
+    const snapshotFresh = useCurrentSample(deadline(reportedAt));
+    const resourcesFresh = useCurrentSample(
+        deadline(snapshot?.resource_summary?.sampled_at ?? snapshot?.server.at),
+    );
+    const inventoryFresh = useCurrentSample(
+        deadline(snapshot?.drive_sampled_at ?? reportedAt),
+    );
+    const diagnosisFresh = useCurrentSample(
+        deadline(
+            snapshot?.diagnosis?.sampled_at,
+            snapshot?.diagnosis?.stale_after_seconds,
+        ),
+    );
+    const tuningFresh = useCurrentSample(
+        deadline(
+            snapshot?.tuning?.measurements?.sampled_at ?? reportedAt,
+            3 * (snapshot?.tuning?.interval_seconds ?? 5),
+        ),
+    );
+    const reservationsFresh = useCurrentSample(reservations?.deadline ?? null);
+    const settingsDiskFresh = useCurrentSample(
+        settingsStorage?.deadline ?? null,
+    );
+    const current = countersFresh && !error;
+    const snapshotCurrent = snapshotFresh && !error;
+    const resourcesCurrent = resourcesFresh && !error;
+    const drive = inventoryFresh && !error ? snapshot?.drive : undefined;
+    const diagnosisCurrent =
+        diagnosisFresh &&
+        !error &&
+        snapshot?.diagnosis?.state !== "unavailable";
+    const currentUsage = reservationsFresh ? reservations?.stats : undefined;
     const telegram = snapshot?.telegram;
     const history = recentSamples(telegram?.history || [], 300);
     const ceiling = Math.max(
@@ -1016,18 +1066,6 @@ export default function PerformancePanel({
         ...history.flatMap((sample) => [sample.active, sample.queued]),
     );
     const traffic = snapshot?.traffic;
-    const rates = httpRates(
-        recentSamples(traffic?.history || [], windowSeconds),
-    );
-    const latestRate = rates.at(-1);
-    const rateFresh =
-        latestRate && Math.abs(Date.now() / 1000 - latestRate.at) <= 30;
-    const sendRate =
-        traffic?.download_bytes_per_second ??
-        (rateFresh ? latestRate.active : null);
-    const receiveRate =
-        traffic?.upload_bytes_per_second ??
-        (rateFresh ? latestRate.queued : null);
     const downloads =
         telegram?.accounts.reduce(
             (sum, account) => sum + account.downloads,
@@ -1039,29 +1077,36 @@ export default function PerformancePanel({
     const hasTelegramActivity = history.some(
         (sample) => sample.active > 0 || sample.queued > 0,
     );
-    const memory = snapshot?.server.memory;
-    const diskCapacity =
-        snapshot?.resource_summary?.storage.data ??
-        snapshot?.server.disk.capacity;
+    const memory = resourcesCurrent ? snapshot?.server.memory : undefined;
+    const resourceSummary = resourcesCurrent
+        ? snapshot?.resource_summary
+        : undefined;
+    const diskCapacity = resourcesCurrent
+        ? (resourceSummary?.storage.data ?? snapshot?.server.disk.capacity)
+        : undefined;
     const backingFree =
         diskCapacity?.backing.configured &&
         diskCapacity.backing.available &&
         diskCapacity.effective.available
             ? measuredNumber(diskCapacity.effective.free_bytes)
             : null;
-    const visibleDisk = snapshot?.server.disk;
-    const visibleDiskFree =
-        visibleDisk?.available === false
-            ? null
-            : measuredNumber(visibleDisk?.free_bytes);
-    const visibleDiskTotal =
-        visibleDisk?.available === false
-            ? null
-            : measuredNumber(visibleDisk?.total_bytes);
+    const visibleDisk = resourcesCurrent ? snapshot?.server.disk : undefined;
+    const visibleDiskFree = measuredNumber(
+        diskCapacity
+            ? diskCapacity.filesystem.free_bytes
+            : visibleDisk?.available !== false
+              ? visibleDisk?.free_bytes
+              : null,
+    );
+    const visibleDiskTotal = measuredNumber(
+        diskCapacity
+            ? diskCapacity.filesystem.total_bytes
+            : visibleDisk?.available !== false
+              ? visibleDisk?.total_bytes
+              : null,
+    );
     const memoryUsed =
-        snapshot?.resource_summary?.memory.used_bytes ??
-        memory?.cgroup_current ??
-        NaN;
+        resourceSummary?.memory.used_bytes ?? memory?.cgroup_current ?? NaN;
     const network = snapshot?.server.network;
     const cpu = snapshot?.server.cpu;
     const resourceHistory = historical
@@ -1078,7 +1123,6 @@ export default function PerformancePanel({
             ]),
         ),
     );
-    const resourceSummary = snapshot?.resource_summary;
     const memoryLimit =
         resourceSummary?.memory.scope === "host"
             ? (resourceSummary.memory.environment_total_bytes ??
@@ -1087,26 +1131,18 @@ export default function PerformancePanel({
             : resourceSummary?.memory.scope === "cgroup"
               ? (resourceSummary.memory.cgroup_limit_bytes ?? 0)
               : 0;
-    const settingsStagingCurrent = useCurrentStagingCapacity(
-        settingsStorage
-            ? settingsStorage.checkedAtMs + STAGING_CAPACITY_MAX_AGE_MS
-            : null,
-    );
-    const performanceStagingCurrent = useCurrentStagingCapacity(
-        performanceStagingExpiresAtMs,
-    );
-    const currentUsage = settingsStagingCurrent ? settingsStorage?.stats : null;
-    const performanceStagingCapacity =
-        performanceStagingCurrent && !error
-            ? resourceSummary?.storage.cache
-            : undefined;
+    const settingsDisk = settingsDiskFresh ? settingsStorage?.stats : undefined;
     const stagingCapacity =
-        currentUsage?.disk_capacity ?? performanceStagingCapacity;
+        settingsDisk?.disk_capacity ?? resourceSummary?.storage.cache;
     const stagingFilesystemFree = measuredNumber(
         stagingCapacity
             ? stagingCapacity.filesystem.free_bytes
-            : currentUsage?.free_disk_bytes,
+            : settingsDisk?.free_disk_bytes,
     );
+    const maxFileSize =
+        tuningFresh && !error
+            ? (snapshot?.tuning?.values.max_file_size ?? maxFileSizeBytes)
+            : undefined;
     const stagingFree =
         stagingCapacity?.backing.configured &&
         stagingCapacity.backing.available &&
@@ -1160,36 +1196,38 @@ export default function PerformancePanel({
         telegram.max_queue > 0 &&
         telegram.queued >= telegram.max_queue * 0.8;
     const health: "ok" | "degraded" | "failing" =
-        error || !accountCount || waiting === accountCount
+        !snapshotCurrent || !accountCount || waiting === accountCount
             ? "failing"
             : recentErrors || waiting || queueFull
               ? "degraded"
               : "ok";
-    const healthDetail = [
-        error
-            ? "Latest reading failed"
-            : !accountCount
-              ? "No Telegram accounts reporting"
-              : waiting
-                ? waiting +
-                  " of " +
-                  accountCount +
-                  (accountCount === 1 ? " account" : " accounts") +
-                  " in a Telegram flood wait"
-                : "All Telegram accounts ready",
-        recentErrors === null
-            ? "recent request error history unavailable"
-            : recentErrors
-              ? recentErrors +
-                " failed " +
-                (recentErrors === 1 ? "request" : "requests") +
-                " in the last few minutes"
-              : "no recent failed requests",
-        queueFull ? "Telegram queue nearly full" : "",
-        traffic ? traffic.errors.toLocaleString() + " failed this session" : "",
-    ]
-        .filter(Boolean)
-        .join(" · ");
+    const healthDetail = !snapshotCurrent
+        ? ""
+        : [
+              !accountCount
+                  ? "No Telegram accounts reporting"
+                  : waiting
+                    ? waiting +
+                      " of " +
+                      accountCount +
+                      (accountCount === 1 ? " account" : " accounts") +
+                      " in a Telegram flood wait"
+                    : "All Telegram accounts ready",
+              recentErrors === null
+                  ? "recent request error history unavailable"
+                  : recentErrors
+                    ? recentErrors +
+                      " failed " +
+                      (recentErrors === 1 ? "request" : "requests") +
+                      " in the last few minutes"
+                    : "no recent failed requests",
+              queueFull ? "Telegram queue nearly full" : "",
+              traffic
+                  ? traffic.errors.toLocaleString() + " failed this session"
+                  : "",
+          ]
+              .filter(Boolean)
+              .join(" · ");
     const networkRate = (value: number | null | undefined) => megabits(value);
     return (
         <Tabs
@@ -1226,11 +1264,11 @@ export default function PerformancePanel({
                 {snapshot && (
                     <details
                         className="performance-update"
-                        data-stale={!current}
-                        open={!current}
+                        data-stale={!snapshotCurrent}
+                        open={!snapshotCurrent}
                     >
                         <summary>
-                            {current
+                            {snapshotCurrent
                                 ? "Live · every 5s"
                                 : "Last loaded snapshot"}
                         </summary>
@@ -1272,7 +1310,7 @@ export default function PerformancePanel({
                                     ? "Accounts ready"
                                     : health === "degraded"
                                       ? "Waits or request errors observed"
-                                      : error || !accountCount
+                                      : !snapshotCurrent || !accountCount
                                         ? "Accounts or readings unavailable"
                                         : "All accounts waiting"}
                             </strong>
@@ -1290,9 +1328,11 @@ export default function PerformancePanel({
                                     className="performance-overview-status"
                                     aria-label="Live Telegram activity"
                                 >
-                                    {uploads === 0 &&
-                                    downloads === 0 &&
-                                    telegram.queued === 0 ? (
+                                    {!snapshotCurrent ? (
+                                        <span>Unavailable</span>
+                                    ) : uploads === 0 &&
+                                      downloads === 0 &&
+                                      telegram.queued === 0 ? (
                                         <span>
                                             No active or waiting requests
                                         </span>
@@ -1317,7 +1357,7 @@ export default function PerformancePanel({
                                 </section>
                             </div>
 
-                            {telegram.accounts.length ? (
+                            {snapshotCurrent && telegram.accounts.length ? (
                                 <div className="performance-table-wrap performance-account-list">
                                     <table
                                         className="performance-table"
@@ -1571,8 +1611,9 @@ export default function PerformancePanel({
                                 </div>
                             ) : (
                                 <p className="performance-empty">
-                                    No account samples are available. Check
-                                    Connections.
+                                    {snapshotCurrent
+                                        ? "No account samples are available. Check Connections."
+                                        : "Account readings unavailable."}
                                 </p>
                             )}
                         </section>
@@ -1588,7 +1629,7 @@ export default function PerformancePanel({
                                 preparation. Estimates change with workload and
                                 provider cooldowns.
                             </p>
-                            {telegram.queue.length ? (
+                            {snapshotCurrent && telegram.queue.length ? (
                                 <div
                                     className="performance-table-wrap"
                                     tabIndex={0}
@@ -1648,7 +1689,9 @@ export default function PerformancePanel({
                                 </div>
                             ) : (
                                 <p className="performance-empty">
-                                    No origin operations are waiting.
+                                    {snapshotCurrent
+                                        ? "No origin operations are waiting."
+                                        : "Unavailable"}
                                 </p>
                             )}
                         </section>
@@ -1723,7 +1766,8 @@ export default function PerformancePanel({
                     <TabsPanel value="server" keepMounted>
                         <PerformanceOverview
                             snapshot={snapshot}
-                            current={current}
+                            current={snapshotCurrent}
+                            diagnosisCurrent={diagnosisCurrent}
                             onAccounts={() => {
                                 setView("telegram");
                                 accountsTab.current?.focus();
@@ -1742,61 +1786,51 @@ export default function PerformancePanel({
                                     TGDrive library
                                 </h3>
                             </div>
-                            {Number.isFinite(snapshot.drive?.files) &&
-                            Number.isFinite(snapshot.drive?.folders) &&
-                            Number.isFinite(snapshot.drive?.total_bytes) ? (
+                            {drive &&
+                            Number.isFinite(drive.files) &&
+                            Number.isFinite(drive.folders) &&
+                            Number.isFinite(drive.total_bytes) ? (
                                 <dl>
                                     <div>
                                         <dt>Stored in Telegram</dt>
                                         <dd>
-                                            {formatBytes(
-                                                snapshot.drive.total_bytes,
-                                            )}
+                                            {formatBytes(drive.total_bytes)}
                                         </dd>
                                     </div>
                                     <div>
                                         <dt>Files</dt>
-                                        <dd>
-                                            {snapshot.drive.files.toLocaleString()}
-                                        </dd>
+                                        <dd>{drive.files.toLocaleString()}</dd>
                                     </div>
                                     <div>
                                         <dt>Folders</dt>
                                         <dd>
-                                            {snapshot.drive.folders.toLocaleString()}
+                                            {drive.folders.toLocaleString()}
                                         </dd>
                                     </div>
-                                    {typeof snapshot.drive.trashed_files ===
-                                        "number" &&
+                                    {typeof drive.trashed_files === "number" &&
                                         Number.isFinite(
-                                            snapshot.drive.trashed_files,
+                                            drive.trashed_files,
                                         ) && (
                                             <div className="performance-library-trash">
                                                 <dt>Files in Trash</dt>
                                                 <dd>
-                                                    {snapshot.drive
-                                                        .trashed_files
-                                                        ? snapshot.drive.trashed_files.toLocaleString()
+                                                    {drive.trashed_files
+                                                        ? drive.trashed_files.toLocaleString()
                                                         : "Empty"}
                                                 </dd>
-                                                {snapshot.drive.trashed_files >
-                                                    0 &&
-                                                    typeof snapshot.drive
-                                                        .trashed_bytes ===
+                                                {drive.trashed_files > 0 &&
+                                                    typeof drive.trashed_bytes ===
                                                         "number" &&
                                                     Number.isFinite(
-                                                        snapshot.drive
-                                                            .trashed_bytes,
+                                                        drive.trashed_bytes,
                                                     ) && (
                                                         <dd>
                                                             {formatBytes(
-                                                                snapshot.drive
-                                                                    .trashed_bytes,
+                                                                drive.trashed_bytes,
                                                             )}
                                                         </dd>
                                                     )}
-                                                {snapshot.drive.trashed_files >
-                                                    0 && (
+                                                {drive.trashed_files > 0 && (
                                                     <dd>
                                                         <a
                                                             className="inline-link"
@@ -1811,7 +1845,7 @@ export default function PerformancePanel({
                                 </dl>
                             ) : (
                                 <p className="settings-help">
-                                    Library figures are unavailable.
+                                    Library figures unavailable.
                                 </p>
                             )}
                         </section>
@@ -2044,6 +2078,7 @@ export default function PerformancePanel({
                                     format={(value) => value.toFixed(1) + "%"}
                                     scope="cpu_scope"
                                     current={
+                                        current &&
                                         typeof cpu?.percent === "number"
                                             ? cpu.percent.toFixed(1) + "%"
                                             : "Measuring…"
@@ -2201,26 +2236,42 @@ export default function PerformancePanel({
                                     {snapshot.database && (
                                         <UsageMeter
                                             label="MongoDB catalog storage"
-                                            used={snapshot.database.used_bytes}
+                                            used={
+                                                snapshotCurrent
+                                                    ? snapshot.database
+                                                          .used_bytes
+                                                    : NaN
+                                            }
                                             total={
                                                 snapshot.database
                                                     .volume_total_bytes || NaN
                                             }
-                                            unavailableLabel={formatBytes(
-                                                snapshot.database.used_bytes,
-                                            )}
+                                            unavailableLabel={
+                                                snapshotCurrent
+                                                    ? formatBytes(
+                                                          snapshot.database
+                                                              .used_bytes,
+                                                      )
+                                                    : undefined
+                                            }
                                             detail={
-                                                formatBytes(
-                                                    snapshot.database
-                                                        .index_bytes,
-                                                ) +
-                                                " of it is search and listing indexes"
+                                                snapshotCurrent
+                                                    ? formatBytes(
+                                                          snapshot.database
+                                                              .index_bytes,
+                                                      ) +
+                                                      " of it is search and listing indexes"
+                                                    : undefined
                                             }
                                         />
                                     )}
                                     <UsageMeter
                                         label="RAM cache"
-                                        used={snapshot.cache.memory.bytes}
+                                        used={
+                                            snapshotCurrent
+                                                ? snapshot.cache.memory.bytes
+                                                : NaN
+                                        }
                                         total={
                                             snapshot.cache.memory
                                                 .effective_max_bytes
@@ -2234,7 +2285,12 @@ export default function PerformancePanel({
                                     />
                                     <UsageMeter
                                         label="Disk cache"
-                                        used={snapshot.cache.disk.bytes}
+                                        used={
+                                            snapshotCurrent &&
+                                            snapshot.cache.disk.available
+                                                ? snapshot.cache.disk.bytes
+                                                : NaN
+                                        }
                                         total={snapshot.cache.disk.max_bytes}
                                         detail={
                                             !snapshot.cache.disk.available
@@ -2262,21 +2318,23 @@ export default function PerformancePanel({
                                             </strong>
                                         </div>
                                         <small>
-                                            {backingFree === null
-                                                ? diskCapacity?.backing
-                                                      .configured
-                                                    ? "The configured disk did not return a reading."
-                                                    : "No host disk check configured."
-                                                : (diskCapacity!.effective
-                                                      .headroom_bytes === null
-                                                      ? "Reserve headroom unavailable."
-                                                      : formatBytes(
-                                                            diskCapacity!
-                                                                .effective
-                                                                .headroom_bytes,
-                                                        ) +
-                                                        " available after reserve.") +
-                                                  " Uses the filesystem and configured disk readings."}
+                                            {!resourcesCurrent
+                                                ? "No current disk reading."
+                                                : backingFree === null
+                                                  ? diskCapacity?.backing
+                                                        .configured
+                                                      ? "The configured disk did not return a reading."
+                                                      : "No host disk check configured."
+                                                  : (diskCapacity!.effective
+                                                        .headroom_bytes === null
+                                                        ? "Reserve headroom unavailable."
+                                                        : formatBytes(
+                                                              diskCapacity!
+                                                                  .effective
+                                                                  .headroom_bytes,
+                                                          ) +
+                                                          " available after reserve.") +
+                                                    " Uses the filesystem and configured disk readings."}
                                         </small>
                                     </div>
                                     {backingFree === null &&
@@ -2366,20 +2424,23 @@ export default function PerformancePanel({
                                 >
                                     View cached files
                                 </a>
-                                <span>
-                                    {
-                                        snapshot.cache.files.filter(
-                                            cachedFileComplete,
-                                        ).length
-                                    }{" "}
-                                    ready ·{" "}
-                                    {
-                                        snapshot.cache.files.filter(
-                                            (file) => !cachedFileComplete(file),
-                                        ).length
-                                    }{" "}
-                                    partial
-                                </span>
+                                {snapshotCurrent && (
+                                    <span>
+                                        {
+                                            snapshot.cache.files.filter(
+                                                cachedFileComplete,
+                                            ).length
+                                        }{" "}
+                                        ready ·{" "}
+                                        {
+                                            snapshot.cache.files.filter(
+                                                (file) =>
+                                                    !cachedFileComplete(file),
+                                            ).length
+                                        }{" "}
+                                        partial
+                                    </span>
+                                )}
                             </p>
                         </section>
                         <section
@@ -2398,23 +2459,27 @@ export default function PerformancePanel({
                                 </a>
                             </div>
                             <p className="performance-sample-time">
-                                {usageUpdatedAt === null
+                                {!reservations
                                     ? usageError
                                         ? "Upload reservation figures unavailable"
                                         : "Loading upload reservations…"
                                     : "Upload reservations checked " +
-                                      formatTimestamp(usageUpdatedAt)}
+                                      formatTimestamp(reservations.sampledAt)}
                             </p>
                             <ErrorNotice message={usageError} />
                             <div className="performance-staging-layout">
-                                {usage?.staging_reserved_bytes != null && (
-                                    <UsageMeter
-                                        label="Upload staging reservations"
-                                        used={usage.staging_reserved_bytes}
-                                        total={usage.staging_budget_bytes}
-                                        detail="Shared by browser uploads, imports, and archive jobs."
-                                    />
-                                )}
+                                <UsageMeter
+                                    label="Upload staging reservations"
+                                    used={
+                                        currentUsage?.staging_reserved_bytes ??
+                                        NaN
+                                    }
+                                    total={
+                                        currentUsage?.staging_budget_bytes ??
+                                        NaN
+                                    }
+                                    detail="Shared by browser uploads, imports, and archive jobs."
+                                />
                                 <dl className="performance-facts performance-memory-details">
                                     <div>
                                         <dt>Verified free disk space</dt>
@@ -2445,16 +2510,8 @@ export default function PerformancePanel({
                                     <div>
                                         <dt>Maximum file size</dt>
                                         <dd>
-                                            {typeof (
-                                                snapshot.tuning?.values
-                                                    .max_file_size ??
-                                                maxFileSizeBytes
-                                            ) === "number"
-                                                ? formatBytes(
-                                                      (snapshot.tuning?.values
-                                                          .max_file_size ??
-                                                          maxFileSizeBytes)!,
-                                                  )
+                                            {typeof maxFileSize === "number"
+                                                ? formatBytes(maxFileSize)
                                                 : "Unavailable"}
                                         </dd>
                                     </div>
@@ -2480,22 +2537,25 @@ export default function PerformancePanel({
                                         <div>
                                             <dt>TGDrive process</dt>
                                             <dd>
-                                                {typeof snapshot.server
+                                                {resourcesCurrent &&
+                                                typeof snapshot.server
                                                     .process_rss_bytes ===
-                                                "number"
+                                                    "number"
                                                     ? formatBytes(
                                                           snapshot.server
                                                               .process_rss_bytes,
                                                       )
                                                     : "Unavailable"}
                                             </dd>
-                                            <dd>
-                                                Part of server memory · peak{" "}
-                                                {formatBytes(
-                                                    snapshot.server
-                                                        .process_peak_rss_bytes,
-                                                )}
-                                            </dd>
+                                            {resourcesCurrent && (
+                                                <dd>
+                                                    Part of server memory · peak{" "}
+                                                    {formatBytes(
+                                                        snapshot.server
+                                                            .process_peak_rss_bytes,
+                                                    )}
+                                                </dd>
+                                            )}
                                         </div>
                                         <div>
                                             <dt>
@@ -2521,15 +2581,18 @@ export default function PerformancePanel({
                                             </dd>
                                         </div>
                                         <StreamMemoryFact
-                                            scratch={snapshot.cache.scratch}
+                                            scratch={
+                                                snapshotCurrent
+                                                    ? snapshot.cache.scratch
+                                                    : undefined
+                                            }
                                         />
                                         <div>
                                             <dt>RAM cache lookups</dt>
                                             <dd>
-                                                {snapshot.cache.memory.hits.toLocaleString()}{" "}
-                                                hits ·{" "}
-                                                {snapshot.cache.memory.misses.toLocaleString()}{" "}
-                                                misses
+                                                {snapshotCurrent
+                                                    ? `${snapshot.cache.memory.hits.toLocaleString()} hits · ${snapshot.cache.memory.misses.toLocaleString()} misses`
+                                                    : "Unavailable"}
                                             </dd>
                                             <dd>
                                                 Block lookups, including
@@ -2634,14 +2697,17 @@ export default function PerformancePanel({
                                         <div>
                                             <dt>Host disk check</dt>
                                             <dd>
-                                                {resourceSummary?.storage.data
-                                                    .backing.configured
-                                                    ? resourceSummary.storage
-                                                          .data.backing
-                                                          .available
-                                                        ? "Available"
-                                                        : "Unavailable"
-                                                    : "Not configured"}
+                                                {!resourcesCurrent
+                                                    ? "Unavailable"
+                                                    : resourceSummary?.storage
+                                                            .data.backing
+                                                            .configured
+                                                      ? resourceSummary.storage
+                                                            .data.backing
+                                                            .available
+                                                          ? "Available"
+                                                          : "Unavailable"
+                                                      : "Not configured"}
                                             </dd>
                                         </div>
                                     </dl>
@@ -2658,36 +2724,33 @@ export default function PerformancePanel({
                                     <div>
                                         <dt>Total space</dt>
                                         <dd>
-                                            {snapshot.server.disk.available ===
-                                            false
+                                            {!visibleDisk ||
+                                            visibleDisk.available === false
                                                 ? "Unavailable"
                                                 : formatBytes(
-                                                      snapshot.server.disk
-                                                          .total_bytes,
+                                                      visibleDisk.total_bytes,
                                                   )}
                                         </dd>
                                     </div>
                                     <div>
                                         <dt>Used space</dt>
                                         <dd>
-                                            {snapshot.server.disk.available ===
-                                            false
+                                            {!visibleDisk ||
+                                            visibleDisk.available === false
                                                 ? "Unavailable"
                                                 : formatBytes(
-                                                      snapshot.server.disk
-                                                          .used_bytes,
+                                                      visibleDisk.used_bytes,
                                                   )}
                                         </dd>
                                     </div>
                                     <div>
                                         <dt>Free space</dt>
                                         <dd>
-                                            {snapshot.server.disk.available ===
-                                            false
+                                            {!visibleDisk ||
+                                            visibleDisk.available === false
                                                 ? "Unavailable"
                                                 : formatBytes(
-                                                      snapshot.server.disk
-                                                          .free_bytes,
+                                                      visibleDisk.free_bytes,
                                                   )}
                                         </dd>
                                     </div>
@@ -2714,8 +2777,7 @@ export default function PerformancePanel({
                     <TabsPanel value="tuning" keepMounted>
                         <AutomaticTuning
                             tuning={snapshot.tuning}
-                            current={current}
-                            serverAt={snapshot.server.at}
+                            current={tuningFresh && !error}
                         />
                         {!snapshot.tuning && (
                             <nav

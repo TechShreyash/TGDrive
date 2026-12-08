@@ -1,33 +1,11 @@
 import { Button } from "@mantine/core";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 import { CircleAlert } from "lucide-react";
 import { transfers, isTransferActive } from "../transfers/transfers";
 import SettingHelp from "../../shared/SettingHelp";
 import type { PerformanceSnapshot } from "./performanceApi";
 import { measuredNumber, megabits } from "./performanceReadings";
 import "./PerformanceOverview.css";
-
-export function useCurrentPerformance(
-    snapshot: PerformanceSnapshot | null,
-    error: string,
-) {
-    const [expired, setExpired] = useState(false);
-    useEffect(() => {
-        setExpired(false);
-        if (!snapshot) return;
-        const age =
-            snapshot.server.sampled_at == null
-                ? 0
-                : Math.max(0, snapshot.server.at - snapshot.server.sampled_at);
-        const timer = setTimeout(
-            () => setExpired(true),
-            Math.max(0, (snapshot.server.stale_after_seconds ?? 30) - age) *
-                1000,
-        );
-        return () => clearTimeout(timer);
-    }, [snapshot]);
-    return Boolean(snapshot && !expired && !error);
-}
 
 export function NetworkReadings({
     snapshot,
@@ -36,14 +14,8 @@ export function NetworkReadings({
     snapshot: PerformanceSnapshot;
     current: boolean;
 }) {
-    const { at, sampled_at: sampledAt, network } = snapshot.server;
-    const available =
-        current &&
-        sampledAt != null &&
-        Number.isFinite(sampledAt) &&
-        at >= sampledAt &&
-        at - sampledAt <= (snapshot.server.stale_after_seconds ?? 15) &&
-        network?.available;
+    const { network } = snapshot.server;
+    const available = current && network?.available;
     const sent = available
         ? measuredNumber(network.sent_bytes_per_second)
         : null;
@@ -84,11 +56,13 @@ export function NetworkMeasurementHelp() {
 export default function PerformanceOverview({
     snapshot,
     current,
+    diagnosisCurrent,
     onAccounts,
     onResources,
 }: {
     snapshot: PerformanceSnapshot;
     current: boolean;
+    diagnosisCurrent: boolean;
     onAccounts: () => void;
     onResources: () => void;
 }) {
@@ -107,22 +81,12 @@ export default function PerformanceOverview({
         (item) => item.state === "error" || item.state === "awaiting_file",
     ).length;
     const diagnosis = snapshot.diagnosis;
-    const diagnosisAge =
-        diagnosis?.sampled_at == null
-            ? NaN
-            : (snapshot.traffic?.at ?? snapshot.server.at) -
-              diagnosis.sampled_at;
-    const diagnosisCurrent =
-        current &&
-        diagnosis &&
-        diagnosis.state !== "unavailable" &&
-        diagnosisAge >= 0 &&
-        diagnosisAge <= diagnosis.stale_after_seconds;
-    const constraints = diagnosisCurrent
-        ? diagnosis.constraints.filter(
-              ({ certainty }) => certainty === "observed",
-          )
-        : [];
+    const constraints =
+        diagnosisCurrent && diagnosis
+            ? diagnosis.constraints.filter(
+                  ({ certainty }) => certainty === "observed",
+              )
+            : [];
     const limits = (["upload", "download"] as const).flatMap((direction) => {
         const record = snapshot.bandwidth?.[direction];
         if (!current || !record || !record.waiting) return [];

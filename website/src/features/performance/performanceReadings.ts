@@ -1,3 +1,21 @@
+// Age the reading on the server's clock and charge the request wait on the browser's clock.
+export function sampleDeadline(
+    requestedAtMs: number,
+    reportedAt: number,
+    sampledAt: number | null | undefined,
+    maxAgeMs = 15_000,
+): number | null {
+    if (
+        sampledAt == null ||
+        !Number.isFinite(sampledAt) ||
+        !Number.isFinite(reportedAt)
+    )
+        return null;
+    return (
+        requestedAtMs + maxAgeMs - Math.max(0, reportedAt - sampledAt) * 1000
+    );
+}
+
 export function measuredNumber(value: unknown): number | null {
     return typeof value === "number" && Number.isFinite(value) && value >= 0
         ? value

@@ -3,6 +3,7 @@ import {
     measuredNumber,
     megabits,
     customHistoryBounds,
+    sampleDeadline,
 } from "./performanceReadings";
 describe("measured server network readings", () => {
     it("keeps zero distinct from absent and invalid measurements", () => {
@@ -18,6 +19,13 @@ describe("measured server network readings", () => {
         expect(megabits(1_250)).toBe("0.01 Mbps");
         expect(megabits(1)).toBe("<0.01 Mbps");
         expect(megabits(1_234_567)).toBe("9.88 Mbps");
+    });
+    it("charges source age and the full request wait against a live reading", () => {
+        const requestStart = 50_000;
+        expect(sampleDeadline(requestStart, 1_000, 996)).toBe(61_000);
+        expect(sampleDeadline(requestStart, 1_000, 1_000)).toBe(65_000);
+        expect(sampleDeadline(requestStart, 1_000, null)).toBeNull();
+        expect(sampleDeadline(requestStart, 1_000, 1_000, 5_000)).toBe(55_000);
     });
     it("parses absolute UTC custom bounds and rejects normalized dates, reversed or excessive ranges", () => {
         const now = Date.parse("2026-10-20T12:00:00Z") / 1000;
