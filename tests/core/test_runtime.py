@@ -997,6 +997,74 @@ async def test_cleanup_drains_transfers_before_pool_even_when_replica_close_fail
         store.close()
 
 
+async def test_startup_logs_fresh_submission_guidance_for_interrupted_transfers(
+    tmp_path, mongo_backend
+):
+    torrent_id = "c" * 24
+    jobs = {
+        "a" * 24: {"kind": "upload", "source_kind": "remote", "name": "source.bin"},
+        "b" * 24: {"kind": "upload", "name": "device.bin"},
+        torrent_id: {"kind": "torrent", "name": "Torrent job"},
+        f"{torrent_id}_0": {
+            "kind": "upload",
+            "torrent_parent_id": torrent_id,
+            "torrent_file_index": 0,
+            "name": "torrent-child.bin",
+        },
+    }
+    mongo_backend.db.jobs = Collection()
+    for identity, context in jobs.items():
+        mongo_backend.db.jobs.insert_one(
+            {
+                "_id": identity,
+                "data": {
+                    "id": identity,
+                    "phase": "uploading",
+                    "status": "running",
+                    "current": 0,
+                    "total": 5,
+                    "created_at": 1.0,
+                    "updated_at": 2.0,
+                    "context": context,
+                },
+            }
+        )
+    runtime = Runtime(settings(tmp_path), pool=cast(ClientPool, FakePool()))
+    runtime.backup = cast(
+        MongoProtection, FakeBackup(new_store(tmp_path / "drive.json"))
+    )
+    runtime.remote = cast(RemoteClient, FakeRemote())
+    try:
+        await runtime.start()
+        await runtime.owner_logs.flush()
+        events = runtime.owner_logs.read()["events"]
+        assert len(events) == len(jobs)
+        assert all(event.outcome == "Failed" for event in events)
+        assert {
+            event.filename: (event.area, event.code, event.next_step)
+            for event in events
+        } == {
+            "source.bin": (
+                "URL imports",
+                "IMPORT_INTERRUPTED",
+                "Start a new URL import.",
+            ),
+            "device.bin": ("Uploads", "UPLOAD_INTERRUPTED", "Start a new upload."),
+            "Torrent job": (
+                "Torrents",
+                "IMPORT_INTERRUPTED",
+                "Start a new torrent import.",
+            ),
+            "torrent-child.bin": (
+                "Torrents",
+                "IMPORT_INTERRUPTED",
+                "Start a new torrent import.",
+            ),
+        }
+    finally:
+        await runtime.stop()
+
+
 @pytest.mark.parametrize("failed_start", [False, True])
 async def test_logs_drain_under_directory_ownership_before_cleanup(
     tmp_path, mongo_backend, monkeypatch, failed_start

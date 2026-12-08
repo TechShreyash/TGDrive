@@ -47,6 +47,10 @@ _ERROR_UNSET = object()
 UPLOAD_RESTART_ERROR = (
     "TGDrive stopped before this transfer finished. Start a new upload."
 )
+_IMPORT_RESTART_GUIDANCE = {
+    "remote": "Start a new URL import.",
+    "torrent": "Start a new torrent import.",
+}
 BOT_INTAKE_CLEANUP_PENDING = "Temporary plaintext cleanup is pending; review Transfers."
 
 
@@ -524,13 +528,18 @@ class TransferRegistry:
         record = TransferRecord(**item)
         if record.context.get("cancel_requested"):
             record.cancel_event.set()
-        elif not record.terminal and (
-            record.status is TransferStatus.RUNNING
-            or record.phase == "interrupted"
-            or (
-                record.status is TransferStatus.QUEUED
-                and record.started_at is not None
-                and record.phase != "torrent_select"
+        elif (
+            not record.terminal
+            and not record.ordinary_upload
+            and record.remote_import_kind is None
+            and (
+                record.status is TransferStatus.RUNNING
+                or record.phase == "interrupted"
+                or (
+                    record.status is TransferStatus.QUEUED
+                    and record.started_at is not None
+                    and record.phase != "torrent_select"
+                )
             )
         ):
             self._interrupted_on_open.add(record.id)
@@ -644,12 +653,11 @@ class TransferRegistry:
                     context = record.context
                     record.status = TransferStatus.ERROR
                     record.phase = "interrupted"
-                    source = (
-                        "torrent" if record.remote_import_kind == "torrent" else "URL"
-                    )
+                    guidance = _IMPORT_RESTART_GUIDANCE[
+                        record.remote_import_kind or "remote"
+                    ]
                     record.error = (
-                        f"TGDrive stopped before this transfer finished. "
-                        f"Start a new {source} import."
+                        f"TGDrive stopped before this transfer finished. {guidance}"
                     )
                     record.updated_at = time.time()
                     context["interrupted_upload_recovery"] = "start_again"
@@ -827,7 +835,15 @@ class TransferRegistry:
                 else record.context.get("source_kind") or record.context.get("kind")
             )
             if outcome == "Failed" and record.requires_new_upload:
-                diagnostic = ("UPLOAD_INTERRUPTED", "Start a new upload.")
+                import_kind = record.remote_import_kind
+                if import_kind is not None:
+                    scope = import_kind
+                    diagnostic = (
+                        "IMPORT_INTERRUPTED",
+                        _IMPORT_RESTART_GUIDANCE[import_kind],
+                    )
+                else:
+                    diagnostic = ("UPLOAD_INTERRUPTED", "Start a new upload.")
             elif outcome == "Failed" and diagnostic is None:
                 diagnostic = ("TRANSFER_FAILED", "Check the transfer in Transfers.")
             self.owner_logs.record(
