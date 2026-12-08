@@ -1,3 +1,5 @@
+from http.cookiejar import CookieJar
+
 from fastapi.testclient import TestClient
 
 from tests.support.app_fixtures import app_client as app_client
@@ -163,46 +165,55 @@ def test_open_count_uses_public_scope_without_exposing_owner_statistics(
     token = share["auth"]
     revision = store.revision
     opens = "/api/v1/shared/opens"
-    with TestClient(owner.app, base_url="https://testserver") as guest:
+    guest_cookies = CookieJar()
 
-        def event(path=parent, identity="a" * 32):
-            return guest.post(
-                opens, json={"path": path, "auth": token, "event_id": identity}
-            )
+    def guest_request(method, url, **kwargs):
+        # Give the guest its own cookies while sharing the owner's running app.
+        owner_cookies = owner.cookies.jar
+        owner.cookies = guest_cookies
+        try:
+            return owner.request(method, url, **kwargs)
+        finally:
+            owner.cookies = owner_cookies
 
-        assert guest.get("/api/v1/shares").status_code == 401
-        assert event().status_code == 403
-        assert event(identity="not-an-id").status_code == 422
-        assert store.list_shares()[0]["open_count"] == 0
-        assert guest.post(
-            "/api/v1/shared/unlock", json={"auth": token, "password": "original"}
-        ).is_success
-        nodes = guest.get(
-            "/api/v1/shared/nodes", params={"parent_id": parent, "auth": token}
+    def event(path=parent, identity="a" * 32):
+        return guest_request(
+            "POST", opens, json={"path": path, "auth": token, "event_id": identity}
         )
-        assert nodes.is_success
-        assert "open_count" not in nodes.text and "opens_since" not in nodes.text
-        assert event(path="/" + outside["id"]).status_code == 403
-        assert event().status_code == 204
-        assert event(path="/" + child["id"]).status_code == 204
-        assert event(identity="b" * 32).status_code == 204
-        assert store.list_shares()[0]["open_count"] == 2
-        assert store.revision == revision
-        assert owner.patch(
-            "/api/v1/shares", json={"share_id": share["id"], "password": "replacement"}
-        ).is_success
+
+    assert guest_request("GET", "/api/v1/shares").status_code == 401
+    assert event().status_code == 403
+    assert event(identity="not-an-id").status_code == 422
+    assert store.list_shares()[0]["open_count"] == 0
+    assert guest_request(
+        "POST", "/api/v1/shared/unlock", json={"auth": token, "password": "original"}
+    ).is_success
+    nodes = guest_request(
+        "GET", "/api/v1/shared/nodes", params={"parent_id": parent, "auth": token}
+    )
+    assert nodes.is_success
+    assert "open_count" not in nodes.text and "opens_since" not in nodes.text
+    assert event(path="/" + outside["id"]).status_code == 403
+    assert event().status_code == 204
+    assert event(path="/" + child["id"]).status_code == 204
+    assert event(identity="b" * 32).status_code == 204
+    assert store.list_shares()[0]["open_count"] == 2
+    assert store.revision == revision
+    assert owner.patch(
+        "/api/v1/shares", json={"share_id": share["id"], "password": "replacement"}
+    ).is_success
+    assert event(identity="c" * 32).status_code == 403
+    assert store.list_shares()[0]["open_count"] == 2
+    assert guest_request(
+        "POST", "/api/v1/shared/unlock", json={"auth": token, "password": "replacement"}
+    ).is_success
+    with monkeypatch.context() as clock:
+        expiry = store.list_shares()[0]["expires_at"]
+        clock.setattr("tgdrive.storage.mongo_store._utc_now", lambda: expiry)
         assert event(identity="c" * 32).status_code == 403
-        assert store.list_shares()[0]["open_count"] == 2
-        assert guest.post(
-            "/api/v1/shared/unlock", json={"auth": token, "password": "replacement"}
-        ).is_success
-        with monkeypatch.context() as clock:
-            expiry = store.list_shares()[0]["expires_at"]
-            clock.setattr("tgdrive.storage.mongo_store._utc_now", lambda: expiry)
-            assert event(identity="c" * 32).status_code == 403
-            assert store.list_shares(include_expired=True)[0]["open_count"] == 2
-        assert owner.request(
-            "DELETE", "/api/v1/shares", json={"share_id": share["id"]}
-        ).is_success
-        assert event(identity="d" * 32).status_code == 403
-        assert not store.list_shares()
+        assert store.list_shares(include_expired=True)[0]["open_count"] == 2
+    assert owner.request(
+        "DELETE", "/api/v1/shares", json={"share_id": share["id"]}
+    ).is_success
+    assert event(identity="d" * 32).status_code == 403
+    assert not store.list_shares()
