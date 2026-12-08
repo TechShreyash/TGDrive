@@ -20,3 +20,14 @@ export function publicShareFailure(error: unknown) {
             "The shared item could not load. Check your connection and try again.",
     } as const;
 }
+
+/** A valid link can still point to a missing Telegram object or variant. */
+export function publicMediaFailure(error: unknown) {
+    return publicShareFailure(
+        error instanceof ApiError &&
+            error.status === 404 &&
+            error.code !== "SHARE_PASSWORD_REQUIRED"
+            ? null
+            : error,
+    );
+}

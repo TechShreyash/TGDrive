@@ -111,6 +111,24 @@ describe("bounded safe previews", () => {
             "The shared item could not load. Check your connection and try again.",
         );
     });
+    it("keeps a missing media object distinct from an unavailable share link", async () => {
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async () =>
+                Response.json(
+                    { detail: "Private media detail" },
+                    { status: 404 },
+                ),
+            ),
+        );
+        await expect(
+            loadPreview("/id", "share token", new AbortController().signal),
+        ).rejects.toMatchObject({
+            status: 404,
+            message:
+                "The shared item could not load. Check your connection and try again.",
+        });
+    });
     it("does not let a delayed preview 401 dismiss a newer login", async () => {
         const events = new EventTarget();
         const expired = vi.fn();

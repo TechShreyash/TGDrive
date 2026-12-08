@@ -3,7 +3,11 @@ import type { VideoProgressMode } from "./video/videoWatchProgress";
 import { videoPosterUrl } from "./video/videoPoster";
 import "./Preview.css";
 import "./Reader.css";
-import { readBoundedResponse, PreviewLimitError } from "./previewIO";
+import {
+    readBoundedResponse,
+    PreviewLimitError,
+    readSharedMediaError,
+} from "./previewIO";
 import {
     lazy,
     Suspense,
@@ -26,7 +30,6 @@ import {
 } from "lucide-react";
 import {
     api,
-    ApiError,
     request,
     errorMessage,
     sessionExpiryHandler,
@@ -42,7 +45,7 @@ import {
 } from "../../shared/types";
 import { ErrorNotice, FileIcon, Spinner } from "../../shared/components";
 import SharedUnlock from "../shares/SharedUnlock";
-import { publicShareFailure } from "../shares/shareOutcome";
+import { publicMediaFailure, publicShareFailure } from "../shares/shareOutcome";
 
 function PreviewFeedback({
     title,
@@ -154,29 +157,9 @@ export function displayText(text: string, language?: string): string {
     }
     return text;
 }
-async function previewShareError(response: Response, signal: AbortSignal) {
-    let code = "";
-    try {
-        const body = await readBoundedResponse(response, 4096, signal);
-        const data: { code?: unknown } | null = JSON.parse(
-            new TextDecoder().decode(body),
-        );
-        if (typeof data?.code === "string") code = data.code;
-    } catch {
-        // A proxy may return HTML. The HTTP status still identifies the outcome.
-        signal.throwIfAborted();
-    }
-    const failure = new ApiError("", response.status, code);
-    return new ApiError(
-        publicShareFailure(failure).message,
-        failure.status,
-        failure.code,
-    );
-}
-
 /* An optional diagnostic should only replace the viewer for an access failure. */
 function isShareAccessFailure(error: unknown) {
-    return publicShareFailure(error).kind !== "retry";
+    return publicMediaFailure(error).kind !== "retry";
 }
 
 /** Bound even an unexpectedly large proxy response; never interpret file text as markup. */
@@ -194,7 +177,8 @@ export async function loadPreview(
         headers: { Accept: "application/json" },
     });
     if (!auth) expireSession(response.status);
-    if (auth && !response.ok) throw await previewShareError(response, signal);
+    if (auth && !response.ok)
+        throw await readSharedMediaError(response, signal);
     let content: string;
     try {
         content = new TextDecoder().decode(
@@ -456,7 +440,7 @@ export default function Preview({
     const [attempt, setAttempt] = useState(0);
     const checkingUnlock = useRef(false);
     const shareFailure =
-        auth && loadError ? publicShareFailure(loadError) : null;
+        auth && loadError ? publicMediaFailure(loadError) : null;
     const linkUnavailable = shareFailure?.kind === "unavailable";
     const accessBlocked = linkUnavailable || shareFailure?.kind === "password";
     const shareAttempt = auth ? attempt : 0;
@@ -586,6 +570,39 @@ export default function Preview({
         (quality === "original"
             ? ""
             : "&quality=" + encodeURIComponent(quality));
+    const videoAccessCheck = useRef<AbortController | null>(null);
+    useEffect(
+        () => () => {
+            videoAccessCheck.current?.abort();
+            videoAccessCheck.current = null;
+        },
+        [src, attempt],
+    );
+    function checkVideoShareAccess() {
+        if (!auth || videoAccessCheck.current) return;
+        const controller = new AbortController();
+        videoAccessCheck.current = controller;
+        void request(
+            "/api/v1/embed?" + new URLSearchParams({ path, auth }),
+            undefined,
+            {
+                signal: controller.signal,
+                timeoutMs: 10000,
+                notifySessionExpiry: false,
+            },
+        )
+            .catch((error) => {
+                if (
+                    !controller.signal.aborted &&
+                    publicShareFailure(error).kind !== "retry"
+                )
+                    setLoadError(error);
+            })
+            .finally(() => {
+                if (videoAccessCheck.current === controller)
+                    videoAccessCheck.current = null;
+            });
+    }
     useEffect(() => {
         setVariants([]);
         setQuality("original");
@@ -603,7 +620,7 @@ export default function Preview({
             .then(async (response) => {
                 if (!response.ok) {
                     if (auth) {
-                        const error = await previewShareError(
+                        const error = await readSharedMediaError(
                             response,
                             controller.signal,
                         );
@@ -1023,6 +1040,9 @@ export default function Preview({
                                     size={item.size ?? 0}
                                     name={item.name}
                                     playback={playback}
+                                    onPlaybackFailure={
+                                        auth ? checkVideoShareAccess : undefined
+                                    }
                                     qualityControl={
                                         variants.length > 0
                                             ? {
@@ -1135,6 +1155,7 @@ export default function Preview({
                                         key={path + auth}
                                         path={path}
                                         auth={auth}
+                                        onAccessFailure={setLoadError}
                                     />
                                 </Suspense>
                             ) : pdf ? (

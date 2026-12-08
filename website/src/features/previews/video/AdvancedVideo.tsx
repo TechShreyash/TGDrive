@@ -449,6 +449,7 @@ export default function AdvancedVideo({
     name,
     playback,
     qualityControl,
+    onPlaybackFailure,
 }: {
     fileId: string;
     progressMode: VideoProgressMode | null;
@@ -458,6 +459,7 @@ export default function AdvancedVideo({
     name: string;
     playback: { current: { time: number; playing: boolean } | null };
     qualityControl?: VideoQualityControl;
+    onPlaybackFailure?: () => void;
 }) {
     const [compatibleSource, setCompatibleSource] = useState<string | null>(
         null,
@@ -473,6 +475,8 @@ export default function AdvancedVideo({
     const restorePlayerFocus = useRef(false);
     const qualityControlRef = useRef(qualityControl);
     qualityControlRef.current = qualityControl;
+    const playbackFailure = useRef(onPlaybackFailure);
+    playbackFailure.current = onPlaybackFailure;
     const currentQualityControl = (): VideoQualityControl | undefined => {
         if (compatible) return;
         const control = qualityControlRef.current;
@@ -924,6 +928,7 @@ export default function AdvancedVideo({
                 setPlaybackError(
                     "The video could not play. Try again, or download it to watch on your device.",
                 );
+                playbackFailure.current?.();
             }
         };
         const updateStartPosition = () => {

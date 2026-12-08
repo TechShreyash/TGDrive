@@ -3,7 +3,8 @@ import { File, Folder, LockKeyhole, RefreshCw } from "lucide-react";
 import { errorMessage, sessionExpiryHandler } from "../../../shared/api";
 import { ErrorNotice, Spinner } from "../../../shared/components";
 import { formatBytes } from "../../../shared/types";
-import { readBoundedResponse } from "../previewIO";
+import { publicMediaFailure } from "../../shares/shareOutcome";
+import { readBoundedResponse, readSharedMediaError } from "../previewIO";
 import "./ArchivePreview.css";
 
 export interface ArchiveEntry {
@@ -75,9 +76,11 @@ export function archiveFolder(
 export default function ArchivePreview({
     path,
     auth,
+    onAccessFailure,
 }: {
     path: string;
     auth: string;
+    onAccessFailure: (error: unknown) => void;
 }) {
     const [entries, setEntries] = useState<ArchiveEntry[] | null>(null);
     const [prefix, setPrefix] = useState("");
@@ -101,7 +104,9 @@ export default function ArchivePreview({
                     AbortSignal.timeout(60000),
                 ]),
             });
-            expire(response.status);
+            if (!auth) expire(response.status);
+            if (auth && !response.ok)
+                throw await readSharedMediaError(response, controller.signal);
             const data = JSON.parse(
                 new TextDecoder().decode(
                     await readBoundedResponse(
@@ -120,10 +125,17 @@ export default function ArchivePreview({
             const result = archiveEntries(data);
             if (!controller.signal.aborted) setEntries(result);
         })().catch((cause) => {
-            if (!controller.signal.aborted) setError(errorMessage(cause));
+            if (controller.signal.aborted) return;
+            if (!auth) {
+                setError(errorMessage(cause));
+                return;
+            }
+            const failure = publicMediaFailure(cause);
+            if (failure.kind === "retry") setError(failure.message);
+            else onAccessFailure(cause);
         });
         return () => controller.abort();
-    }, [path, auth, attempt]);
+    }, [path, auth, attempt, onAccessFailure]);
     function navigate(next: string) {
         setPrefix(next);
         setPage(0);

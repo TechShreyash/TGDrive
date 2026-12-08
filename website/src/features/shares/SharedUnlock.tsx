@@ -7,7 +7,7 @@ import {
     Title,
 } from "@mantine/core";
 import { Link2Off, LockKeyhole } from "lucide-react";
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { ApiError, request } from "../../shared/api";
 import BrandLogo from "../../shared/BrandLogo";
 import { publicShareFailure } from "./shareOutcome";
@@ -34,6 +34,10 @@ export default function SharedUnlock({
     const titleId = useId();
     const Wrapper = inline ? "div" : "main";
     const passwordField = useRef<HTMLInputElement>(null);
+    const unavailableNotice = useRef<HTMLParagraphElement>(null);
+    useEffect(() => {
+        if (unavailable) unavailableNotice.current?.focus();
+    }, [unavailable]);
     async function unlock() {
         setBusy(true);
         setError("");
@@ -49,22 +53,22 @@ export default function SharedUnlock({
             onUnlocked();
         } catch (cause) {
             const failure = publicShareFailure(cause);
-            if (
+            const incorrect =
                 cause instanceof ApiError &&
-                cause.code === "SHARE_PASSWORD_INCORRECT"
-            ) {
-                setError("Incorrect share password.");
-            } else if (failure.kind === "unavailable") {
+                cause.code === "SHARE_PASSWORD_INCORRECT";
+            setPassword("");
+            if (!incorrect && failure.kind === "unavailable") {
                 setUnavailable(failure.message);
             } else {
                 setError(
-                    cause instanceof ApiError && cause.status === 429
-                        ? "Try again shortly."
-                        : failure.message,
+                    incorrect
+                        ? "Incorrect share password."
+                        : cause instanceof ApiError && cause.status === 429
+                          ? "Try again shortly."
+                          : failure.message,
                 );
+                passwordField.current?.focus();
             }
-            setPassword("");
-            passwordField.current?.focus();
         } finally {
             setBusy(false);
         }
@@ -106,6 +110,8 @@ export default function SharedUnlock({
                             size="sm"
                             c="var(--muted)"
                             role={unavailable ? "alert" : undefined}
+                            tabIndex={unavailable ? -1 : undefined}
+                            ref={unavailableNotice}
                         >
                             {unavailable ||
                                 (needsTopLevel
