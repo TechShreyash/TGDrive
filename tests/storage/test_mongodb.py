@@ -1628,6 +1628,15 @@ async def test_protected_deletion_resumes_after_committed_catalog_cleanup(
                 store.set_trashed(target, False)
         with pytest.raises(ValueError, match="cannot be cancelled"):
             await manager.cancel_job(job.id)
+
+        history_job = await manager.registry.create(
+            "uploading", context={"kind": "upload", "name": "Outside the selection"}
+        )
+        await manager.registry.update(history_job.id, status=TransferStatus.COMPLETED)
+        pending = store.pending_deletions()
+        assert await manager.registry.clear_history() == 1
+        assert store.pending_deletions() == pending
+        assert store.message_ids(untouched) == [999]
     finally:
         await manager.close()
         manager.registry.close()
@@ -1637,6 +1646,7 @@ async def test_protected_deletion_resumes_after_committed_catalog_cleanup(
     recovered = open_manager(reopened)
     recovered._ensure_replica = protection_after_restart = AsyncMock()
     try:
+        assert (await recovered.registry.history())["jobs"] == []
         await recovered.recover()
         completed = recovered.registry.get(job.id)
         if larger_subtree:
