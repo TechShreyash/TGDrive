@@ -168,12 +168,9 @@
 
 @media (max-width: 720px), (pointer: coarse) {
     .owner-logs
-        :is(
-            .owner-logs-search-input,
-            .mantine-NativeSelect-input,
-            .mantine-Button-root,
-            .owner-logs-failures-label
-        ) {
+        .owner-logs-toolbar
+        :is(input.owner-logs-search-input, select.mantine-NativeSelect-input),
+    .owner-logs :is(.mantine-Button-root, .owner-logs-failures-label) {
         min-height: 44px;
     }
 
