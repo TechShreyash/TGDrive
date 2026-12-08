@@ -1,4 +1,4 @@
-"""Shared admission accounting for receipt, multipart, URL and torrent staging.
+"""Shared admission accounting for browser uploads, imports, and archives.
 
 Admissions run synchronously on the server event loop. Reservations live in the
 existing receipt/job journals so restart and retries retain their storage claim.
@@ -8,7 +8,9 @@ Physical free space already excludes written bytes; subtract only future writes.
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 from tgdrive.storage.capacity import (
@@ -25,7 +27,63 @@ class StorageUnavailable(ValueError):
         self.status = status
 
 
-def staging_usage(manager, *, receipts=None, exclude=None):
+@dataclass(frozen=True, slots=True)
+class _StagedJob:
+    active: bool
+    size: int
+    written: int
+    path: str | None
+    directory: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class StagingSnapshot:
+    reserved: int
+    remaining: int
+    jobs: tuple[_StagedJob, ...]
+
+    def measure(self) -> tuple[int, int]:
+        """Read staging paths without touching live jobs or receipts."""
+        reserved, remaining = self.reserved, self.remaining
+        for job in self.jobs:
+            written = _disk_bytes(job.path) or 0
+            if job.directory:
+                if _disk_bytes(job.directory) is not None:
+                    # A workspace holds its claim until cleanup removes it.
+                    written = max(written, job.written)
+                    size = max(written, job.size)
+                else:
+                    written = 0
+                    size = job.size if job.active else 0
+            else:
+                size = max(written, job.size) if job.active else written
+            reserved += size
+            if job.active:
+                remaining += max(0, size - max(written, job.written))
+        return reserved, remaining
+
+
+def _disk_bytes(path: str | None) -> int | None:
+    if path is None:
+        return None
+    try:
+        return Path(path).stat().st_size
+    except FileNotFoundError, NotADirectoryError:
+        return None
+    except OSError:
+        raise StorageUnavailable(
+            "Cannot check temporary storage reservations. Check storage and retry.",
+            status=503,
+        ) from None
+
+
+def staging_usage(manager, *, receipts=None, exclude=None) -> tuple[int, int]:
+    return capture_staging(manager, receipts=receipts, exclude=exclude).measure()
+
+
+def capture_staging(manager, *, receipts=None, exclude=None) -> StagingSnapshot:
+    """Capture the event-loop claims before doing any staging disk reads."""
+    staged = []
     reserved = remaining = 0
     seen = set()
     receipts = receipts or getattr(manager, "uploads", None)
@@ -40,7 +98,10 @@ def staging_usage(manager, *, receipts=None, exclude=None):
     registry = getattr(manager, "registry", None)
     jobs = registry.staging_records() if registry is not None else ()
     owners = {
-        job.id for job in jobs if job.context.get("kind") in {"torrent", "extract"}
+        job.id
+        for job in jobs
+        if job.context.get("kind") in {"torrent", "extract"}
+        and job.context.get("staging_directory")
     }
     for job in jobs:
         if job.id in seen or job.id == exclude:
@@ -52,33 +113,25 @@ def staging_usage(manager, *, receipts=None, exclude=None):
             or context.get("archive_parent_id") in owners
         ):
             continue
-        raw_path = context.get("local_path")
-        written = 0
-        if raw_path:
-            with contextlib.suppress(FileNotFoundError):
-                written = Path(raw_path).stat().st_size
-        active = not job.terminal or (job.task is not None and not job.task.done())
-        directory = context.get("staging_directory")
-        if directory:
-            if Path(directory).exists():
-                written = max(written, context.get("staging_written", 0))
-                # Retain the journaled claim through failed jobs and asynchronous
-                # cleanup, without walking every staged file on every admission.
-                size = max(written, context.get("staging_size", 0))
-            else:
-                written = 0
-                size = context.get("staging_size", 0) if active else 0
-        else:
-            size = max(written, context.get("staging_size", 0)) if active else written
-        reserved += size
-        if active:
-            received = max(written, context.get("staging_written", 0))
-            remaining += max(0, size - received)
+        size = context.get("staging_size", 0)
+        path = context.get("local_path") or None
+        directory = context.get("staging_directory") or None
+        if size or path or directory:
+            staged.append(
+                _StagedJob(
+                    active=not job.terminal
+                    or (job.task is not None and not job.task.done()),
+                    size=size,
+                    written=context.get("staging_written", 0),
+                    path=path,
+                    directory=directory,
+                )
+            )
     for identity, size in getattr(manager, "_pending_staging", {}).items():
         if identity not in seen and identity != exclude:
             reserved += size
             remaining += size
-    return reserved, remaining
+    return StagingSnapshot(reserved, remaining, tuple(staged))
 
 
 def check_staging(
@@ -113,13 +166,33 @@ def reserve_staging(
     receipts=None,
     exclude=None,
     written: int = 0,
+    directory: Path | None = None,
 ) -> int:
     """Check and publish a staging claim in one synchronous event-loop step."""
     remaining = check_staging(
-        settings, manager, size, receipts=receipts, exclude=exclude, written=written
+        settings,
+        manager,
+        size,
+        receipts=receipts,
+        exclude=exclude,
+        written=written,
+        directory=directory,
     )
     publish(size)
     return remaining
+
+
+@contextlib.contextmanager
+def pending_staging_claim(manager, identity: str, size: int) -> Iterator[None]:
+    """Hold a new claim until its transfer record takes ownership."""
+    pending = manager._pending_staging
+    reserve_staging(
+        manager.settings, manager, size, partial(pending.__setitem__, identity)
+    )
+    try:
+        yield
+    finally:
+        pending.pop(identity, None)
 
 
 def check_staging_capacity(settings, directory, required_bytes, *, outstanding_bytes=0):

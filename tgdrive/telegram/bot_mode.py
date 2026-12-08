@@ -37,7 +37,7 @@ from tgdrive.telegram.shared_intake import (
     stage_media,
 )
 from tgdrive.transfers.manager import TransferCancelled, TransferError
-from tgdrive.transfers.staging import StorageUnavailable, check_staging
+from tgdrive.transfers.staging import StorageUnavailable, reserve_staging
 from tgdrive.transfers.tasks import TransferStatus, _bot_cleanup_pending
 
 if TYPE_CHECKING:
@@ -992,12 +992,21 @@ class BotMode:
 
         if record is not None:
             await asyncio.to_thread(staged.unlink, missing_ok=True)
+            record.context["staging_written"] = 0
+
+            def publish(size: int) -> None:
+                record.context["staging_size"] = size
+
             while True:
                 if record.cancel_event.is_set():
                     raise TransferCancelled("Transfer cancelled")
                 try:
-                    check_staging(
-                        self.settings, self.transfers, record.total, exclude=record.id
+                    reserve_staging(
+                        self.settings,
+                        self.transfers,
+                        record.total,
+                        publish,
+                        exclude=record.id,
                     )
                 except StorageUnavailable:
                     if record.phase != "waiting_for_staging":
@@ -1011,7 +1020,6 @@ class BotMode:
                         continue
                     raise TransferCancelled("Transfer cancelled") from None
                 break
-            record.context.update(staging_size=record.total, staging_written=0)
             await self.transfers.registry.persist(record)
 
             async def report_progress():

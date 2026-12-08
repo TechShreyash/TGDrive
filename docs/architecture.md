@@ -297,10 +297,11 @@ payload reception with verification and durable job handoff without unbounded
 completion requests. Files retain their local source and tab-close protection
 until the server confirms a job identity.
 
-Browser receipt creation and URL imports use the same staging admission check.
-The check publishes the claim on the event loop before receipt persistence or
-URL work can yield. Other admissions see the claim while persistence is pending.
-The receipt or job journal retains the claim under its existing identity. If
+Browser receipts, URL and torrent imports, archive work, and bot downloads that
+stage bytes use the same admission check. It publishes each claim on the event
+loop before persistence or further work can yield. The receipt or job journal
+retains the claim under its existing identity, and archive and torrent upload
+children share their parent workspace's claim. If
 the browser disconnects, TGDrive waits for the receipt worker to finish. An
 uncertain database acknowledgement retains the file and reservation until
 reconciliation or expiry. Job lifecycle writes also run in workers, with
