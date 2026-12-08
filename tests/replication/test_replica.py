@@ -2597,9 +2597,14 @@ async def test_disabled_recovery_cannot_publish_after_resume(
 
 
 @pytest.mark.asyncio
-async def test_disable_during_recovery_archive_verification_preserves_surviving_pin(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize(
+    "after_durable_read", [False, True], ids=["verification", "authorization"]
+)
+async def test_disable_before_recovery_pin_preserves_surviving_pin(
+    tmp_path, monkeypatch, after_durable_read
 ):
+    from tgdrive.replication import replica as replica_module
+
     _, store, remote, replica, config = setup(tmp_path)
     monkeypatch.setattr(replica, "start", lambda: None)
     try:
@@ -2609,15 +2614,31 @@ async def test_disable_during_recovery_archive_verification_preserves_surviving_
         await replica.inspect_recovery(BACKUP, TOKEN, replica.key())
         token = "345678:" + "z" * 30
         await replica.recover_to(REPLACEMENT, token, str(REPLACEMENT))
-        original_verify = Transport._verify_archive
 
-        async def disable_after_verify(self, channel, *args):
-            await original_verify(self, channel, *args)
-            if channel == BACKUP:
-                await replica.action("disable")
-                await replica.action("resume")
+        async def disable_recovery():
+            await replica.action("disable")
+            await replica.action("resume")
 
-        monkeypatch.setattr(Transport, "_verify_archive", disable_after_verify)
+        if after_durable_read:
+            worker = replica_module._worker
+
+            async def disable_after_read(method, *args, **kwargs):
+                result = await worker(method, *args, **kwargs)
+                if method == replica._publication_active and kwargs.get("allow_paused"):
+                    assert result is True
+                    await disable_recovery()
+                return result
+
+            monkeypatch.setattr(replica_module, "_worker", disable_after_read)
+        else:
+            verify_archive = Transport._verify_archive
+
+            async def disable_after_verify(self, channel, *args):
+                await verify_archive(self, channel, *args)
+                if channel == BACKUP:
+                    await disable_recovery()
+
+            monkeypatch.setattr(Transport, "_verify_archive", disable_after_verify)
         async with replica._operation:
             await replica._recover_copy(replica.journal.get("recovery"))
 

@@ -156,6 +156,7 @@ class ChannelReplica:
         self._wake = asyncio.Event()
         self._operation = asyncio.Lock()
         self.control = asyncio.Lock()
+        self._recovery_pin_generation = 0
         self._closed = False
 
     @property
@@ -502,6 +503,8 @@ class ChannelReplica:
                 raise SettingsProblem(
                     "Restart to apply the confirmed recovery first.", status=409
                 )
+            if action == "disable":
+                self._recovery_pin_generation += 1
             await _worker(
                 self.update, phase="paused" if action == "pause" else "disabled"
             )
@@ -1397,6 +1400,9 @@ class ChannelReplica:
         staged_options=None,
         expected_recovery=None,
     ):
+        pin_generation = (
+            self._recovery_pin_generation if expected_recovery is not None else None
+        )
         previous_file = await _worker(self.journal.get, "backup_file")
         (
             digest,
@@ -1427,15 +1433,15 @@ class ChannelReplica:
                 outstanding_bytes=self._remaining_staging_bytes(),
             )
         )
-        # Pause keeps the recovery journal so a dispatched send can finish and be
-        # acknowledged. Disable abandons the recovery and must stop its pin.
-        can_pin = (
-            partial(
-                _worker, self._publication_active, expected_recovery, allow_paused=True
+
+        async def recovery_can_pin():
+            # Pause keeps a dispatched send eligible for acknowledgement.
+            active = await _worker(
+                self._publication_active, expected_recovery, allow_paused=True
             )
-            if expected_recovery is not None
-            else None
-        )
+            # Disable may have run after the journal read while it yielded.
+            return active and pin_generation == self._recovery_pin_generation
+
         ids = []
         for channel, pin in [(target, True), (source, pin_source)]:
             if not await _worker(self._publication_active, expected_recovery):
@@ -1455,7 +1461,7 @@ class ChannelReplica:
                     if database is not None or staged_value is not None
                     else "TGDrive independent recovery bundle v1",
                     pin=pin,
-                    can_pin=can_pin,
+                    can_pin=recovery_can_pin if expected_recovery is not None else None,
                 )
                 if message is None:
                     return None
