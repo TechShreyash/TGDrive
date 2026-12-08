@@ -9,10 +9,15 @@ import type { VideoProgressMode } from "./video/videoWatchProgress";
 import { videoPosterUrl } from "./video/videoPoster";
 import "./Preview.css";
 import "./Reader.css";
-import { readBoundedResponse, PreviewLimitError } from "./previewIO";
+import {
+    readBoundedResponse,
+    PreviewLimitError,
+    readSharedMediaError,
+} from "./previewIO";
 import {
     lazy,
     Suspense,
+    useCallback,
     useEffect,
     useRef,
     useState,
@@ -32,7 +37,7 @@ import {
 } from "lucide-react";
 import {
     api,
-    ApiError,
+    request,
     errorMessage,
     sessionExpiryHandler,
 } from "../../shared/api";
@@ -46,10 +51,8 @@ import {
     type PreviewDescriptor,
 } from "../../shared/types";
 import { ErrorNotice, FileIcon, Spinner } from "../../shared/components";
-import {
-    shareLinkUnavailable,
-    SHARE_UNAVAILABLE_MESSAGE,
-} from "../shares/SharedUnlock";
+import SharedUnlock from "../shares/SharedUnlock";
+import { publicMediaFailure, publicShareFailure } from "../shares/shareOutcome";
 
 function PreviewFeedback({
     title,
@@ -161,6 +164,11 @@ export function displayText(text: string, language?: string): string {
     }
     return text;
 }
+/* An optional diagnostic should only replace the viewer for an access failure. */
+function isShareAccessFailure(error: unknown) {
+    return publicMediaFailure(error).kind !== "retry";
+}
+
 /** Bound even an unexpectedly large proxy response; never interpret file text as markup. */
 export async function loadPreview(
     path: string,
@@ -176,13 +184,8 @@ export async function loadPreview(
         headers: { Accept: "application/json" },
     });
     if (!auth) expireSession(response.status);
-    if (auth && !response.ok) {
-        const failure = new ApiError(
-            SHARE_UNAVAILABLE_MESSAGE,
-            response.status,
-        );
-        if (shareLinkUnavailable(failure)) throw failure;
-    }
+    if (auth && !response.ok)
+        throw await readSharedMediaError(response, signal);
     let content: string;
     try {
         content = new TextDecoder().decode(
@@ -424,6 +427,15 @@ export default function Preview({
             });
         return () => controller.abort();
     }, [supportsProgress, videoProgressMode, auth]);
+    const [loadError, setLoadError] = useState<unknown>(null);
+    const [loading, setLoading] = useState(!nativeKind);
+    const [attempt, setAttempt] = useState(0);
+    const checkingUnlock = useRef(false);
+    const shareFailure =
+        auth && loadError ? publicMediaFailure(loadError) : null;
+    const linkUnavailable = shareFailure?.kind === "unavailable";
+    const accessBlocked = linkUnavailable || shareFailure?.kind === "password";
+    const shareAttempt = auth ? attempt : 0;
     useEffect(() => {
         setFileStatus(null);
         // The player's own readiness state is authoritative for video. A server
@@ -431,15 +443,16 @@ export default function Preview({
         if (kind === "video" || (!nativeKind && !descriptor)) return;
         return watchFileRequestStatus(
             fileRequestStatusUrl(path, mediaRequestId(path, auth), auth),
-            (status) => {
-                if (status) setFileStatus(status);
+            (status, error) => {
+                if (status) {
+                    checkingUnlock.current = false;
+                    setFileStatus(status);
+                } else if (auth && isShareAccessFailure(error)) {
+                    setLoadError(error);
+                }
             },
         );
-    }, [path, auth, kind, nativeKind, descriptor]);
-    const [loadError, setLoadError] = useState<unknown>(null);
-    const linkUnavailable = Boolean(auth) && shareLinkUnavailable(loadError);
-    const [loading, setLoading] = useState(!nativeKind);
-    const [attempt, setAttempt] = useState(0);
+    }, [path, auth, kind, nativeKind, descriptor, shareAttempt]);
     const [wrap, setWrap] = useState(true);
     const [variants, setVariants] = useState<{ id: string; label: string }[]>(
         [],
@@ -479,8 +492,10 @@ export default function Preview({
                     setAttempt((value) => value + 1);
                 }, delay);
             })
-            .catch(() => {
-                if (!controller.signal.aborted) setMediaFailure(null);
+            .catch((error) => {
+                if (controller.signal.aborted) return;
+                if (auth && isShareAccessFailure(error)) setLoadError(error);
+                setMediaFailure(null);
             });
         return () => {
             controller.abort();
@@ -514,6 +529,34 @@ export default function Preview({
         (kind !== "image" || quality === "original"
             ? ""
             : "&quality=" + encodeURIComponent(quality));
+    const confirmVideoShareAccess = useCallback(() => {
+        checkingUnlock.current = false;
+    }, []);
+    const checkVideoShareAccess = useCallback(
+        async (signal: AbortSignal) => {
+            if (!auth) return;
+            try {
+                await request(
+                    "/api/v1/embed?" + new URLSearchParams({ path, auth }),
+                    undefined,
+                    {
+                        cache: "no-store",
+                        signal,
+                        timeoutMs: 10000,
+                        notifySessionExpiry: false,
+                    },
+                );
+                if (!signal.aborted) confirmVideoShareAccess();
+            } catch (error) {
+                if (
+                    !signal.aborted &&
+                    publicShareFailure(error).kind !== "retry"
+                )
+                    setLoadError(error);
+            }
+        },
+        [path, auth, confirmVideoShareAccess],
+    );
     useEffect(() => {
         setVariants([]);
         setQuality("original");
@@ -529,7 +572,21 @@ export default function Preview({
             ]),
         })
             .then(async (response) => {
-                if (!response.ok) return;
+                if (!response.ok) {
+                    if (auth) {
+                        const error = await readSharedMediaError(
+                            response,
+                            controller.signal,
+                        );
+                        if (
+                            !controller.signal.aborted &&
+                            isShareAccessFailure(error)
+                        )
+                            setLoadError(error);
+                    }
+                    return;
+                }
+                if (!controller.signal.aborted) checkingUnlock.current = false;
                 const data = await response.json();
                 if (!controller.signal.aborted && Array.isArray(data.variants))
                     setVariants(
@@ -546,20 +603,23 @@ export default function Preview({
                 /* Original playback is independent of optional native variants. */
             });
         return () => controller.abort();
-    }, [path, auth, kind]);
+    }, [path, auth, kind, shareAttempt]);
     useEffect(() => {
         setFailed(false);
+        setLoadError(null);
         if (nativeKind) {
             setLoading(false);
             return;
         }
         const controller = new AbortController();
         setLoading(true);
-        setLoadError(null);
         setPreview(null);
         void loadPreview(path, auth, controller.signal)
             .then((value) => {
-                if (!controller.signal.aborted) setPreview({ path, value });
+                if (!controller.signal.aborted) {
+                    checkingUnlock.current = false;
+                    setPreview({ path, value });
+                }
             })
             .catch((error) => {
                 if (!controller.signal.aborted) setLoadError(error);
@@ -710,36 +770,42 @@ export default function Preview({
                                     ref={setToolbarTarget}
                                 />
                             )}
-                            <button
-                                className="icon-button preview-fullscreen"
-                                aria-label={
-                                    fullscreen
-                                        ? "Exit Fullscreen"
-                                        : "Enter Fullscreen"
-                                }
-                                title={
-                                    fullscreen
-                                        ? "Exit Fullscreen"
-                                        : "Enter Fullscreen"
-                                }
-                                onClick={() => void toggleFullscreen()}
-                            >
-                                {fullscreen ? (
-                                    <Minimize size={19} />
-                                ) : (
-                                    <Maximize size={19} />
-                                )}
-                            </button>
-                            <a
-                                className="preview-download"
-                                href={fileUrl(path, auth, true)}
-                                download={inFrame ? undefined : item.name}
-                                aria-label="Download Original"
-                                title="Download Original"
-                            >
-                                <Download size={19} />
-                                <span>Download</span>
-                            </a>
+                            {!accessBlocked && (
+                                <>
+                                    <button
+                                        className="icon-button preview-fullscreen"
+                                        aria-label={
+                                            fullscreen
+                                                ? "Exit Fullscreen"
+                                                : "Enter Fullscreen"
+                                        }
+                                        title={
+                                            fullscreen
+                                                ? "Exit Fullscreen"
+                                                : "Enter Fullscreen"
+                                        }
+                                        onClick={() => void toggleFullscreen()}
+                                    >
+                                        {fullscreen ? (
+                                            <Minimize size={19} />
+                                        ) : (
+                                            <Maximize size={19} />
+                                        )}
+                                    </button>
+                                    <a
+                                        className="preview-download"
+                                        href={fileUrl(path, auth, true)}
+                                        download={
+                                            inFrame ? undefined : item.name
+                                        }
+                                        aria-label="Download Original"
+                                        title="Download Original"
+                                    >
+                                        <Download size={19} />
+                                        <span>Download</span>
+                                    </a>
+                                </>
+                            )}
                         </>
                     )}
                     {fullscreen && !toolbarCollapsed && toolbarToggle}
@@ -847,6 +913,19 @@ export default function Preview({
                                 <div className="preview-loading" role="status">
                                     <Spinner /> Loading preview…
                                 </div>
+                            ) : shareFailure?.kind === "password" ? (
+                                <SharedUnlock
+                                    auth={auth}
+                                    embed={inFrame}
+                                    inline
+                                    needsTopLevel={
+                                        inFrame && checkingUnlock.current
+                                    }
+                                    onUnlocked={() => {
+                                        checkingUnlock.current = true;
+                                        retryPreview();
+                                    }}
+                                />
                             ) : loadError ? (
                                 <PreviewFeedback
                                     title={
@@ -859,7 +938,10 @@ export default function Preview({
                                     }
                                 >
                                     <ErrorNotice
-                                        message={errorMessage(loadError)}
+                                        message={
+                                            shareFailure?.message ??
+                                            errorMessage(loadError)
+                                        }
                                     />
                                 </PreviewFeedback>
                             ) : failed ? (
@@ -912,6 +994,14 @@ export default function Preview({
                                     size={item.size ?? 0}
                                     name={item.name}
                                     playback={playback}
+                                    onPlaybackFailure={
+                                        auth ? checkVideoShareAccess : undefined
+                                    }
+                                    onPlaybackReady={
+                                        auth
+                                            ? confirmVideoShareAccess
+                                            : undefined
+                                    }
                                 />
                             ) : kind === "audio" ? (
                                 <div className="audio-card">
@@ -1012,6 +1102,7 @@ export default function Preview({
                                         key={path + auth}
                                         path={path}
                                         auth={auth}
+                                        onAccessFailure={setLoadError}
                                     />
                                 </Suspense>
                             ) : pdf ? (

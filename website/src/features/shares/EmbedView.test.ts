@@ -72,6 +72,28 @@ describe("embedded shared items", () => {
         ).rejects.toThrow("Invalid share link");
     });
 
+    it.each(["/share_folder-id", "/file-id"])(
+        "keeps a public access failure from expiring the owner session for %s",
+        async (path) => {
+            const events = new EventTarget();
+            const expired = vi.fn();
+            events.addEventListener("tgdrive:auth-required", expired);
+            vi.stubGlobal("window", events);
+            vi.stubGlobal(
+                "fetch",
+                vi.fn(async () => Response.json({}, { status: 401 })),
+            );
+            await expect(
+                loadEmbeddedShare(
+                    path,
+                    "share-token",
+                    new AbortController().signal,
+                ),
+            ).rejects.toMatchObject({ status: 401 });
+            expect(expired).not.toHaveBeenCalled();
+        },
+    );
+
     it("keeps standalone files visible while folder previews retain a close control", () => {
         const props = {
             item: {

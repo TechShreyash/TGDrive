@@ -31,29 +31,37 @@ export function readFileRequestStatus(
     signal: AbortSignal,
     timeoutMs?: number,
 ) {
-    return request<FileRequestStatus>(url, undefined, { signal, timeoutMs });
+    return request<FileRequestStatus>(url, undefined, {
+        signal,
+        timeoutMs,
+        notifySessionExpiry: !new URL(
+            url,
+            window.location.origin,
+        ).searchParams.has("auth"),
+    });
 }
 
 export function watchFileRequestStatus(
     url: string,
-    onStatus: (status: FileRequestStatus | null) => void,
+    onStatus: (status: FileRequestStatus | null, error?: unknown) => void,
     timeoutMs?: number,
 ) {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const poll = async () => {
         let status = null;
+        let failure: unknown;
         try {
             status = await readFileRequestStatus(
                 url,
                 controller.signal,
                 timeoutMs,
             );
-        } catch {
-            // Playback and previews continue when status cannot be read.
+        } catch (error) {
+            failure = error;
         }
         if (controller.signal.aborted) return;
-        onStatus(status);
+        onStatus(status, failure);
         timer = setTimeout(poll, 2500);
     };
     void poll();

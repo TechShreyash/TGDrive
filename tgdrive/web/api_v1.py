@@ -576,8 +576,6 @@ def register_routes(
         except ShareDenied, NotFoundError, NotDirectoryError, TrashedItemError:
             # One answer for "no such folder" and "not shared": IDs stay secret.
             raise HTTPException(403, "Invalid share link") from None
-        for item in page["items"]:
-            item.pop("starred", None)
         return describe(page)
 
     @app.post("/api/v1/shared/opens", status_code=204)
@@ -637,7 +635,14 @@ def register_routes(
             )
             if not valid:
                 share_attempts.failure(attempt_key)
-                raise HTTPException(403, "Incorrect share password.")
+                return JSONResponse(
+                    {
+                        "code": "SHARE_PASSWORD_INCORRECT",
+                        "detail": "Incorrect share password.",
+                    },
+                    status_code=403,
+                    headers={"Cache-Control": "private, no-store"},
+                )
             share_attempts.success(attempt_key)
         secure = settings.cookie_secure or request.url.scheme == "https"
         partitioned = secure and payload.embedded
