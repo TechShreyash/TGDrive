@@ -914,7 +914,7 @@ secret with domain-separated HMAC-SHA256, then verifies against the stored hash.
 Owner Logs retains transfer outcomes in a private local file on the data volume.
 TGDrive records committed lifecycle changes using a safe filename and fixed
 diagnostic categories. It keeps this timeline separate from MongoDB transfer
-history and prunes it on read and write.
+history and prunes it on read, write, and while the server is idle.
 See [reading transfer logs](usage.md#read-transfer-logs).
 
 MongoDB retains 31 days of performance history: minute rows for 3 days, merged

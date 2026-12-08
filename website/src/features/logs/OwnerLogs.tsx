@@ -22,6 +22,8 @@ interface LogSnapshot {
 
 const PAGE_SIZE = 30;
 const DAY_MS = 86400000;
+const RETENTION_MS = 30 * DAY_MS;
+const REFRESH_MS = 60000;
 
 const explanations: Record<string, string> = {
     UPLOAD_INTERRUPTED: "TGDrive stopped before the upload finished.",
@@ -61,24 +63,51 @@ export default function OwnerLogs() {
 
     useEffect(() => {
         const controller = new AbortController();
-        void request<LogSnapshot>("/api/v1/logs", undefined, {
-            signal: controller.signal,
-        })
-            .then((result) => {
-                if (!controller.signal.aborted) setSnapshot(result);
-            })
-            .catch((cause) => {
+        let timer: number;
+        const load = async () => {
+            let nextRefresh = REFRESH_MS;
+            try {
+                const result = await request<LogSnapshot>(
+                    "/api/v1/logs",
+                    undefined,
+                    {
+                        signal: controller.signal,
+                    },
+                );
+                if (controller.signal.aborted) return;
+                setSnapshot(result);
+                setError("");
+                if (result.oldest_at != null) {
+                    const untilExpiry =
+                        result.oldest_at * 1000 + RETENTION_MS - Date.now();
+                    nextRefresh = Math.min(
+                        REFRESH_MS,
+                        Math.max(1000, untilExpiry),
+                    );
+                }
+            } catch (cause) {
                 if (!controller.signal.aborted) setError(errorMessage(cause));
-            })
-            .finally(() => {
-                if (!controller.signal.aborted) setLoading(false);
-            });
-        return () => controller.abort();
+            } finally {
+                if (!controller.signal.aborted) {
+                    setLoading(false);
+                    timer = window.setTimeout(load, nextRefresh);
+                }
+            }
+        };
+        void load();
+        return () => {
+            controller.abort();
+            window.clearTimeout(timer);
+        };
     }, [reload]);
 
-    const events = snapshot?.events ?? [];
+    const now = Date.now();
+    const events = (snapshot?.events ?? []).filter(
+        (event) => event.at * 1000 > now - RETENTION_MS,
+    );
+    const oldestEvent = events.at(-1)?.at;
     const areas = [...new Set(events.map((event) => event.area))].sort();
-    const cutoff = days ? Date.now() - Number(days) * DAY_MS : 0;
+    const cutoff = days ? now - Number(days) * DAY_MS : 0;
     const term = query.trim().toLowerCase();
     const filtered = events.filter(
         (event) =>
@@ -153,9 +182,7 @@ export default function OwnerLogs() {
             <ErrorNotice message={error} />
             <p className="owner-logs-range">
                 Oldest available event{" "}
-                {snapshot?.oldest_at == null
-                    ? "—"
-                    : formatTimestamp(snapshot.oldest_at)}
+                {oldestEvent == null ? "—" : formatTimestamp(oldestEvent)}
             </p>
             {loading && !snapshot && (
                 <p role="status">

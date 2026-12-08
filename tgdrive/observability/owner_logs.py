@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
+from collections import deque
 from pathlib import Path
 from threading import Lock
 from time import time
@@ -16,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 logger = logging.getLogger(__name__)
 RETENTION_SECONDS = 30 * 86400
 MAX_BYTES = 256 * 1024
+_MAX_PENDING = 256
 Area = Literal[
     "Uploads",
     "URL imports",
@@ -39,7 +42,7 @@ TRANSFER_AREAS: dict[str, Area] = {
 }
 _SECRET_NAME = re.compile(
     r"\b(?:bearer\s+\S+|(?:password|secret|token|session(?:id)?)\s*[:=])"
-    r"|\b\d{6,10}:[\w-]{30,}\b|\beyJ[\w-]+\.[\w-]+\.[\w-]+\b",
+    r"|\b\d{6,10}:[\w-]{30,}\b|\beyJ[\w-]+\.[\w-]{43}(?:\.[\w-]+)?\b",
     re.IGNORECASE,
 )
 
@@ -50,7 +53,11 @@ def _filename(value: object) -> str | None:
     clean = "".join(
         char for char in value if not category(char).startswith("C")
     ).strip()
-    return clean[:160] if clean and not _SECRET_NAME.search(clean) else None
+    if not clean or _SECRET_NAME.search(clean):
+        return None
+    if re.fullmatch(r"[A-Za-z0-9_-]{32,}", clean) and len(set(clean)) >= 14:
+        return None
+    return clean[:160]
 
 
 class LogEvent(BaseModel):
@@ -73,6 +80,8 @@ class OwnerLogs:
     def __init__(self, directory: Path) -> None:
         self.path = directory / "owner-transfer-logs.jsonl"
         self._lock = Lock()
+        self._pending: deque[LogEvent] = deque(maxlen=_MAX_PENDING)
+        self._writer: asyncio.Task[None] | None = None
 
     def record(
         self,
@@ -92,12 +101,46 @@ class OwnerLogs:
                 code=code,
                 next_step=next_step,
             )
+        except ValidationError:
+            logger.warning("Could not retain an invalid transfer event for owner Logs")
+            return
+        self._pending.append(event)
+        if self._writer is None or self._writer.done():
+            self._writer = asyncio.create_task(self._drain(), name="owner-logs-write")
+
+    async def flush(self) -> None:
+        if self._writer is not None:
+            await asyncio.shield(self._writer)
+
+    async def maintain(self) -> None:
+        """Remove expired events even when no owner has the page open."""
+        while True:
+            try:
+                snapshot = await asyncio.to_thread(self.read)
+                oldest = snapshot["oldest_at"]
+                delay = (
+                    max(1.0, oldest + RETENTION_SECONDS - time())
+                    if oldest is not None
+                    else RETENTION_SECONDS
+                )
+            except OSError:
+                delay = 60
+            await asyncio.sleep(delay)
+
+    async def _drain(self) -> None:
+        while self._pending:
+            pending = tuple(self._pending)
+            self._pending.clear()
+            await asyncio.to_thread(self._write_events, pending)
+
+    def _write_events(self, events: tuple[LogEvent, ...]) -> None:
+        try:
             with self._lock:
-                self._load(event)
-        except OSError, ValidationError:
-            # The transfer has already committed. A local diagnostic write must
-            # never change its outcome or introduce another retry.
-            logger.warning("Could not retain a transfer event for owner Logs")
+                self._load(events)
+        except OSError:
+            # The transfer has already committed. Local diagnostics cannot
+            # change its outcome or introduce another retry.
+            logger.warning("Could not retain transfer events for owner Logs")
 
     def read(self) -> LogSnapshot:
         with self._lock:
@@ -107,7 +150,7 @@ class OwnerLogs:
             "oldest_at": events[0].at if events else None,
         }
 
-    def _load(self, added: LogEvent | None = None) -> list[LogEvent]:
+    def _load(self, added: tuple[LogEvent, ...] = ()) -> list[LogEvent]:
         try:
             with os.fdopen(
                 os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW), "rb"
@@ -124,8 +167,7 @@ class OwnerLogs:
                 continue
             if event.at > cutoff:
                 events.append(event)
-        if added is not None:
-            events.append(added)
+        events.extend(event for event in added if event.at > cutoff)
         events.sort(key=lambda event: event.at)
         encoded: list[bytes] = []
         size = 0

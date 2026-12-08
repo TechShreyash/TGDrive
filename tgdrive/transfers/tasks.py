@@ -627,7 +627,7 @@ class TransferRegistry:
         self._last_progress_commit[record.id] = time.monotonic()
         if self._mongo is None:
             record._accepted = True
-            await self._log_record(record, diagnostic)
+            self._log_record(record, diagnostic)
             return
         item = {
             key: getattr(record, key)
@@ -687,7 +687,7 @@ class TransferRegistry:
             record._committed = None
         self._durable[record.id] = copy.deepcopy(item)
         record._accepted = True
-        await self._log_record(record, diagnostic)
+        self._log_record(record, diagnostic)
 
     @staticmethod
     def _log_snapshot(
@@ -719,7 +719,7 @@ class TransferRegistry:
         )
         return record.status, record.phase, record.started_at is not None, retry_at
 
-    async def _log_record(
+    def _log_record(
         self, record: TransferRecord, diagnostic: tuple[str, str] | None
     ) -> None:
         """Log committed lifecycle changes, never byte callbacks or poll snapshots."""
@@ -742,9 +742,10 @@ class TransferRegistry:
                 diagnostic = ("UPLOAD_INTERRUPTED", "Start a new upload.")
             elif outcome == "Failed" and diagnostic is None:
                 diagnostic = ("TRANSFER_FAILED", "Check the transfer in Transfers.")
-            await asyncio.to_thread(
-                self.owner_logs.record,
-                area=TRANSFER_AREAS.get(scope, "Transfers"),
+            self.owner_logs.record(
+                area=TRANSFER_AREAS.get(scope, "Transfers")
+                if isinstance(scope, str)
+                else "Transfers",
                 outcome=outcome,
                 name=record.context.get("name"),
                 diagnostic=diagnostic,

@@ -54,6 +54,8 @@ def test_logs_show_committed_failure_during_provider_outage(app_client, monkeypa
 
     client.portal.call(fail, "movie.mkv")
     client.portal.call(fail, "https://shared.invalid/?auth=private-filename")
+    client.portal.call(fail, "eyJzdWIiOiJvd25lciJ9." + "s" * 43)
+    client.portal.call(fail, "Q7dZ9-kLt2P5g_jN4X1s6TBYvqRywz8U")
     unavailable = Mock(side_effect=AssertionError("Logs contacted a provider"))
     monkeypatch.setattr(runtime.mongo, "write", unavailable)
     monkeypatch.setattr(runtime.mongo.db.sessions, "find", unavailable)
@@ -61,11 +63,37 @@ def test_logs_show_committed_failure_during_provider_outage(app_client, monkeypa
     response = client.get("/api/v1/logs")
     assert response.status_code == 200
     body = response.json()
-    assert [event["filename"] for event in body["events"]] == [None, "movie.mkv"]
+    assert [event["filename"] for event in body["events"]] == [
+        None,
+        None,
+        None,
+        "movie.mkv",
+    ]
     assert {event["outcome"] for event in body["events"]} == {"Failed"}
-    assert body["events"][1]["next_step"] == "inspect the transfer error in Transfers"
-    assert body["oldest_at"] == body["events"][1]["at"]
+    assert body["events"][-1]["next_step"] == "inspect the transfer error in Transfers"
+    assert body["oldest_at"] == body["events"][-1]["at"]
     retained = OwnerLogs(settings.resolved_data_dir)
-    assert retained.read()["events"][1].filename == "movie.mkv"
+    assert retained.read()["events"][-1].filename == "movie.mkv"
     assert "private" not in retained.path.read_text()
     unavailable.assert_not_called()
+
+
+def test_failed_log_write_does_not_change_the_completed_transfer(app_client):
+    from tgdrive.transfers.tasks import TransferStatus
+
+    client, _, runtime, settings = app_client
+    registry = runtime.transfers.registry
+    assert client.portal is not None
+    directory = settings.resolved_data_dir / "owner-transfer-logs.jsonl"
+    directory.mkdir(parents=True)
+
+    async def complete():
+        job = await registry.create(
+            "uploading", context={"kind": "upload", "name": "saved.txt"}
+        )
+        completed = await registry.update(job.id, status=TransferStatus.COMPLETED)
+        assert registry.owner_logs is not None
+        await registry.owner_logs.flush()
+        return completed.status
+
+    assert client.portal.call(complete) == TransferStatus.COMPLETED

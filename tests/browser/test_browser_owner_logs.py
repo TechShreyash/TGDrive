@@ -82,3 +82,24 @@ def test_owner_filters_recent_transfer_logs(server, browser, width, theme):
         page.screenshot(path=ARTIFACTS / f"owner-logs-{width}-{theme}.png")
     finally:
         page.close()
+
+
+def test_signed_in_owner_can_open_logs_in_the_recovery_shell(server, desktop):
+    _, page = desktop
+
+    def recovery_config(route):
+        response = route.fetch()
+        route.fulfill(
+            response=response, json={**response.json(), "recovery_only": True}
+        )
+
+    page.route("**/api/config", recovery_config)
+    login(page, server.url + "/?view=logs")
+    expect(page.get_by_role("heading", name="Logs", exact=True)).to_be_visible()
+    expect(
+        page.get_by_text("No transfer events have been recorded yet.")
+    ).to_be_visible()
+    expect(
+        page.get_by_role("link", name="Storage recovery", exact=True)
+    ).to_be_visible()
+    expect(page.get_by_role("link", name="My Files", exact=True)).to_have_count(0)

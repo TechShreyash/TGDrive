@@ -1639,37 +1639,37 @@ export default function App() {
         }
     };
     const title =
-        view === "logs"
-            ? "Logs"
-            : view === "starred"
-              ? "Starred"
-              : isRecent
-                ? "Recent"
-                : view === "preloads"
-                  ? "Preloads"
-                  : view === "performance"
-                    ? "Performance"
-                    : view === "trash"
-                      ? "Trash"
-                      : view === "activity"
-                        ? "Transfers"
-                        : view === "shares"
-                          ? "Shared Links"
-                          : view === "connections"
-                            ? "Connections"
-                            : view === "storage"
-                              ? "Backups"
-                              : view === "settings"
-                                ? "Settings"
-                                : isSearch
-                                  ? "Search Results"
-                                  : isPublic
-                                    ? directory.name && directory.name !== "/"
-                                        ? directory.name
-                                        : "Shared Files"
-                                    : currentPath === "/"
-                                      ? "My Files"
-                                      : directory.name || "Folder";
+        view === "starred" || view === "logs"
+            ? view === "logs"
+                ? "Logs"
+                : "Starred"
+            : isRecent
+              ? "Recent"
+              : view === "preloads"
+                ? "Preloads"
+                : view === "performance"
+                  ? "Performance"
+                  : view === "trash"
+                    ? "Trash"
+                    : view === "activity"
+                      ? "Transfers"
+                      : view === "shares"
+                        ? "Shared Links"
+                        : view === "connections"
+                          ? "Connections"
+                          : view === "storage"
+                            ? "Backups"
+                            : view === "settings"
+                              ? "Settings"
+                              : isSearch
+                                ? "Search Results"
+                                : isPublic
+                                  ? directory.name && directory.name !== "/"
+                                      ? directory.name
+                                      : "Shared Files"
+                                  : currentPath === "/"
+                                    ? "My Files"
+                                    : directory.name || "Folder";
     useEffect(() => {
         document.title =
             (config.recovery_only ? "Storage recovery" : title) + " · TGDrive";
@@ -2340,6 +2340,13 @@ export default function App() {
                 {toast && <Toast toast={toast} close={() => setToast(null)} />}
             </>
         );
+    const logsPage = demoReadOnly ? (
+        <ErrorNotice message="Logs are available to the owner." />
+    ) : (
+        <Suspense fallback={<OwnerPageLoading />}>
+            <OwnerLogs />
+        </Suspense>
+    );
     if (config.recovery_only && !isPublic)
         return (
             <div className="channel-recovery-shell">
@@ -2348,29 +2355,44 @@ export default function App() {
                         <BrandLogo />
                     </a>
                     <div>
+                        {!demoReadOnly && (
+                            <a
+                                className="text-button"
+                                href={view === "logs" ? "/" : "/?view=logs"}
+                            >
+                                {view === "logs" ? "Storage recovery" : "Logs"}
+                            </a>
+                        )}
                         <ThemeControl />
                         <SidebarLogout onLoggedOut={endSession} />
                     </div>
                 </header>
                 <main id="main-content" className="channel-recovery-main">
-                    <h1>Storage recovery</h1>
-                    <p className="channel-recovery-intro">
-                        File changes are paused. Preserve your backups and
-                        ENCRYPTION_KEY. Review the recovery status and available
-                        actions below.
-                    </p>
-                    {configLoad === "ready" ? (
+                    {view === "logs" ? (
                         <>
-                            <Suspense fallback={<OwnerPageLoading />}>
-                                <ChannelBackup
-                                    recoveryOnly
-                                    demoMode={demoReadOnly}
-                                    onNotice={notify}
-                                />
-                            </Suspense>
+                            <h1>Logs</h1>
+                            {logsPage}
                         </>
                     ) : (
-                        configGate
+                        <>
+                            <h1>Storage recovery</h1>
+                            <p className="channel-recovery-intro">
+                                File changes are paused. Preserve your backups
+                                and ENCRYPTION_KEY. Review the recovery status
+                                and available actions below.
+                            </p>
+                            {configLoad === "ready" ? (
+                                <Suspense fallback={<OwnerPageLoading />}>
+                                    <ChannelBackup
+                                        recoveryOnly
+                                        demoMode={demoReadOnly}
+                                        onNotice={notify}
+                                    />
+                                </Suspense>
+                            ) : (
+                                configGate
+                            )}
+                        </>
                     )}
                 </main>
                 {toast && <Toast toast={toast} close={() => setToast(null)} />}
@@ -3031,13 +3053,7 @@ export default function App() {
                             }
                         />
                     ) : view === "logs" ? (
-                        demoReadOnly ? (
-                            <ErrorNotice message="Logs are available to the owner." />
-                        ) : (
-                            <Suspense fallback={<OwnerPageLoading />}>
-                                <OwnerLogs />
-                            </Suspense>
-                        )
+                        logsPage
                     ) : view === "preloads" ? (
                         <Preloads
                             query={scopedQuery}

@@ -1,9 +1,14 @@
 """Owner Logs age out safely and evict the oldest records when storage fills."""
 
+import asyncio
+from contextlib import suppress
+
 from tgdrive.observability import owner_logs
 
 
-def test_owner_logs_discard_oldest_at_the_disk_limit_and_expire(tmp_path, monkeypatch):
+async def test_owner_logs_discard_oldest_at_the_disk_limit_and_expire(
+    tmp_path, monkeypatch
+):
     current = 1_800_000_000
     monkeypatch.setattr(owner_logs, "time", lambda: current)
     monkeypatch.setattr(owner_logs, "MAX_BYTES", 600)
@@ -12,6 +17,7 @@ def test_owner_logs_discard_oldest_at_the_disk_limit_and_expire(tmp_path, monkey
         current += 1
         logs.record(area="Uploads", outcome="Completed", name=f"file-{index}.bin")
 
+    await logs.flush()
     reopened = owner_logs.OwnerLogs(tmp_path)
     result = reopened.read()
     names = [event.filename for event in result["events"]]
@@ -23,5 +29,22 @@ def test_owner_logs_discard_oldest_at_the_disk_limit_and_expire(tmp_path, monkey
     assert reopened.path.stat().st_mode & 0o777 == 0o600
 
     current += 30 * 24 * 3600
-    assert reopened.read() == {"events": [], "oldest_at": None}
-    assert reopened.path.read_bytes() == b""
+    checked = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    read = reopened.read
+
+    def observe_read():
+        snapshot = read()
+        loop.call_soon_threadsafe(checked.set)
+        return snapshot
+
+    monkeypatch.setattr(reopened, "read", observe_read)
+    maintenance = asyncio.create_task(reopened.maintain())
+    try:
+        await asyncio.wait_for(checked.wait(), timeout=2)
+        assert reopened.path.read_bytes() == b""
+        assert read() == {"events": [], "oldest_at": None}
+    finally:
+        maintenance.cancel()
+        with suppress(asyncio.CancelledError):
+            await maintenance
