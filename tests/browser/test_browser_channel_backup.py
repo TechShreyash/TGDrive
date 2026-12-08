@@ -525,8 +525,8 @@ def test_invalid_recovery_replacement_keeps_previous_option(
         inspect.click()
     assert rejected.value.status == 422
     alert = section.get_by_role("alert")
-    expect(alert).to_contain_text("Recovery key or file validation failed")
     expect(alert).to_contain_text(
+        "Recovery key or file validation failed; nothing changed. "
         "Still showing the previously inspected option for revision 7 "
         "on channel -1001234567890."
     )

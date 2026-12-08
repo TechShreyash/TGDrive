@@ -116,7 +116,23 @@ class Telegram:
         self.copies += 1
         return SLOTS[target] * STRIDE + message % STRIDE
 
-    async def publish(self, channel, path, *, random_id, caption, pin):
+    async def verify_capsule(self, channel, message, size, digest):
+        await self.verify(channel, message, size)
+        with self.publications[channel, message].open("rb") as source:
+            assert hashlib.file_digest(source, "sha256").hexdigest() == digest
+
+    async def publish(
+        self,
+        channel,
+        path,
+        *,
+        random_id,
+        caption,
+        pin,
+        expected_size,
+        expected_sha256,
+        can_pin=None,
+    ):
         receipt = channel, random_id
         if receipt not in self.receipts:
             message = 10 * STRIDE + len(self.receipts) + 1
@@ -125,7 +141,10 @@ class Telegram:
             self.receipts[receipt] = message
             self.publications[channel, message] = target
         message = self.receipts[receipt]
+        await self.verify_capsule(channel, message, expected_size, expected_sha256)
         if pin:
+            if can_pin is not None and not await can_pin():
+                return None
             self.pins[channel] = message
         return message
 

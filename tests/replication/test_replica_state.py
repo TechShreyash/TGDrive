@@ -439,7 +439,10 @@ async def test_blocking_replica_work_keeps_loop_responsive_and_drains_cancellati
     monkeypatch.setattr(
         replica,
         "journal",
-        SimpleNamespace(get=lambda *_args: {"phase": "paused"}),
+        SimpleNamespace(
+            get=lambda *_args: {"phase": "paused"},
+            get_many=lambda _: {"status": {"phase": "paused"}, "recovery": None},
+        ),
         raising=False,
     )
     entered, release, completed = (
