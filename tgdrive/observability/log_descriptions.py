@@ -110,6 +110,10 @@ TRANSFER_DIAGNOSTICS = {
         "TGDrive stopped before this import finished.",
         "Start a new import.",
     ),
+    "ARCHIVE_INTERRUPTED": (
+        "TGDrive stopped before the archive job finished.",
+        "Start the archive or PDF password operation again.",
+    ),
     "RECOVERY_REQUIRED": (
         "Storage recovery is required.",
         "Follow the recovery guidance in Storage & Backups.",
