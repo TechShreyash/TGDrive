@@ -71,6 +71,14 @@ def test_owner_filters_recent_transfer_logs(server, browser, width, theme):
                             "outcome": "Cancelled",
                             "filename": "public-domain-audio",
                         },
+                        {
+                            "at": now - 3 * 86400,
+                            "area": "Torrents",
+                            "outcome": "Failed",
+                            "filename": "archive-audio",
+                            "code": "IMPORT_INTERRUPTED",
+                            "next_step": "Start a new torrent import.",
+                        },
                     ],
                     "oldest_at": now - 3 * 86400,
                 }
@@ -88,7 +96,12 @@ def test_owner_filters_recent_transfer_logs(server, browser, width, theme):
             "Check source availability"
         )
         expect(page.get_by_text("Oldest available event", exact=False)).to_be_visible()
-        expect(events.get_by_role("listitem")).to_have_count(5)
+        expect(events.get_by_role("listitem")).to_have_count(6)
+        interrupted = events.get_by_role("listitem").filter(has_text="archive-audio")
+        expect(interrupted).to_contain_text(
+            "TGDrive stopped before this import finished."
+        )
+        expect(interrupted).to_contain_text("Start a new torrent import.")
         expect(events.get_by_role("listitem").first).to_contain_text("HTTP 403")
         search = page.get_by_role("searchbox", name="Search logs")
         assert search.evaluate("""input => {
@@ -144,8 +157,8 @@ def test_owner_filters_recent_transfer_logs(server, browser, width, theme):
         failures.focus()
         failures.press("Space")
         expect(failures).to_be_checked()
-        expect(events.get_by_role("listitem")).to_have_count(2)
-        expect(page.get_by_text("2 of 5 events", exact=True)).to_be_visible()
+        expect(events.get_by_role("listitem")).to_have_count(3)
+        expect(page.get_by_text("3 of 6 events", exact=True)).to_be_visible()
         expect(events).to_contain_text("camera-export.mp4")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         if width in {1536, 390}:

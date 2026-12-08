@@ -363,9 +363,8 @@ releases source slots and staging claims. The retry rejoins normal admission and
 checks storage again, then restarts at byte zero. It never combines bytes across
 attempts or sends a partial original to Telegram. Cancellation interrupts the wait.
 There is no overall time limit: a source that sends no new bytes for
-`REMOTE_READ_TIMEOUT` (120 seconds) counts as stalled and is retried. Server
-restart starts a fresh cycle, honoring a saved source retry deadline; no browser tab is required.
-Only exhausted attempts or permanent errors need user action.
+`REMOTE_READ_TIMEOUT` (120 seconds) counts as stalled and is retried. Source
+retries continue while the server runs. A server restart ends unfinished imports.
 Neither mode can exceed the source, route or server capacity.
 
 Full-speed URL downloads have a configured startup ceiling of **2** by default;

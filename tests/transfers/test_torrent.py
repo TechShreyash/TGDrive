@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -13,6 +14,27 @@ import pytest
 
 from tgdrive.transfers import torrent
 from tgdrive.transfers.remote import RemoteClient
+
+
+async def test_torrent_process_holds_workspace_lock_until_exit(tmp_path, monkeypatch):
+    metadata_dir = tmp_path / "metadata"
+    metadata_dir.mkdir()
+    spawn = asyncio.create_subprocess_exec
+
+    async def start_native_worker(_executable, *_options, **kwargs):
+        return await spawn(
+            sys.executable, "-c", "import time; time.sleep(60)", **kwargs
+        )
+
+    monkeypatch.setattr(torrent.shutil, "which", lambda _: "aria2c")
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", start_native_worker)
+    engine = torrent._Aria2(metadata_dir, workspace=tmp_path)
+    monkeypatch.setattr(engine, "call", AsyncMock())
+    async with engine:
+        with pytest.raises(BlockingIOError), torrent.lock_torrent_workspace(tmp_path):
+            pytest.fail("The workspace can be deleted while the child is running")
+    with torrent.lock_torrent_workspace(tmp_path):
+        assert engine.process.returncode is not None
 
 
 @pytest.mark.parametrize(
@@ -212,7 +234,7 @@ async def test_validates_and_admits_before_unpausing_payload(monkeypatch, tmp_pa
     source[b"url-list"] = b"http://127.0.0.1/private"
 
     class Engine:
-        def __init__(self, directory, *, bandwidth=None):
+        def __init__(self, directory, *, workspace=None, bandwidth=None):
             nonlocal metadata_dir
             metadata_dir = directory
 
@@ -316,7 +338,7 @@ async def test_selected_files_are_the_only_ones_aria2c_downloads(monkeypatch, tm
     options = {}
 
     class Engine:
-        def __init__(self, _directory, *, bandwidth=None):
+        def __init__(self, _directory, *, workspace=None, bandwidth=None):
             pass
 
         async def __aenter__(self):
