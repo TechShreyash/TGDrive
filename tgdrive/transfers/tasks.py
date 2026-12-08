@@ -1005,9 +1005,6 @@ class TransferRegistry:
             )
             if outcome == "Failed" and record.requires_new_upload:
                 workspace_kind = record.workspace_job_kind
-                if workspace_kind is not None:
-                    scope = workspace_kind
-                import_kind = record.remote_import_kind
                 if record.bot_import:
                     guidance = record.bot_restart_guidance
                     diagnostic = (
@@ -1016,8 +1013,8 @@ class TransferRegistry:
                         else "IMPORT_INTERRUPTED",
                         guidance,
                     )
-                elif import_kind is not None:
-                    scope = import_kind
+                elif workspace_kind is not None:
+                    scope = workspace_kind
                     diagnostic = (
                         "ARCHIVE_INTERRUPTED"
                         if workspace_kind in _ARCHIVE_KINDS
