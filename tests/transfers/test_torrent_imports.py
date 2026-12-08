@@ -675,3 +675,45 @@ async def test_restart_fails_active_torrent_and_child_and_keeps_saved_files(
         assert all(ledger.messages[key] == value for key, value in published.items())
     finally:
         await dispose(manager)
+
+
+async def test_restart_settles_failed_torrent_parent_with_unfinished_child(tmp_path):
+    manager, ledger = await manager_for(tmp_path)
+    parent = await manager.registry.create(
+        "torrent_uploading",
+        context={
+            "kind": "torrent",
+            "source_kind": "torrent",
+            "source": SOURCE,
+            "destination": "/",
+        },
+    )
+    await manager.registry.update(parent.id, status=TransferStatus.ERROR)
+    stage = manager.cache_dir / "torrents" / parent.id
+    stage.mkdir(parents=True)
+    child_path = stage / "partial.bin"
+    child_path.write_bytes(b"partial")
+    child = await manager.registry.create(
+        "cleanup_pending",
+        transfer_id=f"{parent.id}_0",
+        context={
+            "kind": "upload",
+            "torrent_parent_id": parent.id,
+            "torrent_file_index": 0,
+            "local_path": str(child_path),
+            "send_started": True,
+            "cancel_requested": True,
+        },
+    )
+    manager.registry = registry_for(tmp_path)
+    try:
+        await manager.recover()
+        for identity in (parent.id, child.id):
+            failed = manager.registry.get(identity)
+            assert failed.status is TransferStatus.ERROR and failed.task is None
+            with pytest.raises(ValueError, match="new torrent import"):
+                await manager.retry_job(identity)
+        assert not stage.exists()
+        assert ledger.calls == []
+    finally:
+        await dispose(manager)

@@ -118,8 +118,9 @@ class FakeBackup:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["torrent", "extract"])
 async def test_startup_tunes_restored_staging_before_transfer_or_bot_admission(
-    tmp_path, monkeypatch, mongo_backend
+    tmp_path, monkeypatch, mongo_backend, kind
 ):
     from tgdrive.core import governor
     from tgdrive.transfers.manager import TransferManager
@@ -127,14 +128,18 @@ async def test_startup_tunes_restored_staging_before_transfer_or_bot_admission(
 
     gib = governor.GIB
     config = settings(tmp_path, PRELOAD_MAX_JOBS=8)
-    directory = config.resolved_cache_dir / "torrents" / "restored-job"
+    job_id = "r" * 24
+    area = "torrents" if kind == "torrent" else "archives"
+    directory = config.resolved_cache_dir / area / job_id
+    settled = kind == "torrent"
+    expected_budget = (3 if settled else 7) * gib
     directory.mkdir(parents=True)
     mongo_backend.db.jobs = Collection()
     mongo_backend.db.jobs.insert_one(
         {
-            "_id": "restored-job",
+            "_id": job_id,
             "data": {
-                "id": "restored-job",
+                "id": job_id,
                 "phase": "downloading",
                 "status": "queued",
                 "current": 4 * gib,
@@ -142,7 +147,8 @@ async def test_startup_tunes_restored_staging_before_transfer_or_bot_admission(
                 "created_at": 1.0,
                 "updated_at": 1.0,
                 "context": {
-                    "kind": "torrent",
+                    "kind": kind,
+                    "source_kind": kind,
                     "staging_directory": str(directory),
                     "staging_size": 6 * gib,
                     "staging_written": 4 * gib,
@@ -183,21 +189,22 @@ async def test_startup_tunes_restored_staging_before_transfer_or_bot_admission(
 
     async def recover(manager):
         assert manager is runtime.transfers
-        assert staging_usage(manager) == (6 * gib, 2 * gib)
-        assert config.staging_budget_bytes == config.max_file_size == 7 * gib
+        assert manager.registry.get(job_id).status == ("error" if settled else "queued")
+        assert directory.exists() is not settled
+        assert staging_usage(manager) == ((0, 0) if settled else (6 * gib, 2 * gib))
+        assert config.staging_budget_bytes == config.max_file_size == expected_budget
         assert manager.registry.get("b" * 32).status == "error"
         assert config.min_free_bytes == 5 * gib
         assert config.preload_max_jobs == 4
         check_staging(config, manager, 0)
-        assert (
-            runtime.governor.snapshot()["measurements"]["staging_allocated_bytes"]
-            == 4 * gib
-        )
+        assert runtime.governor.snapshot()["measurements"][
+            "staging_allocated_bytes"
+        ] == (0 if settled else 4 * gib)
         admissions.append("recover")
 
     def bot_client(_settings):
         assert admissions == ["recover"]
-        assert config.staging_budget_bytes == 7 * gib
+        assert config.staging_budget_bytes == expected_budget
         admissions.append("bot")
 
     monkeypatch.setattr(governor, "measure", measure)

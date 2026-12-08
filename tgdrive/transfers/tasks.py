@@ -598,6 +598,17 @@ class TransferRegistry:
     @_journalled
     async def fail_interrupted_imports(self) -> list[TransferRecord]:
         async with self._journal_lock:
+            for identity in tuple(self._imports_on_open):
+                child = self._records[identity]
+                parent = self._records.get(child.context.get("torrent_parent_id", ""))
+                if (
+                    parent is not None
+                    and parent.remote_import_kind == "torrent"
+                    and parent.status is TransferStatus.ERROR
+                    and not parent.requires_new_upload
+                ):
+                    # A failed parent can still be waiting on a child's cleanup.
+                    self._imports_on_open.add(parent.id)
             torrent_parents = {
                 identity
                 for identity in self._imports_on_open
