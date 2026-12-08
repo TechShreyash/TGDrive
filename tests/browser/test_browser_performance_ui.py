@@ -944,6 +944,8 @@ def test_performance_failed_poll_preserves_context_and_recovers(server, desktop)
     _, page = desktop
     login(page, server.url)
     snapshot = measured_snapshot(page, server)
+    for sample in snapshot["telegram"]["history"]:
+        sample.update(active=0, queued=0)
     fail = False
 
     def respond(route):
@@ -971,11 +973,61 @@ def test_performance_failed_poll_preserves_context_and_recovers(server, desktop)
     expect(page.get_by_role("tabpanel", name="Accounts", exact=True)).to_contain_text(
         "Account readings unavailable."
     )
+    expect(page.get_by_role("region", name="Recent Telegram load")).to_contain_text(
+        "Recorded samples show no Telegram operations."
+    )
     page.get_by_role("tab", name="Overview", exact=True).click()
     fail = False
     page.clock.fast_forward(5100)
     expect(page.locator(".network-readings dd")).to_have_text(["16 Mbps", "8 Mbps"])
     expect(page.locator("#performance").get_by_role("alert")).not_to_be_visible()
+
+
+def recorded_history(snapshot):
+    now = snapshot["server"]["at"]
+    recorded_samples = [
+        {**sample, "at": now - 180 + 60 * index}
+        for index, sample in enumerate(snapshot["server"]["history"][:2])
+    ]
+    return {
+        "samples": recorded_samples,
+        "bucket_seconds": 60,
+        "earliest_at": recorded_samples[0]["at"],
+        "tracked_since": recorded_samples[0]["at"],
+        "totals": {},
+    }
+
+
+def test_performance_history_loads_without_a_live_snapshot(server, desktop):
+    _, page = desktop
+    login(page, server.url)
+    recorded = recorded_history(measured_snapshot(page, server))
+    pending = []
+    page.route("**/api/v1/performance", pending.append)
+    page.route(
+        "**/api/v1/performance/history?*", lambda route: route.fulfill(json=recorded)
+    )
+    with page.expect_request("**/api/v1/performance"):
+        page.goto(server.url + "/?view=performance")
+
+    try:
+        page.get_by_label("Time range", exact=True).select_option("hour")
+        expect(page.get_by_text("Recorded averages", exact=False)).to_be_visible()
+        expect(page.locator(".network-readings dd")).to_have_text(
+            ["Unavailable", "Unavailable"]
+        )
+        page.get_by_role("button", name="Inspect Server network samples").press("Home")
+        reading = page.locator(".performance-network-chart .performance-chart-tooltip")
+        expect(reading).to_be_visible()
+        before = reading.inner_text()
+        pending.pop().fulfill(status=503, json={"detail": "Snapshot unavailable"})
+        expect(page.locator("#performance").get_by_role("alert")).to_contain_text(
+            "Snapshot unavailable"
+        )
+        expect(reading).to_have_text(before, use_inner_text=True)
+    finally:
+        for route in pending:
+            route.fulfill(status=503, json={"detail": "End of fixture"})
 
 
 def test_performance_live_readings_expire_independently_of_chart_history(
@@ -988,17 +1040,7 @@ def test_performance_live_readings_expire_independently_of_chart_history(
     snapshot["drive"].update(files=123, folders=12, total_bytes=456)
     snapshot["drive_sampled_at"] = now - 10
     snapshot["resource_summary"]["sampled_at"] = now - 5
-    recorded_samples = [
-        {**sample, "at": now - 180 + 60 * index}
-        for index, sample in enumerate(snapshot["server"]["history"][:2])
-    ]
-    recorded = {
-        "samples": recorded_samples,
-        "bucket_seconds": 60,
-        "earliest_at": recorded_samples[0]["at"],
-        "tracked_since": recorded_samples[0]["at"],
-        "totals": {},
-    }
+    recorded = recorded_history(snapshot)
     pending = []
     polling = False
 
@@ -1048,12 +1090,15 @@ def test_performance_live_readings_expire_independently_of_chart_history(
         page.clock.fast_forward(5_100)
         expect(rates).to_have_text(["Unavailable", "Unavailable"])
         inspect.press("Home")
-        expect(reading).to_have_text(before)
+        expect(reading).to_have_text(before, use_inner_text=True)
         pending.pop().fulfill(status=503, json={"detail": "Snapshot unavailable"})
         expect(page.locator("#performance").get_by_role("alert")).to_contain_text(
             "Snapshot unavailable"
         )
-        expect(reading).to_have_text(before)
+        expect(reading).to_have_text(before, use_inner_text=True)
+        page.get_by_label("Time range", exact=True).select_option("live")
+        cpu = page.get_by_role("region", name="System CPU", exact=True)
+        expect(cpu.locator('[title="Current reading"]')).to_contain_text("Unavailable")
     finally:
         for route in pending:
             route.fulfill(status=503, json={"detail": "End of fixture"})
@@ -1531,7 +1576,7 @@ def test_upload_headroom_respects_staging_capacity_sources(
         ("verified", "unavailable_reservations"),
     ],
 )
-def test_upload_headroom_refresh_keeps_reservations_when_settings_fails(
+def test_upload_headroom_refresh_preserves_reservation_timestamp_on_failure(
     server, desktop, performance_reading, settings_reading
 ):
     _, page = desktop
@@ -1612,7 +1657,11 @@ def test_upload_headroom_refresh_keeps_reservations_when_settings_fails(
         page.clock.fast_forward(5100)
     expect(staging).to_contain_text("Upload reservation readings are unavailable.")
     expect(reservation_time).to_have_text(previous_time)
-    expect(staging).to_contain_text("2 GiB / 8 GiB")
+    reservations = staging.get_by_text(
+        "Upload staging reservations", exact=True
+    ).locator("..")
+    expect(reservations).to_contain_text("Unavailable")
+    expect(staging).not_to_contain_text("2 GiB / 8 GiB")
     if settings_reading == "unavailable_reservations":
         expect(headroom).to_have_text("18 GiB")
         expect(filesystem_free).to_have_text("72 GiB")
@@ -1742,7 +1791,7 @@ def test_upload_headroom_expires_with_refresh_pending(
             summary["sampled_at"] = snapshot["server"]["at"]
             last_reading = page.locator(".performance-update span")
             previous_reading = last_reading.inner_text()
-            snapshot["server"]["sampled_at"] -= 30
+            snapshot["reported_at"] += 30
             held_requests.pop().fulfill(json=snapshot)
             expect(last_reading).not_to_have_text(previous_reading)
             media = page.get_by_role("region", name="Disk and caches", exact=True)

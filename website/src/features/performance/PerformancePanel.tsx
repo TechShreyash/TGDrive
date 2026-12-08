@@ -1008,7 +1008,8 @@ export default function PerformancePanel({
         range === "custom" ? null : HISTORY_POLL_MS,
         range !== "custom" || customBounds !== null,
     );
-    const reportedAt = snapshot?.reported_at ?? snapshot?.server.at;
+    const reportedAt =
+        snapshot?.reported_at ?? snapshot?.traffic?.at ?? snapshot?.server.at;
     const deadline = (
         sampledAt: number | null | undefined,
         maxAgeSeconds?: number,
@@ -1058,7 +1059,8 @@ export default function PerformancePanel({
         diagnosisFresh &&
         !error &&
         snapshot?.diagnosis?.state !== "unavailable";
-    const currentUsage = reservationsFresh ? reservations?.stats : undefined;
+    const currentUsage =
+        reservationsFresh && !usageError ? reservations?.stats : undefined;
     const telegram = snapshot?.telegram;
     const history = recentSamples(telegram?.history || [], 300);
     const ceiling = Math.max(
@@ -1091,20 +1093,14 @@ export default function PerformancePanel({
             ? measuredNumber(diskCapacity.effective.free_bytes)
             : null;
     const visibleDisk = resourcesCurrent ? snapshot?.server.disk : undefined;
-    const visibleDiskFree = measuredNumber(
-        diskCapacity
-            ? diskCapacity.filesystem.free_bytes
-            : visibleDisk?.available !== false
-              ? visibleDisk?.free_bytes
-              : null,
-    );
-    const visibleDiskTotal = measuredNumber(
-        diskCapacity
-            ? diskCapacity.filesystem.total_bytes
-            : visibleDisk?.available !== false
-              ? visibleDisk?.total_bytes
-              : null,
-    );
+    const visibleDiskFree =
+        visibleDisk?.available === false
+            ? null
+            : measuredNumber(visibleDisk?.free_bytes);
+    const visibleDiskTotal =
+        visibleDisk?.available === false
+            ? null
+            : measuredNumber(visibleDisk?.total_bytes);
     const memoryUsed =
         resourceSummary?.memory.used_bytes ?? memory?.cgroup_current ?? NaN;
     const network = snapshot?.server.network;
@@ -1272,12 +1268,7 @@ export default function PerformancePanel({
                                 ? "Live · every 5s"
                                 : "Last loaded snapshot"}
                         </summary>
-                        <span>
-                            {formatTimestamp(
-                                snapshot.server.sampled_at ??
-                                    snapshot.server.at,
-                            )}
-                        </span>
+                        <span>{formatTimestamp(reportedAt)}</span>
                     </details>
                 )}
             </div>
@@ -1294,929 +1285,839 @@ export default function PerformancePanel({
                 }
             />
             {snapshot && telegram && (
-                <>
-                    <TabsPanel
-                        value="telegram"
-                        keepMounted
-                        className="performance-accounts-grid"
+                <TabsPanel
+                    value="telegram"
+                    keepMounted
+                    className="performance-accounts-grid"
+                >
+                    <section
+                        className="performance-health"
+                        data-health={health}
+                        aria-label="Account and request status"
                     >
-                        <section
-                            className="performance-health"
-                            data-health={health}
-                            aria-label="Account and request status"
-                        >
-                            <strong>
-                                {health === "ok"
-                                    ? "Accounts ready"
-                                    : health === "degraded"
-                                      ? "Waits or request errors observed"
-                                      : !snapshotCurrent || !accountCount
-                                        ? "Accounts or readings unavailable"
-                                        : "All accounts waiting"}
-                            </strong>
-                            <span>{healthDetail}</span>
-                        </section>
-                        <section
-                            className="performance-section performance-account-section performance-account-capacity"
-                            aria-labelledby="account-load-heading"
-                        >
-                            <div className="performance-account-heading">
-                                <h3 id="account-load-heading">
-                                    Account capacity
-                                </h3>
-                                <section
-                                    className="performance-overview-status"
-                                    aria-label="Live Telegram activity"
-                                >
-                                    {!snapshotCurrent ? (
-                                        <span>Unavailable</span>
-                                    ) : uploads === 0 &&
-                                      downloads === 0 &&
-                                      telegram.queued === 0 ? (
-                                        <span>
-                                            No active or waiting requests
-                                        </span>
-                                    ) : (
-                                        <>
-                                            <span>
-                                                <strong>{uploads}</strong>{" "}
-                                                uploading
-                                            </span>
-                                            <span>
-                                                <strong>{downloads}</strong>{" "}
-                                                downloading from Telegram
-                                            </span>
-                                            <span>
-                                                <strong>
-                                                    {telegram.queued}
-                                                </strong>{" "}
-                                                waiting
-                                            </span>
-                                        </>
-                                    )}
-                                </section>
-                            </div>
-
-                            {snapshotCurrent && telegram.accounts.length ? (
-                                <div className="performance-table-wrap performance-account-list">
-                                    <table
-                                        className="performance-table"
-                                        role="table"
-                                        aria-labelledby="account-load-heading"
-                                    >
-                                        <thead role="rowgroup">
-                                            <tr role="row">
-                                                <th
-                                                    scope="col"
-                                                    role="columnheader"
-                                                >
-                                                    Account
-                                                </th>
-                                                <th
-                                                    scope="col"
-                                                    role="columnheader"
-                                                >
-                                                    Provider waits
-                                                </th>
-                                                <th
-                                                    scope="col"
-                                                    role="columnheader"
-                                                >
-                                                    Media operations
-                                                </th>
-                                                <th
-                                                    scope="col"
-                                                    role="columnheader"
-                                                >
-                                                    Part requests
-                                                </th>
-                                                <th
-                                                    scope="col"
-                                                    role="columnheader"
-                                                >
-                                                    Origin bytes
-                                                </th>
-                                                <th
-                                                    scope="col"
-                                                    role="columnheader"
-                                                >
-                                                    Pacing
-                                                </th>
-                                            </tr>
-                                        </thead>
-                                        <tbody role="rowgroup">
-                                            {telegram.accounts.map(
-                                                (account) => (
-                                                    <tr
-                                                        key={account.name}
-                                                        role="row"
-                                                    >
-                                                        <th
-                                                            scope="row"
-                                                            role="rowheader"
-                                                        >
-                                                            {account.name}
-                                                            <small>
-                                                                {account.kind ===
-                                                                "user"
-                                                                    ? "Premium account"
-                                                                    : "Storage bot"}
-                                                            </small>
-                                                        </th>
-                                                        <td
-                                                            role="cell"
-                                                            className="performance-account-waits"
-                                                        >
-                                                            <span
-                                                                className="performance-account-label"
-                                                                aria-hidden="true"
-                                                            >
-                                                                Provider waits
-                                                            </span>
-                                                            {Math.max(
-                                                                account.cooldown_seconds,
-                                                                account.requests
-                                                                    ?.cooldown_seconds ||
-                                                                    0,
-                                                            ) > 0
-                                                                ? queueWait(
-                                                                      Math.max(
-                                                                          account.cooldown_seconds,
-                                                                          account
-                                                                              .requests
-                                                                              ?.cooldown_seconds ||
-                                                                              0,
-                                                                      ),
-                                                                  )
-                                                                : "No pause reported"}
-                                                            <small>
-                                                                {account.requests
-                                                                    ? account
-                                                                          .requests
-                                                                          .floods +
-                                                                      " waits observed"
-                                                                    : ""}
-                                                            </small>
-                                                        </td>
-                                                        <td role="cell">
-                                                            <span
-                                                                className="performance-account-label"
-                                                                aria-hidden="true"
-                                                            >
-                                                                Media operations
-                                                            </span>
-                                                            {account.uploads}{" "}
-                                                            upload ·{" "}
-                                                            {account.downloads}{" "}
-                                                            download
-                                                            <small>
-                                                                Combined limit{" "}
-                                                                {
-                                                                    account.combined_limit
-                                                                }
-                                                            </small>
-                                                            {account.combined_limit >
-                                                                0 && (
-                                                                <meter
-                                                                    className="performance-account-meter"
-                                                                    min={0}
-                                                                    max={
-                                                                        account.combined_limit
-                                                                    }
-                                                                    value={
-                                                                        account.uploads +
-                                                                        account.downloads
-                                                                    }
-                                                                    aria-label={
-                                                                        "Media operations for " +
-                                                                        account.name
-                                                                    }
-                                                                    aria-valuetext={`${account.uploads + account.downloads} active of ${account.combined_limit} configured`}
-                                                                />
-                                                            )}
-                                                        </td>
-                                                        <td role="cell">
-                                                            <span
-                                                                className="performance-account-label"
-                                                                aria-hidden="true"
-                                                            >
-                                                                Part requests
-                                                            </span>
-                                                            {account.requests
-                                                                ? account
-                                                                      .requests
-                                                                      .active +
-                                                                  " active / " +
-                                                                  account
-                                                                      .requests
-                                                                      .effective_limit +
-                                                                  " limit"
-                                                                : "Unavailable"}
-                                                            <small>
-                                                                {account.requests
-                                                                    ? account
-                                                                          .requests
-                                                                          .queued +
-                                                                      " requests waiting"
-                                                                    : "No request sample"}
-                                                            </small>
-                                                            {account.requests &&
-                                                                account.requests
-                                                                    .effective_limit >
-                                                                    0 && (
-                                                                    <meter
-                                                                        className="performance-account-meter"
-                                                                        min={0}
-                                                                        max={
-                                                                            account
-                                                                                .requests
-                                                                                .effective_limit
-                                                                        }
-                                                                        value={
-                                                                            account
-                                                                                .requests
-                                                                                .active
-                                                                        }
-                                                                        aria-label={
-                                                                            "Part requests for " +
-                                                                            account.name
-                                                                        }
-                                                                        aria-valuetext={`${account.requests.active} active of ${account.requests.effective_limit} effective limit`}
-                                                                    />
-                                                                )}
-                                                        </td>
-                                                        <td role="cell">
-                                                            <span
-                                                                className="performance-account-label"
-                                                                aria-hidden="true"
-                                                            >
-                                                                Origin bytes
-                                                            </span>
-                                                            {typeof account
-                                                                .requests
-                                                                ?.upload_bytes ===
-                                                            "number" ? (
-                                                                <>
-                                                                    {formatBytes(
-                                                                        account
-                                                                            .requests
-                                                                            .upload_bytes,
-                                                                    )}{" "}
-                                                                    uploaded
-                                                                    <small>
-                                                                        {typeof account
-                                                                            .requests
-                                                                            .download_bytes ===
-                                                                        "number"
-                                                                            ? formatBytes(
-                                                                                  account
-                                                                                      .requests
-                                                                                      .download_bytes,
-                                                                              )
-                                                                            : "Unavailable"}{" "}
-                                                                        downloaded
-                                                                    </small>
-                                                                </>
-                                                            ) : (
-                                                                "Unavailable"
-                                                            )}
-                                                        </td>
-                                                        <td role="cell">
-                                                            <span
-                                                                className="performance-account-label"
-                                                                aria-hidden="true"
-                                                            >
-                                                                Pacing
-                                                            </span>
-                                                            {account.requests
-                                                                ? account.requests.effective_parts_per_second.toFixed(
-                                                                      1,
-                                                                  ) +
-                                                                  " / second"
-                                                                : "—"}
-                                                            <small>
-                                                                {account.requests
-                                                                    ? "Configured ceiling " +
-                                                                      account
-                                                                          .requests
-                                                                          .configured_parts_per_second
-                                                                    : ""}
-                                                            </small>
-                                                        </td>
-                                                    </tr>
-                                                ),
-                                            )}
-                                        </tbody>
-                                    </table>
-                                </div>
-                            ) : (
-                                <p className="performance-empty">
-                                    {snapshotCurrent
-                                        ? "No account samples are available. Check Connections."
-                                        : "Account readings unavailable."}
-                                </p>
-                            )}
-                        </section>
-                        <section
-                            className="performance-section performance-account-section"
-                            aria-labelledby="media-queue-heading"
-                        >
-                            <h3 id="media-queue-heading">
-                                Waiting for Telegram
-                            </h3>
-                            <p className="settings-help">
-                                Demand reads have priority over background
-                                preparation. Estimates change with workload and
-                                provider cooldowns.
-                            </p>
-                            {snapshotCurrent && telegram.queue.length ? (
-                                <div
-                                    className="performance-table-wrap"
-                                    tabIndex={0}
-                                    role="region"
-                                    aria-label="Telegram queue; scroll horizontally for more columns"
-                                >
-                                    <table className="performance-table">
-                                        <thead>
-                                            <tr>
-                                                <th>Position</th>
-                                                <th>Work</th>
-                                                <th>Priority</th>
-                                                <th>Waiting</th>
-                                                <th>Estimated wait</th>
-                                            </tr>
-                                        </thead>
-                                        <tbody>
-                                            {telegram.queue.map(
-                                                (entry, index) => (
-                                                    <tr
-                                                        key={
-                                                            (entry.request_id ||
-                                                                "queue") + index
-                                                        }
-                                                    >
-                                                        <td>
-                                                            {entry.position}
-                                                        </td>
-                                                        <td>
-                                                            {entry.operation ===
-                                                            "download"
-                                                                ? "Download"
-                                                                : "Upload"}
-                                                        </td>
-                                                        <td>
-                                                            {entry.priority ===
-                                                            "preload"
-                                                                ? "Background"
-                                                                : "Demand"}
-                                                        </td>
-                                                        <td>
-                                                            {Math.floor(
-                                                                entry.waiting_seconds,
-                                                            )}
-                                                            s
-                                                        </td>
-                                                        <td>
-                                                            {queueWait(
-                                                                entry.estimated_wait_seconds,
-                                                            )}
-                                                        </td>
-                                                    </tr>
-                                                ),
-                                            )}
-                                        </tbody>
-                                    </table>
-                                </div>
-                            ) : (
-                                <p className="performance-empty">
-                                    {snapshotCurrent
-                                        ? "No origin operations are waiting."
-                                        : "Unavailable"}
-                                </p>
-                            )}
-                        </section>
-                        <section
-                            className="performance-section performance-account-section"
-                            aria-labelledby="recent-load-heading"
-                        >
-                            <h3 id="recent-load-heading">
-                                Recent Telegram load
-                            </h3>
-                            {history.length >= 2 && hasTelegramActivity ? (
-                                <>
-                                    <p className="settings-help">
-                                        0–{ceiling} simultaneous operations ·{" "}
-                                        {historyDuration(
-                                            history.at(-1)!.at - history[0].at,
-                                        )}{" "}
-                                        of sampled activity
-                                    </p>
-                                    <div className="performance-plot-legend">
-                                        <span>Active operations</span>
-                                        <span>Queued operations</span>
-                                    </div>
-                                    <svg
-                                        className="performance-load-plot"
-                                        role="img"
-                                        aria-label={
-                                            "Recent Telegram load, peak " +
-                                            ceiling +
-                                            " concurrent operations"
-                                        }
-                                        viewBox="0 0 600 130"
-                                        preserveAspectRatio="none"
-                                    >
-                                        <path
-                                            d="M0 120H600"
-                                            className="performance-plot-axis"
-                                        />
-                                        <polyline
-                                            points={loadPoints(
-                                                history,
-                                                "active",
-                                                ceiling,
-                                            )}
-                                            className="performance-plot-active"
-                                        />
-                                        <polyline
-                                            points={loadPoints(
-                                                history,
-                                                "queued",
-                                                ceiling,
-                                            )}
-                                            className="performance-plot-queued"
-                                        />
-                                    </svg>
-                                    <p className="settings-help">
-                                        Recent observations from this running
-                                        process.{" "}
-                                        {snapshot.history_scope ||
-                                            "Restart resets this operational history."}
-                                    </p>
-                                </>
-                            ) : (
-                                <p className="performance-empty">
-                                    {history.length < 2
-                                        ? "Collecting recent activity. Transfer counts are available above."
-                                        : "Telegram accounts are idle. Cached files can still be served directly."}
-                                </p>
-                            )}
-                        </section>
-                    </TabsPanel>
-                    <TabsPanel value="server" keepMounted>
-                        <PerformanceOverview
-                            snapshot={snapshot}
-                            current={snapshotCurrent}
-                            diagnosisCurrent={diagnosisCurrent}
-                            onAccounts={() => {
-                                setView("telegram");
-                                accountsTab.current?.focus();
-                            }}
-                            onResources={() => {
-                                setView("storage");
-                                resourcesTab.current?.focus();
-                            }}
-                        />
-                        <section
-                            className="performance-drive-summary"
-                            aria-labelledby="drive-library-heading"
-                        >
-                            <div className="performance-drive-heading">
-                                <h3 id="drive-library-heading">
-                                    TGDrive library
-                                </h3>
-                            </div>
-                            {drive &&
-                            Number.isFinite(drive.files) &&
-                            Number.isFinite(drive.folders) &&
-                            Number.isFinite(drive.total_bytes) ? (
-                                <dl>
-                                    <div>
-                                        <dt>Stored in Telegram</dt>
-                                        <dd>
-                                            {formatBytes(drive.total_bytes)}
-                                        </dd>
-                                    </div>
-                                    <div>
-                                        <dt>Files</dt>
-                                        <dd>{drive.files.toLocaleString()}</dd>
-                                    </div>
-                                    <div>
-                                        <dt>Folders</dt>
-                                        <dd>
-                                            {drive.folders.toLocaleString()}
-                                        </dd>
-                                    </div>
-                                    {typeof drive.trashed_files === "number" &&
-                                        Number.isFinite(
-                                            drive.trashed_files,
-                                        ) && (
-                                            <div className="performance-library-trash">
-                                                <dt>Files in Trash</dt>
-                                                <dd>
-                                                    {drive.trashed_files
-                                                        ? drive.trashed_files.toLocaleString()
-                                                        : "Empty"}
-                                                </dd>
-                                                {drive.trashed_files > 0 &&
-                                                    typeof drive.trashed_bytes ===
-                                                        "number" &&
-                                                    Number.isFinite(
-                                                        drive.trashed_bytes,
-                                                    ) && (
-                                                        <dd>
-                                                            {formatBytes(
-                                                                drive.trashed_bytes,
-                                                            )}
-                                                        </dd>
-                                                    )}
-                                                {drive.trashed_files > 0 && (
-                                                    <dd>
-                                                        <a
-                                                            className="inline-link"
-                                                            href="/?path=%2Ftrash"
-                                                        >
-                                                            Open Trash
-                                                        </a>
-                                                    </dd>
-                                                )}
-                                            </div>
-                                        )}
-                                </dl>
-                            ) : (
-                                <p className="settings-help">
-                                    Library figures unavailable.
-                                </p>
-                            )}
-                        </section>
-                        <div className="performance-history-panel">
-                            <div className="performance-measurements-heading">
-                                <div className="performance-history-title">
-                                    <h3>History</h3>
-                                    <p
-                                        className="performance-history-availability"
-                                        data-complete-live={
-                                            (!historical &&
-                                                resourceHistory.length > 1) ||
-                                            undefined
-                                        }
-                                    >
-                                        {historical
-                                            ? recorded &&
-                                              loadedRange === rangeKey
-                                                ? `Recorded averages · ${historyDuration(recorded.bucket_seconds)} per interval. Network rate labels stay live. ${recorded.samples.some((sample) => sample.cpu_percent !== null || sample.memory_bytes !== null || sample.received_bytes_per_second !== null || sample.sent_bytes_per_second !== null) ? `History begins ${formatTimestamp(recorded.earliest_at)}.` : "No readings were recorded for this range."}`
-                                                : range === "custom" &&
-                                                    !customBounds
-                                                  ? "Choose dates and apply a range to inspect recorded history."
-                                                  : "Selected range has not loaded yet."
-                                            : resourceHistory.length > 1
-                                              ? `${historyDuration(resourceHistory.at(-1)!.at - resourceHistory[0].at)} of live readings`
-                                              : "Collecting live history; earlier readings are not available yet."}
-                                    </p>
-                                </div>
-                                <div className="performance-history-controls">
-                                    <label>
-                                        Time range
-                                        <select
-                                            aria-label="Time range"
-                                            value={range}
-                                            onChange={(event) => {
-                                                const value = event.target
-                                                    .value as HistoryRange;
-                                                setRange(value);
-                                                setHistoryError("");
-                                                setCustomError("");
-                                                try {
-                                                    if (value !== "custom")
-                                                        window.localStorage.setItem(
-                                                            HISTORY_WINDOW_KEY,
-                                                            value,
-                                                        );
-                                                } catch {
-                                                    /* Keep working without storage. */
-                                                }
-                                            }}
-                                        >
-                                            <option value="live">
-                                                Live (5 min)
-                                            </option>
-                                            <option value="hour">
-                                                Last hour
-                                            </option>
-                                            <option value="day">
-                                                Last 24 hours
-                                            </option>
-                                            <option value="week">
-                                                Last 7 days
-                                            </option>
-                                            <option value="month">
-                                                Last month (30 days)
-                                            </option>
-                                            <option value="custom">
-                                                Custom range
-                                            </option>
-                                        </select>
-                                    </label>
-                                </div>
-                            </div>
-                            {range === "custom" && (
-                                <form
-                                    className="performance-custom-range"
-
-                                    onSubmit={(event) => {
-                                        event.preventDefault();
-                                        try {
-                                            setCustomBounds(
-                                                customHistoryBounds(
-                                                    customStart,
-                                                    customEnd,
-                                                ),
-                                            );
-                                            setHistoryError("");
-                                            setCustomError("");
-                                        } catch (cause) {
-                                            setCustomError(errorMessage(cause));
-                                        }
-                                    }}
-                                >
-                                    <label>
-                                        Start (UTC)
-                                        <input
-                                            type="datetime-local"
-                                            required
-                                            value={customStart}
-                                            onChange={(event) =>
-                                                setCustomStart(
-                                                    event.target.value,
-                                                )
-                                            }
-                                        />
-                                    </label>
-                                    <label>
-                                        End (UTC)
-                                        <input
-                                            type="datetime-local"
-                                            required
-                                            value={customEnd}
-                                            onChange={(event) =>
-                                                setCustomEnd(event.target.value)
-                                            }
-                                        />
-                                    </label>
-                                    <button
-                                        className="secondary-button"
-                                        type="submit"
-                                    >
-                                        Apply Range
-                                    </button>
-                                    <p className="settings-help">
-                                        Enter UTC times. Chart timestamps use{" "}
-                                        {getTimezone()}. Up to 31 days; gaps
-                                        mean no readings were recorded.
-                                    </p>
-                                    {customBounds && (
-                                        <p className="settings-help">
-                                            Applied:{" "}
-                                            {formatTimestamp(
-                                                customBounds.start,
-                                            )}{" "}
-                                            –{" "}
-                                            {formatTimestamp(customBounds.end)}{" "}
-                                            ({getTimezone()})
-                                        </p>
-                                    )}
-                                    <ErrorNotice message={customError} />
-                                </form>
-                            )}
-                            {historyLoading &&
-                                historical &&
-                                loadedRange !== rangeKey && (
-                                    <p
-                                        className="performance-history-status"
-                                        role="status"
-                                    >
-                                        <Spinner /> Loading selected history…
-                                        {recorded && loadedRange !== rangeKey
-                                            ? " Previous range remains visible until it is ready."
-                                            : ""}
-                                    </p>
-                                )}
-                            {historyError && (
-                                <div className="performance-history-error">
-                                    <ErrorNotice
-                                        message={
-                                            (historical && recorded
-                                                ? "Showing previously loaded history. "
-                                                : "") +
-                                            historyError +
-                                            " Retrying automatically."
-                                        }
-                                    />
-                                </div>
-                            )}
-                            <MetricChart
-                                key={rangeKey}
-                                historical={historical}
-                                bucketSeconds={
-                                    historical
-                                        ? recorded?.bucket_seconds || 60
-                                        : 3
-                                }
-                                title="Server network"
-                                headingHelp={<NetworkMeasurementHelp />}
-                                summary={
-                                    <NetworkReadings
-                                        snapshot={snapshot}
-                                        current={current}
-                                    />
-                                }
-                                samples={resourceHistory}
-                                series={[
-                                    {
-                                        key: "sent_bytes_per_second",
-                                        label: "Upload from server",
-                                    },
-                                    {
-                                        key: "received_bytes_per_second",
-                                        label: "Download to server",
-                                        secondary: true,
-                                    },
-                                ]}
-                                maximum={networkCeiling}
-                                format={networkRate}
-                                scope="network_interface"
-                                current=""
-                                note={
-                                    "All traffic on the reported network interface; not Telegram alone" +
-                                    (network?.interface
-                                        ? " on " + network.interface
-                                        : "") +
-                                    "."
-                                }
-                            />
-                            <div className="performance-resource-charts">
-                                <MetricChart
-                                    key={"cpu-" + rangeKey}
-                                    historical={historical}
-                                    bucketSeconds={
-                                        historical
-                                            ? recorded?.bucket_seconds || 60
-                                            : 3
-                                    }
-                                    title={
-                                        cpu?.scope === "host"
-                                            ? "System CPU"
-                                            : cpu?.scope === "cgroup"
-                                              ? "Container CPU"
-                                              : "CPU"
-                                    }
-                                    samples={resourceHistory}
-                                    series={[
-                                        { key: "cpu_percent", label: "Usage" },
-                                    ]}
-                                    maximum={100}
-                                    format={(value) => value.toFixed(1) + "%"}
-                                    scope="cpu_scope"
-                                    current={
-                                        current &&
-                                        typeof cpu?.percent === "number"
-                                            ? cpu.percent.toFixed(1) + "%"
-                                            : "Measuring…"
-                                    }
-                                    note={
-                                        resourceSummary?.cpu.capacity_cores
-                                            ? "Assigned CPU capacity (" +
-                                              resourceSummary.cpu.scope +
-                                              "): " +
-                                              resourceSummary.cpu.capacity_cores.toLocaleString() +
-                                              " CPU equivalents."
-                                            : "Measured CPU utilization; missing readings remain gaps."
-                                    }
-                                />
-                                <MetricChart
-                                    key={"ram-" + rangeKey}
-                                    historical={historical}
-                                    bucketSeconds={
-                                        historical
-                                            ? recorded?.bucket_seconds || 60
-                                            : 3
-                                    }
-                                    title={
-                                        resourceSummary?.memory.scope === "host"
-                                            ? "Visible system RAM"
-                                            : resourceSummary?.memory.scope ===
-                                                    "cgroup" ||
-                                                memory?.cgroup_current != null
-                                              ? "Container RAM"
-                                              : "Server memory"
-                                    }
-                                    samples={resourceHistory}
-                                    series={[
-                                        {
-                                            key: "memory_bytes",
-                                            label: "In use",
-                                        },
-                                    ]}
-                                    maximum={memoryCeiling}
-                                    format={formatBytes}
-                                    current={
-                                        Number.isFinite(memoryUsed)
-                                            ? formatBytes(memoryUsed) +
-                                              (memoryLimit
-                                                  ? " / " +
-                                                    formatBytes(memoryLimit)
-                                                  : " in use")
-                                            : "Unavailable"
-                                    }
-                                    note={
-                                        resourceSummary?.memory.scope === "host"
-                                            ? "Visible operating system or VM memory total: " +
-                                              formatBytes(memoryLimit) +
-                                              ". This is not a container hard limit."
-                                            : memoryLimit
-                                              ? "Current container limit: " +
-                                                formatBytes(memoryLimit) +
-                                                ". Includes all processes in this container."
-                                              : "No finite visible container limit established. Available system memory is shown separately; the graph scales to observed usage."
-                                    }
-                                />
-                            </div>
-                        </div>
-                        {recorded && (
+                        <strong>
+                            {health === "ok"
+                                ? "Accounts ready"
+                                : health === "degraded"
+                                  ? "Waits or request errors observed"
+                                  : !snapshotCurrent || !accountCount
+                                    ? "Accounts or readings unavailable"
+                                    : "All accounts waiting"}
+                        </strong>
+                        <span>{healthDetail}</span>
+                    </section>
+                    <section
+                        className="performance-section performance-account-section performance-account-capacity"
+                        aria-labelledby="account-load-heading"
+                    >
+                        <div className="performance-account-heading">
+                            <h3 id="account-load-heading">Account capacity</h3>
                             <section
-                                className="performance-all-time"
-                                aria-labelledby="all-time-heading"
+                                className="performance-overview-status"
+                                aria-label="Live Telegram activity"
                             >
-                                <h3 id="all-time-heading">All-time totals</h3>
-                                <p className="settings-help">
-                                    {recorded.tracked_since
-                                        ? `Since ${formatTimestamp(recorded.tracked_since)}.`
-                                        : "Tracking has just started."}{" "}
-                                    Totals survive restart and are independent
-                                    of the time range.
-                                </p>
-                                <table className="performance-totals-table">
-                                    <thead>
-                                        <tr>
-                                            <th scope="col">Traffic source</th>
-                                            <th scope="col">
-                                                Received by server
+                                {!snapshotCurrent ? (
+                                    <span>Unavailable</span>
+                                ) : uploads === 0 &&
+                                  downloads === 0 &&
+                                  telegram.queued === 0 ? (
+                                    <span>No active or waiting requests</span>
+                                ) : (
+                                    <>
+                                        <span>
+                                            <strong>{uploads}</strong> uploading
+                                        </span>
+                                        <span>
+                                            <strong>{downloads}</strong>{" "}
+                                            downloading from Telegram
+                                        </span>
+                                        <span>
+                                            <strong>{telegram.queued}</strong>{" "}
+                                            waiting
+                                        </span>
+                                    </>
+                                )}
+                            </section>
+                        </div>
+
+                        {snapshotCurrent && telegram.accounts.length ? (
+                            <div className="performance-table-wrap performance-account-list">
+                                <table
+                                    className="performance-table"
+                                    role="table"
+                                    aria-labelledby="account-load-heading"
+                                >
+                                    <thead role="rowgroup">
+                                        <tr role="row">
+                                            <th scope="col" role="columnheader">
+                                                Account
                                             </th>
-                                            <th scope="col">Sent by server</th>
+                                            <th scope="col" role="columnheader">
+                                                Provider waits
+                                            </th>
+                                            <th scope="col" role="columnheader">
+                                                Media operations
+                                            </th>
+                                            <th scope="col" role="columnheader">
+                                                Part requests
+                                            </th>
+                                            <th scope="col" role="columnheader">
+                                                Origin bytes
+                                            </th>
+                                            <th scope="col" role="columnheader">
+                                                Pacing
+                                            </th>
                                         </tr>
                                     </thead>
-                                    <tbody>
-                                        {(
-                                            [
-                                                [
-                                                    "Server network",
-                                                    recorded.totals
-                                                        .network_received_bytes,
-                                                    recorded.totals
-                                                        .network_sent_bytes,
-                                                ],
-                                                [
-                                                    "TGDrive files",
-                                                    recorded.totals
-                                                        .http_upload_bytes,
-                                                    recorded.totals
-                                                        .http_download_bytes,
-                                                ],
-                                                [
-                                                    "Telegram",
-                                                    recorded.totals
-                                                        .telegram_download_bytes,
-                                                    recorded.totals
-                                                        .telegram_upload_bytes,
-                                                ],
-                                            ] as const
-                                        ).map(([label, received, sent]) => (
-                                            <tr key={label}>
-                                                <th scope="row">{label}</th>
-                                                <td>
-                                                    {typeof received ===
-                                                    "number"
-                                                        ? formatBytes(received)
-                                                        : "Not available"}
+                                    <tbody role="rowgroup">
+                                        {telegram.accounts.map((account) => (
+                                            <tr key={account.name} role="row">
+                                                <th
+                                                    scope="row"
+                                                    role="rowheader"
+                                                >
+                                                    {account.name}
+                                                    <small>
+                                                        {account.kind === "user"
+                                                            ? "Premium account"
+                                                            : "Storage bot"}
+                                                    </small>
+                                                </th>
+                                                <td
+                                                    role="cell"
+                                                    className="performance-account-waits"
+                                                >
+                                                    <span
+                                                        className="performance-account-label"
+                                                        aria-hidden="true"
+                                                    >
+                                                        Provider waits
+                                                    </span>
+                                                    {Math.max(
+                                                        account.cooldown_seconds,
+                                                        account.requests
+                                                            ?.cooldown_seconds ||
+                                                            0,
+                                                    ) > 0
+                                                        ? queueWait(
+                                                              Math.max(
+                                                                  account.cooldown_seconds,
+                                                                  account
+                                                                      .requests
+                                                                      ?.cooldown_seconds ||
+                                                                      0,
+                                                              ),
+                                                          )
+                                                        : "No pause reported"}
+                                                    <small>
+                                                        {account.requests
+                                                            ? account.requests
+                                                                  .floods +
+                                                              " waits observed"
+                                                            : ""}
+                                                    </small>
                                                 </td>
-                                                <td>
-                                                    {typeof sent === "number"
-                                                        ? formatBytes(sent)
-                                                        : "Not available"}
+                                                <td role="cell">
+                                                    <span
+                                                        className="performance-account-label"
+                                                        aria-hidden="true"
+                                                    >
+                                                        Media operations
+                                                    </span>
+                                                    {account.uploads} upload ·{" "}
+                                                    {account.downloads} download
+                                                    <small>
+                                                        Combined limit{" "}
+                                                        {account.combined_limit}
+                                                    </small>
+                                                    {account.combined_limit >
+                                                        0 && (
+                                                        <meter
+                                                            className="performance-account-meter"
+                                                            min={0}
+                                                            max={
+                                                                account.combined_limit
+                                                            }
+                                                            value={
+                                                                account.uploads +
+                                                                account.downloads
+                                                            }
+                                                            aria-label={
+                                                                "Media operations for " +
+                                                                account.name
+                                                            }
+                                                            aria-valuetext={`${account.uploads + account.downloads} active of ${account.combined_limit} configured`}
+                                                        />
+                                                    )}
+                                                </td>
+                                                <td role="cell">
+                                                    <span
+                                                        className="performance-account-label"
+                                                        aria-hidden="true"
+                                                    >
+                                                        Part requests
+                                                    </span>
+                                                    {account.requests
+                                                        ? account.requests
+                                                              .active +
+                                                          " active / " +
+                                                          account.requests
+                                                              .effective_limit +
+                                                          " limit"
+                                                        : "Unavailable"}
+                                                    <small>
+                                                        {account.requests
+                                                            ? account.requests
+                                                                  .queued +
+                                                              " requests waiting"
+                                                            : "No request sample"}
+                                                    </small>
+                                                    {account.requests &&
+                                                        account.requests
+                                                            .effective_limit >
+                                                            0 && (
+                                                            <meter
+                                                                className="performance-account-meter"
+                                                                min={0}
+                                                                max={
+                                                                    account
+                                                                        .requests
+                                                                        .effective_limit
+                                                                }
+                                                                value={
+                                                                    account
+                                                                        .requests
+                                                                        .active
+                                                                }
+                                                                aria-label={
+                                                                    "Part requests for " +
+                                                                    account.name
+                                                                }
+                                                                aria-valuetext={`${account.requests.active} active of ${account.requests.effective_limit} effective limit`}
+                                                            />
+                                                        )}
+                                                </td>
+                                                <td role="cell">
+                                                    <span
+                                                        className="performance-account-label"
+                                                        aria-hidden="true"
+                                                    >
+                                                        Origin bytes
+                                                    </span>
+                                                    {typeof account.requests
+                                                        ?.upload_bytes ===
+                                                    "number" ? (
+                                                        <>
+                                                            {formatBytes(
+                                                                account.requests
+                                                                    .upload_bytes,
+                                                            )}{" "}
+                                                            uploaded
+                                                            <small>
+                                                                {typeof account
+                                                                    .requests
+                                                                    .download_bytes ===
+                                                                "number"
+                                                                    ? formatBytes(
+                                                                          account
+                                                                              .requests
+                                                                              .download_bytes,
+                                                                      )
+                                                                    : "Unavailable"}{" "}
+                                                                downloaded
+                                                            </small>
+                                                        </>
+                                                    ) : (
+                                                        "Unavailable"
+                                                    )}
+                                                </td>
+                                                <td role="cell">
+                                                    <span
+                                                        className="performance-account-label"
+                                                        aria-hidden="true"
+                                                    >
+                                                        Pacing
+                                                    </span>
+                                                    {account.requests
+                                                        ? account.requests.effective_parts_per_second.toFixed(
+                                                              1,
+                                                          ) + " / second"
+                                                        : "—"}
+                                                    <small>
+                                                        {account.requests
+                                                            ? "Configured ceiling " +
+                                                              account.requests
+                                                                  .configured_parts_per_second
+                                                            : ""}
+                                                    </small>
                                                 </td>
                                             </tr>
                                         ))}
                                     </tbody>
                                 </table>
-                                <p className="settings-help">
-                                    Network includes Telegram, URL imports and
-                                    device traffic. The rows overlap; do not add
-                                    them together. Totals start when tracking
-                                    begins.
-                                </p>
-                            </section>
+                            </div>
+                        ) : (
+                            <p className="performance-empty">
+                                {snapshotCurrent
+                                    ? "No account samples are available. Check Connections."
+                                    : "Account readings unavailable."}
+                            </p>
                         )}
-                    </TabsPanel>
+                    </section>
+                    <section
+                        className="performance-section performance-account-section"
+                        aria-labelledby="media-queue-heading"
+                    >
+                        <h3 id="media-queue-heading">Waiting for Telegram</h3>
+                        <p className="settings-help">
+                            Demand reads have priority over background
+                            preparation. Estimates change with workload and
+                            provider cooldowns.
+                        </p>
+                        {snapshotCurrent && telegram.queue.length ? (
+                            <div
+                                className="performance-table-wrap"
+                                tabIndex={0}
+                                role="region"
+                                aria-label="Telegram queue; scroll horizontally for more columns"
+                            >
+                                <table className="performance-table">
+                                    <thead>
+                                        <tr>
+                                            <th>Position</th>
+                                            <th>Work</th>
+                                            <th>Priority</th>
+                                            <th>Waiting</th>
+                                            <th>Estimated wait</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {telegram.queue.map((entry, index) => (
+                                            <tr
+                                                key={
+                                                    (entry.request_id ||
+                                                        "queue") + index
+                                                }
+                                            >
+                                                <td>{entry.position}</td>
+                                                <td>
+                                                    {entry.operation ===
+                                                    "download"
+                                                        ? "Download"
+                                                        : "Upload"}
+                                                </td>
+                                                <td>
+                                                    {entry.priority ===
+                                                    "preload"
+                                                        ? "Background"
+                                                        : "Demand"}
+                                                </td>
+                                                <td>
+                                                    {Math.floor(
+                                                        entry.waiting_seconds,
+                                                    )}
+                                                    s
+                                                </td>
+                                                <td>
+                                                    {queueWait(
+                                                        entry.estimated_wait_seconds,
+                                                    )}
+                                                </td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        ) : (
+                            <p className="performance-empty">
+                                {snapshotCurrent
+                                    ? "No origin operations are waiting."
+                                    : "Unavailable"}
+                            </p>
+                        )}
+                    </section>
+                    <section
+                        className="performance-section performance-account-section"
+                        aria-labelledby="recent-load-heading"
+                    >
+                        <h3 id="recent-load-heading">Recent Telegram load</h3>
+                        {history.length >= 2 && hasTelegramActivity ? (
+                            <>
+                                <p className="settings-help">
+                                    0–{ceiling} simultaneous operations ·{" "}
+                                    {historyDuration(
+                                        history.at(-1)!.at - history[0].at,
+                                    )}{" "}
+                                    of sampled activity
+                                </p>
+                                <div className="performance-plot-legend">
+                                    <span>Active operations</span>
+                                    <span>Queued operations</span>
+                                </div>
+                                <svg
+                                    className="performance-load-plot"
+                                    role="img"
+                                    aria-label={
+                                        "Recent Telegram load, peak " +
+                                        ceiling +
+                                        " concurrent operations"
+                                    }
+                                    viewBox="0 0 600 130"
+                                    preserveAspectRatio="none"
+                                >
+                                    <path
+                                        d="M0 120H600"
+                                        className="performance-plot-axis"
+                                    />
+                                    <polyline
+                                        points={loadPoints(
+                                            history,
+                                            "active",
+                                            ceiling,
+                                        )}
+                                        className="performance-plot-active"
+                                    />
+                                    <polyline
+                                        points={loadPoints(
+                                            history,
+                                            "queued",
+                                            ceiling,
+                                        )}
+                                        className="performance-plot-queued"
+                                    />
+                                </svg>
+                                <p className="settings-help">
+                                    Recent observations from this running
+                                    process.{" "}
+                                    {snapshot.history_scope ||
+                                        "Restart resets this operational history."}
+                                </p>
+                            </>
+                        ) : (
+                            <p className="performance-empty">
+                                {history.length < 2
+                                    ? "Not enough samples to show recent Telegram load."
+                                    : "Recorded samples show no Telegram operations."}
+                            </p>
+                        )}
+                    </section>
+                </TabsPanel>
+            )}
+            <TabsPanel value="server" keepMounted>
+                {snapshot && (
+                    <PerformanceOverview
+                        snapshot={snapshot}
+                        current={snapshotCurrent}
+                        diagnosisCurrent={diagnosisCurrent}
+                        onAccounts={() => {
+                            setView("telegram");
+                            accountsTab.current?.focus();
+                        }}
+                        onResources={() => {
+                            setView("storage");
+                            resourcesTab.current?.focus();
+                        }}
+                    />
+                )}
+                <section
+                    className="performance-drive-summary"
+                    aria-labelledby="drive-library-heading"
+                >
+                    <div className="performance-drive-heading">
+                        <h3 id="drive-library-heading">TGDrive library</h3>
+                    </div>
+                    {drive &&
+                    Number.isFinite(drive.files) &&
+                    Number.isFinite(drive.folders) &&
+                    Number.isFinite(drive.total_bytes) ? (
+                        <dl>
+                            <div>
+                                <dt>Stored in Telegram</dt>
+                                <dd>{formatBytes(drive.total_bytes)}</dd>
+                            </div>
+                            <div>
+                                <dt>Files</dt>
+                                <dd>{drive.files.toLocaleString()}</dd>
+                            </div>
+                            <div>
+                                <dt>Folders</dt>
+                                <dd>{drive.folders.toLocaleString()}</dd>
+                            </div>
+                            {typeof drive.trashed_files === "number" &&
+                                Number.isFinite(drive.trashed_files) && (
+                                    <div className="performance-library-trash">
+                                        <dt>Files in Trash</dt>
+                                        <dd>
+                                            {drive.trashed_files
+                                                ? drive.trashed_files.toLocaleString()
+                                                : "Empty"}
+                                        </dd>
+                                        {drive.trashed_files > 0 &&
+                                            typeof drive.trashed_bytes ===
+                                                "number" &&
+                                            Number.isFinite(
+                                                drive.trashed_bytes,
+                                            ) && (
+                                                <dd>
+                                                    {formatBytes(
+                                                        drive.trashed_bytes,
+                                                    )}
+                                                </dd>
+                                            )}
+                                        {drive.trashed_files > 0 && (
+                                            <dd>
+                                                <a
+                                                    className="inline-link"
+                                                    href="/?path=%2Ftrash"
+                                                >
+                                                    Open Trash
+                                                </a>
+                                            </dd>
+                                        )}
+                                    </div>
+                                )}
+                        </dl>
+                    ) : (
+                        <p className="settings-help">
+                            Library figures unavailable.
+                        </p>
+                    )}
+                </section>
+                <div className="performance-history-panel">
+                    <div className="performance-measurements-heading">
+                        <div className="performance-history-title">
+                            <h3>History</h3>
+                            <p
+                                className="performance-history-availability"
+                                data-complete-live={
+                                    (!historical &&
+                                        resourceHistory.length > 1) ||
+                                    undefined
+                                }
+                            >
+                                {historical
+                                    ? recorded && loadedRange === rangeKey
+                                        ? `Recorded averages · ${historyDuration(recorded.bucket_seconds)} per interval. Network rate labels stay live. ${recorded.samples.some((sample) => sample.cpu_percent !== null || sample.memory_bytes !== null || sample.received_bytes_per_second !== null || sample.sent_bytes_per_second !== null) ? `History begins ${formatTimestamp(recorded.earliest_at)}.` : "No readings were recorded for this range."}`
+                                        : range === "custom" && !customBounds
+                                          ? "Choose dates and apply a range to inspect recorded history."
+                                          : "Selected range has not loaded yet."
+                                    : resourceHistory.length > 1
+                                      ? `${historyDuration(resourceHistory.at(-1)!.at - resourceHistory[0].at)} of live readings`
+                                      : "Collecting live history; earlier readings are not available yet."}
+                            </p>
+                        </div>
+                        <div className="performance-history-controls">
+                            <label>
+                                Time range
+                                <select
+                                    aria-label="Time range"
+                                    value={range}
+                                    onChange={(event) => {
+                                        const value = event.target
+                                            .value as HistoryRange;
+                                        setRange(value);
+                                        setHistoryError("");
+                                        setCustomError("");
+                                        try {
+                                            if (value !== "custom")
+                                                window.localStorage.setItem(
+                                                    HISTORY_WINDOW_KEY,
+                                                    value,
+                                                );
+                                        } catch {
+                                            /* Keep working without storage. */
+                                        }
+                                    }}
+                                >
+                                    <option value="live">Live (5 min)</option>
+                                    <option value="hour">Last hour</option>
+                                    <option value="day">Last 24 hours</option>
+                                    <option value="week">Last 7 days</option>
+                                    <option value="month">
+                                        Last month (30 days)
+                                    </option>
+                                    <option value="custom">Custom range</option>
+                                </select>
+                            </label>
+                        </div>
+                    </div>
+                    {range === "custom" && (
+                        <form
+                            className="performance-custom-range"
+
+                            onSubmit={(event) => {
+                                event.preventDefault();
+                                try {
+                                    setCustomBounds(
+                                        customHistoryBounds(
+                                            customStart,
+                                            customEnd,
+                                        ),
+                                    );
+                                    setHistoryError("");
+                                    setCustomError("");
+                                } catch (cause) {
+                                    setCustomError(errorMessage(cause));
+                                }
+                            }}
+                        >
+                            <label>
+                                Start (UTC)
+                                <input
+                                    type="datetime-local"
+                                    required
+                                    value={customStart}
+                                    onChange={(event) =>
+                                        setCustomStart(event.target.value)
+                                    }
+                                />
+                            </label>
+                            <label>
+                                End (UTC)
+                                <input
+                                    type="datetime-local"
+                                    required
+                                    value={customEnd}
+                                    onChange={(event) =>
+                                        setCustomEnd(event.target.value)
+                                    }
+                                />
+                            </label>
+                            <button className="secondary-button" type="submit">
+                                Apply Range
+                            </button>
+                            <p className="settings-help">
+                                Enter UTC times. Chart timestamps use{" "}
+                                {getTimezone()}. Up to 31 days; gaps mean no
+                                readings were recorded.
+                            </p>
+                            {customBounds && (
+                                <p className="settings-help">
+                                    Applied:{" "}
+                                    {formatTimestamp(customBounds.start)} –{" "}
+                                    {formatTimestamp(customBounds.end)} (
+                                    {getTimezone()})
+                                </p>
+                            )}
+                            <ErrorNotice message={customError} />
+                        </form>
+                    )}
+                    {historyLoading &&
+                        historical &&
+                        loadedRange !== rangeKey && (
+                            <p
+                                className="performance-history-status"
+                                role="status"
+                            >
+                                <Spinner /> Loading selected history…
+                                {recorded && loadedRange !== rangeKey
+                                    ? " Previous range remains visible until it is ready."
+                                    : ""}
+                            </p>
+                        )}
+                    {historyError && (
+                        <div className="performance-history-error">
+                            <ErrorNotice
+                                message={
+                                    (historical && recorded
+                                        ? "Showing previously loaded history. "
+                                        : "") +
+                                    historyError +
+                                    " Retrying automatically."
+                                }
+                            />
+                        </div>
+                    )}
+                    <MetricChart
+                        key={rangeKey}
+                        historical={historical}
+                        bucketSeconds={
+                            historical ? recorded?.bucket_seconds || 60 : 3
+                        }
+                        title="Server network"
+                        headingHelp={<NetworkMeasurementHelp />}
+                        summary={
+                            <NetworkReadings
+                                snapshot={snapshot}
+                                current={current}
+                            />
+                        }
+                        samples={resourceHistory}
+                        series={[
+                            {
+                                key: "sent_bytes_per_second",
+                                label: "Upload from server",
+                            },
+                            {
+                                key: "received_bytes_per_second",
+                                label: "Download to server",
+                                secondary: true,
+                            },
+                        ]}
+                        maximum={networkCeiling}
+                        format={networkRate}
+                        scope="network_interface"
+                        current=""
+                        note={
+                            "All traffic on the reported network interface; not Telegram alone" +
+                            (network?.interface
+                                ? " on " + network.interface
+                                : "") +
+                            "."
+                        }
+                    />
+                    <div className="performance-resource-charts">
+                        <MetricChart
+                            key={"cpu-" + rangeKey}
+                            historical={historical}
+                            bucketSeconds={
+                                historical ? recorded?.bucket_seconds || 60 : 3
+                            }
+                            title={
+                                cpu?.scope === "host"
+                                    ? "System CPU"
+                                    : cpu?.scope === "cgroup"
+                                      ? "Container CPU"
+                                      : "CPU"
+                            }
+                            samples={resourceHistory}
+                            series={[{ key: "cpu_percent", label: "Usage" }]}
+                            maximum={100}
+                            format={(value) => value.toFixed(1) + "%"}
+                            scope="cpu_scope"
+                            current={
+                                !current
+                                    ? "Unavailable"
+                                    : typeof cpu?.percent === "number"
+                                      ? cpu.percent.toFixed(1) + "%"
+                                      : "Measuring…"
+                            }
+                            note={
+                                resourceSummary?.cpu.capacity_cores
+                                    ? "Assigned CPU capacity (" +
+                                      resourceSummary.cpu.scope +
+                                      "): " +
+                                      resourceSummary.cpu.capacity_cores.toLocaleString() +
+                                      " CPU equivalents."
+                                    : "Measured CPU utilization; missing readings remain gaps."
+                            }
+                        />
+                        <MetricChart
+                            key={"ram-" + rangeKey}
+                            historical={historical}
+                            bucketSeconds={
+                                historical ? recorded?.bucket_seconds || 60 : 3
+                            }
+                            title={
+                                resourceSummary?.memory.scope === "host"
+                                    ? "Visible system RAM"
+                                    : resourceSummary?.memory.scope ===
+                                            "cgroup" ||
+                                        memory?.cgroup_current != null
+                                      ? "Container RAM"
+                                      : "Server memory"
+                            }
+                            samples={resourceHistory}
+                            series={[
+                                {
+                                    key: "memory_bytes",
+                                    label: "In use",
+                                },
+                            ]}
+                            maximum={memoryCeiling}
+                            format={formatBytes}
+                            current={
+                                Number.isFinite(memoryUsed)
+                                    ? formatBytes(memoryUsed) +
+                                      (memoryLimit
+                                          ? " / " + formatBytes(memoryLimit)
+                                          : " in use")
+                                    : "Unavailable"
+                            }
+                            note={
+                                resourceSummary?.memory.scope === "host"
+                                    ? "Visible operating system or VM memory total: " +
+                                      formatBytes(memoryLimit) +
+                                      ". This is not a container hard limit."
+                                    : memoryLimit
+                                      ? "Current container limit: " +
+                                        formatBytes(memoryLimit) +
+                                        ". Includes all processes in this container."
+                                      : "No finite visible container limit established. Available system memory is shown separately; the graph scales to observed usage."
+                            }
+                        />
+                    </div>
+                </div>
+                {recorded && (
+                    <section
+                        className="performance-all-time"
+                        aria-labelledby="all-time-heading"
+                    >
+                        <h3 id="all-time-heading">All-time totals</h3>
+                        <p className="settings-help">
+                            {recorded.tracked_since
+                                ? `Since ${formatTimestamp(recorded.tracked_since)}.`
+                                : "Tracking has just started."}{" "}
+                            Totals survive restart and are independent of the
+                            time range.
+                        </p>
+                        <table className="performance-totals-table">
+                            <thead>
+                                <tr>
+                                    <th scope="col">Traffic source</th>
+                                    <th scope="col">Received by server</th>
+                                    <th scope="col">Sent by server</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {(
+                                    [
+                                        [
+                                            "Server network",
+                                            recorded.totals
+                                                .network_received_bytes,
+                                            recorded.totals.network_sent_bytes,
+                                        ],
+                                        [
+                                            "TGDrive files",
+                                            recorded.totals.http_upload_bytes,
+                                            recorded.totals.http_download_bytes,
+                                        ],
+                                        [
+                                            "Telegram",
+                                            recorded.totals
+                                                .telegram_download_bytes,
+                                            recorded.totals
+                                                .telegram_upload_bytes,
+                                        ],
+                                    ] as const
+                                ).map(([label, received, sent]) => (
+                                    <tr key={label}>
+                                        <th scope="row">{label}</th>
+                                        <td>
+                                            {typeof received === "number"
+                                                ? formatBytes(received)
+                                                : "Not available"}
+                                        </td>
+                                        <td>
+                                            {typeof sent === "number"
+                                                ? formatBytes(sent)
+                                                : "Not available"}
+                                        </td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                        <p className="settings-help">
+                            Network includes Telegram, URL imports and device
+                            traffic. The rows overlap; do not add them together.
+                            Totals start when tracking begins.
+                        </p>
+                    </section>
+                )}
+            </TabsPanel>
+            {snapshot && (
+                <>
                     <TabsPanel
                         value="storage"
                         className="performance-storage-panel"

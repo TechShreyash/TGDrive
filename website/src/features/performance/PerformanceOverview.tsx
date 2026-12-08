@@ -11,10 +11,10 @@ export function NetworkReadings({
     snapshot,
     current,
 }: {
-    snapshot: PerformanceSnapshot;
+    snapshot?: PerformanceSnapshot;
     current: boolean;
 }) {
-    const { network } = snapshot.server;
+    const network = snapshot?.server.network;
     const available = current && network?.available;
     const sent = available
         ? measuredNumber(network.sent_bytes_per_second)

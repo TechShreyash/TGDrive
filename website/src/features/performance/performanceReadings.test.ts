@@ -25,6 +25,7 @@ describe("measured server network readings", () => {
         expect(sampleDeadline(requestStart, 1_000, 996)).toBe(61_000);
         expect(sampleDeadline(requestStart, 1_000, 1_000)).toBe(65_000);
         expect(sampleDeadline(requestStart, 1_000, null)).toBeNull();
+        expect(sampleDeadline(requestStart, 1_000, 1_001)).toBeNull();
         expect(sampleDeadline(requestStart, 1_000, 1_000, 5_000)).toBe(55_000);
     });
     it("parses absolute UTC custom bounds and rejects normalized dates, reversed or excessive ranges", () => {

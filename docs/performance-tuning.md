@@ -84,7 +84,7 @@ and unavailable readings appear separately from a reading with no observed waits
 Temporary upload storage shows the staging budget and sampled reservations.
 Live readings update every five seconds while Performance is visible. Expired
 live values show **Unavailable**, including while a refresh is pending. You can
-still inspect timestamped chart history. Upload space updates while Server
+inspect timestamped chart history when live readings are delayed or unavailable. Upload space updates while Server
 resources is open. Returning to the page requests a fresh reading.
 **TGDrive library**, above the Overview charts, shows file and folder counts,
 the stored size in Telegram, and Trash totals. The catalog inventory has its
@@ -114,8 +114,9 @@ neither source has a current reading, upload disk capacity shows **Unavailable**
 **Available after reserve** shows measured free space after the reserve. Other
 processes can change free space between readings. Upload reservations use a
 separate measurement. Their timestamp identifies the last successful reservation
-sample, and the live count is unavailable after that sample expires. Filesystem
-measurement details show what the operating system or VM reports.
+sample. The live count is unavailable after that sample expires or a reservation
+check fails. Filesystem measurement details show what the operating system or VM
+reports.
 
 Compare measurements over the same observation window, with the same workload,
 cache coverage and container limits. Check the observation time: stale, missing

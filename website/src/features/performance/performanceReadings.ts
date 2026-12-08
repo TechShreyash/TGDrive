@@ -8,12 +8,11 @@ export function sampleDeadline(
     if (
         sampledAt == null ||
         !Number.isFinite(sampledAt) ||
-        !Number.isFinite(reportedAt)
+        !Number.isFinite(reportedAt) ||
+        sampledAt > reportedAt
     )
         return null;
-    return (
-        requestedAtMs + maxAgeMs - Math.max(0, reportedAt - sampledAt) * 1000
-    );
+    return requestedAtMs + maxAgeMs - (reportedAt - sampledAt) * 1000;
 }
 
 export function measuredNumber(value: unknown): number | null {
