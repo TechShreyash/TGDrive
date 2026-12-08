@@ -72,7 +72,7 @@ def test_login_cookie_and_directory_access_control(app_client: tuple[Any, ...]) 
         ("/", "get_directory"),
         ("/trash", "list_trash"),
         ("/search_report", "search_page"),
-        ("shared", "get_directory"),
+        ("shared", "get_shared_directory"),
     ],
 )
 def test_directory_reads_and_serialization_run_off_the_event_loop(
