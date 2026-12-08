@@ -2400,7 +2400,7 @@ export default function PerformancePanel({
                                         label="Upload staging reservations"
                                         used={usage.staging_reserved_bytes}
                                         total={usage.staging_budget_bytes}
-                                        detail="Reserved by uploads in progress."
+                                        detail="Shared by browser uploads, imports, and archive jobs."
                                     />
                                 )}
                                 <dl className="performance-facts performance-memory-details">

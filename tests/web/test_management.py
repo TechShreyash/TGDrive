@@ -35,7 +35,7 @@ from tgdrive.storage.mongo import DatabaseUnavailable, MongoBackend
 from tgdrive.storage.mongo_store import MongoStore
 from tgdrive.telegram.client_identity import IdentityCache
 from tgdrive.transfers.tasks import TransferStatus
-from tgdrive.transfers.uploads import ResumableUploads
+from tgdrive.transfers.uploads import ResumableUploads, UploadError
 from tgdrive.web.app import create_app
 
 TOKEN = "123456:" + "x" * 30
@@ -823,6 +823,71 @@ async def test_premium_login_is_allowed_while_transfers_run(managed):
     manager, runtime, _, _ = managed
     await runtime.transfers.registry.create("uploading")
     assert manager.login_api()[2] == 0
+
+
+async def test_storage_meter_reports_shared_claims_until_cleanup(managed):
+    manager, runtime, settings, _ = managed
+    settings.staging_budget_bytes = 100
+    settings.min_free_bytes = 0
+    transfers = runtime.transfers
+    transfers.uploads = uploads = ResumableUploads(settings, transfers)
+    receipt = uploads.create("device.bin", "/", 10)
+    remote = await transfers.registry.create(
+        "downloading", context={"kind": "remote", "staging_size": 20}
+    )
+    workspaces = []
+    for kind, parent_field, size in (
+        ("torrent", "torrent_parent_id", 30),
+        ("extract", "archive_parent_id", 25),
+    ):
+        directory = settings.resolved_cache_dir / kind
+        directory.mkdir()
+        child_path = directory / "member.bin"
+        child_path.write_bytes(b"child")
+        parent = await transfers.registry.create(
+            "uploading",
+            context={
+                "kind": kind,
+                "staging_directory": str(directory),
+                "staging_size": size,
+                "staging_written": 5,
+            },
+        )
+        child = await transfers.registry.create(
+            "queued",
+            context={
+                "kind": "upload",
+                parent_field: parent.id,
+                "local_path": str(child_path),
+                "staging_size": 5,
+            },
+        )
+        workspaces.append((parent, child, child_path))
+    bot = await transfers.registry.create(
+        "downloading",
+        context={"kind": "receiving", "source_kind": "telegram", "staging_size": 5},
+    )
+
+    assert (await manager.snapshot())["stats"]["staging_reserved_bytes"] == 90
+    with pytest.raises(UploadError, match="reserved by other transfers"):
+        uploads.create("too-large.bin", "/", 11)
+    settings.staging_budget_bytes = 89
+    stats = (await manager.snapshot())["stats"]
+    assert (stats["staging_reserved_bytes"], stats["staging_budget_bytes"]) == (90, 89)
+    with pytest.raises(UploadError, match="reserved by other transfers"):
+        uploads.create("too-small-to-fit.bin", "/", 1)
+
+    parent, child, child_path = workspaces[0]
+    await transfers.registry.update(parent.id, status=TransferStatus.CANCELLED)
+    assert (await manager.snapshot())["stats"]["staging_reserved_bytes"] == 90
+    await transfers.registry.update(child.id, status=TransferStatus.CANCELLED)
+    child_path.unlink()
+    child_path.parent.rmdir()
+    assert (await manager.snapshot())["stats"]["staging_reserved_bytes"] == 60
+    await uploads.cancel(receipt["id"])
+    await transfers.registry.update(remote.id, status=TransferStatus.CANCELLED)
+    await transfers.registry.update(bot.id, status=TransferStatus.CANCELLED)
+    assert (await manager.snapshot())["stats"]["staging_reserved_bytes"] == 25
 
 
 @pytest.mark.asyncio

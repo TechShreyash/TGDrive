@@ -1,4 +1,4 @@
-"""Shared admission accounting for receipt, multipart, URL and torrent staging.
+"""Shared admission accounting for browser uploads, imports, and archives.
 
 Admissions run synchronously on the server event loop. Reservations live in the
 existing receipt/job journals so restart and retries retain their storage claim.
@@ -8,7 +8,8 @@ Physical free space already excludes written bytes; subtract only future writes.
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from functools import partial
 from pathlib import Path
 
 from tgdrive.storage.capacity import (
@@ -40,7 +41,10 @@ def staging_usage(manager, *, receipts=None, exclude=None):
     registry = getattr(manager, "registry", None)
     jobs = registry.staging_records() if registry is not None else ()
     owners = {
-        job.id for job in jobs if job.context.get("kind") in {"torrent", "extract"}
+        job.id
+        for job in jobs
+        if job.context.get("kind") in {"torrent", "extract"}
+        and job.context.get("staging_directory")
     }
     for job in jobs:
         if job.id in seen or job.id == exclude:
@@ -113,13 +117,33 @@ def reserve_staging(
     receipts=None,
     exclude=None,
     written: int = 0,
+    directory: Path | None = None,
 ) -> int:
     """Check and publish a staging claim in one synchronous event-loop step."""
     remaining = check_staging(
-        settings, manager, size, receipts=receipts, exclude=exclude, written=written
+        settings,
+        manager,
+        size,
+        receipts=receipts,
+        exclude=exclude,
+        written=written,
+        directory=directory,
     )
     publish(size)
     return remaining
+
+
+@contextlib.contextmanager
+def pending_staging_claim(manager, identity: str, size: int) -> Iterator[None]:
+    """Hold a new claim until its transfer record takes ownership."""
+    pending = manager._pending_staging
+    reserve_staging(
+        manager.settings, manager, size, partial(pending.__setitem__, identity)
+    )
+    try:
+        yield
+    finally:
+        pending.pop(identity, None)
 
 
 def check_staging_capacity(settings, directory, required_bytes, *, outstanding_bytes=0):
