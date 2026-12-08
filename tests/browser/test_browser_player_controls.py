@@ -14,32 +14,19 @@ from typing import Any
 
 import pytest
 
-from tests.browser.test_browser_e2e import ARTIFACTS, ROOT, Server, expect, login
+from tests.support.browser_fixtures import (
+    ARTIFACTS,
+    ROOT,
+    Server,
+    expect,
+    login,
+    serve_media,
+)
+from tests.support.browser_fixtures import browser as browser
+from tests.support.browser_fixtures import desktop as desktop
+from tests.support.browser_fixtures import server as server
 
 pytestmark = pytest.mark.e2e
-pytest_plugins = ("tests.browser.test_browser_e2e",)
-
-
-def _serve_media(
-    page: Any, payload: bytes, content_type: str = "video/x-matroska"
-) -> None:
-    def serve(route: Any) -> None:
-        request = route.request
-        headers = {"Accept-Ranges": "bytes", "Content-Type": content_type}
-        if request.method == "HEAD":
-            headers["Content-Length"] = str(len(payload))
-            route.fulfill(status=200, headers=headers, body=b"")
-            return
-        match = re.fullmatch(r"bytes=(\d+)-(\d*)", request.headers.get("range", ""))
-        if match:
-            start = int(match[1])
-            end = min(int(match[2]) if match[2] else len(payload) - 1, len(payload) - 1)
-            headers["Content-Range"] = f"bytes {start}-{end}/{len(payload)}"
-            route.fulfill(status=206, headers=headers, body=payload[start : end + 1])
-        else:
-            route.fulfill(status=200, headers=headers, body=payload)
-
-    page.route("**/file?*", serve)
 
 
 @pytest.mark.parametrize("clipboard", ["allowed", "blocked"])
@@ -65,7 +52,7 @@ def test_playback_diagnostics_copy_or_select_without_file_identity(
         }
       }});
     })()""")
-    _serve_media(page, (ROOT / "tests/fixtures/multitrack.mkv").read_bytes())
+    serve_media(page, (ROOT / "tests/fixtures/multitrack.mkv").read_bytes())
     login(page, server.url)
     page.get_by_role("button", name="Preview samples", exact=True).dblclick()
     page.get_by_role("button", name="multitrack.mkv", exact=True).dblclick()
@@ -118,7 +105,7 @@ def test_playback_diagnostics_copy_or_select_without_file_identity(
 
 def test_hidden_video_keeps_playing_audio_without_a_picture_wait(server, desktop):
     _, page = desktop
-    _serve_media(page, (ROOT / "tests/fixtures/multitrack.mkv").read_bytes())
+    serve_media(page, (ROOT / "tests/fixtures/multitrack.mkv").read_bytes())
     login(page, server.url)
     page.get_by_role("button", name="Preview samples", exact=True).dblclick()
     page.get_by_role("button", name="multitrack.mkv", exact=True).dblclick()
@@ -217,7 +204,7 @@ def test_chapters_belong_to_autohiding_player_controls(
     )
     payload = output.read_bytes()
 
-    _serve_media(page, payload)
+    serve_media(page, payload)
     login(page, server.url)
     page.get_by_role("button", name="Preview samples", exact=True).dblclick()
     page.get_by_role("button", name="multitrack.mkv", exact=True).dblclick()
@@ -365,7 +352,7 @@ def test_seek_audio_exceptions_do_not_deadlock(
             ],
             check=True,
         )
-        _serve_media(page, output.read_bytes())
+        serve_media(page, output.read_bytes())
     login(page, server.url)
     page.get_by_role("button", name="Preview samples", exact=True).dblclick()
     page.get_by_role("button", name="multitrack.mkv", exact=True).dblclick()
@@ -500,7 +487,7 @@ def test_sparse_video_frames_do_not_stall_playback(server, desktop, tmp_path):
         ],
         check=True,
     )
-    _serve_media(page, media.read_bytes(), "video/mp4")
+    serve_media(page, media.read_bytes(), "video/mp4")
     login(page, server.url)
     poster = page.evaluate(
         "()=>document.createElement('canvas').toDataURL('image/jpeg').split(',')[1]"
@@ -580,7 +567,7 @@ def test_pitch_preserving_speed_tracks_presented_picture(server, desktop, tmp_pa
         ],
         check=True,
     )
-    _serve_media(page, media.read_bytes(), "video/mp4")
+    serve_media(page, media.read_bytes(), "video/mp4")
     login(page, server.url)
     page.get_by_role("button", name="Preview samples", exact=True).press("Enter")
     page.get_by_role("button", name="movtext-subtitles.mp4", exact=True).press("Enter")
@@ -668,7 +655,7 @@ def test_http_window_is_sized_before_loading_and_keeps_received_bytes(
     original = (ROOT / "tests/fixtures/movtext-subtitles.mp4").read_bytes()
     padding = 40 * 1024**2 - len(original)
     payload = original + struct.pack(">I4s", padding, b"free") + bytes(padding - 8)
-    _serve_media(page, payload, "video/mp4")
+    serve_media(page, payload, "video/mp4")
     login(page, server.url)
     page.get_by_role("button", name="Preview samples", exact=True).dblclick()
     page.get_by_role("button", name="movtext-subtitles.mp4", exact=True).dblclick()
@@ -725,7 +712,7 @@ def test_time_buffer_survives_network_loss_and_ten_second_skips(
         check=True,
     )
     payload = media.read_bytes()
-    _serve_media(page, payload, "video/mp4")
+    serve_media(page, payload, "video/mp4")
     login(page, server.url)
     # Isolate playback read-ahead from the separate representative-poster seek.
     poster = page.evaluate(
@@ -814,7 +801,7 @@ def test_video_only_backpressure_does_not_search_ahead_for_nonexistent_audio(
         check=True,
         timeout=30,
     )
-    _serve_media(page, media.read_bytes())
+    serve_media(page, media.read_bytes())
     login(page, server.url)
     page.get_by_role("button", name="Preview samples", exact=True).dblclick()
     page.get_by_role("button", name="multitrack.mkv", exact=True).dblclick()

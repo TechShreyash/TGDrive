@@ -12,18 +12,20 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from tests.browser.test_browser_e2e import (
+from tests.support.browser_fixtures import (
     ARTIFACTS,
     ROOT,
     Server,
     expect,
     login,
     preview_dialog,
+    serve_media,
 )
-from tests.browser.test_browser_player_controls import _serve_media
+from tests.support.browser_fixtures import browser as browser
+from tests.support.browser_fixtures import desktop as desktop
+from tests.support.browser_fixtures import server as server
 
 pytestmark = pytest.mark.e2e
-pytest_plugins = ("tests.browser.test_browser_e2e",)
 
 
 def _seed_position(
@@ -142,7 +144,7 @@ def test_latest_paused_seek_paints_its_own_frame_and_remains_silent(
         check=True,
         timeout=30,
     )
-    _serve_media(page, media.read_bytes(), "video/mp4")
+    serve_media(page, media.read_bytes(), "video/mp4")
     page.route("**/api/v1/poster?*", lambda route: route.fulfill(status=204))
     login(page, server.url)
     page.get_by_role("button", name="Preview samples", exact=True).dblclick()

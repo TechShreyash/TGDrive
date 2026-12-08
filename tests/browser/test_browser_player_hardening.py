@@ -9,11 +9,12 @@ from typing import Any
 
 import pytest
 
-from tests.browser.test_browser_e2e import ROOT, Server, expect, login
-from tests.browser.test_browser_player_controls import _serve_media
+from tests.support.browser_fixtures import ROOT, Server, expect, login, serve_media
+from tests.support.browser_fixtures import browser as browser
+from tests.support.browser_fixtures import desktop as desktop
+from tests.support.browser_fixtures import server as server
 
 pytestmark = pytest.mark.e2e
-pytest_plugins = ("tests.browser.test_browser_e2e",)
 
 
 def _open(page: Any, url: str, name: str) -> Any:
@@ -53,7 +54,7 @@ def test_audio_only_mp4_plays_seeks_and_keeps_loading_feedback_clear(
         check=True,
         timeout=30,
     )
-    _serve_media(page, media.read_bytes(), "video/mp4")
+    serve_media(page, media.read_bytes(), "video/mp4")
     player = _open(page, server.url, "movtext-subtitles.mp4")
     assert player.evaluate("el=>el.player.hasPicture") is False
     player.locator("button.movi-play-pause").click()
@@ -98,7 +99,7 @@ def test_container_track_titles_stay_text_without_creating_requests(
     requested: list[str] = []
     page.on("request", lambda request: requested.append(request.url))
     page.route("**/audit-probe", lambda route: route.fulfill(status=204))
-    _serve_media(page, media.read_bytes())
+    serve_media(page, media.read_bytes())
     player = _open(page, server.url, "multitrack.mkv")
     page.wait_for_function("""()=>document.querySelector('movi-player').player
       .getAudioTracks().some(track=>track.label?.startsWith('<img'))""")

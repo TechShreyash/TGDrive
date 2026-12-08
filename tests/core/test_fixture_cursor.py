@@ -1,6 +1,6 @@
 """The offline browser double exposes cursor semantics rather than list.sort."""
 
-from tests.support.memory_mongo import FixtureCursor
+from tests.support.memory_mongo import FixtureMongoBackend
 
 
 def test_fixture_cursor_sorts_missing_values_and_returns_a_chainable_cursor():
@@ -9,7 +9,9 @@ def test_fixture_cursor_sorts_missing_values_and_returns_a_chainable_cursor():
         {"_id": "missing"},
         {"_id": "first", "order": 1},
     ]
-    cursor = FixtureCursor(rows)
+    collection = FixtureMongoBackend().db.samples
+    collection.insert_many(rows)
+    cursor = collection.find()
 
     assert cursor.sort("order") is cursor
     assert [row["_id"] for row in cursor] == ["missing", "first", "later"]

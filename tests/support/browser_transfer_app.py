@@ -1039,7 +1039,7 @@ class FixtureRuntime:
 
     def __init__(self) -> None:
         self.mongo = FixtureMongoBackend()
-        self.store = new_store()
+        self.store = new_store(backend=self.mongo)
         self.payloads = {101: b"public content", 102: b"private content"}
         folder = self.store.create_folder("/", "資料")
         private = self.store.create_folder("/", "Private folder")

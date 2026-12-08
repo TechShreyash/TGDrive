@@ -8,11 +8,12 @@ import time
 
 import pytest
 
-from tests.browser.test_browser_e2e import expect, login
-from tests.browser.test_browser_player_controls import _serve_media
+from tests.support.browser_fixtures import browser as browser
+from tests.support.browser_fixtures import desktop as desktop
+from tests.support.browser_fixtures import expect, login, serve_media
+from tests.support.browser_fixtures import server as server
 
 pytestmark = pytest.mark.e2e
-pytest_plugins = ("tests.browser.test_browser_e2e",)
 
 
 @pytest.mark.parametrize(
@@ -69,7 +70,7 @@ def test_mkv_range_refill_keeps_wait_visible_until_frames_present(
         check=True,
         timeout=30,
     )
-    _serve_media(page, media.read_bytes())
+    serve_media(page, media.read_bytes())
     held = []
     range_starts = []
     range_times = []

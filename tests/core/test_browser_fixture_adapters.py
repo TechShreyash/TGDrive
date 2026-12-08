@@ -3,6 +3,19 @@
 import pytest
 
 from tests.support.memory_mongo import FixtureMongoBackend
+from tests.support.mongo_fixtures import new_store
+
+
+def test_catalog_and_fixture_services_share_one_persistence_adapter():
+    backend = FixtureMongoBackend()
+    store = new_store(backend=backend)
+
+    folder = store.create_folder("/", "Shared catalog")
+    backend.db.settings.insert_one({"_id": "telegram", "source": "fixture"})
+
+    assert backend.db.nodes.find_one({"_id": folder["id"]})["name"] == "Shared catalog"
+    settings = store.backend.db.settings.find_one({"_id": "telegram"})
+    assert settings["source"] == "fixture"
 
 
 def test_fixture_transaction_commits_and_fences_only_its_current_token():

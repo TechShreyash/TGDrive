@@ -6,6 +6,7 @@ import copy
 import re
 import threading
 from contextlib import contextmanager, nullcontext
+from functools import wraps
 from types import SimpleNamespace
 from typing import cast
 
@@ -173,12 +174,24 @@ class Cursor:
         pass
 
 
+def _locked(method):
+    @wraps(method)
+    def call(self, *args, **kwargs):
+        lock = self.__dict__.get("_lock")
+        with lock if lock is not None else nullcontext():
+            return method(self, *args, **kwargs)
+
+    return call
+
+
 class Collection:
     database: Database
 
-    def __init__(self):
+    def __init__(self, lock=None):
         self.rows = []
+        self._lock = lock if lock is not None else threading.RLock()
 
+    @_locked
     def find(self, query=None, projection=None, **_kwargs):
         return Cursor(
             copy.deepcopy(
@@ -186,6 +199,7 @@ class Collection:
             )
         )
 
+    @_locked
     def find_one(self, query=None, projection=None, *, sort=None, **_kwargs):
         rows = self.find(query)
         if sort:
@@ -193,6 +207,7 @@ class Collection:
         row = next(iter(rows), None)
         return None if row is None else _project(row, projection)
 
+    @_locked
     def aggregate(self, pipeline, **_kwargs):
         """Evaluate the aggregation shapes used by the catalog tests."""
         rows = list(self.rows)
@@ -249,6 +264,7 @@ class Collection:
     def count_documents(self, query, **_kwargs):
         return len(self.find(query))
 
+    @_locked
     def create_index(self, keys, **kwargs):
         if isinstance(keys, str):
             keys = [(keys, 1)]
@@ -256,22 +272,27 @@ class Collection:
         self.__dict__.setdefault("indexes", {"_id_": {}})[name] = kwargs
         return name
 
+    @_locked
     def index_information(self):
         return dict(self.__dict__.setdefault("indexes", {"_id_": {}}))
 
+    @_locked
     def drop_index(self, name):
         self.__dict__.setdefault("indexes", {"_id_": {}}).pop(name)
 
+    @_locked
     def insert_one(self, document, **_kwargs):
         if self.find_one({"_id": document["_id"]}) is not None:
             raise DuplicateKeyError("Synthetic duplicate document")
         self.rows.append(copy.deepcopy(document))
         return SimpleNamespace(inserted_id=document["_id"])
 
+    @_locked
     def insert_many(self, documents, **kwargs):
         for document in documents:
             self.insert_one(document, **kwargs)
 
+    @_locked
     def replace_one(self, query, document, *, upsert=False, **_kwargs):
         document = copy.deepcopy(document)
         if "_id" not in document and "_id" in query:
@@ -284,17 +305,20 @@ class Collection:
             self.insert_one(document)
         return SimpleNamespace(matched_count=0)
 
+    @_locked
     def delete_many(self, query, **_kwargs):
         before = len(self.rows)
         self.rows[:] = [row for row in self.rows if not _matches(row, query)]
         return SimpleNamespace(deleted_count=before - len(self.rows))
 
+    @_locked
     def delete_one(self, query, **_kwargs):
         row = next((r for r in self.rows if _matches(r, query)), None)
         if row is not None:
             self.rows.remove(row)
         return SimpleNamespace(deleted_count=int(row is not None))
 
+    @_locked
     def update_many(self, query, update, **_kwargs):
         count = 0
         for row in self.rows:
@@ -303,6 +327,7 @@ class Collection:
                 count += 1
         return SimpleNamespace(matched_count=count, modified_count=count)
 
+    @_locked
     def update_one(self, query, update, *, upsert=False, **_kwargs):
         for row in self.rows:
             if _matches(row, query):
@@ -316,6 +341,7 @@ class Collection:
         self.insert_one(row)
         return SimpleNamespace(matched_count=0, modified_count=0)
 
+    @_locked
     def find_one_and_update(self, query, update, *, return_document=False, **_kwargs):
         for row in self.rows:
             if _matches(row, query):
@@ -324,6 +350,7 @@ class Collection:
                 return copy.deepcopy(row) if return_document else before
         return None
 
+    @_locked
     def bulk_write(self, requests, **_kwargs):
         for request in requests:
             if isinstance(request, ReplaceOne):
@@ -339,12 +366,14 @@ class Collection:
 
 
 class Database:
-    def __init__(self):
+    def __init__(self, lock=None):
         self.collections = {}
+        self._lock = lock if lock is not None else threading.RLock()
 
+    @_locked
     def __getitem__(self, name):
         if name not in self.collections:
-            self.collections[name] = Collection()
+            self.collections[name] = Collection(self._lock)
             self.collections[name].database = self
         return self.collections[name]
 
@@ -354,7 +383,8 @@ class Database:
 
 class FakeMongoBackend:
     def __init__(self):
-        self.db = Database()
+        self._lock = threading.RLock()
+        self.db = Database(self._lock)
         # Snapshot-isolation interleavings are exercised against disposable MongoDB.
         self.client = SimpleNamespace(
             start_session=lambda **_kwargs: nullcontext(object())
@@ -378,28 +408,21 @@ class FakeMongoBackend:
 
     @contextmanager
     def session_transaction(self):
-        before = {
-            name: copy.deepcopy(value.rows)
-            for name, value in self.db.collections.items()
-        }
-        try:
-            yield object()
-        except BaseException:
-            for name in list(self.db.collections):
-                self.db.collections[name].rows = before.get(name, [])
-            raise
+        with self._lock:
+            before = {
+                name: copy.deepcopy(value.rows)
+                for name, value in self.db.collections.items()
+            }
+            try:
+                yield object()
+            except BaseException:
+                for name, collection in self.db.collections.items():
+                    collection.rows = before.get(name, [])
+                raise
 
     def transaction(self, operation):
-        before = {
-            name: copy.deepcopy(value.rows)
-            for name, value in self.db.collections.items()
-        }
-        try:
-            return operation(object())
-        except BaseException:
-            for name, collection in self.db.collections.items():
-                collection.rows = before.get(name, [])
-            raise
+        with self.session_transaction() as session:
+            return operation(session)
 
 
 def register_test_backend(monkeypatch, settings_or_directory, backend=None):
