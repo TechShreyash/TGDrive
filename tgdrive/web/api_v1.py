@@ -812,7 +812,9 @@ def register_routes(
         limit: int = Query(default=50, ge=1, le=200),
         before: float | None = Query(default=None, ge=0, allow_inf_nan=False),
         before_id: str | None = Query(
-            default=None, min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$"
+            default=None,
+            max_length=135,
+            pattern=r"^(?:folder:)?[A-Za-z0-9_-]{1,128}$",
         ),
         q: str = Query(default="", max_length=MAX_NAME_LENGTH),
         page: int | None = Query(default=None, ge=1),
@@ -831,7 +833,9 @@ def register_routes(
             result = await registry.history(
                 status=status,
                 limit=limit,
-                before=(before, before_id) if before is not None else None,
+                before=(before, before_id)
+                if before is not None and before_id is not None
+                else None,
                 query=q,
             )
         pool = get_runtime(request).pool

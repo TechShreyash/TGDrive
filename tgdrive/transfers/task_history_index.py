@@ -1,72 +1,26 @@
-"""Rebuildable MongoDB read model for numbered transfer history."""
+"""Rebuildable MongoDB read model for transfer history."""
 
 from __future__ import annotations
 
 import re
 import secrets
-import unicodedata
 from typing import Any
 
 from pymongo import UpdateOne
+
+from tgdrive.transfers.task_history import (
+    STATUS_RANKS,
+    cursor_page,
+    observe_task,
+    ordered_members,
+    task_key,
+    task_member,
+)
 
 HISTORY_INDEX = "transfer_history_index"
 _BATCH = 256
 _SEARCH_WINDOW_LIMIT = 512
 _ORDER = [("created_at", -1), ("task_id", -1)]
-_STATUS = ("completed", "cancelled", "error", "queued", "cancelling", "running")
-_RANK = {status: rank for rank, status in enumerate(_STATUS)}
-
-
-def task_identity(row):
-    folder = row.get("folder_upload")
-    if (
-        row.get("kind") in {"upload", "receiving"}
-        and isinstance(folder, dict)
-        and isinstance(folder.get("id"), str)
-        and folder["id"]
-    ):
-        return "folder:" + folder["id"]
-    return "job:" + row["id"]
-
-
-def _fold(name):
-    return unicodedata.normalize("NFC", str(name)).casefold()
-
-
-def _task(row):
-    identity = task_identity(row)
-    folder = row.get("folder_upload") or {}
-    in_folder = identity.startswith("folder:")
-    return {
-        "task_id": identity,
-        "created_at": (
-            folder.get("created_at", row["created_at"])
-            if in_folder
-            else row["created_at"]
-        ),
-        "folder_id": folder.get("id"),
-        "status_rank": _RANK[row["status"]],
-        "name": _fold(row.get("name", "")),
-        "folder_name": _fold(folder.get("name", "")) if in_folder else "",
-    }
-
-
-def _rank_filter(status):
-    if status == "finished":
-        return {"$lte": _RANK["error"]}
-    if status == "running":
-        return {"$in": [_RANK["cancelling"], _RANK["running"]]}
-    return _RANK[status]
-
-
-def _matches_rank(rank, status):
-    if status == "all":
-        return True
-    if status == "finished":
-        return rank <= _RANK["error"]
-    if status == "running":
-        return rank >= _RANK["cancelling"]
-    return rank == _RANK[status]
 
 
 def _page_window(offset, limit, extra):
@@ -99,7 +53,7 @@ class TaskHistoryIndex:
         return self.state.find_one({"_id": HISTORY_INDEX}, session=session)
 
     def _index_entry(self, archive, generation):
-        item = _task(archive["summary"])
+        item = task_member(archive["summary"])
         identity = item["task_id"]
         updates = {
             "archive_task": identity,
@@ -284,7 +238,7 @@ class TaskHistoryIndex:
 
         self.backend.transaction(commit)
 
-    def clear(self, query, keep_folders):
+    def clear(self, query, keep_folders, live_ids, marker):
         def commit(session):
             self.backend.fence(session)
             header = self._header(session)
@@ -292,12 +246,19 @@ class TaskHistoryIndex:
                 removed = self.tasks.delete_many(
                     {
                         "generation": header["generation"],
-                        "folder_id": {"$nin": sorted(keep_folders)},
+                        "task_id": {
+                            "$nin": sorted("folder:" + key for key in keep_folders)
+                        },
                     },
                     session=session,
                 ).deleted_count
                 self._adjust_total(session, header, -removed)
-            return self.jobs.delete_many(query, session=session).deleted_count
+            removed = self.jobs.delete_many(query, session=session).deleted_count
+            if live_ids:
+                self.jobs.update_many(
+                    {"_id": {"$in": live_ids}}, marker, session=session
+                )
+            return removed
 
         return self.backend.transaction(commit)
 
@@ -346,7 +307,19 @@ class TaskHistoryIndex:
         ) as cursor:
             return next(cursor, {}).get("total", 0), None
 
-    def numbered(self, live, *, status, page, limit, query, offset, exclude_folders):
+    def numbered(
+        self,
+        live,
+        *,
+        status,
+        page,
+        limit,
+        query,
+        offset,
+        exclude_folders,
+        cursor=False,
+        before=None,
+    ):
         with self.backend.client.start_session(snapshot=True) as session:
             head = self._header(session)
             if head is None or not head["ready"] or "total_tasks" not in head:
@@ -362,6 +335,8 @@ class TaskHistoryIndex:
                 offset=offset,
                 excluded={"folder:" + identity for identity in exclude_folders},
                 archived_total=head["total_tasks"],
+                cursor=cursor,
+                before=before,
             )
 
     def _numbered(
@@ -377,35 +352,20 @@ class TaskHistoryIndex:
         offset,
         excluded,
         archived_total,
+        cursor,
+        before,
     ):
         overlays = {}
         for row in live:
-            if row.get("kind") == "delete":
-                continue
-            item = _task(row)
-            identity = item["task_id"]
-            if identity in excluded:
-                continue
-            current = overlays.setdefault(
-                identity,
-                {
-                    "task_id": identity,
-                    "created_at": item["created_at"],
-                    "status_rank": item["status_rank"],
-                    "matches": False,
-                },
-            )
-            current["created_at"] = min(current["created_at"], item["created_at"])
-            current["status_rank"] = max(current["status_rank"], item["status_rank"])
-            current["matches"] |= query in item["name"] or query in item["folder_name"]
+            observe_task(overlays, row, query, excluded)
 
         archived_overlaps = 0
         if overlays:
             with self.tasks.find(
                 {"_id": {"$in": [f"{generation}:{identity}" for identity in overlays]}},
                 session=session,
-            ) as cursor:
-                for archived in cursor:
+            ) as archived_tasks:
+                for archived in archived_tasks:
                     archived_overlaps += 1
                     current = overlays[archived["task_id"]]
                     current["created_at"] = min(
@@ -427,21 +387,41 @@ class TaskHistoryIndex:
                         {"$group": {"_id": "$archive_task"}},
                     ],
                     session=session,
-                ) as cursor:
-                    for row in cursor:
+                ) as matching_members:
+                    for row in matching_members:
                         overlays[row["_id"]]["matches"] = True
 
         extra = [
             row
             for row in overlays.values()
-            if row["matches"] and _matches_rank(row["status_rank"], status)
+            if row["matches"]
+            and row["status_rank"] in STATUS_RANKS[status]
+            and (before is None or task_key(row) < before)
         ]
         filters: dict[str, Any] = {"generation": generation}
         if excluded or overlays:
             filters["task_id"] = {"$nin": sorted(excluded | set(overlays))}
         if status != "all":
-            filters["status_rank"] = _rank_filter(status)
+            ranks = STATUS_RANKS[status]
+            filters["status_rank"] = (
+                ranks[0] if len(ranks) == 1 else {"$in": list(ranks)}
+            )
+        if before is not None:
+            at, identity = before
+            filters["$or"] = [
+                {"created_at": {"$lt": at}},
+                {"created_at": at, "task_id": {"$lt": identity}},
+            ]
         search = self._search_tasks(filters, query, generation) if query else None
+        if cursor:
+            window = self._page(session, filters, search, extra, 0, limit + 1)
+            selected = [row["task_id"] for row in window[:limit]]
+            jobs = self._members(session, selected, live)
+            return cursor_page(
+                jobs,
+                task_key(window[limit - 1]) if len(window) > limit else None,
+                len(window) > limit,
+            )
         requested_offset = (page - 1) * limit if offset is None else offset
         search_rows = None
         if search is not None:
@@ -458,7 +438,7 @@ class TaskHistoryIndex:
             offset = (page - 1) * limit
         selected = []
         if offset < total:
-            selected = self._page(
+            window = self._page(
                 session,
                 filters,
                 search,
@@ -467,25 +447,9 @@ class TaskHistoryIndex:
                 limit,
                 rows=search_rows if offset == requested_offset else None,
             )
-        with self.jobs.find(
-            {"archived": True, "archive_task": {"$in": selected}},
-            {"summary": 1},
-            session=session,
-        ) as cursor:
-            members = {row["summary"]["id"]: row["summary"] for row in cursor}
-        order = {identity: index for index, identity in enumerate(selected)}
-        for row in live:
-            if task_identity(row) in order:
-                members[row["id"]] = row
+            selected = [row["task_id"] for row in window]
         return {
-            "jobs": sorted(
-                members.values(),
-                key=lambda row: (
-                    order[task_identity(row)],
-                    row["created_at"],
-                    row["id"],
-                ),
-            ),
+            "jobs": self._members(session, selected, live),
             "page": page,
             "page_size": limit,
             "total_tasks": total,
@@ -494,6 +458,16 @@ class TaskHistoryIndex:
             "offset": offset,
             "next_offset": min(total, offset + limit),
         }
+
+    def _members(self, session, selected, live):
+        if not selected:
+            return []
+        with self.jobs.find(
+            {"archived": True, "archive_task": {"$in": selected}},
+            {"summary": 1},
+            session=session,
+        ) as cursor:
+            return ordered_members(selected, (row["summary"] for row in cursor), live)
 
     def _page(self, session, filters, search, extra, offset, limit, *, rows=None):
         skip, size = _page_window(offset, limit, extra)
@@ -512,16 +486,13 @@ class TaskHistoryIndex:
             with cursor:
                 rows = list(cursor)
 
-        def key(row):
-            return row["created_at"], row["task_id"]
-
         if skip and rows:
             # Live entries before this anchor have already passed the cut.
-            anchor = key(rows[0])
-            earlier = [row for row in extra if key(row) > anchor]
+            anchor = task_key(rows[0])
+            earlier = [row for row in extra if task_key(row) > anchor]
             skip += len(earlier)
-            extra = [row for row in extra if key(row) <= anchor]
+            extra = [row for row in extra if task_key(row) <= anchor]
         start = offset - skip
         rows.extend(extra)
-        rows.sort(key=key, reverse=True)
-        return [row["task_id"] for row in rows[start : start + limit]]
+        rows.sort(key=task_key, reverse=True)
+        return rows[start : start + limit]

@@ -11,6 +11,7 @@ import secrets
 from contextlib import closing, contextmanager
 from functools import partial
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import Mock
 
 import pytest
@@ -1223,7 +1224,7 @@ async def test_indexed_numbered_history_matches_legacy_across_rebuild_and_archiv
     created.created_at = 18
     await registry.update(created.id, status=TransferStatus.RUNNING)
     live = [registry.history_snapshot(record) for record in registry.list()]
-    pending = dict(
+    pending: dict[str, Any] = dict(
         status="all", page=1, limit=2, query="", offset=None, exclude_folders=()
     )
     legacy = registry._numbered_history(live, **pending)
@@ -1255,7 +1256,7 @@ async def test_indexed_numbered_history_matches_legacy_across_rebuild_and_archiv
         with monkeypatch.context() as counted:
             aggregate = Mock(wraps=reopened_index.jobs.aggregate)
             counted.setattr(reopened_index.jobs, "aggregate", aggregate)
-            options = pending | {"query": "nested"}
+            options: dict[str, Any] = pending | {"query": "nested"}
             assert reopened_index.numbered(
                 live, **options
             ) == registry._numbered_history(live, **options)
@@ -1293,6 +1294,40 @@ async def test_indexed_numbered_history_matches_legacy_across_rebuild_and_archiv
                     assert reopened_index.numbered(
                         live, **options
                     ) == registry._numbered_history(live, **options)
+
+        for status, query, expected in (
+            (
+                "all",
+                "",
+                [
+                    ["scan-a"],
+                    ["scan-b"],
+                    ["scan-c"],
+                    ["live-child", "scan-e", "scan-d"],
+                    ["scan-f"],
+                ],
+            ),
+            ("all", "nested", [["live-child", "scan-e", "scan-d"], ["scan-f"]]),
+            ("running", "S\u0301UMMER", [["live-child", "scan-e", "scan-d"]]),
+        ):
+            before = None
+            for number, identities in enumerate(expected, start=1):
+                page = await registry.history(
+                    status=status,
+                    query=query,
+                    before=before,
+                    limit=1,
+                )
+                numbered = await registry.task_history(
+                    status=status,
+                    query=query,
+                    limit=1,
+                    page=number,
+                )
+                assert [row["id"] for row in page["jobs"]] == identities
+                assert [row["id"] for row in numbered["jobs"]] == identities
+                assert page["has_more"] == (number < len(expected))
+                before = (page["next_before"], page["next_before_id"])
 
         # The derived collection and members change together when clearing.
         assert await registry.clear_history(exclude_folders=(other["id"],)) == 3
