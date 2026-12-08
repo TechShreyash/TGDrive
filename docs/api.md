@@ -386,6 +386,15 @@ by a restart has `status: "error"`, `phase: "interrupted"` and
 Use [transfer history](#transfer-history) for older work and see
 [the transfer pipeline](architecture.md#transfer-pipeline) for the lifecycle.
 
+## Owner Logs
+
+`GET /api/v1/logs` returns `events` newest first and `oldest_at` in Unix
+seconds, or `null` when the timeline is empty. Each transfer event includes
+`at`, `area`, and `outcome`. It can include a `filename`, a safe diagnostic
+`code`, and a `next_step`. Logs require a signed-in owner. Public-demo
+sessions receive `403`. A signed-in owner's request uses the local event file
+and does not contact MongoDB or Telegram.
+
 ## Transfer history
 
 All routes are **Owner** and `no-store`. Storage: [finished history](architecture.md#finished-history).
