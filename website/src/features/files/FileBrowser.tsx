@@ -7,6 +7,7 @@ import {
     type CSSProperties,
     type MouseEvent as ReactMouseEvent,
     type ReactNode,
+    type SetStateAction,
 } from "react";
 import {
     createChange,
@@ -284,7 +285,9 @@ export default function FileBrowser({
     selectionReset,
     shareRefreshKey,
     highlightId = "",
+    pageRestore,
     onReturnFocus,
+    onItemFocus,
     loading,
     typePending = false,
     sortPending = false,
@@ -325,7 +328,9 @@ export default function FileBrowser({
     selectionReset?: number;
     shareRefreshKey: string;
     highlightId?: string;
+    pageRestore: { page: number };
     onReturnFocus?: () => void;
+    onItemFocus: (id: string) => void;
     loading: boolean;
     typePending?: boolean;
     sortPending?: boolean;
@@ -511,7 +516,27 @@ export default function FileBrowser({
         } catch {}
         hideItemMenus();
     };
-    const [localPage, setPage] = useState(0);
+    const [pageState, setPageState] = useState({
+        key: listingKey,
+        restore: pageRestore,
+        page: pageRestore.page,
+    });
+    let localPage = pageState.page;
+    if (pageState.key !== listingKey || pageState.restore !== pageRestore) {
+        localPage = pageState.restore !== pageRestore ? pageRestore.page : 0;
+        setPageState({
+            key: listingKey,
+            restore: pageRestore,
+            page: localPage,
+        });
+    }
+    const setPage = useCallback((update: SetStateAction<number>) => {
+        setPageState((current) => {
+            const page =
+                typeof update === "function" ? update(current.page) : update;
+            return page === current.page ? current : { ...current, page };
+        });
+    }, []);
     const cursor = paging?.cursor;
     const page = cursor?.page ?? localPage;
     const [selectedRecords, setSelectedRecords] = useState(
@@ -522,10 +547,7 @@ export default function FileBrowser({
         setSelectedRecords(new Map());
         setSelectionMode(null);
     }, [selectionKey, selectionReset]);
-    useEffect(() => {
-        setPage(0);
-        return cancelTouchHold;
-    }, [listingKey, cancelTouchHold]);
+    useEffect(() => cancelTouchHold, [listingKey, cancelTouchHold]);
     useEffect(() => {
         const escape = (event: KeyboardEvent) => {
             if (
@@ -598,6 +620,7 @@ export default function FileBrowser({
             const next = new Set([...current].filter((id) => ids.has(id)));
             return next.size === current.size ? current : next;
         });
+        if (loading) return;
         setPage((current) =>
             Math.min(
                 current,
@@ -607,7 +630,7 @@ export default function FileBrowser({
                 ),
             ),
         );
-    }, [allItems, paging?.total, keepsSelection]);
+    }, [allItems, paging?.total, keepsSelection, loading, setPage]);
     useEffect(() => {
         if (!keepsSelection) return;
         setSelectedRecords((previous) => {
@@ -646,11 +669,11 @@ export default function FileBrowser({
             layout,
         ]);
         if (highlighted.current === target) return;
-        const index = (paging?.rows || allItems).findIndex(
+        const index = (cursor?.rows ?? paging?.rows ?? allItems).findIndex(
             (item) => item?.id === highlightId,
         );
         if (index < 0) return;
-        const targetPage = Math.floor(index / 100);
+        const targetPage = cursor ? page : Math.floor(index / 100);
         if (page !== targetPage) {
             setPage(targetPage);
             return;
@@ -682,6 +705,8 @@ export default function FileBrowser({
         page,
         onReturnFocus,
         loading,
+        cursor,
+        setPage,
         sort,
         order,
         layout,
@@ -1982,6 +2007,11 @@ export default function FileBrowser({
                                                         <div className="file-title-line">
                                                             <button
                                                                 className="file-name item-name-button"
+                                                                onFocus={() =>
+                                                                    onItemFocus(
+                                                                        item.id,
+                                                                    )
+                                                                }
                                                                 aria-keyshortcuts="Shift+F10"
                                                                 title={
                                                                     item.name

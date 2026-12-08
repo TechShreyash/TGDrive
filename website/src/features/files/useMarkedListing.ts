@@ -63,7 +63,9 @@ export function useMarkedListing() {
             parent: AbortSignal,
             background: boolean,
             recover = false,
-        ) => {
+            restorePage = 0,
+            focusId = "",
+        ): Promise<boolean> => {
             const previousSource = source.current;
             const recovering =
                 recover ||
@@ -108,16 +110,53 @@ export function useMarkedListing() {
             try {
                 const first = await api.markedPage(view, options, signal);
                 if (signal.aborted) return false;
+                const restored = [first.items];
+                let cursor = first.next_cursor;
+                while (cursor && restored.length <= restorePage) {
+                    try {
+                        const result = await api.markedPage(
+                            view,
+                            { ...options, cursor },
+                            signal,
+                        );
+                        if (!result.items.length) {
+                            cursor = null;
+                            break;
+                        }
+                        restored.push(result.items);
+                        cursor = result.next_cursor;
+                    } catch (error) {
+                        if (signal.aborted) return false;
+                        if (
+                            error instanceof ApiError &&
+                            error.code === "MARKED_CURSOR_STALE"
+                        ) {
+                            return await load(
+                                key,
+                                view,
+                                options,
+                                parent,
+                                false,
+                                true,
+                            );
+                        }
+                        throw error;
+                    }
+                }
+                if (signal.aborted) return false;
+                const focused = focusId
+                    ? restored.findIndex((rows) =>
+                          rows.some(({ id }) => id === focusId),
+                      )
+                    : -1;
                 setState((previous) => ({
                     ...empty,
                     key,
-                    pages: [
-                        reconcileDriveItems(
-                            previous.pages[0] ?? [],
-                            first.items,
-                        ),
-                    ],
-                    cursor: first.next_cursor,
+                    pages: restored.map((rows, index) =>
+                        reconcileDriveItems(previous.pages[index] ?? [], rows),
+                    ),
+                    page: focused < 0 ? restored.length - 1 : focused,
+                    cursor,
                 }));
                 current.recovering = false;
                 if (recovering) clearSelection();
@@ -178,6 +217,21 @@ export function useMarkedListing() {
         },
         [clearSelection],
     );
+
+    const restoreVisitedPage = useCallback((key: string, page: number) => {
+        const current = source.current;
+        const previous = displayed.current;
+        if (
+            current?.signal.aborted ||
+            previous.key !== key ||
+            page >= previous.pages.length ||
+            page === previous.page
+        )
+            return;
+        current?.forward?.abort();
+        if (current) current.forward = null;
+        setState((prior) => ({ ...prior, page, pending: null }));
+    }, []);
 
     const refreshStalePage = (current: Source) =>
         load(
@@ -284,6 +338,7 @@ export function useMarkedListing() {
         ...state,
         rows,
         load,
+        restoreVisitedPage,
         next,
         previous,
         drop,

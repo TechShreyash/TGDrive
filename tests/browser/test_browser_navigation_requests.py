@@ -93,6 +93,37 @@ def test_pending_destination_never_exposes_previous_rows_or_counts(
     expect(page.locator(".file-skeleton")).to_have_count(0)
 
 
+def test_late_folder_refresh_cannot_replace_a_new_listing(server, desktop) -> None:
+    _, page = desktop
+    login(page, server.url)
+    folder = page.get_by_role("button", name="Preview samples", exact=True)
+    expect(folder).to_be_visible()
+    held = []
+
+    def listing(route):
+        if is_listing(route.request, "/"):
+            held.append(route)
+        else:
+            route.continue_()
+
+    page.route(NODES, listing)
+    with page.expect_request(lambda request: is_listing(request, "/")):
+        page.evaluate("window.dispatchEvent(new Event('tgdrive:files-changed'))")
+    expect(folder).to_be_visible()
+    expect(page.locator(".file-skeleton")).to_have_count(0)
+    folder.press("Enter")
+    next_file = page.get_by_role("button", name="sample.json", exact=True)
+    expect(next_file).to_be_visible()
+    assert len(held) == 1
+    held[0].continue_()
+    page.evaluate(
+        "() => new Promise(resolve => requestAnimationFrame("
+        "() => requestAnimationFrame(resolve)))"
+    )
+    expect(next_file).to_be_visible()
+    expect(folder).to_have_count(0)
+
+
 def test_folder_navigation_does_not_fetch_current_listing_for_breadcrumbs(
     server: Server, desktop: tuple[Any, Any]
 ) -> None:
