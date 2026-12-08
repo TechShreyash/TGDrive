@@ -1,3 +1,9 @@
+import {
+    fileRequestStatusUrl,
+    readFileRequestStatus,
+    watchFileRequestStatus,
+    type FileRequestStatus,
+} from "./fileRequestStatus";
 import AdvancedVideo from "./video/AdvancedVideo";
 import type { VideoProgressMode } from "./video/videoWatchProgress";
 import { videoPosterUrl } from "./video/videoPoster";
@@ -27,7 +33,6 @@ import {
 import {
     api,
     ApiError,
-    request,
     errorMessage,
     sessionExpiryHandler,
 } from "../../shared/api";
@@ -240,21 +245,6 @@ function safePdfUrl(value?: string): string | undefined {
         /* An invalid descriptor cannot become an iframe navigation. */
     }
 }
-type FileRequestStatus = {
-    queue?: {
-        position: number;
-        estimated_wait_seconds: number | null;
-    } | null;
-    phase?:
-        | "checking_file"
-        | "waiting_for_telegram"
-        | "receiving"
-        | "retry_wait"
-        | "error"
-        | null;
-    retry_after?: number | null;
-    code?: string | null;
-};
 export function previewRetryDelay(status: FileRequestStatus, retries: number) {
     if (
         retries >= 2 ||
@@ -439,31 +429,12 @@ export default function Preview({
         // The player's own readiness state is authoritative for video. A server
         // transfer queue can stay busy while cached video is already playing.
         if (kind === "video" || (!nativeKind && !descriptor)) return;
-        const controller = new AbortController();
-        const params = new URLSearchParams({
-            path,
-            request_id: mediaRequestId(path, auth),
-        });
-        if (auth) params.set("auth", auth);
-        let timer: ReturnType<typeof setTimeout>;
-        const poll = async () => {
-            try {
-                const data = await request<FileRequestStatus>(
-                    "/api/v1/file-status?" + params,
-                    undefined,
-                    { signal: controller.signal },
-                );
-                if (!controller.signal.aborted) setFileStatus(data);
-            } catch {
-                /* Previews remain usable if queue diagnostics are unavailable. */
-            }
-            if (!controller.signal.aborted) timer = setTimeout(poll, 2500);
-        };
-        void poll();
-        return () => {
-            controller.abort();
-            clearTimeout(timer);
-        };
+        return watchFileRequestStatus(
+            fileRequestStatusUrl(path, mediaRequestId(path, auth), auth),
+            (status) => {
+                if (status) setFileStatus(status);
+            },
+        );
     }, [path, auth, kind, nativeKind, descriptor]);
     const [loadError, setLoadError] = useState<unknown>(null);
     const linkUnavailable = Boolean(auth) && shareLinkUnavailable(loadError);
@@ -486,15 +457,10 @@ export default function Preview({
         if (!failed || (kind !== "image" && kind !== "audio")) return;
         const controller = new AbortController();
         let timer: ReturnType<typeof setTimeout> | undefined;
-        const params = new URLSearchParams({
-            path,
-            request_id: mediaRequestId(path, auth),
-        });
-        if (auth) params.set("auth", auth);
-        void request<FileRequestStatus>(
-            "/api/v1/file-status?" + params,
-            undefined,
-            { signal: controller.signal, timeoutMs: 10000 },
+        void readFileRequestStatus(
+            fileRequestStatusUrl(path, mediaRequestId(path, auth), auth),
+            controller.signal,
+            10000,
         )
             .then((status) => {
                 if (controller.signal.aborted) return;

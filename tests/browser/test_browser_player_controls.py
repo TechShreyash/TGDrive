@@ -72,19 +72,19 @@ def test_playback_diagnostics_copy_or_select_without_file_identity(
     player = page.locator("movi-player")
     page.wait_for_function("() => document.querySelector('movi-player')?.duration > 0")
     player.locator(".movi-settings-btn").click()
-    action = player.get_by_role("button", name="Playback diagnostics", exact=True)
+    action = player.get_by_role("button", name="Playback Diagnostics", exact=True)
     action.press("Enter")
-    dialog = page.get_by_role("dialog", name="Playback diagnostics", exact=True)
-    field = dialog.get_by_role("textbox", name="Playback diagnostics", exact=True)
+    dialog = page.get_by_role("dialog", name="Playback Diagnostics", exact=True)
+    field = dialog.get_by_role("textbox", name="Playback Diagnostics", exact=True)
     expect(field).to_be_focused()
     report = field.input_value()
     assert field.evaluate("node => node.selectionEnd - node.selectionStart") == len(
         report
     )
-    expect(dialog.get_by_role("link", name="Report playback issue")).to_have_attribute(
+    expect(dialog.get_by_role("link", name="Report Playback Issue")).to_have_attribute(
         "href", "https://github.com/TechShreyash/TGDrive/issues/new"
     )
-    dialog.get_by_role("button", name="Copy report", exact=True).click()
+    dialog.get_by_role("button", name="Copy Report", exact=True).click()
     if clipboard == "blocked":
         expect(dialog.get_by_role("status")).to_contain_text(
             "Clipboard access is unavailable"
@@ -126,8 +126,8 @@ def test_unsupported_original_has_a_report_and_original_download(server, desktop
         "codec is unsupported on this device",
         timeout=15000,
     )
-    page.get_by_role("button", name="Playback diagnostics", exact=True).click()
-    report = page.get_by_role("textbox", name="Playback diagnostics").input_value()
+    page.get_by_role("button", name="Playback Diagnostics", exact=True).click()
+    report = page.get_by_role("textbox", name="Playback Diagnostics").input_value()
     assert "Player state: error" in report
     assert "codec is unsupported" in report and name not in report
     page.keyboard.press("Escape")

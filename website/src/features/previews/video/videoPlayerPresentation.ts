@@ -61,7 +61,7 @@ function updateDiagnosticsAction(player: PresentationPlayer, root: Element) {
     button.dataset.playbackDiagnostics = "";
     const label = document.createElement("span");
     label.className = "movi-settings-row-label";
-    label.textContent = "Playback diagnostics";
+    label.textContent = "Playback Diagnostics";
     button.append(label);
     button.addEventListener("click", (event) => {
         event.stopPropagation();

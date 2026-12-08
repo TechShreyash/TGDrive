@@ -157,10 +157,10 @@ def test_mkv_range_refill_keeps_wait_visible_until_frames_present(
             player.hover()
             player.locator(".movi-settings-btn").click()
             player.get_by_role(
-                "button", name="Playback diagnostics", exact=True
+                "button", name="Playback Diagnostics", exact=True
             ).click()
             report = page.get_by_role(
-                "textbox", name="Playback diagnostics"
+                "textbox", name="Playback Diagnostics"
             ).input_value()
             assert "Video dimensions: 1920 \N{MULTIPLICATION SIGN} 1080" in report
             assert "Last reported problem: The server returned an error" in report
@@ -170,9 +170,9 @@ def test_mkv_range_refill_keeps_wait_visible_until_frames_present(
         expect(status).to_contain_text("Waiting for a Telegram download slot.")
         page.context.grant_permissions(["clipboard-read", "clipboard-write"])
         player.locator(".movi-settings-btn").click()
-        player.get_by_role("button", name="Playback diagnostics", exact=True).click()
-        dialog = page.get_by_role("dialog", name="Playback diagnostics", exact=True)
-        dialog.get_by_role("button", name="Copy report", exact=True).click()
+        player.get_by_role("button", name="Playback Diagnostics", exact=True).click()
+        dialog = page.get_by_role("dialog", name="Playback Diagnostics", exact=True)
+        dialog.get_by_role("button", name="Copy Report", exact=True).click()
         expect(
             page.get_by_text("Playback diagnostics copied.", exact=True)
         ).to_be_visible()

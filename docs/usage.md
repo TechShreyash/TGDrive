@@ -234,9 +234,9 @@ or **Reload Viewer** appears above the error details. Use fullscreen where suppo
 
 Video playback uses the original upload at its stored resolution. If the player
 cannot decode a file on your device, download it to watch in a video app. If a
-wait persists or playback fails, open **Playback diagnostics** from the player
+wait persists or playback fails, open **Playback Diagnostics** from the player
 or its Settings menu. Copy the report or take a screenshot of the report dialog
-and use **Report playback issue** to share it with TGDrive maintainers.
+and use **Report Playback Issue** to share it with TGDrive maintainers.
 
 | File | Preview |
 | --- | --- |

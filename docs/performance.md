@@ -726,8 +726,9 @@ Compressed read-ahead counts only bytes inside the current source window.
 Moving to a distant position must fetch its first range even while the demuxer
 still reports its old read position; skipped file bytes are not buffered data.
 Short requests made while locating a keyframe fall back to normal range delivery
-if the first byte takes more than six seconds, progress stops for 15 seconds, or
-the response identifies a different byte range.
+if the first byte takes more than six seconds or progress stops for 15 seconds.
+Both paths validate the response's byte range before using its data and honor
+server-provided retry delays. A newer seek cancels the previous keyframe request.
 The loading overlay shows time spent waiting and bytes received for that seek,
 rather than repeating a cumulative count from earlier playback. It remains a
 waiting state until actual playback frames advance. Source delivery, codec/device

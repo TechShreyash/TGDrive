@@ -1,0 +1,346 @@
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import type { MoviElement } from "movi-player/element/slim";
+import { watchFileRequestStatus } from "../fileRequestStatus";
+import {
+    playbackDiagnostics,
+    playbackDeliveryStatus,
+    playbackFileStatusUrl,
+    playbackWaitMessage,
+    type PlaybackDeliveryStatus,
+    type BufferingTransition,
+} from "./playbackDiagnostics";
+
+export type VideoLoadState = {
+    phase:
+        "player" | "opening" | "preparing" | "ready" | "buffering" | "seeking";
+    ready: boolean;
+};
+type VideoLoadEvent =
+    | "reset"
+    | "engine-loaded"
+    | "loadstart"
+    | "trackschange"
+    | "loadedmetadata"
+    | "loadeddata"
+    | "canplay"
+    | "ready"
+    | "playing"
+    | "waiting"
+    | "seeking"
+    | "seeked"
+    | "pause"
+    | "ended";
+export const initialVideoLoadState: VideoLoadState = {
+    phase: "player",
+    ready: false,
+};
+/** Metadata readiness and playback intent are distinct: opening never needs autoplay. */
+export function videoLoadTransition(
+    state: VideoLoadState,
+    event: VideoLoadEvent,
+): VideoLoadState {
+    switch (event) {
+        case "reset":
+            return initialVideoLoadState;
+        case "engine-loaded":
+        case "loadstart":
+            return { phase: "opening", ready: false };
+        case "trackschange":
+            return state.ready ? state : { phase: "preparing", ready: false };
+        case "loadedmetadata":
+        case "loadeddata":
+        case "canplay":
+        case "ready":
+        case "playing":
+            return state.phase === "ready"
+                ? state
+                : { phase: "ready", ready: true };
+        case "waiting":
+            return state.ready
+                ? { phase: "buffering", ready: true }
+                : { phase: "preparing", ready: false };
+        case "seeking":
+            return state.ready
+                ? { phase: "seeking", ready: true }
+                : { phase: "preparing", ready: false };
+        case "seeked":
+        case "pause":
+        case "ended":
+            return state.ready ? { phase: "ready", ready: true } : state;
+    }
+}
+/** Advancing pictures clear a stale buffering event; a seek jump is not playback. */
+export function videoIsAdvancing(
+    previous: number,
+    current: number,
+    paused: boolean,
+    seeking: boolean,
+    maxStep = 2,
+): boolean {
+    return (
+        !paused &&
+        !seeking &&
+        Number.isFinite(previous) &&
+        Number.isFinite(current) &&
+        current - previous > 0 &&
+        current - previous < maxStep
+    );
+}
+export type VideoBufferSnapshot = {
+    ranges: { start: number; end: number }[];
+    received: number;
+    bytesPerSecond: number;
+    measured: boolean;
+    decodedSeconds: number;
+    deliveryWaiting: boolean;
+    httpFailure?: number;
+    invalidRangeResponse?: boolean;
+    decodeBound: boolean;
+    softwareDecoding: boolean;
+};
+/** Movi's source-window time ranges are estimates, not decoded readiness. */
+export function videoBufferSnapshot(player: {
+    duration: number;
+    currentTime: number;
+    buffered: TimeRanges;
+    player?: {
+        getSource?: () => unknown;
+        pictureRunwaySeconds?: () => number;
+        deliveryStarved?: () => boolean;
+        isDecodeBound?: () => boolean;
+        isSoftwareDecoding?: () => boolean;
+    } | null;
+}): VideoBufferSnapshot {
+    const duration = player.duration;
+    const bounded = Number.isFinite(duration) && duration > 0;
+    const ranges: VideoBufferSnapshot["ranges"] = [];
+    for (let index = 0; index < player.buffered.length; index++) {
+        const start = Math.max(0, player.buffered.start(index));
+        const rawEnd = player.buffered.end(index);
+        const end = bounded ? Math.min(duration, rawEnd) : rawEnd;
+        if (Number.isFinite(start) && Number.isFinite(end) && end > start)
+            ranges.push({ start, end });
+    }
+    ranges.sort((left, right) => left.start - right.start);
+    const merged: typeof ranges = [];
+    for (const range of ranges) {
+        const last = merged.at(-1);
+        if (last && range.start <= last.end)
+            last.end = Math.max(last.end, range.end);
+        else merged.push({ ...range });
+    }
+    const source = player.player?.getSource?.() as {
+        getNetworkStats?: () => { totalBytes?: number; currentSpeed?: number };
+        lastRangeHttpStatus?: number;
+        invalidRangeResponse?: boolean;
+    } | null;
+    const stats = source?.getNetworkStats?.();
+    const positive = (value: number | undefined) =>
+        value !== undefined && Number.isFinite(value) && value > 0 ? value : 0;
+    return {
+        ranges: merged,
+        received: positive(stats?.totalBytes),
+        bytesPerSecond: positive(stats?.currentSpeed),
+        measured:
+            Number.isFinite(stats?.totalBytes) &&
+            (stats?.totalBytes ?? -1) >= 0,
+        decodedSeconds: positive(player.player?.pictureRunwaySeconds?.()),
+        deliveryWaiting: player.player?.deliveryStarved?.() === true,
+        ...(source?.lastRangeHttpStatus
+            ? { httpFailure: source.lastRangeHttpStatus }
+            : {}),
+        ...(source?.invalidRangeResponse ? { invalidRangeResponse: true } : {}),
+        decodeBound: player.player?.isDecodeBound?.() === true,
+        softwareDecoding: player.player?.isSoftwareDecoding?.() === true,
+    };
+}
+const phaseCopy = {
+    player: "Initializing video engine…",
+    opening: "Opening video…",
+    preparing: "Preparing media tracks…",
+    buffering: "Waiting for video data…",
+    seeking: "Loading this part…",
+};
+/** Bytes alone do not prove that a decoder can make playback usable. */
+export function videoWaitAllowsRetry(idleMs: number, waitMs: number) {
+    return idleMs >= 15000 || waitMs >= 60000;
+}
+export const codecError =
+    "This video’s codec is unsupported on this device. Download the original to open it in a video app.";
+
+export function usePlaybackStatus(
+    source: string,
+    state: VideoLoadState,
+    seekAttempt: number,
+    activePlayer: RefObject<MoviElement | null>,
+) {
+    const [slow, setSlow] = useState(false);
+    const [waitSeconds, setWaitSeconds] = useState(0);
+    const [showStatus, setShowStatus] = useState(false);
+    const [playbackError, setPlaybackError] = useState("");
+    const [transfer, setTransfer] = useState<VideoBufferSnapshot | null>(null);
+    const lastProblem = useRef<string | undefined>(undefined);
+    const bufferingTransition = useRef<BufferingTransition | null>(null);
+    const lastDiagnosticFrame = useRef<number | undefined>(undefined);
+    const diagnosticContext = useRef({
+        phase: "player",
+        explanation: "",
+        waitSeconds: 0,
+    });
+    useEffect(() => {
+        if (
+            state.phase === "buffering" ||
+            bufferingTransition.current?.state === "entered"
+        )
+            bufferingTransition.current = {
+                state: state.phase === "buffering" ? "entered" : "left",
+                at: performance.now(),
+                position: activePlayer.current?.currentTime,
+            };
+    }, [state.phase, activePlayer]);
+    const [offline, setOffline] = useState(() => navigator.onLine === false);
+    useEffect(() => {
+        const update = () => setOffline(navigator.onLine === false);
+        window.addEventListener("offline", update);
+        window.addEventListener("online", update);
+        return () => {
+            window.removeEventListener("offline", update);
+            window.removeEventListener("online", update);
+        };
+    }, []);
+    const statusUrl = playbackFileStatusUrl(source, window.location.origin);
+    const waiting =
+        !offline &&
+        ((Boolean(playbackError) && playbackError !== codecError) ||
+            (showStatus &&
+                state.phase !== "ready" &&
+                state.phase !== "player"));
+    const statusScope = useMemo(
+        () => ({ statusUrl }),
+        [statusUrl, waiting, state.phase, seekAttempt],
+    );
+    const [statusSample, setStatusSample] = useState<{
+        scope: typeof statusScope;
+        delivery: PlaybackDeliveryStatus;
+    } | null>(null);
+    useEffect(() => {
+        if (!statusUrl || !waiting) return;
+        return watchFileRequestStatus(
+            statusUrl,
+            (status) => {
+                const delivery = status ? playbackDeliveryStatus(status) : null;
+                setStatusSample(
+                    delivery ? { scope: statusScope, delivery } : null,
+                );
+            },
+            2500,
+        );
+    }, [waiting, statusUrl, statusScope]);
+    useEffect(() => {
+        setShowStatus(false);
+        if (state.phase === "ready") return;
+        // Short startup work stays quiet. Playback waits are already debounced below.
+        const timer = window.setTimeout(
+            () => setShowStatus(true),
+            state.ready ? 0 : 500,
+        );
+        return () => clearTimeout(timer);
+    }, [state.phase, state.ready, source]);
+    useEffect(() => {
+        setWaitSeconds(0);
+        setSlow(false);
+        if (state.phase === "ready") return;
+        const began = performance.now();
+        let activityAt = began;
+        let received = activePlayer.current
+            ? videoBufferSnapshot(activePlayer.current).received
+            : 0;
+        let time = activePlayer.current?.currentTime ?? 0;
+        let decoded = 0;
+        const timer = window.setInterval(() => {
+            const now = performance.now();
+            const player = activePlayer.current;
+            if (player) {
+                const sample = videoBufferSnapshot(player);
+                if (sample.received > received) activityAt = now;
+                if (
+                    sample.decodedSeconds > decoded ||
+                    videoIsAdvancing(
+                        time,
+                        player.currentTime,
+                        player.paused,
+                        player.seeking,
+                    )
+                ) {
+                    activityAt = now;
+                }
+                received = sample.received;
+                decoded = sample.decodedSeconds;
+                time = player.currentTime;
+            }
+            setWaitSeconds(Math.floor((now - began) / 1000));
+            setSlow(videoWaitAllowsRetry(now - activityAt, now - began));
+        }, 1000);
+        return () => clearInterval(timer);
+    }, [state.phase, source, seekAttempt]);
+    const waitMessage = playbackWaitMessage({
+        offline,
+        delivery:
+            statusSample?.scope === statusScope ? statusSample.delivery : null,
+        buffer: transfer,
+        decodingWait: state.phase === "buffering",
+        position: activePlayer.current?.currentTime,
+    });
+    const copy =
+        state.phase !== "ready"
+            ? (waitMessage ?? phaseCopy[state.phase])
+            : null;
+    const errorMessage =
+        playbackError === codecError
+            ? codecError
+            : playbackError && (waitMessage ?? playbackError);
+    useEffect(() => {
+        const problem =
+            errorMessage || (state.phase !== "ready" && waitMessage);
+        if (problem) lastProblem.current = problem;
+    }, [errorMessage, state.phase, waitMessage]);
+    diagnosticContext.current = {
+        phase: playbackError ? "error" : state.phase,
+        explanation: errorMessage || copy || "No current playback wait.",
+        waitSeconds: playbackError || copy ? waitSeconds : 0,
+    };
+
+    return {
+        copy,
+        errorMessage,
+        playbackError,
+        setPlaybackError,
+        transfer,
+        setTransfer,
+        showStatus,
+        waitSeconds,
+        slow,
+        resetStatus() {
+            bufferingTransition.current = null;
+            lastProblem.current = undefined;
+            lastDiagnosticFrame.current = undefined;
+            setPlaybackError("");
+            setTransfer(null);
+        },
+        recordFrame(mediaTime?: number) {
+            if (mediaTime != null && Number.isFinite(mediaTime))
+                lastDiagnosticFrame.current = mediaTime;
+        },
+        captureReport() {
+            const player = activePlayer.current;
+            return playbackDiagnostics({
+                player,
+                buffer: player ? videoBufferSnapshot(player) : undefined,
+                lastFrame: lastDiagnosticFrame.current,
+                buffering: bufferingTransition.current,
+                lastProblem: lastProblem.current,
+                ...diagnosticContext.current,
+            });
+        },
+    };
+}

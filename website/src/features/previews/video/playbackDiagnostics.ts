@@ -1,6 +1,7 @@
 import type { MoviElement } from "movi-player/element/slim";
 import { version } from "../../../../package.json";
-import type { VideoBufferSnapshot } from "./AdvancedVideo";
+import { fileRequestStatusUrl } from "../fileRequestStatus";
+import type { VideoBufferSnapshot } from "./videoPlaybackStatus";
 
 const formats: Record<string, string> = {
     matroska: "Matroska / WebM",
@@ -44,10 +45,7 @@ export function playbackFileStatusUrl(source: string, origin: string) {
         !requestId
     )
         return null;
-    const params = new URLSearchParams({ path, request_id: requestId });
-    const auth = url.searchParams.get("auth");
-    if (auth) params.set("auth", auth);
-    return "/api/v1/file-status?" + params;
+    return fileRequestStatusUrl(path, requestId, url.searchParams.get("auth"));
 }
 
 export function playbackDeliveryStatus(status: {
@@ -101,6 +99,8 @@ export function playbackWaitMessage({
         return "The server is limiting video requests.";
     if (buffer?.httpFailure && buffer.httpFailure >= 500)
         return "The server returned an error while delivering video data.";
+    if (buffer?.invalidRangeResponse)
+        return "The server returned an invalid video byte range.";
     return null;
 }
 

@@ -77,28 +77,39 @@ export function patchMoviSeeking(source: string): string {
         headers: await this.buildRequestHeaders({offset, length: end - offset + 1, openEnded}),
         cache: "no-store", signal
       });
-      if (response.status === 429 || response.status === 503) {
-        const hint = response.headers.get("Retry-After")?.trim();
-        const now = Date.now();
-        const delay = hint && /^\\d+$/.test(hint)
-          ? Number(hint) * 1000 : Date.parse(hint ?? "") - now;
-        if (Number.isFinite(delay) && delay > 0) {
-          this.rangeRetryDeadlines ??= new WeakMap();
-          this.rangeRetryDeadlines.set(response, now + Math.min(delay, 2147483647));
-        }
-      }
-      return response;
+      return rangeDelivery.observeRangeResponse(response);
     }`,
         ],
         [
             "      if (Q2 = 0, (c2.ok || 206 === c2.status)",
             `      this.lastRangeHttpStatus = c2.ok || c2.status === 416 ? undefined : c2.status;
-      this.rangeRetryUntil = this.rangeRetryDeadlines?.get(c2) ?? 0;
+      this.rangeRetryUntilMs = rangeDelivery.rangeRetryDeadlineMs(c2);
       if (c2.status === 429 || c2.status === 503) {
         c2.body?.cancel().catch(() => {});
         throw new Error(\`HTTP \${c2.status}\`);
       }
       if (Q2 = 0, (c2.ok || 206 === c2.status)`,
+        ],
+        [
+            "      this.reader = c2.body.getReader();",
+            `      const requestedEnd = s2 ? (this.size > 0 ? this.size - 1 : Infinity) : y2;
+      const responseEnd = this._tgPreviewResponses.has(c2) ? y2
+        : rangeDelivery.receivedRangeEnd(c2, M2, requestedEnd, this.size);
+      this.invalidRangeResponse = responseEnd === undefined;
+      if (responseEnd === undefined) {
+        c2.body?.cancel().catch(() => {});
+        throw new Error("The server returned an invalid video byte range");
+      }
+      this.reader = c2.body.getReader();`,
+        ],
+        [
+            "        if (Q3) {\n          if (F2 += Q3.length,",
+            `        if (Q3) {
+          if (F2 + Q3.length > responseEnd - M2 + 1) {
+            this.invalidRangeResponse = true;
+            throw new Error("The server sent more bytes than the video range contains");
+          }
+          if (F2 += Q3.length,`,
         ],
         [
             'if ("AbortError" === A3.name) break;\n      const I3 = A3.message',
@@ -113,25 +124,29 @@ export function patchMoviSeeking(source: string): string {
         [
             '      if (this.reader = null, "undefined" != typeof self && self.navigator && !self.navigator.onLine) {',
             `      if (I2 !== this.streamGeneration) break;
-      if (this.reader = null, (this.rangeRetryUntil ?? 0) <= Date.now() && "undefined" != typeof self && self.navigator && !self.navigator.onLine) {`,
+      if (this.reader = null, (this.rangeRetryUntilMs ?? 0) <= Date.now() && "undefined" != typeof self && self.navigator && !self.navigator.onLine) {`,
         ],
         // Keep the request and its reader on the same retry schedule.
         [
             "      const s3 = Math.min(1e3 * Math.pow(1.5, C2), 1e4), n3 = this.abortController?.signal;",
-            `      const serverDelay = (this.rangeRetryUntil ?? 0) - Date.now();
-      const s3 = Math.max(serverDelay, Math.min(1e3 * Math.pow(1.5, C2), 1e4)), n3 = this.abortController?.signal;`,
+            `      const serverDelayMs = (this.rangeRetryUntilMs ?? 0) - Date.now();
+      const s3 = Math.max(serverDelayMs, Math.min(1e3 * Math.pow(1.5, C2), 1e4)), n3 = this.abortController?.signal;`,
         ],
         [
             '          g.info(QA, "Online event during backoff — retrying immediately")',
-            `          if ((this.rangeRetryUntil ?? 0) > Date.now()) return;
+            `          if ((this.rangeRetryUntilMs ?? 0) > Date.now()) return;
           g.info(QA, "Online event during backoff — retrying immediately")`,
         ],
         [
+            "(0 === this.atomicGetWritePos() ? 6e3 : 15e3)",
+            "(0 === this.atomicGetWritePos() ? rangeDelivery.FIRST_BYTE_TIMEOUT_MS : rangeDelivery.BYTE_IDLE_TIMEOUT_MS)",
+        ],
+        [
             "      const h3 = I3 - n2;",
-            `      const retryUntil = this.rangeRetryUntil ?? 0;
-      if (retryUntil > n2) {
-        n2 = retryUntil;
-        Q2 = Math.max(Q2, retryUntil + C2);
+            `      const retryUntilMs = this.rangeRetryUntilMs ?? 0;
+      if (retryUntilMs > n2) {
+        n2 = retryUntilMs;
+        Q2 = Math.max(Q2, retryUntilMs + C2);
       }
       const h3 = I3 - n2;`,
         ],
@@ -150,7 +165,8 @@ export function patchMoviSeeking(source: string): string {
     const writer = this.rangeWriter;
     const reader = this.reader;
     this.lastRangeHttpStatus = undefined;
-    this.rangeRetryUntil = 0;
+    this.invalidRangeResponse = false;
+    this.rangeRetryUntilMs = 0;
     this.atomicSetStreaming(false);
     this.abortController?.abort();
     this.abortController = null;
@@ -201,15 +217,19 @@ export function patchMoviSeeking(source: string): string {
     const controller = new AbortController();
     const signal = AbortSignal.any([this.lifetimeAbort.signal, seekSignal, controller.signal]);
     const expire = () => controller.abort(new DOMException("Video range timed out", "TimeoutError"));
-    let timer = setTimeout(expire, 6000);
+    let timer = setTimeout(expire, rangeDelivery.FIRST_BYTE_TIMEOUT_MS);
     try {
-      const response = await fetch(this.url, {
-        headers: await this.buildRequestHeaders({offset, length}),
-        signal
-      });
-      const range = /^bytes (\\d+)-(\\d+)\\/(?:\\d+|\\*)$/i.exec(response.headers.get("Content-Range") ?? "");
-      if (response.status !== 206 || !response.body || !range ||
-          Number(range[1]) !== offset || Number(range[2]) !== offset + length - 1)
+      const end = offset + length - 1;
+      const response = await this.fetchRangeOrPreview(offset, end, signal, false);
+      if (response.status === 429 || response.status === 503) {
+        this.lastRangeHttpStatus = response.status;
+        clearTimeout(timer);
+        response.body?.cancel().catch(() => {});
+        await rangeDelivery.waitBeforeRangeFallback(response, signal);
+        return null;
+      }
+      if (!this._tgPreviewResponses.has(response) &&
+          rangeDelivery.receivedRangeEnd(response, offset, end, this.size) !== end)
         return null;
       const reader = response.body.getReader();
       const bytes = new Uint8Array(length);
@@ -221,7 +241,7 @@ export function patchMoviSeeking(source: string): string {
         bytes.set(value, received);
         received += value.length;
         clearTimeout(timer);
-        timer = setTimeout(expire, 15000);
+        timer = setTimeout(expire, rangeDelivery.BYTE_IDLE_TIMEOUT_MS);
       }
       return bytes;
     } finally {
@@ -305,6 +325,7 @@ export function patchMoviSeeking(source: string): string {
     }
     return (
         'import { serializeDemuxOperations } from "virtual:tgdrive-movi-demux-queue";\n' +
+        'import * as rangeDelivery from "virtual:tgdrive-movi-range-delivery";\n' +
         source
     );
 }
