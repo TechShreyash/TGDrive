@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
     clientConnectionLabel,
     clientDisplayName,
+    compareConnectionSnapshots,
     createConnectionDraft,
     isCredentialRepair,
     MAX_STORAGE_CLIENTS,
@@ -11,6 +12,7 @@ import type { ManagementSettings } from "../../shared/types";
 
 const snapshot = (): ManagementSettings => ({
     revision: 3,
+    applied_revision: 3,
     api_id: 12345,
     api_hash_configured: true,
     storage_channel: -1001234567890,
@@ -42,6 +44,20 @@ const snapshot = (): ManagementSettings => ({
         staging_reserved_bytes: 10,
         free_disk_bytes: 2000,
     },
+});
+
+it("orders snapshots by the saved revision and then the applied revision", () => {
+    const current = snapshot();
+    expect(
+        compareConnectionSnapshots(
+            { ...current, applied_revision: 2 },
+            current,
+        ),
+    ).toBeLessThan(0);
+    expect(
+        compareConnectionSnapshots({ ...current, revision: 4 }, current),
+    ).toBeGreaterThan(0);
+    expect(compareConnectionSnapshots(current, snapshot())).toBe(0);
 });
 
 it("permits credential repair without treating account removal as repair", () => {

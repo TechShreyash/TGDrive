@@ -203,6 +203,13 @@ def credential_id(kind: str, credential: str) -> str:
     return kind + "-" + hashlib.sha256(credential.encode()).hexdigest()[:24]
 
 
+def connection_key(kind: str, api_id: int, api_hash: SecretStr, credential: str) -> str:
+    """Identify the pool source, including credential and application changes."""
+    return hashlib.sha256(
+        f"{kind}:{api_id}:{api_hash.get_secret_value()}:{credential}".encode()
+    ).hexdigest()
+
+
 def initial_clients(settings) -> list[ManagedClient]:
     rows = []
     identities = iter(settings.managed_client_ids)

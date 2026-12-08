@@ -6,6 +6,16 @@ import type {
 
 export const MAX_STORAGE_CLIENTS = 50;
 
+export function compareConnectionSnapshots(
+    incoming: ManagementSettings,
+    current: ManagementSettings,
+): number {
+    return (
+        incoming.revision - current.revision ||
+        incoming.applied_revision - current.applied_revision
+    );
+}
+
 export interface ClientDraft {
     key: string;
     id?: string;
