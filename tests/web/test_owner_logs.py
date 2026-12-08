@@ -68,6 +68,7 @@ def test_logs_show_committed_failure_during_provider_outage(app_client, monkeypa
         None,
         None,
         None,
+        None,
         "movie.mkv",
     ]
     assert {event["outcome"] for event in body["events"]} == {"Failed"}
