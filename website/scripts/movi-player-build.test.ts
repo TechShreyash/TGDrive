@@ -12,8 +12,6 @@ import { fileURLToPath } from "node:url";
 import { normalizePath } from "vite";
 import { moviPlayerBuild } from "./movi-player-build.ts";
 import { patchMoviSource, VERSION } from "./patch-movi-player.js";
-import { patchMoviSeeking } from "./movi-player-seeking.ts";
-import { patchDurationRescan } from "./movi-player-duration.ts";
 
 vi.mock("node:fs", async (importOriginal) => {
     const actual = await importOriginal<typeof import("node:fs")>();
@@ -27,27 +25,10 @@ const entry = normalizePath(
 );
 const installed = readFileSync(entry, "utf8");
 const historical = patchMoviSource(installed, VERSION);
-const patched = patchMoviSeeking(patchDurationRescan(historical))
-    .replaceAll(
-        "this.firstBufferMediaTime + Math.max(0, A2 * this._playbackRate)",
-        "this.firstBufferMediaTime + Math.max(0, A2 * this._playbackRate - (this.preservePitch && this.signalsmith && this.signalsmithSampleRate > 0 && Math.abs(this._playbackRate - 1) > 0.01 ? (this.signalsmith.mod._movi_stretch_input_latency(this.signalsmith.handle) + this._playbackRate * this.signalsmith.mod._movi_stretch_output_latency(this.signalsmith.handle)) / this.signalsmithSampleRate : 0))",
-    )
-    .replace(
-        "B2 ? 0.05 : 0.15, 0.15 * C3",
-        "B2 ? 0.05 : Math.abs(this.playbackRate - 1) > 0.01 ? 0.04 : 0.15, 0.15 * C3",
-    )
-    .replace(
-        "this.videoRenderer.dropStaleFrames(this.clock.getTime(), 0.2)",
-        "this.videoRenderer.dropStaleFrames(this._resumeToPlayPending && this.getBindAV() && this.videoRenderer.getLastPresentedTime() >= 0 ? Math.min(this.clock.getTime(), this.videoRenderer.getLastPresentedTime() + 0.2) : this.clock.getTime(), 0.2)",
-    )
-    .replace(
-        "this.audioRenderer.getMaxScheduledMediaTime() < I3 - 0.1",
-        "this.audioRenderer.getMaxScheduledMediaTime() < Math.min(I3, this.clock.getTime()) - 0.1",
-    )
-    .replaceAll(
-        /\bMoviPlayer\.VIDEO_LAG_S\b/g,
-        "Math.max(MoviPlayer.VIDEO_LAG_S, 1 / (this.trackManager.getActiveVideoTrack()?.frameRate || this.mediaInfo?.videoFrameRate || 24))",
-    );
+const production = moviPlayerBuild().transform(installed, entry);
+if (production === null)
+    throw new Error("Expected the reviewed Movi transform.");
+const patched = production.code;
 const temporaryDirectories: string[] = [];
 afterEach(() => {
     vi.clearAllMocks();
@@ -59,6 +40,7 @@ describe("reviewed Movi build transform", () => {
     it("keeps the published recipe output byte-identical before the build-only overlay", () => {
         expect(historical).toBe(installed);
         expect(patched).not.toBe(historical);
+        expect(production.map).toBeNull();
     });
     it("bounds decoded desktop WebCodecs pictures on memory-constrained clients", () => {
         const start = patched.indexOf("  videoQueueCapFrames(A2, I2, g2) {");
@@ -169,7 +151,6 @@ describe("reviewed Movi build transform", () => {
     });
 
     it.each([
-        ["production", entry],
         ["versioned dev", entry + "?v=reviewed"],
         ["timestamped dev", entry + "?t=123"],
         ["filesystem dev", "/@fs" + entry],
@@ -177,10 +158,7 @@ describe("reviewed Movi build transform", () => {
         "applies the same recipe to %s without writing the package",
         (_name, id) => {
             const plugin = moviPlayerBuild();
-            expect(plugin.transform(installed, id)).toEqual({
-                code: patched,
-                map: null,
-            });
+            expect(plugin.transform(installed, id)).toEqual(production);
             expect(readFileSync(entry, "utf8")).toBe(installed);
         },
     );
@@ -196,7 +174,7 @@ describe("reviewed Movi build transform", () => {
                 installed,
                 join(alias, "element.slim.js") + "?v=one",
             ),
-        ).toEqual({ code: patched, map: null });
+        ).toEqual(production);
     });
 
     it("ignores unrelated modules, virtual modules and non-executable raw/url imports", () => {

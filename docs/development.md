@@ -556,6 +556,9 @@ pinned ESM slim entry, shared by development and production builds. It uses the
 unchanged historical `patchMoviSource` recipe, then the separate
 `patchDurationRescan` build overlay, with exact version/source guards. Normal
 commands do not rewrite `node_modules` or change the published viewer archive.
+`movi-player-build.test.ts` runs the build transform on the pinned entry, verifies
+that changed inputs are rejected, and exercises seek and decoded-picture
+behavior from the resulting code.
 HTTP(S), including loopback, uses network duration-scan limits; active secondary
 scan sources belong to preview teardown. Keep callback lifetime/generation checks
 and held-read cleanup when changing the recipe. The installed `tgdrive.3`
