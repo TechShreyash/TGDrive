@@ -1826,6 +1826,8 @@ class MongoStore:
         if after is not None:
             kind, raw_key, identity = _decode_cursor(after, scope)
             try:
+                if not isinstance(raw_key, str):
+                    raise ValueError
                 key = json.loads(raw_key)
                 if type(key) is not list:
                     raise ValueError
@@ -1847,7 +1849,7 @@ class MongoStore:
                 raise ValidationError("Invalid cursor") from None
             position = (kind, [*key, identity])
 
-        filters = {flag: True}
+        filters: dict[str, bool | MarkedType] = {flag: True}
         if group is not None:
             filters["group"] = group
         contents = {}

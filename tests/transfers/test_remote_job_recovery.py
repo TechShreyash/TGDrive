@@ -222,6 +222,7 @@ async def test_restart_fails_unfinished_url_import_and_requires_fresh_submission
         assert failed.status is TransferStatus.ERROR
         assert failed.task is None
         assert failed.as_dict()["interrupted_upload_recovery"] == "start_again"
+        assert failed.error is not None
         assert "new URL import" in failed.error
         with pytest.raises(ValueError, match="new URL import"):
             await manager.retry_job(job.id)
