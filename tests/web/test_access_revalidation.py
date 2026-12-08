@@ -1,11 +1,13 @@
 """Capabilities are checked again after slow metadata/preview work."""
 
 import pytest
+from fastapi import HTTPException
 
 import tgdrive.web.app as app_module
 from tests.support.app_fixtures import app_client as client_fixture
 from tests.support.app_fixtures import login
 from tests.support.mongo_fixtures import new_store
+from tgdrive.media.streaming import TelegramFileNotFound
 
 app_client = client_fixture
 
@@ -35,6 +37,94 @@ def test_revoked_during_preview_work_is_not_delivered_even_to_owner(
     response = client.get(endpoint, params={"path": path, "auth": token})
     assert response.status_code == 403
     assert "secret" not in response.text
+
+
+@pytest.mark.parametrize(
+    "endpoint,loader,name,error,status",
+    [
+        (
+            "/api/v1/preview",
+            "tgdrive.web.app.describe_preview",
+            "preview.txt",
+            TelegramFileNotFound(),
+            404,
+        ),
+        (
+            "/api/v1/books",
+            "tgdrive.media.archive_preview.parse_archive",
+            "preview.zip",
+            HTTPException(422, "The ZIP could not be read."),
+            422,
+        ),
+    ],
+)
+@pytest.mark.parametrize("revoked", [False, True])
+def test_preview_errors_require_current_access(
+    app_client, monkeypatch, endpoint, loader, name, error, status, revoked
+):
+    client, store, _, _ = app_client
+    login(client)
+    path = "/" + store.add_file("/", name, 123, 4)["id"]
+    auth = store.create_share(path)
+
+    async def unreadable(*args, **kwargs):
+        if revoked:
+            store.revoke_share(path)
+        raise error
+
+    monkeypatch.setattr(loader, unreadable)
+    response = client.get(endpoint, params={"path": path, "auth": auth})
+    assert response.status_code == (403 if revoked else status)
+
+
+@pytest.mark.parametrize("change", ["password", "expiry"])
+def test_cached_zip_listing_requires_current_link_access(
+    app_client, monkeypatch, change
+):
+    client, store, _, _ = app_client
+    login(client)
+    path = "/" + store.add_file("/", "preview.zip", 123, 4)["id"]
+    creation = client.post(
+        "/api/v1/shares", json={"path": path, "password": "original"}
+    )
+    assert creation.status_code == 201
+    share = creation.json()
+    auth = share["auth"]
+    assert client.post(
+        "/api/v1/shared/unlock", json={"auth": auth, "password": "original"}
+    ).is_success
+    calls = []
+
+    async def parse(*args):
+        calls.append(True)
+        return {"kind": "archive", "entries": []}
+
+    monkeypatch.setattr("tgdrive.media.archive_preview.parse_archive", parse)
+    params = {"path": path, "auth": auth}
+    initial = client.get("/api/v1/books", params=params)
+    assert initial.status_code == 200
+    headers = {"If-None-Match": initial.headers["etag"]}
+    conditional = client.get("/api/v1/books", params=params, headers=headers)
+    assert conditional.status_code == 304
+    assert conditional.content == b""
+
+    if change == "password":
+        assert client.patch(
+            "/api/v1/shares",
+            json={"share_id": share["id"], "password": "replacement"},
+        ).is_success
+    else:
+        expiry = store.list_shares()[0]["expires_at"]
+        monkeypatch.setattr("tgdrive.storage.mongo_store._utc_now", lambda: expiry)
+    denied = client.get("/api/v1/books", params=params, headers=headers)
+    assert denied.status_code == 403
+    assert "entries" not in denied.json()
+    assert "etag" not in denied.headers
+
+    owner = client.get("/api/v1/books", params={"path": path})
+    assert owner.status_code == 200
+    assert owner.json() == initial.json()
+    assert len(calls) == 1
 
 
 @pytest.mark.asyncio
