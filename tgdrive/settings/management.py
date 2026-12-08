@@ -22,6 +22,7 @@ from tgdrive.settings.managed_settings import (
     PrivateModel,
     SettingsProblem,
     apply_document,
+    connection_key,
     initial_clients,
     read_document,
     save_document,
@@ -208,6 +209,14 @@ def _adds_only(document, existing, api_id, api_hash) -> bool:
     )
 
 
+def _runtime_name(row: ManagedClient) -> str | None:
+    if row.runtime_name is not None:
+        return row.runtime_name
+    if row.kind == "bot":
+        return "storage-bot-" + row.credential.get_secret_value().split(":", 1)[0]
+    return None
+
+
 class ConnectionManager:
     def __init__(self, settings: Any, runtime: Any, *, verifier=verify_connection):
         self.settings = settings
@@ -215,8 +224,9 @@ class ConnectionManager:
         self.verifier = verifier
         self.lock = asyncio.Lock()
         self.active = initial_clients(settings)
+        self._saved_revision = self._applied_revision = settings.managed_revision
+        self._applied_api = (settings.api_id, settings.api_hash)
         self.identity_cache = IdentityCache(settings.resolved_data_dir)
-        self._cached_names: dict[str, dict[str, str | None]] = {}
         self._checks: dict[str, dict[str, Any]] = {}
         self._checks_revision: int | None = None
         self._check_tasks: set[asyncio.Task] = set()
@@ -317,36 +327,49 @@ class ConnectionManager:
                 document.api_hash,
                 document.clients,
             )
-        return 0, self.settings.api_id, self.settings.api_hash, self.active
+        return (
+            0,
+            self.settings.api_id,
+            self.settings.api_hash,
+            [row.model_copy() for row in self.active],
+        )
 
-    async def _active_snapshot(
+    async def _pool_status_by_id(
         self,
-        desired: list[ManagedClient] | None = None,
-    ) -> list[dict[str, Any]]:
+        rows: list[ManagedClient],
+        api_id: int,
+        api_hash: SecretStr,
+    ) -> dict[str, ClientStatus | None]:
         pool = getattr(self.runtime, "pool", None)
         read_status: Callable[[], Awaitable[Sequence[ClientStatus]]] | None = getattr(
             pool, "status", None
         )
         statuses = await read_status() if callable(read_status) else ()
-        names = [getattr(status, "name", "") for status in statuses] + [
-            row.runtime_name
-            or (
-                "storage-bot-" + row.credential.get_secret_value().split(":", 1)[0]
-                if row.kind == "bot"
-                else ""
+        by_key = {}
+        by_name = {}
+        for status in statuses:
+            key = getattr(status, "configuration_key", None)
+            if key is None:
+                # Injected providers may expose only an account name.
+                by_name[status.name] = status
+            else:
+                by_key[key] = status
+        return {
+            row.id: by_key.get(
+                connection_key(
+                    row.kind, api_id, api_hash, row.credential.get_secret_value()
+                )
             )
-            for row in desired or []
-        ]
-        try:
-            self._cached_names = await asyncio.to_thread(
-                self.identity_cache.read_many, names
-            )
-        except Exception:
-            self._cached_names = {}  # Optional display data never blocks settings.
+            or by_name.get(_runtime_name(row) or "")
+            for row in rows
+        }
+
+    async def _active_snapshot(self) -> list[dict[str, Any]]:
+        rows = self.active
+        statuses = await self._pool_status_by_id(rows, *self._applied_api)
         result = []
-        for index, row in enumerate(self.active):
-            # Pool preserves bot-first and user-second source order, including failures.
-            status = statuses[index] if index < len(statuses) else None
+        for row in rows:
+            status = statuses[row.id]
             result.append(
                 {
                     "id": row.id,
@@ -395,7 +418,7 @@ class ConnectionManager:
                 retry: Callable[[], Awaitable[None]] | None = getattr(
                     getattr(self.runtime, "pool", None), "retry_failed", None
                 )
-                if callable(retry):
+                if callable(retry) and revision == self._applied_revision:
                     await retry()
                 gate = asyncio.Semaphore(2)
                 for row in rows:
@@ -410,9 +433,7 @@ class ConnectionManager:
 
     async def _check_connection(self, revision, api_id, api_hash, row, gate):
         state = self._checks[row.id]
-        name = row.runtime_name
-        if name is None and row.kind == "bot":
-            name = "storage-bot-" + row.credential.get_secret_value().split(":", 1)[0]
+        name = _runtime_name(row)
         try:
             deadline = 0.0
             for attempt in range(3):
@@ -461,15 +482,30 @@ class ConnectionManager:
                                     row,
                                     self.settings.storage_channel,
                                 )
+                        if name is not None and verified_name != name:
+                            raise SettingsProblem(
+                                "Telegram returned a different account. "
+                                "Review the saved connection."
+                            )
                         pool = getattr(self.runtime, "pool", None)
-                        restore: Callable[[str], Awaitable[None]] | None = getattr(
+                        restore: Callable[..., Awaitable[None]] | None = getattr(
                             pool, "restore_channel_access", None
                         )
                         if (
                             callable(restore)
-                            and revision == self.settings.managed_revision
+                            and revision
+                            == self._saved_revision
+                            == self._applied_revision
                         ):
-                            await restore(verified_name)
+                            await restore(
+                                verified_name,
+                                configuration_key=connection_key(
+                                    row.kind,
+                                    api_id,
+                                    api_hash,
+                                    row.credential.get_secret_value(),
+                                ),
+                            )
                         state.update(
                             connection_check="passed",
                             connection_check_error=None,
@@ -541,10 +577,36 @@ class ConnectionManager:
         self._check_tasks.clear()
 
     async def snapshot(self) -> dict[str, Any]:
-        revision, api_id, _, rows = await asyncio.to_thread(self._desired)
-        active = await self._active_snapshot(rows)
+        while True:
+            revision, api_id, _, rows = await asyncio.to_thread(self._desired)
+            result = await self._capture_snapshot(revision, api_id, rows)
+            # Discard health and rows sampled across a completed save or apply.
+            if (
+                revision >= self._saved_revision
+                and result["applied_revision"] == self._applied_revision
+            ):
+                return result
+
+    async def _capture_snapshot(
+        self, revision: int, api_id: int, rows: list[ManagedClient]
+    ) -> dict[str, Any]:
+        applied_revision = self._applied_revision
+        active = await self._active_snapshot()
+        names = [row["runtime_name"] for row in active if row["runtime_name"]] + [
+            name for row in rows if (name := _runtime_name(row)) is not None
+        ]
+        cached_names = {}
+        with suppress(Exception):
+            cached_names = await asyncio.to_thread(self.identity_cache.read_many, names)
         return await asyncio.to_thread(
-            self._snapshot, revision, api_id, rows, active, self._staging_snapshot()
+            self._snapshot,
+            revision,
+            api_id,
+            rows,
+            applied_revision,
+            active,
+            cached_names,
+            self._staging_snapshot(),
         )
 
     def _staging_snapshot(self) -> tuple[int, StagingSnapshot]:
@@ -556,30 +618,26 @@ class ConnectionManager:
         revision: int,
         api_id: int,
         rows: list[ManagedClient],
+        applied_revision: int,
         active: list[dict[str, Any]],
+        cached_names: dict[str, dict[str, str | None]],
         staging: tuple[int, StagingSnapshot],
     ) -> dict[str, Any]:
         active_by_id = {row["id"]: row for row in active}
         clients = []
         for row in rows:
-            live = active_by_id.get(row.id, {})
-            if row.runtime_name and live.get("runtime_name") != row.runtime_name:
-                live = {}  # A replacement account has not started yet.
+            live = (
+                active_by_id.get(row.id, {})
+                if row.enabled and revision == applied_revision
+                else {}
+            )
             identity = {
                 "display_name": live.get("display_name"),
                 "username": live.get("username"),
             }
-            identity_name = (
-                row.runtime_name
-                or live.get("runtime_name")
-                or (
-                    "storage-bot-" + row.credential.get_secret_value().split(":", 1)[0]
-                    if row.kind == "bot"
-                    else None
-                )
-            )
+            identity_name = _runtime_name(row) or live.get("runtime_name")
             if identity_name is not None:
-                identity = self._cached_names.get(identity_name, identity)
+                identity = cached_names.get(identity_name, identity)
             clients.append(
                 {
                     "id": row.id,
@@ -611,6 +669,7 @@ class ConnectionManager:
         )
         return {
             "revision": revision,
+            "applied_revision": applied_revision,
             "api_id": api_id,
             "api_hash_configured": True,
             "storage_channel": self.settings.storage_channel,
@@ -686,28 +745,14 @@ class ConnectionManager:
             or [row.id for row in document.clients] != [row.id for row in existing]
         ):
             return None
-        statuses = ()
-        pool = getattr(self.runtime, "pool", None)
-        read_status: Callable[[], Awaitable[Sequence[ClientStatus]]] | None = getattr(
-            pool, "status", None
-        )
-        if callable(read_status):
-            statuses = await read_status()
-        live_names = {
-            row.id: status.name
-            for row, status in zip(self.active, statuses, strict=False)
-        }
+        statuses = await self._pool_status_by_id(existing, api_id, api_hash)
         changed = {}
         for row, prior in zip(document.clients, existing, strict=True):
             if row.kind != prior.kind or row.enabled != prior.enabled:
                 return None
             if row.credential == prior.credential:
                 continue
-            name = (
-                "storage-bot-" + prior.credential.get_secret_value().split(":", 1)[0]
-                if prior.kind == "bot"
-                else prior.runtime_name or live_names.get(prior.id)
-            )
+            name = _runtime_name(prior) or getattr(statuses[prior.id], "name", None)
             if not name or not name.startswith(("storage-bot-", "premium-user-")):
                 return None
             changed[row.id] = name
@@ -870,14 +915,8 @@ class ConnectionManager:
             # Build every fallible response field before the commit. In
             # particular, cancellation while collecting pool health must not
             # make an authenticated login revoke an already persisted session.
-            active = await self._active_snapshot(rows)
-            response = await asyncio.to_thread(
-                self._snapshot,
-                document.revision,
-                document.api_id,
-                rows,
-                active,
-                self._staging_snapshot(),
+            response = await self._capture_snapshot(
+                document.revision, document.api_id, rows
             )
             if repair is None:
                 await asyncio.to_thread(self._ensure_idle, include_work=not addition)
@@ -886,6 +925,7 @@ class ConnectionManager:
                 await asyncio.to_thread(
                     save_document, self.settings.resolved_data_dir, document, revision
                 )
+                self._saved_revision = document.revision
                 try:
                     return await self._apply(document)
                 except Exception:
@@ -897,18 +937,31 @@ class ConnectionManager:
     async def _apply(self, document: ManagedDocument) -> dict[str, Any]:
         """Load saved connections into the running settings and client pool."""
         apply_document(self.settings, document)
-        self.active = initial_clients(self.settings)
-        await self._reconfigure_pool()
-        return await self.snapshot()
-
-    async def _reconfigure_pool(self) -> None:
         from tgdrive.telegram.clients import client_entries
 
+        pool = getattr(self.runtime, "pool", None)
         reconfigure: Callable[..., Awaitable[None]] | None = getattr(
-            getattr(self.runtime, "pool", None), "reconfigure", None
+            pool, "reconfigure", None
         )
+        active = [
+            row
+            for kind in ("bot", "user")
+            for row in document.clients
+            if row.kind == kind and row.enabled
+        ]
+
+        def publish_applied() -> None:
+            self.active = active
+            self._applied_api = (document.api_id, document.api_hash)
+            self._applied_revision = document.revision
+
         if callable(reconfigure):
-            await reconfigure(*client_entries(self.settings))
+            await reconfigure(
+                *client_entries(self.settings), on_publish=publish_applied
+            )
+        elif pool is None:
+            publish_applied()
+        return await self.snapshot()
 
     async def add_authenticated_session(
         self, expected_revision: int, label: str, session_string: str

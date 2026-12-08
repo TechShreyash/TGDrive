@@ -55,7 +55,7 @@ CONTROL_HEADER = "tgdrive-offline-browser-fixture"
 
 
 class FixtureClient:
-    name = "offline-browser-storage"
+    name = "storage-bot-123456"
     display_name = "TGDrive Test Bot"
     username = "tgdrive_fixture_bot"
 
@@ -687,7 +687,7 @@ async def fixture_verify_connection(_api_id, _api_hash, row, _channel):
         return "synthetic-premium-account"
     prefix = row.credential.get_secret_value().split(":", 1)[0]
     if prefix == "123456":
-        return "offline-browser-storage"
+        return FixtureClient.name
     runtime_name = "synthetic-bot-" + prefix
     runtime.connection_manager.identity_cache.write(
         runtime_name,
@@ -1036,9 +1036,12 @@ class FixturePool(ClientPool):
         self,
         bot_clients: Iterable[ClientEntry] = (),
         user_clients: Iterable[ClientEntry] = (),
+        *,
+        on_publish: Callable[[], None] | None = None,
     ) -> None:
         # Saved fixture accounts are never dialled; they stay "Not connected".
-        return None
+        if on_publish is not None:
+            on_publish()
 
 
 class FixtureRuntime:

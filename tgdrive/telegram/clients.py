@@ -43,6 +43,7 @@ from tgdrive.media.media_scheduler import (
     media_priority,
     read_alternative,
 )
+from tgdrive.settings.managed_settings import connection_key
 from tgdrive.telegram.client_identity import IdentityCache, account_identity
 from tgdrive.telegram.client_pool import ClientPool
 from tgdrive.telegram.connection_errors import (
@@ -1667,10 +1668,9 @@ def client_entries(settings: Settings):
     The key changes when the credential or API application changes, so
     ``ClientPool.reconfigure`` keeps every other client running.
     """
-    api = (settings.api_id, settings.api_hash.get_secret_value())
     bots = [
         (
-            (*api, token),
+            connection_key("bot", settings.api_id, settings.api_hash, token),
             "storage-bot-" + token.split(":", 1)[0],
             partial(
                 Client, name=f"storage-bot-{index}", settings=settings, bot_token=token
@@ -1680,7 +1680,7 @@ def client_entries(settings: Settings):
     ]
     users = [
         (
-            (*api, session),
+            connection_key("user", settings.api_id, settings.api_hash, session),
             None,
             partial(
                 Client,

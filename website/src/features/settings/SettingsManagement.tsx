@@ -26,6 +26,7 @@ import type { ManagedClient, ManagementSettings } from "../../shared/types";
 import {
     clientConnectionLabel,
     clientDisplayName,
+    compareConnectionSnapshots,
     createConnectionDraft,
     isCredentialRepair,
     MAX_STORAGE_CLIENTS,
@@ -109,38 +110,51 @@ export default function SettingsManagement({
     );
     const generation = useRef(0);
     const mounted = useRef(true);
+    const latest = useRef<ManagementSettings | null>(null);
     const editBase = useRef<ManagementSettings | null>(null);
     const firstField = useRef<HTMLInputElement>(null);
-    const load = useCallback(async (signal?: AbortSignal, manual = false) => {
-        if (manualPending.current && !manual) return false;
-        const requestId = ++generation.current;
-        try {
-            const value = await api.settings(signal);
-            if (
-                mounted.current &&
-                !signal?.aborted &&
-                requestId === generation.current
-            ) {
-                setSettings(value);
-                setError("");
-                return true;
+    const publishSettings = useCallback(
+        (value: ManagementSettings, requestId?: number) => {
+            const order = latest.current
+                ? compareConnectionSnapshots(value, latest.current)
+                : 1;
+            if (order < 0 || (order === 0 && requestId !== generation.current))
+                return false;
+            latest.current = value;
+            setSettings(value);
+            setError("");
+            return true;
+        },
+        [],
+    );
+    const load = useCallback(
+        async (signal?: AbortSignal, manual = false) => {
+            if (manualPending.current && !manual) return false;
+            const requestId = ++generation.current;
+            try {
+                const value = await api.settings(signal);
+                return Boolean(
+                    mounted.current &&
+                    !signal?.aborted &&
+                    publishSettings(value, requestId),
+                );
+            } catch (cause) {
+                if (
+                    mounted.current &&
+                    requestId === generation.current &&
+                    !signal?.aborted
+                ) {
+                    setError(errorMessage(cause));
+                    if (manual) throw cause;
+                }
+                return false;
+            } finally {
+                if (mounted.current && requestId === generation.current)
+                    setLoading(false);
             }
-            return false;
-        } catch (cause) {
-            if (
-                mounted.current &&
-                requestId === generation.current &&
-                !signal?.aborted
-            ) {
-                setError(errorMessage(cause));
-            }
-            if (manual) throw cause;
-            return false;
-        } finally {
-            if (mounted.current && requestId === generation.current)
-                setLoading(false);
-        }
-    }, []);
+        },
+        [publishSettings],
+    );
     useEffect(() => {
         mounted.current = true;
         const controller = new AbortController();
@@ -182,23 +196,21 @@ export default function SettingsManagement({
             const requestId = ++generation.current;
             try {
                 const value = await api.refreshConnections(signal);
-                if (
-                    !mounted.current ||
-                    signal.aborted ||
-                    requestId !== generation.current
-                )
-                    return false;
-                setSettings(value);
-                setError("");
-                return true;
+                return (
+                    mounted.current &&
+                    !signal.aborted &&
+                    publishSettings(value, requestId)
+                );
             } catch (cause) {
                 if (
                     mounted.current &&
                     !signal.aborted &&
                     requestId === generation.current
-                )
+                ) {
                     setError(errorMessage(cause));
-                throw cause;
+                    throw cause;
+                }
+                return false;
             } finally {
                 manualPending.current = false;
             }
@@ -325,9 +337,8 @@ export default function SettingsManagement({
             const value = await api.saveSettings(payload);
             if (!mounted.current) return;
             ++generation.current;
-            setSettings(value);
+            publishSettings(value);
             announceSaved(value);
-            setError("");
             closeEditor();
             setNotice("Connection verified and saved.");
         } catch (cause) {
@@ -542,6 +553,8 @@ export default function SettingsManagement({
         settings?.clients.filter(
             (client) => clientConnectionLabel(client) === "Connected",
         ).length ?? 0;
+    const applyingConnections =
+        settings && settings.applied_revision < settings.revision;
     const checkingConnections = refreshingConnections || checksPending;
     const refreshLabel = checkingConnections
         ? "Checking…"
@@ -617,7 +630,7 @@ export default function SettingsManagement({
                     <div
                         className="connection-hero"
                         data-state={
-                            error
+                            error || applyingConnections
                                 ? "warning"
                                 : connectedClients === 0
                                   ? "danger"
@@ -633,18 +646,23 @@ export default function SettingsManagement({
                             <strong>
                                 {error
                                     ? "Connection status may be out of date"
-                                    : connectedClients === 0
-                                      ? "Telegram not connected"
-                                      : connectedClients <
-                                          settings.clients.length
-                                        ? "Some storage clients need attention"
-                                        : "Telegram connected"}
+                                    : applyingConnections
+                                      ? "Saved settings awaiting live application"
+                                      : connectedClients === 0
+                                        ? "Telegram not connected"
+                                        : connectedClients <
+                                            settings.clients.length
+                                          ? "Some storage clients need attention"
+                                          : "Telegram connected"}
                             </strong>
-                            <p className="connection-summary">
-                                {error && "Last known: "}
-                                {connectedClients} of {settings.clients.length}{" "}
-                                storage clients connected
-                            </p>
+                            {!applyingConnections && (
+                                <p className="connection-summary">
+                                    {error && "Last known: "}
+                                    {connectedClients} of{" "}
+                                    {settings.clients.length} storage clients
+                                    connected
+                                </p>
+                            )}
                             {error && (
                                 <p className="connection-row-error">{error}</p>
                             )}
@@ -873,11 +891,11 @@ export default function SettingsManagement({
                                 onRefresh={() => void load()}
                                 onComplete={(value) => {
                                     ++generation.current;
-                                    setSettings(value);
+                                    publishSettings(value);
                                     announceSaved(value);
                                     setPremiumOpen(false);
                                     setNotice(
-                                        "Premium account verified, saved and connected.",
+                                        "Premium account verified and saved.",
                                     );
                                 }}
                             />

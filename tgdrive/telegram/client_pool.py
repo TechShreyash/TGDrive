@@ -50,7 +50,7 @@ type ClientFactory = Callable[
     [], TelegramClientLifecycle | Awaitable[TelegramClientLifecycle]
 ]
 type ClientSource = TelegramClientLifecycle | ClientFactory
-type ClientConfiguration = tuple[Any, str | None, ClientSource]
+type ClientConfiguration = tuple[str | None, str | None, ClientSource]
 type ClientEntry = ClientSource | ClientConfiguration
 
 
@@ -131,6 +131,7 @@ class ClientStatus:
     identity_retry_at: float | None = None
     error: str | None = None
     error_code: str | None = None
+    configuration_key: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,7 +163,7 @@ class _ClientSlot:
     error: BaseException | None = None
     needs_stop: bool = False
     # Credential identity used by ``reconfigure`` to keep unchanged clients.
-    key: Any = None
+    key: str | None = None
     # Account name known before start (bots), so leases can wait for it.
     identity: str | None = None
     starting: bool = False
@@ -406,6 +407,8 @@ class ClientPool:
         self,
         bot_clients: Iterable[ClientConfiguration] = (),
         user_clients: Iterable[ClientConfiguration] = (),
+        *,
+        on_publish: Callable[[], None] | None = None,
     ) -> None:
         """Apply a new client list without interrupting unchanged clients.
 
@@ -414,6 +417,7 @@ class ClientPool:
         leases and disconnect after their current work. A replacement with the
         same identity (one bot, new token) waits for the old client to stop,
         because both use one session file. Failed clients are retried.
+        The publication callback runs with the slots locked, before startup.
         """
         retry_pool = False
         async with self._lifecycle_lock:
@@ -446,6 +450,8 @@ class ClientPool:
             async with self._leases:
                 self._slots = ordered
                 self._retiring.extend(retired)
+                if on_publish is not None:
+                    on_publish()
                 self._leases.notify_all()
             running = self._state is PoolState.RUNNING
             retry_pool = self._state is PoolState.FAILED
@@ -1319,12 +1325,15 @@ class ClientPool:
             await self.mark_unhealthy(client, problem)
         return problem
 
-    async def restore_channel_access(self, name: str) -> None:
-        """Re-enable a live account only after Connections verified its access."""
+    async def restore_channel_access(
+        self, name: str, *, configuration_key: str | None = None
+    ) -> None:
+        """Re-enable only the live credential configuration that was verified."""
         async with self._leases:
             for slot in self._slots:
                 if (
                     slot.name == name
+                    and slot.key == configuration_key
                     and slot.started
                     and self._connected_state(slot.client) is not False
                     and isinstance(slot.error, TelegramConnectionError)
@@ -1375,6 +1384,7 @@ class ClientPool:
                     )
                     else None,
                     error_code=problem.code if problem else None,
+                    configuration_key=slot.key,
                 )
                 for slot in self._slots
             )

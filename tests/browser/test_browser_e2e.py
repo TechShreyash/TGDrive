@@ -3276,9 +3276,7 @@ def test_settings_guided_premium_login_cancel_code_and_two_step(
     premium.get_by_role("button", name="Connect Account", exact=True).click()
     expect(section.locator(".premium-connection")).to_have_count(0)
     expect(
-        section.get_by_text(
-            "Premium account verified, saved and connected.", exact=True
-        )
+        section.get_by_text("Premium account verified and saved.", exact=True)
     ).to_be_visible()
     account = section.locator(".managed-client-list > li").filter(
         has_text="My verified Premium"

@@ -167,3 +167,63 @@ def test_connection_validation_clears_after_credential_correction(server, browse
         )
     finally:
         context.close()
+
+
+def test_connection_save_cannot_be_overwritten_by_an_older_poll(server, browser):
+    context = browser.new_context(viewport={"width": 390, "height": 844})
+    try:
+        page = context.new_page()
+        page.clock.install()
+        login(page, server.url + "/?view=connections")
+        section = page.locator(".connection-management")
+        section.get_by_role("button", name="Add Storage Bot", exact=True).click()
+        form = section.locator("form.connection-editor")
+        form.get_by_label("Bot Token", exact=True).fill("987654:" + "z" * 30)
+        form.get_by_role("button", name="Verify and Save", exact=True).click()
+        removed = section.get_by_role("button", name="Manage Fixture Archive Bot")
+        expect(removed).to_be_visible()
+        path = "/api/v1/settings"
+        previous = page.request.get(server.url + path).json()
+        held = []
+
+        def intercept(route):
+            if route.request.method != "GET":
+                route.continue_()
+            elif not held:
+                held.append(route)
+            else:
+                route.fulfill(json=previous)
+
+        page.route("**" + path, intercept)
+
+        def is_poll(request):
+            return request.url.endswith(path) and request.method == "GET"
+
+        with page.expect_request(is_poll):
+            page.clock.fast_forward(11_000)
+        removed.click()
+        form.get_by_role("button", name="Remove Client", exact=True).click()
+        form.get_by_role("button", name="Verify and Save", exact=True).click()
+        expect(removed).to_have_count(0)
+
+        # Release the in-flight read, then simulate a later read arriving with
+        # the same older revision. Both must leave the removed row absent.
+        with page.expect_response(lambda response: is_poll(response.request)):
+            held[0].fulfill(json=previous)
+        page.evaluate(
+            "() => new Promise(resolve => requestAnimationFrame("
+            "() => requestAnimationFrame(resolve)))"
+        )
+        expect(removed).to_have_count(0)
+        with page.expect_response(lambda response: is_poll(response.request)):
+            page.clock.fast_forward(11_000)
+        page.evaluate(
+            "() => new Promise(resolve => requestAnimationFrame("
+            "() => requestAnimationFrame(resolve)))"
+        )
+        expect(removed).to_have_count(0)
+        expect(
+            section.get_by_role("button", name="Manage TGDrive Test Bot")
+        ).to_be_visible()
+    finally:
+        context.close()
