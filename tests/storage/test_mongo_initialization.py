@@ -13,6 +13,7 @@ from tgdrive.recovery.mongo_backup import COLLECTIONS
 from tgdrive.storage.mongo import (
     DatabaseUnavailable,
     MongoBackend,
+    database_is_empty,
     for_settings,
     initialize_if_empty,
 )
@@ -66,6 +67,12 @@ def test_missing_catalog_with_saved_records_is_never_initialized(
     with pytest.raises(CorruptStoreError, match="saved drive state"):
         initialize_if_empty(SimpleNamespace(resolved_data_dir=tmp_path), backend)
     create.assert_not_called()
+
+
+def test_encryption_record_alone_is_existing_drive_state(backend):
+    assert database_is_empty(backend)
+    backend.db.settings.find_one.return_value = {"_id": "encryption"}
+    assert not database_is_empty(backend)
 
 
 def test_existing_catalog_is_reused_without_initialization(

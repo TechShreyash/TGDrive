@@ -384,9 +384,7 @@ def bootstrap_values(settings: Any) -> dict[str, Any]:
 def database_is_empty(backend: MongoBackend) -> bool:
     from tgdrive.recovery.mongo_backup import COLLECTIONS
 
-    return not any(
-        backend.db[name].find_one({}) for name in COLLECTIONS if name != "settings"
-    ) and not backend.db.settings.find_one({"_id": {"$ne": "encryption"}})
+    return not any(backend.db[name].find_one({}) for name in COLLECTIONS)
 
 
 def initialize_if_empty(settings: Any, backend: MongoBackend) -> bool:

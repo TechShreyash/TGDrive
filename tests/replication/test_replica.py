@@ -2868,6 +2868,78 @@ async def test_discovery_without_a_pin_starts_a_new_drive(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_discovery_without_a_pin_requires_write_permissions(tmp_path):
+    _, store, remote, replica, _ = setup(tmp_path)
+
+    class ReadOnlyChannel(DiscoveryTransport):
+        async def inspect(self, channel, *, writable=True):
+            if writable:
+                raise ReplicaTransportError(
+                    "The bot cannot write to the storage channel.",
+                    "REPLICA_PERMISSIONS",
+                )
+            return await super().inspect(channel, writable=False)
+
+    replica.factory = lambda settings, token: ReadOnlyChannel(remote, settings, token)
+    try:
+        with pytest.raises(ReplicaTransportError) as caught:
+            await replica.discover_backup()
+        assert caught.value.code == "REPLICA_PERMISSIONS"
+        assert replica.journal.get("candidate") is None
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_discovery_refuses_an_authenticated_backup_for_another_channel(tmp_path):
+    from tgdrive.settings.managed_settings import SettingsProblem
+
+    configured, store, remote, replica, config = setup(tmp_path)
+    try:
+        await replica._sync(config)
+        source = configured.storage_channel
+        unrelated = -1009999999999
+        archive = remote.messages[source, remote.pins[source]]
+        remote.pins[unrelated] = remote.new_message(unrelated, archive)
+        replica.settings = configured.model_copy(update={"storage_channel": unrelated})
+        replica.factory = lambda settings, token: DiscoveryTransport(
+            remote, settings, token
+        )
+
+        with pytest.raises(SettingsProblem) as caught:
+            await replica.discover_backup()
+        assert caught.value.code == "REPLICA_SOURCE_MISMATCH"
+        assert replica.journal.get("candidate") is None
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_discovery_refuses_to_initialize_with_an_unrecognized_pin(tmp_path):
+    configured, store, remote, replica, _ = setup(tmp_path)
+    channel = configured.storage_channel
+    remote.pins[channel] = remote.new_message(channel, b"ordinary pinned document")
+
+    class UnrecognizedPin(DiscoveryTransport):
+        async def download(self, channel, message_id, destination, **kwargs):
+            raise ReplicaTransportError(
+                "The pinned message is not a TGDrive recovery checkpoint.",
+                "REPLICA_DOCUMENT_TYPE",
+            )
+
+    replica.factory = lambda settings, token: UnrecognizedPin(remote, settings, token)
+    before = dict(remote.messages)
+    try:
+        with pytest.raises(ReplicaTransportError) as caught:
+            await replica.discover_backup()
+        assert caught.value.code == "REPLICA_DOCUMENT_TYPE"
+        assert replica.journal.get("candidate") is None
+        assert remote.messages == before
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
 async def test_discovery_refuses_a_backup_the_key_cannot_open(tmp_path):
     from tgdrive.settings.managed_settings import SettingsProblem
 

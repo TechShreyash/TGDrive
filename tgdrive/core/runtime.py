@@ -380,7 +380,7 @@ class Runtime:
             ActivationError,
             apply_activation,
         )
-        from tgdrive.storage.mongo import initialize_if_empty
+        from tgdrive.storage.mongo import database_is_empty, initialize_if_empty
 
         try:
             await _worker(self.replica._check_saved_state)
@@ -391,9 +391,11 @@ class Runtime:
 
             # A 2.0-2.2 drive is upgraded in place; its files stay where they are.
             await _worker(upgrade, self.mongo, self.settings)
-            if await self._offer_backup_restore():
-                return False
-            created = await _worker(initialize_if_empty, self.settings, self.mongo)
+            created = False
+            if await _worker(database_is_empty, self.mongo):
+                if await self._offer_backup_restore():
+                    return False
+                created = await _worker(initialize_if_empty, self.settings, self.mongo)
             logger.info(
                 "Created a new MongoDB drive from deployment configuration"
                 if created
@@ -670,46 +672,37 @@ class Runtime:
                 cleanup.push_async_callback(self.governor.stop)
 
     async def _offer_backup_restore(self) -> bool:
-        """An empty database with a pinned backup opens the restore screen.
-
-        Same env + empty MongoDB must restore the drive, not start a new one.
-        """
-        from tgdrive.replication.replica import ChannelReplica
-        from tgdrive.storage.mongo import database_is_empty
-
+        """Keep an empty MongoDB in recovery until discovery confirms a clean setup."""
+        replica = self.replica
         self.backup_discovery_unconfirmed = False
-        if not await _worker(database_is_empty, self.mongo):
-            return False
-        replica = getattr(self, "replica", None)
-        created = replica is None
-        if created:
-            replica = ChannelReplica(self.settings, self)
-        candidate = await _worker(replica.journal.get, "candidate")
-        if candidate and candidate.get("discovered"):
+        saved = await _worker(replica._check_saved_state)
+        if any(saved[key] for key in ("candidate", "recovery", "activation")):
             found = True
         else:
             try:
                 found = await replica.discover_backup()
+                if not found and any(
+                    saved[key] for key in ("config", "job", "restore_point")
+                ):
+                    from tgdrive.settings.managed_settings import SettingsProblem
+
+                    raise SettingsProblem(
+                        "Saved Channel Backup state refers to an existing drive, "
+                        "but the storage channel has no pinned backup.",
+                        code="REPLICA_CHECKPOINT_MISSING",
+                        status=409,
+                    )
             except Exception as error:
                 if (task := asyncio.current_task()) is not None and task.cancelling():
                     raise
-                # Never initialize over a backup we could not read.
-                logger.warning("A pinned backup could not be checked; opening recovery")
+                logger.warning("The Telegram backup check was inconclusive")
                 await _worker(replica._record_failure, error)
                 self.backup_discovery_unconfirmed = True
                 found = True
-        if not found:
-            if created:
-                await replica.close()
-            return False
-        self.recovery_only = True
-        self.replica = replica
-        replica.start()
-        if not self.backup_discovery_unconfirmed:
-            logger.warning(
-                "MongoDB is empty and a backup exists: opening Restore drive"
-            )
-        return True
+        if found:
+            self.recovery_only = True
+            replica.start()
+        return found
 
     def _prepare_runtime_directories(self) -> None:
         cache_dir = self.settings.resolved_cache_dir

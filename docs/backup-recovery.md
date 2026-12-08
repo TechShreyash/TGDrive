@@ -168,11 +168,11 @@ resource requirements.
 5. Check a few files, shares and Connections. Telegram user accounts need to sign
    in again.
 
-Discovery checks the channel pin, not its full message history. A missing or
-unrecognized pin can lead to an empty drive; that does not establish that no old
-drive or backup exists. Preserve state and inspect a downloaded backup if the
-expected restore point is missing. If a recognized backup cannot be opened,
-TGDrive opens owner recovery mode rather than initializing over it. Check the
+TGDrive creates an empty catalog only when MongoDB has no saved drive state
+and a bot with storage channel permissions confirms that the channel has no
+pin. Discovery checks the current pin. Older messages remain in Telegram,
+including any unpinned archives. If the pin is unrecognized or the check
+cannot finish, TGDrive opens Storage recovery and preserves the data. Check the
 original key, channel access, format and metadata limits. `BACKUP_KEY_MISMATCH`
 means authentication failed; altered ciphertext or its tag can cause it too.
 Malformed structure or authenticated invalid metadata reports
@@ -182,10 +182,15 @@ establish corruption. Older archives need
 the drive to clear the error. A wrong key on a surviving database stops startup
 before serving files.
 
-If TGDrive reports **Telegram backup not confirmed**, it could not verify the
-pinned backup during startup. File changes stay paused. Check the bot's channel
-access and the original encryption key, then restart TGDrive to check again.
-You can also inspect a saved recovery file from the same page.
+If TGDrive reports **Telegram backup not confirmed**, read the reason on the
+recovery screen. Check the bot's channel access and original encryption key.
+If the expected checkpoint is missing, pin a known TGDrive recovery message.
+Restart TGDrive to check again, or inspect a saved recovery file on the same
+page.
+
+You can still browse and download from a healthy main drive when a Channel
+Backup recovery operation pauses writes. If the main drive itself needs
+recovery, its access restrictions still apply.
 
 A known historical `drive.json` pin stops fresh initialization and directs
 version-compatible recovery. Recognizing its name does not validate its contents.
@@ -311,16 +316,13 @@ For an intentional fresh start, use this order:
    channel still needs an empty database: an existing catalog bound to channel A
    conflicts with channel B rather than becoming a fresh drive. Use fresh data
    and cache directories, preserving the old volumes.
-4. A reused channel without a discoverable TGDrive recovery pin can initialize
-   an empty catalog. Its old ordinary messages remain in the channel: they are
-   neither imported nor erased. An empty database with an existing TGDrive
-   recovery pin instead offers recovery; clearing the catalog alone is not a
-   clean fresh start. To reuse that channel for a fresh catalog, preserve and
-   verify your archive first, then remove only the old TGDrive recovery pin
-   if you intentionally give up automatic discovery there. Never unpin
-   unrelated messages or purge a shared channel;
-   prefer a new channel whenever the old one cannot safely be made dedicated
-   and empty.
+4. A reused channel can initialize an empty catalog when TGDrive verifies
+   the channel is accessible for writes and has no pin. Existing channel
+   messages stay available in Telegram. A TGDrive recovery pin opens recovery
+   even when the database is empty. To reuse that channel for a fresh catalog,
+   preserve and verify your archive first. Remove only the old TGDrive recovery
+   pin if you intentionally give up automatic discovery there. Prefer a new
+   channel whenever the old one cannot safely be made dedicated and empty.
 5. Start only the new deployment, verify its empty catalog and configuration,
    and create and verify its own backup before relying on it. Preserve the old
    recovery materials until you have verified the outcome.

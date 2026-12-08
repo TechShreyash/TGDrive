@@ -1884,9 +1884,9 @@ class ChannelReplica:
     async def discover_backup(self):
         """Find the pinned backup in the main channel using the env's bot tokens.
 
-        Returns True when a candidate was saved for one-click restore, False when
-        the channel has no TGDrive backup pinned. A pinned backup that cannot be
-        opened raises, so a new empty drive is never created over it.
+        Returns True when a candidate was saved for one-click restore and False
+        only after a usable storage channel expressly reports no pin.
+        An incomplete or unrecognized check raises.
         """
         from tgdrive.replication.replica_transport import ReplicaTransportError
 
@@ -1900,20 +1900,16 @@ class ChannelReplica:
             bundle = None
             try:
                 await transport.start()
-                await transport.inspect(channel, writable=False)
-                if await transport.pinned_message(channel) is None:
+                pinned = await transport.pinned_message(channel)
+                if pinned is None:
+                    await transport.inspect(channel)
                     return False
-                try:
-                    await transport.download(
-                        channel,
-                        None,
-                        path,
-                        outstanding_bytes=self._remaining_staging_bytes(),
-                    )
-                except ReplicaTransportError as error:
-                    if error.code == "REPLICA_DOCUMENT_TYPE":
-                        return False
-                    raise
+                await transport.download(
+                    channel,
+                    pinned,
+                    path,
+                    outstanding_bytes=self._remaining_staging_bytes(),
+                )
                 try:
                     bundle = await self._staged_worker(
                         self._read_bundle,
@@ -1936,9 +1932,12 @@ class ChannelReplica:
                 path.unlink(missing_ok=True)
                 await _worker(self._discard_staged, bundle)
                 await transport.close()
-        if last is not None:
-            raise (await _worker(self._record_failure, last))
-        return False
+        if last is None:
+            last = ReplicaTransportError(
+                "No storage bot is configured to verify the Telegram backup pin.",
+                "REPLICA_ACCESS",
+            )
+        raise (await _worker(self._record_failure, last))
 
     async def _save_discovery(self, bundle, channel, token, key):
         catalog = next(
@@ -1951,7 +1950,11 @@ class ChannelReplica:
             None,
         )
         if catalog is None:
-            return False
+            raise SettingsProblem(
+                "The pinned TGDrive backup belongs to another Telegram channel.",
+                code="REPLICA_SOURCE_MISMATCH",
+                status=409,
+            )
         await _worker(
             self._save_candidate,
             {
