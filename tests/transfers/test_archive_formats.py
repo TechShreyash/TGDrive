@@ -454,12 +454,14 @@ async def test_double_cancellation_during_launch_reaps_the_acquired_worker(
         await dispose(manager)
 
 
-async def test_double_cancellation_cannot_interrupt_decoder_cleanup():
+async def test_double_cancellation_cannot_interrupt_worker_cleanup():
+    from tgdrive.transfers.worker_process import stop_worker
+
     waiting, release = asyncio.Event(), asyncio.Event()
     sentinel = asyncio.create_task(asyncio.Event().wait())
 
     class Process:
-        returncode = None
+        returncode = stdin = stdout = stderr = None
         killed = waited = 0
 
         def kill(self):
@@ -472,7 +474,10 @@ async def test_double_cancellation_cannot_interrupt_decoder_cleanup():
             self.waited += 1
 
     process = Process()
-    cleanup = asyncio.create_task(archives._stop_decoder(process, sentinel))
+
+    cleanup = asyncio.create_task(
+        stop_worker(cast(asyncio.subprocess.Process, process), sentinel)
+    )
     await waiting.wait()
     cleanup.cancel()
     await asyncio.sleep(0)
