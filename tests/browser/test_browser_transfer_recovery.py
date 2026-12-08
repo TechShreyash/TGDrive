@@ -77,6 +77,13 @@ def test_interrupted_uploads_show_the_right_recovery_action(
                 ("ended", "start_again"),
             )
         ]
+        seed_recovery(
+            page,
+            [
+                recovery_row("ended.bin", uploadId="ended"),
+                recovery_row("pending.bin", uploadId="pending"),
+            ],
+        )
         held = []
 
         def list_jobs(route):
@@ -126,7 +133,11 @@ def test_interrupted_uploads_show_the_right_recovery_action(
         expect(missing.get_by_role("button", name="Retry missing.bin")).to_have_count(0)
         expect(missing.get_by_role("button", name="Cancel missing.bin")).to_be_visible()
         expect(ended).to_have_attribute("data-status", "error")
+        expect(ended).to_contain_text("Failed · interrupted by restart")
         expect(ended).to_contain_text("Start a new upload")
+        expect(ended).not_to_contain_text("Received")
+        pending = page.get_by_role("listitem").filter(has_text="pending.bin")
+        expect(pending).to_contain_text("Choose the original file")
         expect(ended.get_by_role("button", name="Retry ended.bin")).to_have_count(0)
         expect(ended.get_by_role("button", name="Cancel ended.bin")).to_have_count(0)
         expect(staged).to_contain_text("TGDrive stopped")

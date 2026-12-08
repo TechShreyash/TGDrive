@@ -79,16 +79,27 @@ def make(tmp_path: Path, *, manager=None, **overrides):
 
 
 async def test_restart_fails_incomplete_receipt_and_reclaims_its_reservation(tmp_path):
-    uploads, _ = make(tmp_path, staging_budget_bytes=CHUNK_SIZE + 4)
+    uploads, manager = make(tmp_path, staging_budget_bytes=CHUNK_SIZE + 4)
     item = uploads.create("example.bin", "/", CHUNK_SIZE + 4)
     await uploads.append(item["id"], 0, b"a" * CHUNK_SIZE)
     # The process can stop after writing bytes but before acknowledging them.
     with uploads.path(item["id"]).open("ab") as handle:
         handle.write(b"uncommitted tail")
     uploads.close()
-
+    active = await manager.registry.create("queued", context={"kind": "remote"})
+    manager.registry.close()
+    backend = for_directory(tmp_path / "data")
+    assert backend is not None
     restarted, manager = make(tmp_path, staging_budget_bytes=CHUNK_SIZE + 4)
+    manager.registry.close()
+    manager.registry = TransferRegistry(
+        max_entries=1, mongo=backend.db.jobs, mongo_backend=backend
+    )
+    with pytest.raises(RuntimeError, match="too many active transfers"):
+        await manager.registry.create("queued")
+
     await restarted.settle_interrupted()
+    assert manager.registry.get(active.id).status is TransferStatus.QUEUED
     failed = manager.registry.get(item["id"])
     assert failed.status is TransferStatus.ERROR
     assert failed.current == CHUNK_SIZE

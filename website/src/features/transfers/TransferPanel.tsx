@@ -39,6 +39,7 @@ import { historyStatus } from "./transferHistory";
 import {
     botCleanupPending,
     transferBlocksRetry,
+    uploadRestartFailed,
     isArchiveTransfer,
     isServerImport,
 } from "./transferTasks";
@@ -1175,7 +1176,9 @@ export function BatchTransfer({
     const displayRate = receiptComplete ? undefined : batch.displayRate;
     const displayEta = receiptComplete ? undefined : batch.displayEta;
     const received = (item: Transfer) =>
-        !needsDeviceUpload(item) && item.state !== "cancelled";
+        !needsDeviceUpload(item) &&
+        item.state !== "cancelled" &&
+        !uploadRestartFailed(item);
     const activeFile = (item: Transfer) =>
         isTransferActive(item) &&
         item.state !== "awaiting_file" &&
@@ -1623,7 +1626,10 @@ function TransferRow({
     const status = historyStatus(item);
     const finished = status === "completed" || status === "cancelled";
     const received =
-        deviceStage && !needsDeviceUpload(item) && item.state !== "cancelled";
+        deviceStage &&
+        !needsDeviceUpload(item) &&
+        item.state !== "cancelled" &&
+        !uploadRestartFailed(item);
     const checkingSource =
         ["remote", "torrent"].includes(item.kind || "") &&
         ["checking_source", "source_retry_wait", "torrent_metadata"].includes(

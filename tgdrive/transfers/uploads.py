@@ -26,7 +26,7 @@ from tgdrive.transfers.staging import (
     reserve_staging,
     staging_usage,
 )
-from tgdrive.transfers.tasks import UPLOAD_RESTART_ERROR, _journalled
+from tgdrive.transfers.tasks import UPLOAD_RESTART_ERROR, TransferRecord, _journalled
 from tgdrive.web.schemas import FolderUploadMetadata
 
 logger = logging.getLogger(__name__)
@@ -78,6 +78,9 @@ class ResumableUploads:
             if item["state"] in _ACTIVE
         }
 
+    def owns_interrupted(self, identity: str) -> bool:
+        return identity in self._interrupted_on_open
+
     async def settle_interrupted(self) -> None:
         from tgdrive.transfers.multipart_transfer import discard_upload_stage
 
@@ -97,14 +100,15 @@ class ResumableUploads:
                 )
                 if item.get("folder_upload") is not None:
                     context["folder_upload"] = item["folder_upload"]
-                await self.manager.registry.create(
-                    "interrupted",
-                    transfer_id=identity,
-                    total=item["total_size"],
-                    context=context,
-                )
                 await self.manager.registry.fail_interrupted_upload(
-                    identity, received=item["offset"]
+                    identity,
+                    receipt_record=TransferRecord(
+                        id=identity,
+                        phase="interrupted",
+                        current=item["offset"],
+                        total=item["total_size"],
+                        context=context,
+                    ),
                 )
             else:
                 await self.manager.registry.fail_interrupted_upload(identity)
@@ -120,6 +124,7 @@ class ResumableUploads:
             item["state"] = "failed"
             await self._owned_worker(self._save, item)
             self._interrupted_on_open.remove(identity)
+            self.manager.registry.upload_staging_reclaimed(identity)
 
     def close(self) -> None:
         """The shared MongoDB backend owns its connection lifecycle."""

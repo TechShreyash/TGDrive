@@ -19,6 +19,7 @@ import {
     isServerImport,
     transferTaskId,
     transferBlocksRetry,
+    uploadRestartFailed,
 } from "./transferTasks";
 import { sampleProgress, type ProgressSample } from "./progress";
 import { BatchProgressTracker } from "./batchProgress";
@@ -314,7 +315,7 @@ export function canCancelTransfer(item: Transfer): boolean {
         !item.historyOnly &&
         item.kind !== "delete" &&
         item.stage !== "backup_pending" &&
-        item.interruptedUploadRecovery !== "start_again" &&
+        !uploadRestartFailed(item) &&
         !botIntakeBlocksRetry(item) &&
         !["completed", "cancelled"].includes(item.state)
     );
@@ -472,7 +473,10 @@ export function fromJob(job: Job, previousKind?: string): Partial<Transfer> {
             phase = "Waiting for Telegram to reconnect";
     }
     if (state === "error" && job.phase === "interrupted")
-        phase = "Interrupted by restart";
+        phase =
+            job.interrupted_upload_recovery === "start_again"
+                ? "Failed · interrupted by restart"
+                : "Interrupted by restart";
     if (state === "error" && job.phase === "bot_intake_timeout")
         phase = "Bot import failed";
     if (jobNeedsBotIntakeCleanup(job)) {

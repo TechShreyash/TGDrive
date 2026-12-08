@@ -192,6 +192,7 @@ class TransferManager:
         self._torrent_slots = asyncio.Semaphore(settings.max_concurrent_transfers)
         self._pending_staging: dict[str, int] = {}
         self._archive_cleanup_pending: set[str] = set()
+        self._settled_startup_uploads = False
 
     def background_slot(self):
         background = getattr(self.pool, "background", None)
@@ -286,14 +287,25 @@ class TransferManager:
         transfer_id = secrets.token_urlsafe(18)
         upload_dir = self.cache_dir / "uploads"
         local_path = upload_dir / f"{transfer_id}.upload"
+        file_name = safe_name(upload.filename)
         context = dict(
             kind="receiving",
+            name=file_name,
             staging_size=declared_size or admission_limit,
             staging_written=0,
             local_path=str(local_path),
             destination=destination,
             destination_id=binding["id"],
         )
+
+        async def settle_request_cancellation(record: TransferRecord) -> None:
+            if record.cancel_event.is_set() or (
+                is_disconnected is not None and await is_disconnected()
+            ):
+                await self.registry.cancel(record.id)
+            else:
+                await self.registry.fail_interrupted_upload(record.id)
+
         self._pending_staging[transfer_id] = declared_size or admission_limit
         try:
             record = await self.registry.create(
@@ -302,13 +314,16 @@ class TransferManager:
                 transfer_id=transfer_id,
                 context=context,
             )
-        except BaseException:
+        except BaseException as exc:
             try:
                 record = self.registry.get(transfer_id)
             except KeyError:
                 pass
             else:
-                await self.registry.cancel(record.id)
+                if isinstance(exc, asyncio.CancelledError):
+                    await settle_request_cancellation(record)
+                else:
+                    await self.registry.cancel(record.id)
             await upload.close()
             raise
         finally:
@@ -322,7 +337,6 @@ class TransferManager:
                     await created
             if record.cancel_event.is_set():
                 raise TransferCancelled("Transfer cancelled")
-            file_name = safe_name(upload.filename)
             upload_dir.mkdir(parents=True, exist_ok=True)
             await self._check_capacity(upload_dir)
             async with (
@@ -387,11 +401,9 @@ class TransferManager:
             )
             return record
         except asyncio.CancelledError:
-            # Client disconnects and server shutdown cancel the request task
-            # with a BaseException, so the generic handler below cannot clean
-            # this up.  Keep the registry and cache consistent before
-            # preserving cancellation semantics for Starlette.
-            await self.registry.cancel(record.id)
+            # An explicit cancel or client disconnect is distinct from the
+            # server stopping a still-connected request task.
+            await settle_request_cancellation(record)
             with suppress(FileNotFoundError, NotADirectoryError):
                 local_path.unlink()
             raise
@@ -1311,7 +1323,10 @@ class TransferManager:
     async def settle_interrupted_uploads(self) -> None:
         from tgdrive.transfers.multipart_transfer import discard_upload_stage
 
+        uploads = getattr(self, "uploads", None)
         for record in self.registry.uploads_interrupted_on_open():
+            if uploads is not None and uploads.owns_interrupted(record.id):
+                continue
             await self.registry.fail_interrupted_upload(record.id)
             path = record.context.get("local_path")
             if record.requires_new_upload and path:
@@ -1323,12 +1338,15 @@ class TransferManager:
                         "check the staging drive and restart TGDrive",
                         record.id,
                     )
-        uploads = getattr(self, "uploads", None)
+                    continue
+            self.registry.upload_staging_reclaimed(record.id)
         if uploads is not None:
             await uploads.settle_interrupted()
+        self._settled_startup_uploads = True
 
     async def recover(self) -> None:
-        await self.settle_interrupted_uploads()
+        if not self._settled_startup_uploads:
+            await self.settle_interrupted_uploads()
         await self.registry.fail_interrupted_jobs()
         for record in self.registry.list():
             await self._refresh_interrupted_upload_recovery(record)

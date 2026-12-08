@@ -17,13 +17,19 @@ export function botIntakeBlocksRetry(item: BotIntakeState): boolean {
     return botCleanupPending(item) || item.stage === "bot_intake_reviewed";
 }
 
+export function uploadRestartFailed(
+    item: Pick<Transfer, "interruptedUploadRecovery">,
+): boolean {
+    return item.interruptedUploadRecovery === "start_again";
+}
+
 export function transferBlocksRetry(
     item: BotIntakeState & Pick<Transfer, "interruptedUploadRecovery">,
 ): boolean {
     return (
         botIntakeBlocksRetry(item) ||
         item.interruptedUploadRecovery === "original_required" ||
-        item.interruptedUploadRecovery === "start_again"
+        uploadRestartFailed(item)
     );
 }
 

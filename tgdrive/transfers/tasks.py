@@ -436,7 +436,7 @@ class TransferRegistry:
         self.demo_mode = demo_mode
         self._records: dict[str, TransferRecord] = {}
         self._interrupted_on_open: set[str] = set()
-        self._uploads_on_open: list[str] = []
+        self._uploads_on_open: set[str] = set()
         self._tasks: set[asyncio.Task[None]] = set()
         self._finalizers: set[asyncio.Task[None]] = set()
         self._journal_lock = asyncio.Lock()
@@ -523,7 +523,7 @@ class TransferRegistry:
                 and (record.phase == "interrupted" or context.get("restart_retryable"))
             )
         ):
-            self._uploads_on_open.append(record.id)
+            self._uploads_on_open.add(record.id)
         self._records[item["id"]] = record
         self._durable[item["id"]] = copy.deepcopy(item)
         self._logged[record.id] = self._log_snapshot(record)
@@ -540,24 +540,38 @@ class TransferRegistry:
             self._records[key] for key in self._uploads_on_open if key in self._records
         ]
 
+    def upload_staging_reclaimed(self, identity: str) -> None:
+        self._uploads_on_open.discard(identity)
+
     @_journalled
     async def fail_interrupted_upload(
-        self, identity: str, *, received: int | None = None
+        self, identity: str, *, receipt_record: TransferRecord | None = None
     ) -> None:
         async with self._journal_lock:
-            record = self.get(identity)
-            if record.status in {TransferStatus.COMPLETED, TransferStatus.CANCELLED}:
-                return
-            if not record.requires_new_upload:
+            existing = self._records.get(identity)
+            record = existing or receipt_record
+            if record is None:
+                raise TransferNotFound(identity)
+            if (
+                record.status
+                not in {
+                    TransferStatus.COMPLETED,
+                    TransferStatus.CANCELLED,
+                }
+                and not record.requires_new_upload
+            ):
                 record.status = TransferStatus.ERROR
                 record.phase = "interrupted"
                 record.error = UPLOAD_RESTART_ERROR
                 record.updated_at = time.time()
-                if received is not None:
-                    record.current = received
                 record.context["interrupted_upload_recovery"] = "start_again"
                 record.context.pop("restart_retryable", None)
-                await self._persist(record)
+                if existing is None:
+                    # An existing receipt needs a history row even at the limit
+                    # for admitting new jobs. Persist its failed result once.
+                    await self._insert(record)
+                else:
+                    await self._persist(record)
             self._interrupted_on_open.discard(identity)
 
     @_journalled
@@ -841,7 +855,7 @@ class TransferRegistry:
             "destination": record.context.get("destination", "/"),
             "retained": retained,
         }
-        if not retained:
+        if not retained and not record.requires_new_upload:
             summary["error"] = (
                 "Transfer failed" if record.status is TransferStatus.ERROR else None
             )
@@ -1329,7 +1343,8 @@ class TransferRegistry:
                 return self._records[transfer_id]
             if self._shutting_down:
                 raise RuntimeError("Transfer registry is shutting down")
-            if len(self._records) >= self._max_entries:
+            expired_slots = len(self._records) - self._max_entries + 1
+            if expired_slots > 0:
                 terminal = sorted(
                     (
                         r
@@ -1340,10 +1355,10 @@ class TransferRegistry:
                     ),
                     key=lambda record: record.updated_at,
                 )
-                if terminal:
-                    await self._remove(terminal[0].id)
-                else:
+                if len(terminal) < expired_slots:
                     raise RuntimeError("too many active transfers")
+                for record in terminal[:expired_slots]:
+                    await self._remove(record.id)
             transfer_id = transfer_id or secrets.token_urlsafe(18)
             if transfer_id in self._records:
                 return self._records[transfer_id]
@@ -1352,19 +1367,22 @@ class TransferRegistry:
                 phase=phase,
                 total=max(0, total),
                 context=copy.deepcopy(context) if context is not None else {},
-                _accepted=False,
             )
             from tgdrive.storage.demo_files import restricted_writes
 
             if self.demo_mode and restricted_writes.get():
                 record.context["demo_read_only"] = True
-            self._records[transfer_id] = record
-            try:
-                await self._persist(record)
-            except BaseException:
-                self._records.pop(transfer_id, None)
-                raise
+            await self._insert(record)
             return record
+
+    async def _insert(self, record: TransferRecord) -> None:
+        record._accepted = False
+        self._records[record.id] = record
+        try:
+            await self._persist(record)
+        except BaseException:
+            self._records.pop(record.id, None)
+            raise
 
     def get(self, transfer_id: str) -> TransferRecord:
         try:
