@@ -10,7 +10,7 @@ import math
 import os
 import secrets
 import time
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,6 +31,7 @@ from tgdrive.media.media_scheduler import (
     MediaAdmissionTurns,
     MediaPriority,
     MediaPriorityScope,
+    MediaTransfer,
     ReassignMediaRead,
     current_fair_group,
     effective_priority,
@@ -1359,7 +1360,9 @@ class MediaReadCache:
         await self.flush()
 
 
-def pooled_block_identity(pool, message, offset=0):
+def pooled_block_identity(
+    pool: object, message: object, offset: int = 0
+) -> tuple[tuple[object, ...], int] | None:
     if callable(getattr(pool, "download_capacity", None)):
         return _block_identity(message, offset)
     return None
@@ -1374,10 +1377,10 @@ async def stream_pooled_media(
     limit: int,
     offset: int,
     background: bool = False,
-    authorize=None,
+    authorize: Callable[[], Awaitable[None]] | None = None,
     request_id: str | None = None,
     retain_hot: bool = False,
-    transfer: str | None = None,
+    transfer: MediaTransfer | None = None,
 ) -> AsyncGenerator[bytes]:
     """Authorization and initial message validation precede every cache read.
 

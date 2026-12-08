@@ -8,10 +8,10 @@ from telethon import functions
 from telethon.sessions import MemorySession
 
 from tests.media.test_cached_http_concurrency import ASGI_SCOPE, receive
-from tests.media.test_multipart_streaming import build_parts
 from tests.media.test_pooled_media import account
 from tests.media.test_streaming import make_request
 from tests.media.test_telegram_cache import MIB, Native, message
+from tests.support.media_fixtures import build_parts
 from tgdrive.media.streaming import stream_telegram_file
 from tgdrive.telegram.client_pool import ClientPool
 from tgdrive.telegram.clients import Client, TelegramMessage

@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 MediaPriority = Literal["playback", "demand", "ahead", "preload"]
+MediaTransfer = Literal["playback", "preview", "download", "intake"]
 _PRIORITY_ORDER = {"playback": 0, "demand": 1, "ahead": 2, "preload": 3}
 
 

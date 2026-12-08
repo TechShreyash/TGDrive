@@ -11,6 +11,7 @@ from starlette.requests import ClientDisconnect
 from starlette.responses import StreamingResponse
 
 from tests.media.test_streaming import make_request, response_body
+from tests.support.media_fixtures import build_parts
 from tgdrive.media.streaming import (
     TelegramFileNotFound,
     TelegramVariantNotFound,
@@ -19,24 +20,6 @@ from tgdrive.media.streaming import (
 from tgdrive.telegram.client_pool import ClientPool, NoClientAvailable
 
 CHUNK = 1024**2
-
-
-def build_parts(contents, *, identities=True):
-    result = []
-    offset = 0
-    for index, content in enumerate(contents):
-        part = {
-            "index": index,
-            "offset": offset,
-            "size": len(content),
-            "message_id": index + 101,
-            "sha256": hashlib.sha256(content).hexdigest(),
-        }
-        if identities:
-            part["document_id"] = index + 9001
-        result.append(part)
-        offset += len(content)
-    return result
 
 
 class MultipartClient:
