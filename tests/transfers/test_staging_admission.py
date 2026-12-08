@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -217,6 +218,99 @@ def test_unavailable_disk_fails_before_creating_receipt(tmp_path, monkeypatch):
     assert not list(uploads.root.glob("*.part"))
 
 
+async def test_url_waits_for_pending_browser_receipt_then_reuses_released_space(
+    tmp_path, monkeypatch
+):
+    from tests.transfers.test_remote import (
+        PUBLIC_DNS,
+        FakeResolver,
+        FakeResponse,
+        FakeSession,
+    )
+    from tests.transfers.test_transfers import make_manager
+    from tgdrive.transfers.remote import RemoteClient
+
+    manager, store, _, pool = await make_manager(tmp_path, max_size=100)
+    manager.settings.staging_budget_bytes = 80
+    manager.settings.min_free_bytes = 0
+    uploads, _ = make(tmp_path, manager=manager, staging_budget_bytes=80)
+    manager.uploads = uploads
+    monkeypatch.setattr(
+        "tgdrive.storage.capacity.shutil.disk_usage",
+        lambda _: SimpleNamespace(total=10000, used=0, free=10000),
+    )
+    response = FakeResponse(200, headers={"Content-Length": "80"}, chunks=[b"x" * 80])
+    manager.remote = RemoteClient(
+        max_bytes=100,
+        session=FakeSession([response]),
+        resolver=FakeResolver(PUBLIC_DNS),
+    )
+    entered, release = threading.Event(), threading.Event()
+    publishing, finish_publish = asyncio.Event(), asyncio.Event()
+    update = manager.registry.update
+
+    async def hold_publication(identity, **kwargs):
+        if kwargs.get("phase") == "downloading" and kwargs.get("current") == 0:
+            publishing.set()
+            await finish_publish.wait()
+        return await update(identity, **kwargs)
+
+    monkeypatch.setattr(manager.registry, "update", hold_publication)
+
+    def fail_receipt(*_args, **_kwargs):
+        entered.set()
+        assert release.wait(5)
+        raise OSError("Synthetic failure before receipt persistence")
+
+    monkeypatch.setattr(uploads, "_open_receipt", fail_receipt)
+    create = asyncio.create_task(uploads.create_async("browser.txt", "/", 80))
+    record = None
+    try:
+        assert await asyncio.to_thread(entered.wait, 3)
+        waiting = asyncio.Event()
+        cancelable = manager.remote._cancelable
+
+        async def observe_wait(operation, event, **kwargs):
+            if (
+                record is not None
+                and record.context.get("download_mode") == "waiting_storage"
+            ):
+                waiting.set()
+            return await cancelable(operation, event, **kwargs)
+
+        monkeypatch.setattr(manager.remote, "_cancelable", observe_wait)
+        record = await manager.start_remote(
+            url="https://files.example/a", destination="/", filename=None
+        )
+        await asyncio.wait_for(waiting.wait(), 3)
+        assert list(response.content.chunks) == [b"x" * 80]
+        assert staging_usage(manager) == (80, 80)
+
+        release.set()
+        with pytest.raises(OSError, match="before receipt persistence"):
+            await create
+        await asyncio.wait_for(publishing.wait(), 5)
+        assert staging_usage(manager) == (80, 80)
+        with pytest.raises(UploadError, match="reserved by other transfers") as exc:
+            await uploads.create_async("second-browser.txt", "/", 80)
+        assert exc.value.status == 507
+        finish_publish.set()
+        assert record.task is not None
+        await asyncio.wait_for(record.task, 5)
+        assert record.status == TransferStatus.COMPLETED, record.error
+        assert staging_usage(manager) == (0, 0)
+    finally:
+        release.set()
+        finish_publish.set()
+        await asyncio.gather(create, return_exceptions=True)
+        if record is not None and record.task is not None and not record.task.done():
+            record.cancel_event.set()
+            await record.task
+        await manager.close()
+        await pool.stop()
+        store.close()
+
+
 @pytest.mark.parametrize("known", [True, False])
 @pytest.mark.parametrize("reserved", [True, False])
 async def test_url_import_checks_shared_space_before_reading_body(
@@ -314,7 +408,7 @@ async def test_url_reserves_once_and_reports_live_written_bytes(
         admissions.append(args[2])
         return check_staging(*args, **kwargs)
 
-    monkeypatch.setattr("tgdrive.transfers.manager.check_staging", admit)
+    monkeypatch.setattr("tgdrive.transfers.staging.check_staging", admit)
     original_progress = manager.remote._report_progress
 
     async def observe(callback, current, total):

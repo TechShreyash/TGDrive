@@ -11,7 +11,8 @@ import os
 import re
 import secrets
 import time
-from contextlib import nullcontext, suppress
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext, suppress
 from pathlib import Path
 from typing import Any
 from weakref import WeakValueDictionary
@@ -21,8 +22,8 @@ from tgdrive.core.security import safe_name
 from tgdrive.storage.store import ROOT_ID, _normalize_path
 from tgdrive.transfers.staging import (
     StorageUnavailable,
-    check_staging,
     check_staging_capacity,
+    reserve_staging,
     staging_usage,
 )
 from tgdrive.transfers.tasks import _journalled
@@ -242,13 +243,9 @@ class ResumableUploads:
                 and (lock is None or not lock.locked())
             ):
                 self._cancel_receiving(item)
-        item = self._admit(self._prepare(name, parent_id, total_size, folder_upload))
-        self._open_receipt(
-            item,
-            outstanding_bytes=staging_usage(
-                self.manager, receipts=self, exclude=item["id"]
-            )[1],
-        )
+        item = self._prepare(name, parent_id, total_size, folder_upload)
+        with self._reserve(item) as remaining:
+            self._open_receipt(item, outstanding_bytes=remaining)
         return item
 
     def _prepare(
@@ -309,17 +306,26 @@ class ResumableUploads:
             item["folder_upload"] = folder_upload
         return item
 
-    def _admit(self, item: dict[str, Any]) -> dict[str, Any]:
+    @contextmanager
+    def _reserve(self, item: dict[str, Any]) -> Iterator[int]:
         # Settings and shared reservations may change during catalog lookup.
         if item["total_size"] > self.settings.upload_limit:
             raise UploadError("File exceeds the configured upload limit", 413)
+        upload_id = item["id"]
+
+        def publish(_size: int) -> None:
+            self._pending[upload_id] = item
+
         try:
-            check_staging(
-                self.settings, self.manager, item["total_size"], receipts=self
+            remaining = reserve_staging(
+                self.settings, self.manager, item["total_size"], publish, receipts=self
             )
         except StorageUnavailable as exc:
             raise UploadError(str(exc), exc.status) from None
-        return item
+        try:
+            yield remaining
+        finally:
+            self._pending.pop(upload_id, None)
 
     def _open_receipt(self, item: dict[str, Any], *, outstanding_bytes=0) -> None:
         try:
@@ -430,24 +436,17 @@ class ResumableUploads:
     ) -> dict[str, Any]:
         async with self._creation_lock:
             await self._reconcile_for_creation()
-            prepared = await _worker(
+            item = await _worker(
                 self._prepare,
                 name,
                 parent_id,
                 total_size,
                 copy.deepcopy(folder_upload),
             )
-            item = self._admit(prepared)
-            self._pending[item["id"]] = item
-            remaining = staging_usage(self.manager, receipts=self, exclude=item["id"])[
-                1
-            ]
-            try:
+            with self._reserve(item) as remaining:
                 await self._owned_worker(
                     lambda: self._open_receipt(item, outstanding_bytes=remaining)
                 )
-            finally:
-                self._pending.pop(item["id"], None)
             return item
 
     async def append(

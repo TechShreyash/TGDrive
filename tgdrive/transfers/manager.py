@@ -42,6 +42,7 @@ from tgdrive.transfers.staging import (
     StorageUnavailable,
     check_staging,
     check_staging_capacity,
+    reserve_staging,
     staging_usage,
 )
 from tgdrive.transfers.tasks import (
@@ -961,24 +962,30 @@ class TransferManager:
                     delay,
                 )
 
+            def reserve_source(size: int, written: int) -> None:
+                def publish(claim: int) -> None:
+                    record.context["staging_size"] = claim
+
+                reserve_staging(
+                    self.settings,
+                    self,
+                    size,
+                    publish,
+                    exclude=record.id,
+                    written=written,
+                )
+
             def can_promote():
                 if source_size is None:
                     return False
                 if record.context.get("staging_size", 0) >= source_size:
                     return True
                 try:
-                    check_staging(
-                        self.settings,
-                        self,
-                        source_size,
-                        exclude=record.id,
-                        written=record.context.get("staging_written", 0),
+                    reserve_source(
+                        source_size, record.context.get("staging_written", 0)
                     )
                 except StorageUnavailable:
                     return False
-                # Claim atomically on this event loop before another candidate
-                # is promoted. Its next progress/lifecycle update journals it.
-                record.context["staging_size"] = source_size
                 return True
 
             async def progress(current: int, total: int | None) -> None:
@@ -1004,13 +1011,7 @@ class TransferManager:
                 if not admitted or reservation_changed:
                     while True:
                         try:
-                            check_staging(
-                                self.settings,
-                                self,
-                                size,
-                                exclude=record.id,
-                                written=current,
-                            )
+                            reserve_source(size, current)
                             break
                         except StorageUnavailable:
                             record.context["download_mode"] = "waiting_storage"
@@ -1018,7 +1019,7 @@ class TransferManager:
                                 asyncio.sleep(1), record.cancel_event
                             )
                     admitted = True
-                record.context.update(staging_size=size, download_mode=mode)
+                record.context["download_mode"] = mode
                 scheduler = getattr(self.remote, "scheduler", None)
                 if scheduler is not None and refresh_needed:
                     await scheduler.refresh()

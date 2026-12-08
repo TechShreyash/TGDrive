@@ -297,13 +297,14 @@ payload reception with verification and durable job handoff without unbounded
 completion requests. Files retain their local source and tab-close protection
 until the server confirms a job identity.
 
-MongoDB receipt creation reserves staging on the event loop before a worker
-synchronizes the new file and commits its receipt. Other admissions see that
-reservation while persistence is pending, preventing competing admissions from
-overbooking storage. Disconnects drain that worker; an uncertain
-database acknowledgement retains the file and reservation until reconciliation
-or expiry. Job lifecycle writes also run in workers, with acknowledgements awaited
-in journal order before dispatch continues. Job reads use memory while a write
+Browser receipt creation and URL imports use the same staging admission check.
+The check publishes the claim on the event loop before receipt persistence or
+URL work can yield. Other admissions see the claim while persistence is pending.
+The receipt or job journal retains the claim under its existing identity. If
+the browser disconnects, TGDrive waits for the receipt worker to finish. An
+uncertain database acknowledgement retains the file and reservation until
+reconciliation or expiry. Job lifecycle writes also run in workers, with
+acknowledgements awaited in journal order before dispatch continues. Job reads use memory while a write
 is pending and expose the last acknowledged lifecycle state; a new job is hidden
 until its first commit. Slow MongoDB can still delay admission and state transitions.
 Cancellation intent is saved before signalling workers; a rejected commit keeps

@@ -8,6 +8,7 @@ Physical free space already excludes written bytes; subtract only future writes.
 from __future__ import annotations
 
 import contextlib
+from collections.abc import Callable
 from pathlib import Path
 
 from tgdrive.storage.capacity import (
@@ -82,7 +83,7 @@ def staging_usage(manager, *, receipts=None, exclude=None):
 
 def check_staging(
     settings, manager, size, *, receipts=None, exclude=None, written=0, directory=None
-):
+) -> int:
     reserved, remaining = staging_usage(manager, receipts=receipts, exclude=exclude)
     if reserved + size > settings.staging_budget_bytes:
         # Lowering a ceiling blocks new/growing claims, not work admitted before
@@ -100,6 +101,25 @@ def check_staging(
         max(0, size - written),
         outstanding_bytes=remaining,
     )
+    return remaining
+
+
+def reserve_staging(
+    settings,
+    manager,
+    size: int,
+    publish: Callable[[int], None],
+    *,
+    receipts=None,
+    exclude=None,
+    written: int = 0,
+) -> int:
+    """Check and publish a staging claim in one synchronous event-loop step."""
+    remaining = check_staging(
+        settings, manager, size, receipts=receipts, exclude=exclude, written=written
+    )
+    publish(size)
+    return remaining
 
 
 def check_staging_capacity(settings, directory, required_bytes, *, outstanding_bytes=0):
