@@ -13,6 +13,7 @@ import stat
 import struct
 import sys
 from contextlib import suppress
+from functools import partial
 from pathlib import Path
 from zipfile import ZIP_BZIP2, ZIP_DEFLATED, ZIP_LZMA, ZIP_STORED, BadZipFile, ZipFile
 
@@ -30,7 +31,11 @@ from tgdrive.transfers.archive_worker import (
     archive_format,
 )
 from tgdrive.transfers.manager import BackupPending, TransferCancelled, TransferError
-from tgdrive.transfers.staging import check_staging
+from tgdrive.transfers.staging import (
+    check_staging,
+    pending_staging_claim,
+    reserve_staging,
+)
 from tgdrive.transfers.tasks import TransferStatus, _journalled
 from tgdrive.transfers.uploads import ResumableUploads
 
@@ -477,7 +482,6 @@ async def start_archive(
         raise ArchiveError(
             "The selected files and ZIP headers exceed the configured upload limit."
         )
-    check_staging(manager.settings, manager, bound)
     identity = secrets.token_urlsafe(18)
     context = dict(
         kind="archive",
@@ -492,13 +496,10 @@ async def start_archive(
     )
     if password:
         context["archive_password_required"] = True
-    manager._pending_staging[identity] = bound
-    try:
+    with pending_staging_claim(manager, identity, bound):
         record = await manager.registry.create(
             "archiving", total=total, transfer_id=identity, context=context
         )
-    finally:
-        manager._pending_staging.pop(identity, None)
     spawn_archive(manager, record, password=password)
     return record
 
@@ -526,7 +527,6 @@ async def start_extraction(
     if folder_name is not None:
         folder_name = _normalize_name(folder_name)
     binding = await _worker(manager.store.upload_destination, destination)
-    check_staging(manager.settings, manager, file["size"])
     identity = secrets.token_urlsafe(18)
     context = dict(
         kind="extract",
@@ -542,13 +542,10 @@ async def start_extraction(
     )
     if password:
         context["archive_password_required"] = True
-    manager._pending_staging[identity] = file["size"]
-    try:
+    with pending_staging_claim(manager, identity, file["size"]):
         record = await manager.registry.create(
             "downloading", total=file["size"], transfer_id=identity, context=context
         )
-    finally:
-        manager._pending_staging.pop(identity, None)
     spawn_archive(manager, record, password=password)
     return record
 
@@ -588,10 +585,8 @@ async def start_pdf_password(
     name = file["name"][:-4]
     suffix = " (unlocked).pdf" if operation == "remove" else " (protected).pdf"
     name = _normalize_name(name[: 255 - len(suffix)].rstrip() + suffix)
-    check_staging(manager.settings, manager, bound)
     identity = secrets.token_urlsafe(18)
-    manager._pending_staging[identity] = bound
-    try:
+    with pending_staging_claim(manager, identity, bound):
         record = await manager.registry.create(
             "downloading",
             total=size,
@@ -611,8 +606,6 @@ async def start_pdf_password(
                 "allow_public_exposure": allow_public_exposure,
             },
         )
-    finally:
-        manager._pending_staging.pop(identity, None)
     spawn_archive(manager, record, password=password, new_password=new_password)
     return record
 
@@ -1067,15 +1060,15 @@ async def _decode_archive(manager, record, source, directory, *, password=None):
                     raise ArchiveError(
                         "The archive processor requested invalid storage."
                     )
-                check_staging(
+                reserve_staging(
                     manager.settings,
                     manager,
                     original + reserved,
+                    partial(context.__setitem__, "staging_size"),
                     exclude=record.id,
                     written=context["staging_written"],
                     directory=directory,
                 )
-                context["staging_size"] = original + reserved
                 await manager.registry.persist(record)
             elif "write" in message:
                 length = message["write"]

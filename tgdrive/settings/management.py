@@ -31,6 +31,11 @@ from tgdrive.telegram.channel_state import storage_channel_problem
 from tgdrive.telegram.client_identity import IdentityCache, account_identity
 from tgdrive.telegram.client_pool import ClientStatus
 from tgdrive.telegram.connection_errors import connection_problem
+from tgdrive.transfers.staging import (
+    StagingSnapshot,
+    StorageUnavailable,
+    capture_staging,
+)
 from tgdrive.transfers.tasks import _journalled
 
 logger = logging.getLogger(__name__)
@@ -267,16 +272,23 @@ class ConnectionManager:
         registry = getattr(runtime, "registry", None) or getattr(
             getattr(runtime, "transfers", None), "registry", None
         )
-        if registry is not None and any(
+        records = registry.list() if registry is not None else ()
+        if any(
             str(record.committed.status) not in {"completed", "cancelled"}
-            for record in registry.list()
+            for record in records
         ):
             raise SettingsProblem(
                 "Finish or cancel pending transfers before changing connections.",
                 code="SETTINGS_BUSY",
                 status=409,
             )
-        if self._stats()["staging_reserved_bytes"]:
+        finished = {record.id for record in records}
+        receipts = runtime.mongo.db.receipts.find(
+            {"data.state": {"$in": ["receiving", "queued", "cancelling"]}}
+        )
+        if any(
+            row["data"]["total_size"] and row["_id"] not in finished for row in receipts
+        ):
             raise SettingsProblem(
                 "Finish or cancel browser uploads before changing connections.",
                 code="SETTINGS_BUSY",
@@ -581,7 +593,12 @@ class ConnectionManager:
             applied_revision,
             active,
             cached_names,
+            self._staging_snapshot(),
         )
+
+    def _staging_snapshot(self) -> tuple[int, StagingSnapshot]:
+        manager = getattr(self.runtime, "transfers", None)
+        return self.settings.staging_budget_bytes, capture_staging(manager)
 
     def _snapshot(
         self,
@@ -591,6 +608,7 @@ class ConnectionManager:
         applied_revision: int,
         active: list[dict[str, Any]],
         cached_names: dict[str, dict[str, str | None]],
+        staging: tuple[int, StagingSnapshot],
     ) -> dict[str, Any]:
         active_by_id = {row["id"]: row for row in active}
         clients = []
@@ -647,13 +665,18 @@ class ConnectionManager:
             "storage_channel_error": getattr(
                 self.runtime, "storage_channel_error", None
             ),
-            "stats": self._stats(),
+            "stats": self._stats(staging),
             "recovery": protection_status(store)
             if store is not None and callable(protection_status)
             else None,
         }
 
-    def _stats(self) -> dict[str, Any]:
+    def _stats(self, staging: tuple[int, StagingSnapshot]) -> dict[str, Any]:
+        staging_budget, claims = staging
+        try:
+            staging_reserved, _ = claims.measure()
+        except StorageUnavailable:
+            staging_reserved = None
         store = getattr(self.runtime, "store", None)
         result: dict[str, Any] = {
             "files": 0,
@@ -680,21 +703,11 @@ class ConnectionManager:
             active_jobs=counts["running"] + counts["cancelling"],
             queued_jobs=counts["queued"],
             failed_jobs=counts["error"],
-            staging_budget_bytes=self.settings.staging_budget_bytes,
-            staging_reserved_bytes=0,
+            staging_budget_bytes=staging_budget,
+            staging_reserved_bytes=staging_reserved,
             free_disk_bytes=None,
         )
-        mongo = self.runtime.mongo
-        finished = {
-            row.id for row in records if str(row.status) in {"completed", "cancelled"}
-        }
-        result["staging_reserved_bytes"] = sum(
-            row["data"]["total_size"]
-            for row in mongo.db.receipts.find(
-                {"data.state": {"$in": ["receiving", "queued", "cancelling"]}}
-            )
-            if row["_id"] not in finished
-        )
+
         from tgdrive.storage.capacity import measure_capacity
 
         capacity = measure_capacity(

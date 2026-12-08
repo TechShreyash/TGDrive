@@ -12,7 +12,7 @@ from functools import partial
 from typing import TYPE_CHECKING
 
 from tgdrive.media.media_scheduler import media_priority
-from tgdrive.transfers.staging import StorageUnavailable, check_staging
+from tgdrive.transfers.staging import StorageUnavailable, reserve_staging
 from tgdrive.transfers.tasks import TransferRecord, _bot_cleanup_pending, _journalled
 
 if TYPE_CHECKING:
@@ -131,6 +131,7 @@ class BotIntake:
                         next_check = min(next_check or deadline, deadline)
                         continue
                     needs_staging = False
+                    previous_staging = row.context.get("staging_size", 0)
                     if self.background is not None:
                         if not self.background.can_start():
                             break
@@ -139,10 +140,11 @@ class BotIntake:
                             and row.context.get("kind") == "receiving"
                         ):
                             try:
-                                check_staging(
+                                reserve_staging(
                                     self.manager.settings,
                                     self.manager,
                                     row.total,
+                                    partial(row.context.__setitem__, "staging_size"),
                                     exclude=row.id,
                                 )
                             except StorageUnavailable:
@@ -154,10 +156,9 @@ class BotIntake:
                                 continue
                             needs_staging = True
                         if not self.background.try_acquire():
+                            if needs_staging:
+                                row.context["staging_size"] = previous_staging
                             break
-                    previous_staging = row.context.get("staging_size", 0)
-                    if needs_staging:
-                        row.context["staging_size"] = row.total
                     work = (
                         partial(self.background.run_reserved, self.process)
                         if self.background is not None
