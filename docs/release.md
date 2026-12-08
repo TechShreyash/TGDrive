@@ -115,8 +115,8 @@ git tag -a v2.3.0 -m "Release TGDrive 2.3.0"
 - [ ] With approval for the specific tag push, push the tag to `origin`.
   Tag-push CI downloads GitHub's archive for that commit, extracts it into a
   clean directory, checks the tag against the version metadata, installs locked
-  dependencies, builds the frontend and runs the tests. A successful run is
-  required before image publication.
+  dependencies, builds the frontend and the Compose image, and runs the tests.
+  A successful run is required before image publication.
 - [ ] After verifying the tagged image, publish the GitHub release for that
   tag. Describe changes, upgrade requirements and known limitations. Coolify
   users building from source select the same tag.

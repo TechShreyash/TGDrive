@@ -321,7 +321,8 @@ frontend manifests/locks, `website/vendor/` or the CI workflow also need a passi
 `Container build`. This checks the locked install and bundled assets in the
 AMD64 image; source-only changes do not trigger it. The full AMD64 and ARM64
 container build runs in the manual `container`, `release` and `all` suites.
-Application tag pushes also verify the GitHub source archive.
+Application tag pushes verify the GitHub source archive and build the local
+Compose image from that extraction.
 
 In **Actions → CI → Run workflow**, select the branch and additional suite:
 
