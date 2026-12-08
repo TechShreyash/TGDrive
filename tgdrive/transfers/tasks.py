@@ -645,11 +645,12 @@ class TransferRegistry:
             )
         ):
             self._workspace_jobs_on_open.add(record.id)
-        if record.bot_import_interrupted_on_restart or (
-            record.bot_import
-            and record.status is not TransferStatus.COMPLETED
-            and (
-                _bot_cleanup_pending(context) or self._legacy_bot_cache_pending(record)
+        if record.bot_import and (
+            record.bot_import_interrupted_on_restart
+            or self._legacy_bot_cache_pending(record)
+            or (
+                record.status is not TransferStatus.COMPLETED
+                and _bot_cleanup_pending(context)
             )
         ):
             self._bot_imports_on_open.add(record.id)
@@ -791,11 +792,9 @@ class TransferRegistry:
                 record = self.get(identity)
                 context = record.context
                 interrupted = record.bot_import_interrupted_on_restart
-                cache_pending = (
-                    record.status is not TransferStatus.COMPLETED
-                    and self._legacy_bot_cache_pending(record)
-                    and not context.get("interrupted_bot_cleanup_pending")
-                )
+                cache_pending = self._legacy_bot_cache_pending(
+                    record
+                ) and not context.get("interrupted_bot_cleanup_pending")
                 plan = context.get("bot_intake")
                 review_copy = (
                     record.status is not TransferStatus.COMPLETED

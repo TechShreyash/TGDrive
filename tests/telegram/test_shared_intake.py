@@ -295,16 +295,25 @@ async def test_restarted_unsuccessful_import_preserves_confirmed_copy_for_review
 
 
 @pytest.mark.parametrize("fail_once", [False, True])
+@pytest.mark.parametrize("published", [False, True])
 async def test_restart_purges_only_legacy_cache_blocks_even_after_owner_review(
-    tmp_path, monkeypatch, fail_once
+    tmp_path, monkeypatch, fail_once, published
 ):
     mode, manager, client, _, source, row, _ = await shared(tmp_path)
     try:
         copied = await _copy(mode, row, source)
         block = _block_identity(copied, 0)
         assert block is not None
-        row.context["bot_intake"]["cache_prefix"] = list(block[0][:-1])
-        await manager.registry.update(row.id, status=TransferStatus.RUNNING)
+        plan = row.context["bot_intake"]
+        plan["cache_prefix"] = list(block[0][:-1])
+        if published:
+            plan["review_required"] = True
+            await manager.registry.update(
+                row.id, status=TransferStatus.COMPLETED, phase="completed"
+            )
+            await manager.review_bot_intake(row.id)
+        else:
+            await manager.registry.update(row.id, status=TransferStatus.RUNNING)
         cache = media_cache_for(manager.pool)
         assert cache.disk is not None
         ours = block[0]
@@ -332,9 +341,14 @@ async def test_restart_purges_only_legacy_cache_blocks_even_after_owner_review(
             assert own_path.exists() is fail_once
             assert keep_path.exists()
             restored = manager.registry.get(row.id)
-            assert restored.bot_intake_review_required
-            await manager.review_bot_intake(row.id)
-            assert not restored.bot_intake_review_required
+            if published:
+                assert restored.status is TransferStatus.COMPLETED
+                assert not restored.bot_intake_review_required
+            else:
+                assert restored.status is TransferStatus.ERROR
+                assert restored.bot_intake_review_required
+                await manager.review_bot_intake(row.id)
+                assert not restored.bot_intake_review_required
             assert own_path.exists() is fail_once
 
         if fail_once:
