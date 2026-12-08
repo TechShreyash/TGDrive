@@ -447,7 +447,7 @@ export default function PdfPreview({
                 "PDF resume access could not be checked. Reading still works; reopen the PDF to check again.",
             );
         }
-        const close = () => {
+        const close = (persisted = false) => {
             const currentWriter = progressWriter.current;
             const count = documentRef.current?.numPages;
             const layout = layoutRef.current;
@@ -469,25 +469,28 @@ export default function PdfPreview({
                     currentWriter.save(page, count);
                 } else if (deviceWriter) {
                     try {
-                        deviceWriter.close({
+                        const snapshot = {
                             page_number: page,
                             page_count: count,
                             updated_at: Date.now() / 1000,
-                        });
+                        };
+                        if (persisted) deviceWriter.checkpoint(snapshot);
+                        else deviceWriter.close(snapshot);
                     } catch {
                         // Closing must still release PDF.js when storage is blocked.
                     }
                 }
             }
             currentWriter?.close();
-            deviceWriter?.close();
+            if (!persisted) deviceWriter?.close();
         };
+        const pagehide = (event: PageTransitionEvent) => close(event.persisted);
         closeProgress.current = close;
-        window.addEventListener("pagehide", close);
+        window.addEventListener("pagehide", pagehide);
         return () => {
             controller.abort();
             close();
-            window.removeEventListener("pagehide", close);
+            window.removeEventListener("pagehide", pagehide);
         };
     }, [fileId, progressMode, url, size]);
     const cancelPageRestore = () => {
@@ -498,6 +501,13 @@ export default function PdfPreview({
         scrollIntent.current = null;
         navigated.current = true;
         cancelPageRestore();
+        if (progressWriter.current?.closed)
+            progressWriter.current = createPdfProgressWriter(
+                fileId,
+                setProgressNotice,
+                progressWriter.current.generation,
+            );
+        progressWriter.current?.observeActivation(true);
         progressWriter.current?.start();
         void localWriter.current?.start().catch(() => {});
     };

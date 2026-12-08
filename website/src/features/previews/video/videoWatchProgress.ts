@@ -289,6 +289,7 @@ export function createVideoProgressWriter(
         get closed() {
             return writer.closed;
         },
+        observeActivation: writer.observeActivation,
         start: writer.start,
         save(time: number, duration: number) {
             if (

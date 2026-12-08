@@ -20,7 +20,7 @@ export function createOrderedProgressWriter<Snapshot extends object>(
     onSaved?: (value: unknown) => void,
     observedGeneration?: string | null,
 ) {
-    const generationRead = new AbortController();
+    let generationRead: AbortController | undefined;
     const prefix = kind.toUpperCase() + "_PROGRESS_";
     const subject = kind === "video" ? "video" : "PDF";
     const sessionName = kind === "video" ? "playback" : "reading";
@@ -29,6 +29,8 @@ export function createOrderedProgressWriter<Snapshot extends object>(
         null;
     let generation = observedGeneration;
     let generationProblem: unknown;
+    let activation: { generation: string | null | undefined } | null = null;
+    let attempted = false;
     let beginning: Promise<void> | null = null;
     let writing: Promise<void> | null = null;
     let latest: Snapshot | null = null;
@@ -112,40 +114,56 @@ export function createOrderedProgressWriter<Snapshot extends object>(
                 schedule();
             });
     };
-    if (generation === undefined)
+    const refreshGeneration = () => {
+        if (closed || stopped || beginning || session) return;
+        generationRead?.abort();
+        const controller = new AbortController();
+        generationRead = controller;
         void request<{ generation: string | null }>(
             url + "/session",
             undefined,
             {
                 cache: "no-store",
-                signal: generationRead.signal,
+                signal: controller.signal,
                 notifySessionExpiry: false,
             },
         )
             .then((result) => {
-                if (!closed && !stopped) {
-                    if (
-                        result.generation !== null &&
-                        !validGeneration(result.generation)
-                    )
-                        throw new Error(
-                            "The progress generation could not be verified.",
-                        );
-                    generation = result.generation;
-                }
+                if (closed || stopped || controller.signal.aborted) return;
+                if (
+                    result.generation !== null &&
+                    !validGeneration(result.generation)
+                )
+                    throw new Error(
+                        "The progress generation could not be verified.",
+                    );
+                generation = result.generation;
+                generationProblem = undefined;
             })
             .catch((cause) => {
-                generationProblem = cause;
+                if (!controller.signal.aborted) generationProblem = cause;
             });
+    };
+    const onVisibility = () => {
+        if (!document.hidden) refreshGeneration();
+    };
+    if (typeof window !== "undefined")
+        window.addEventListener("focus", refreshGeneration);
+    if (typeof document !== "undefined")
+        document.addEventListener("visibilitychange", onVisibility);
+    if (generation === undefined) refreshGeneration();
 
     const begin = () => {
-        if (beginning || closed || stopped) return;
-        // A delayed preflight must not authorize an earlier playback or navigation.
-        if (generation === undefined) {
-            stopped = true;
+        if (!activation || beginning || closed || stopped) return;
+        const expected = activation.generation;
+        activation = null;
+        attempted = true;
+        // Later observations may support a new explicit choice, not this intent.
+        if (expected === undefined) {
             problem(generationProblem);
             return;
         }
+        generationRead?.abort();
         beginning = request<{
             session_id: string;
             generation: string;
@@ -153,7 +171,7 @@ export function createOrderedProgressWriter<Snapshot extends object>(
             save_interval_seconds: number;
         }>(
             url + "/session",
-            { expected_generation: generation },
+            { expected_generation: expected },
             { method: "POST", keepalive: true, notifySessionExpiry: false },
         )
             .then((result) => {
@@ -180,6 +198,11 @@ export function createOrderedProgressWriter<Snapshot extends object>(
         get closed() {
             return closed;
         },
+        observeActivation(explicit = false) {
+            if (closed || stopped || beginning || session) return;
+            if (explicit || (!activation && !attempted))
+                activation = { generation };
+        },
         start() {
             begin();
         },
@@ -195,7 +218,11 @@ export function createOrderedProgressWriter<Snapshot extends object>(
         close() {
             if (closed) return;
             closed = true;
-            generationRead.abort();
+            generationRead?.abort();
+            if (typeof window !== "undefined")
+                window.removeEventListener("focus", refreshGeneration);
+            if (typeof document !== "undefined")
+                document.removeEventListener("visibilitychange", onVisibility);
             clearTimeout(timer);
             if (!latest || !beginning) return;
             const finish = (async () => {

@@ -58,6 +58,17 @@ export function createLocalProgressWriter<T>(
     let pending = Promise.resolve();
     let claim: Promise<void> | undefined;
     let closed = false;
+    let sequence = 0;
+    let checkpointSequence = 0;
+
+    function checkpoint(value?: T) {
+        if (!value || localStorage.getItem(key) !== writerId) return;
+        checkpointSequence = ++sequence;
+        const slot = finalKey(key, writerId);
+        localStorage.setItem(slot, JSON.stringify(value));
+        if (localStorage.getItem(key) !== writerId)
+            localStorage.removeItem(slot);
+    }
 
     function queue(
         update: (owners: Owners, store: IDBObjectStore) => void,
@@ -126,21 +137,26 @@ export function createLocalProgressWriter<T>(
             });
             await claim;
         },
+        checkpoint(value?: T) {
+            if (!closed) checkpoint(value);
+        },
         close(value?: T) {
             if (closed) return;
             closed = true;
-            if (value && localStorage.getItem(key) === writerId) {
-                const slot = finalKey(key, writerId);
-                localStorage.setItem(slot, JSON.stringify(value));
-                if (localStorage.getItem(key) !== writerId)
-                    localStorage.removeItem(slot);
-            }
+            checkpoint(value);
         },
         async save(value: T) {
             if (!claim || closed) return;
+            const order = ++sequence;
             await queue(() => {
-                if (!closed && localStorage.getItem(key) === writerId)
+                if (
+                    !closed &&
+                    order > checkpointSequence &&
+                    localStorage.getItem(key) === writerId
+                ) {
                     persist(fileId, value);
+                    localStorage.removeItem(finalKey(key, writerId));
+                }
             }, claim);
         },
     };

@@ -144,6 +144,7 @@ describe("owner PDF progress", () => {
         vi.stubGlobal("fetch", fetcher);
         const writer = createPdfProgressWriter("file", vi.fn());
         await vi.advanceTimersByTimeAsync(0);
+        writer.observeActivation();
         writer.start();
         writer.save(2, 10);
         await vi.advanceTimersByTimeAsync(0);
@@ -162,6 +163,7 @@ describe("owner PDF progress", () => {
             { page_number: 4, sequence: 2, final: true },
         ]);
         writer.save(5, 10);
+        writer.observeActivation();
         writer.start();
         await vi.advanceTimersByTimeAsync(10000);
         expect(writes).toHaveLength(2);

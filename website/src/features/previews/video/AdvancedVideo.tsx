@@ -310,6 +310,14 @@ export default function AdvancedVideo({
     >(null);
     const newProgressWriter = (generation?: string | null) =>
         createVideoProgressWriter(fileId, setProgressNotice, generation);
+    const observeProgressActivation = (explicit = false) => {
+        if (progressAccess.current !== "server") return;
+        if (progressWriter.current?.closed)
+            progressWriter.current = newProgressWriter(
+                progressWriter.current.generation,
+            );
+        progressWriter.current?.observeActivation(explicit);
+    };
     const acceptCurrentProgress = (manual = false) => {
         if (manual) {
             manualPosition.current = true;
@@ -332,19 +340,20 @@ export default function AdvancedVideo({
     };
     const closeLocalProgress = (
         writer: ReturnType<typeof createLocalVideoWriter> | null,
+        persisted = false,
     ) => {
         if (!writer) return;
         const saved = closingPosition.current?.();
         try {
-            writer.close(
-                saved
-                    ? {
-                          position_seconds: saved.time,
-                          duration_seconds: saved.duration,
-                          updated_at: Date.now() / 1000,
-                      }
-                    : undefined,
-            );
+            const snapshot = saved
+                ? {
+                      position_seconds: saved.time,
+                      duration_seconds: saved.duration,
+                      updated_at: Date.now() / 1000,
+                  }
+                : undefined;
+            if (persisted) writer.checkpoint(snapshot);
+            else writer.close(snapshot);
         } catch {
             // Playback must still close when browser storage is blocked.
         }
@@ -401,12 +410,12 @@ export default function AdvancedVideo({
                     .then((saved) => {
                         if (controller.signal.aborted || manualPosition.current)
                             return;
+                        setProgressNotice("");
                         knownPosition.current = saved?.position_seconds ?? null;
                         if (saved && saved.position_seconds > 0)
                             setContinueTime(saved.position_seconds);
                         else if (scopeNeedsChoice.current) decide("choice");
                         else acceptCurrentProgress();
-                        setProgressNotice("");
                     })
                     .catch(() => {
                         if (
@@ -660,7 +669,10 @@ export default function AdvancedVideo({
             watchStarted = true;
             const firstWatch = !hasStartedWatching.current;
             hasStartedWatching.current = true;
-            if (played) playbackHasStarted.current = true;
+            if (played) {
+                playbackHasStarted.current = true;
+                observeProgressActivation();
+            }
             if (
                 played &&
                 manualPosition.current &&
@@ -825,10 +837,13 @@ export default function AdvancedVideo({
                 : null;
         };
         closingPosition.current = snapshotClosingPosition;
-        const closeProgress = () => {
+        const closeProgress = (event: Event) => {
             flushPosition();
             progressWriter.current?.close();
-            closeLocalProgress(localWriter.current);
+            closeLocalProgress(
+                localWriter.current,
+                (event as PageTransitionEvent).persisted,
+            );
             playbackHasStarted.current = false;
         };
         const onVisibilityChange = () => {
@@ -1114,6 +1129,8 @@ export default function AdvancedVideo({
                                         ),
                                 ) < 0.05));
                     if (valid && (userSeek || !owned)) {
+                        if (userSeek && playbackHasStarted.current)
+                            observeProgressActivation(true);
                         cancelProgressSeek?.();
                         manualPosition.current = true;
                         knownPosition.current = null;
@@ -1473,6 +1490,7 @@ export default function AdvancedVideo({
                                     player.duration,
                                 );
                                 manualPosition.current = true;
+                                observeProgressActivation(true);
                                 resumeAppliedPlayer.current = player;
                                 decide("pending");
                                 setContinueTime(null);
@@ -1502,6 +1520,7 @@ export default function AdvancedVideo({
                 <button
                     type="button"
                     onClick={() => {
+                        observeProgressActivation(true);
                         activePlayer.current?.focus({ preventScroll: true });
                         acceptCurrentProgress(true);
                     }}

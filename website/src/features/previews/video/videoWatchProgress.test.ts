@@ -155,6 +155,7 @@ describe("bounded thumbnail video progress", () => {
         );
         const writer = createVideoProgressWriter("file", vi.fn());
         await vi.advanceTimersByTimeAsync(0);
+        writer.observeActivation();
         writer.start();
         writer.save(30, 120);
         await vi.advanceTimersByTimeAsync(0);
@@ -395,6 +396,7 @@ describe("owner server video progress", () => {
         const problem = vi.fn();
         const writer = createVideoProgressWriter("file", problem);
         await vi.advanceTimersByTimeAsync(0);
+        writer.observeActivation();
         writer.start();
         await vi.waitFor(() => expect(problem).toHaveBeenCalledOnce());
         writer.close();
@@ -408,6 +410,7 @@ describe("owner server video progress", () => {
         writer.save(1, 100);
         await vi.advanceTimersByTimeAsync(0);
         expect(fetcher).not.toHaveBeenCalled();
+        writer.observeActivation();
         writer.start();
         await vi.advanceTimersByTimeAsync(0);
         expect(writes).toHaveLength(1);
@@ -447,13 +450,65 @@ describe("owner server video progress", () => {
         );
         vi.stubGlobal("fetch", fetcher);
         const writer = createVideoProgressWriter("file", vi.fn());
+        writer.observeActivation();
         writer.start();
         writer.save(8, 100);
         release(Response.json({ generation: null }));
         await vi.advanceTimersByTimeAsync(0);
+        writer.observeActivation();
         writer.start();
         writer.close();
         expect(fetcher).toHaveBeenCalledTimes(1);
+    });
+    it("keeps Play's preflight frozen while a saved-position decision is pending", async () => {
+        vi.useFakeTimers();
+        let release!: (response: Response) => void;
+        const fetcher = vi.fn(async (_url: string, options: RequestInit) =>
+            options.method === "GET"
+                ? new Promise<Response>((resolve) => {
+                      release = resolve;
+                  })
+                : Response.json(session),
+        );
+        vi.stubGlobal("fetch", fetcher);
+        const writer = createVideoProgressWriter("file", vi.fn());
+        writer.observeActivation();
+        release(Response.json({ generation: "c".repeat(64) }));
+        await vi.advanceTimersByTimeAsync(0);
+        writer.start();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(fetcher).toHaveBeenCalledTimes(1);
+
+        writer.observeActivation(true);
+        writer.start();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(fetcher).toHaveBeenCalledTimes(2);
+        expect(JSON.parse(fetcher.mock.calls[1][1].body as string)).toEqual({
+            expected_generation: "c".repeat(64),
+        });
+        writer.close();
+    });
+    it("refreshes a passive reader on foreground before activation", async () => {
+        vi.useFakeTimers();
+        let generation = "a".repeat(64);
+        const fetcher = vi.fn(async (_url: string, options: RequestInit) =>
+            options.method === "GET"
+                ? Response.json({ generation })
+                : Response.json(session),
+        );
+        vi.stubGlobal("fetch", fetcher);
+        const writer = createVideoProgressWriter("file", vi.fn());
+        await vi.advanceTimersByTimeAsync(0);
+        generation = "c".repeat(64);
+        window.dispatchEvent(new Event("focus"));
+        await vi.advanceTimersByTimeAsync(0);
+        writer.observeActivation();
+        writer.start();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(JSON.parse(fetcher.mock.calls[2][1].body as string)).toEqual({
+            expected_generation: generation,
+        });
+        writer.close();
     });
     it("retains the owned closing save when session creation finishes after close", async () => {
         vi.useFakeTimers();
@@ -477,6 +532,7 @@ describe("owner server video progress", () => {
         );
         const writer = createVideoProgressWriter("file", vi.fn());
         await vi.advanceTimersByTimeAsync(0);
+        writer.observeActivation();
         writer.start();
         writer.save(8, 100);
         await vi.advanceTimersByTimeAsync(0);
@@ -491,6 +547,7 @@ describe("owner server video progress", () => {
         const { fetcher, writes } = transport();
         const previous = createVideoProgressWriter("file", vi.fn());
         await vi.advanceTimersByTimeAsync(0);
+        previous.observeActivation();
         previous.start();
         previous.save(8, 100);
         await vi.advanceTimersByTimeAsync(0);
@@ -505,6 +562,7 @@ describe("owner server video progress", () => {
 
         const current = createVideoProgressWriter("file", vi.fn());
         await vi.advanceTimersByTimeAsync(0);
+        current.observeActivation();
         current.start();
         current.save(18, 100);
         await vi.advanceTimersByTimeAsync(0);
@@ -538,6 +596,7 @@ describe("owner server video progress", () => {
         );
         const writer = createVideoProgressWriter("file", vi.fn());
         await vi.advanceTimersByTimeAsync(0);
+        writer.observeActivation();
         writer.start();
         writer.save(1, 100);
         await vi.advanceTimersByTimeAsync(0);
@@ -571,6 +630,7 @@ describe("owner server video progress", () => {
             const problem = vi.fn();
             const writer = createVideoProgressWriter("file", problem);
             await vi.advanceTimersByTimeAsync(0);
+            writer.observeActivation();
             writer.start();
             writer.save(1, 100);
             await vi.advanceTimersByTimeAsync(0);
@@ -622,6 +682,7 @@ describe("owner server video progress", () => {
         vi.stubGlobal("fetch", fetcher);
         const writer = createVideoProgressWriter("file", problem);
         await vi.advanceTimersByTimeAsync(0);
+        writer.observeActivation();
         writer.start();
         writer.save(8, 100);
         await vi.advanceTimersByTimeAsync(0);
@@ -651,9 +712,11 @@ describe("owner server video progress", () => {
         vi.stubGlobal("fetch", fetcher);
         const writer = createVideoProgressWriter("file", problem);
         await vi.advanceTimersByTimeAsync(0);
+        writer.observeActivation();
         writer.start();
         writer.save(8, 100);
         await vi.advanceTimersByTimeAsync(10000);
+        writer.observeActivation();
         writer.start();
         writer.close();
         await vi.advanceTimersByTimeAsync(0);
@@ -685,6 +748,7 @@ describe("owner server video progress", () => {
         );
         const writer = createVideoProgressWriter("file", problem);
         await vi.advanceTimersByTimeAsync(0);
+        writer.observeActivation();
         writer.start();
         writer.save(1, 100);
         await vi.advanceTimersByTimeAsync(0);

@@ -494,9 +494,12 @@ def test_delayed_activation_cannot_take_over_after_the_new_viewer_saves(
     _, old = desktop
     _samples(old, server)
     pending = []
-    old_writes = []
+    activation_posts = []
+    old_saves = []
 
     def intercept(route):
+        if route.request.method == "POST":
+            activation_posts.append(route.request)
         if route.request.method == held_method:
             pending.append(route)
         else:
@@ -506,8 +509,8 @@ def test_delayed_activation_cannot_take_over_after_the_new_viewer_saves(
     old.on(
         "request",
         lambda request: (
-            old_writes.append(request.method)
-            if "/video-progress" in request.url and request.method in {"POST", "PUT"}
+            old_saves.append(request)
+            if request.url.endswith("/video-progress") and request.method == "PUT"
             else None
         ),
     )
@@ -584,7 +587,86 @@ def test_delayed_activation_cannot_take_over_after_the_new_viewer_saves(
             )
         ).to_be_visible()
         old_dialog.get_by_role("button", name="Close Preview", exact=True).click()
-        assert old_writes == (["POST"] if held_method == "POST" else [])
+        assert len(activation_posts) == (1 if held_method == "POST" else 0)
+        assert old_saves == []
+        assert _position(newer, server, identity) == expected
+    finally:
+        context.close()
+
+
+def test_play_captures_preflight_before_late_saved_position_decision(
+    server, browser, desktop
+):
+    _, old = desktop
+    _samples(old, server)
+    generation_routes = []
+    position_routes = []
+    activation_posts = []
+
+    def generation(route):
+        if route.request.method == "GET":
+            generation_routes.append(route)
+        else:
+            activation_posts.append(route.request)
+            route.continue_()
+
+    def progress(route):
+        if route.request.method == "GET":
+            position_routes.append((route, route.fetch()))
+        else:
+            route.continue_()
+
+    old.route("**/api/v1/files/*/video-progress/session", generation)
+    old.route("**/api/v1/files/*/video-progress", progress)
+    old_dialog, old_player, identity = _open_video(old)
+    old_player.evaluate("el=>el.play()")
+    old.wait_for_function("()=>document.querySelector('movi-player')?.currentTime>0")
+    assert position_routes[0][1].json() == {"progress": None}
+    context = browser.new_context(viewport={"width": 1440, "height": 960})
+    try:
+        newer = context.new_page()
+        _samples(newer, server)
+        newer.bring_to_front()
+        with newer.expect_response(
+            lambda response: (
+                response.request.method == "GET"
+                and response.url.endswith("/video-progress/session")
+            )
+        ):
+            new_dialog, new_player, _ = _open_video(newer)
+        with newer.expect_response(
+            lambda response: (
+                response.request.method == "PUT"
+                and response.url.endswith("/video-progress")
+            )
+        ) as saved:
+            new_player.evaluate("el=>el.play()")
+        assert saved.value.ok
+        with newer.expect_response(
+            lambda response: (
+                response.request.method == "PUT"
+                and response.url.endswith("/video-progress")
+                and response.request.post_data_json["final"]
+            )
+        ) as final:
+            new_dialog.get_by_role("button", name="Close Preview", exact=True).click()
+        assert final.value.ok
+        expected = final.value.json()["progress"]
+        with old.expect_response(
+            lambda response: (
+                response.request.method == "GET"
+                and response.url.endswith("/video-progress/session")
+            )
+        ) as observed:
+            generation_routes.pop().continue_()
+        assert observed.value.json()["generation"]
+        route, response = position_routes.pop()
+        route.fulfill(response=response)
+        expect(
+            old_dialog.get_by_text("Video progress could not be saved", exact=False)
+        ).to_be_visible()
+        old_dialog.get_by_role("button", name="Close Preview", exact=True).click()
+        assert activation_posts == []
         assert _position(newer, server, identity) == expected
     finally:
         context.close()

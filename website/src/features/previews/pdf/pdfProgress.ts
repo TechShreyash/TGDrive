@@ -75,6 +75,7 @@ export function createPdfProgressWriter(
         get closed() {
             return writer.closed;
         },
+        observeActivation: writer.observeActivation,
         start: writer.start,
         save(page: number, count: number) {
             position({ page_number: page, page_count: count, updated_at: 0 });

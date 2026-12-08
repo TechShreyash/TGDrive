@@ -721,9 +721,10 @@ guarantee codec/device playback speed.
 The enhanced preview stores owner and independently authenticated demo-admin
 watch positions on the file's MongoDB node. A share token alone cannot access
 that progress. Starting a writer requires the opaque generation observed before
-activation. The reader captures the generation before user activity. A response
-that arrives after activation cannot confer ownership retroactively. The
-transaction rejects a stale generation and a successful handoff
+activation. A passive preview refreshes the observed generation on foreground.
+Play captures that observation immediately, including while the saved position
+is still loading. A later response cannot confer ownership on that earlier
+action. The transaction rejects a stale generation and a successful handoff
 blocks all later saves from the old writer, including close. Regular saves
 coalesce at the server's interval. Positions follow stable catalog IDs across
 renames, moves and quality changes. V2 recovery snapshots include saved
@@ -733,8 +734,9 @@ Anonymous share and public-demo progress stays in separate browser-local scopes.
 An IndexedDB transaction serializes ownership and bookmark writes across tabs
 for each file, reader type, and scope. Bookmarks still use local storage. An
 active reader also stages its final bookmark synchronously in its own slot so
-a page unload can preserve it. The next handoff folds that bookmark into the
-same browser-local history. Legacy browser keys are read only for local history. Completion saves
+a page unload can preserve it. A cached page keeps its writer, and its next
+accepted save clears the checkpoint. The next handoff folds any remaining
+checkpoint into the same browser-local history. Legacy browser keys are read only for local history. Completion saves
 zero. Opening a preview does not autoplay or overwrite its bookmark. Known
 positions prepare a paused seek; an early Play never jumps when a late read
 arrives, instead offering an explicit choice. Progress failures do not block

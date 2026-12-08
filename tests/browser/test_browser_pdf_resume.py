@@ -118,6 +118,44 @@ def test_owner_pdf_page_crosses_contexts_without_device_import(
         other_context.close()
 
 
+def test_foregrounded_passive_pdf_tab_takes_over_on_navigation(server, desktop):
+    context, older = desktop
+    login(older, server.url)
+    older.get_by_role("button", name="Preview samples", exact=True).press("Enter")
+    expect(older.get_by_role("button", name="long.pdf", exact=True)).to_be_visible()
+    folder_url = older.url
+    old_dialog, identity = _open_pdf(older)
+    newer = context.new_page()
+    newer.goto(folder_url)
+    # Both tabs open the PDF before either claims the bookmark.
+    new_dialog, _ = _open_pdf(newer)
+    assert_rendered_pdf_page(newer, "long.pdf", 1)
+    older.bring_to_front()
+    _page(old_dialog, 4)
+    _saved(older, server, identity, 4)
+    newer.bring_to_front()
+    with newer.expect_response(
+        lambda response: (
+            response.request.method == "GET"
+            and response.url.endswith("/pdf-progress/session")
+        )
+    ) as preflight:
+        newer.evaluate("window.dispatchEvent(new Event('focus'))")
+    assert preflight.value.ok and preflight.value.json()["generation"]
+    _page(new_dialog, 8)
+    saved = _saved(newer, server, identity, 8)
+    with older.expect_response(
+        lambda response: (
+            response.request.method == "PUT"
+            and response.url.endswith("/pdf-progress")
+            and response.request.post_data_json["final"]
+        )
+    ) as stale:
+        old_dialog.get_by_role("button", name="Close Preview", exact=True).click()
+    assert stale.value.status == 409
+    assert _saved(newer, server, identity, 8) == saved
+
+
 def test_pdf_pointer_and_boundary_scroll_do_not_claim_progress(server, desktop):
     _, page = desktop
     login(page, server.url)
@@ -198,8 +236,34 @@ def test_anonymous_pdf_tabs_keep_newer_local_position(server, browser, desktop):
         old_dialog, _ = _open_pdf(older)
         expect(old_dialog.get_by_label("Page", exact=True)).to_have_value("8")
 
-        # Scroll and reload in one JS task, before a regular save can see the new page.
+        # A BFCache checkpoint is synchronous and leaves this reader able to save.
+        owner_key = "tgdrive.reader-owner:pdf:share:" + identity
         next_page = new_dialog.locator('[data-page-number="9"]')
+        expect(next_page).to_have_count(1)
+        assert (
+            next_page.evaluate(
+                """(node, key) => {
+          node.closest('.pdf-scroll').scrollTop = parseFloat(node.style.top);
+          window.dispatchEvent(new PageTransitionEvent('pagehide', {persisted: true}));
+          const slot = key + ':' + localStorage.getItem(key);
+          return JSON.parse(localStorage.getItem(slot))?.page_number;
+        }""",
+                owner_key,
+            )
+            == 9
+        )
+        _page(new_dialog, 10)
+        newer.wait_for_function(
+            """([key, ownerKey, id]) => {
+          const slot = ownerKey + ':' + localStorage.getItem(ownerKey);
+          return JSON.parse(localStorage.getItem(key))?.[id]?.page_number === 10
+            && localStorage.getItem(slot) === null;
+        }""",
+            arg=[key, owner_key, identity],
+        )
+
+        # Scroll and reload in one JS task before a regular save can see the new page.
+        next_page = new_dialog.locator('[data-page-number="11"]')
         expect(next_page).to_have_count(1)
         with newer.expect_navigation(wait_until="domcontentloaded"):
             next_page.evaluate("""node => {
@@ -207,7 +271,7 @@ def test_anonymous_pdf_tabs_keep_newer_local_position(server, browser, desktop):
               location.reload();
             }""")
         new_dialog = preview_dialog(newer)
-        expect(new_dialog.get_by_label("Page", exact=True)).to_have_value("9")
+        expect(new_dialog.get_by_label("Page", exact=True)).to_have_value("11")
         assert owner.request.get(
             server.url + f"/api/v1/files/{identity}/pdf-progress"
         ).json() == {"progress": None}
