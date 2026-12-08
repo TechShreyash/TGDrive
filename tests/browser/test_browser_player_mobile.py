@@ -159,7 +159,7 @@ def test_original_only_phone_settings_menu_is_clear_and_has_no_quality_row(
         expect(menu).to_have_css("opacity", "1")
         expect(player.locator(".movi-controls-container")).to_have_css("opacity", "1")
         _assert_bounded(menu, 390, 844)
-        expect(menu.locator('[data-page="quality"]')).to_have_count(0)
+        expect(menu.locator('[data-page="quality"]')).to_be_hidden()
         expect(player.locator("button.movi-more-btn")).not_to_be_visible()
         expect(settings).to_have_count(1)
         ARTIFACTS.mkdir(parents=True, exist_ok=True)

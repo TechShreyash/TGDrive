@@ -446,7 +446,7 @@ def test_representative_seek_yields_to_early_user_intent(
         assert player.evaluate("element=>!element.paused")
 
 
-def test_video_preview_does_not_poll_or_display_a_stale_server_queue(
+def test_playing_video_does_not_poll_or_display_a_stale_server_queue(
     server: Server, desktop: tuple[Any, Any]
 ) -> None:
     _, page = desktop
@@ -473,9 +473,12 @@ def test_video_preview_does_not_poll_or_display_a_stale_server_queue(
     page.get_by_role("button", name="multitrack.mkv", exact=True).dblclick()
     dialog = preview_dialog(page)
     player = dialog.locator("movi-player")
+    page.wait_for_function("()=>document.querySelector('movi-player')?.duration>0")
     expect(dialog.locator(".advanced-state")).to_have_count(0, timeout=30000)
     expect(dialog.locator(".preview-limit")).to_have_count(0)
     player.locator("button.movi-play-pause").click()
+    page.wait_for_function("()=>document.querySelector('movi-player')?.currentTime>0.5")
+    diagnostics.clear()
     # Real playback advances beyond the former diagnostic polling interval.
     page.wait_for_function("()=>document.querySelector('movi-player')?.currentTime>3")
     assert diagnostics == []
@@ -602,106 +605,18 @@ def _open_settings(player: Any, *, touch: bool) -> Any:
     return menu
 
 
-@pytest.mark.parametrize("touch", [False, True], ids=["desktop", "touch-phone"])
-def test_video_quality_uses_bounded_player_settings_without_a_preview_bar(
-    server: Server, browser: Any, touch: bool
-) -> None:
-    width, height = (390, 844) if touch else (1440, 960)
-    context = browser.new_context(
-        viewport={"width": width, "height": height},
-        has_touch=touch,
-        is_mobile=touch,
-    )
-    page = context.new_page()
-    errors: list[str] = []
-    page.on("pageerror", lambda error: errors.append(str(error)))
-    try:
-        login(page, server.url)
-        for name in ("Preview samples", "multitrack.mkv"):
-            button = page.get_by_role("button", name=name, exact=True)
-            button.tap() if touch else button.press("Enter")
-        dialog = preview_dialog(page)
-        player = dialog.locator("movi-player")
-        page.wait_for_function("()=>document.querySelector('movi-player')?.duration>4")
-        expect(dialog.locator(".preview-quality")).to_have_count(0)
-        expect(
-            dialog.get_by_role("combobox", name="Preview Quality", exact=True)
-        ).to_have_count(0)
-        download = dialog.get_by_role("link", name="Download Original", exact=True)
-        original_download = download.get_attribute("href")
-        player.evaluate(
-            "async element=>{await element.pause();await element.player.seek(2)}"
-        )
-        page.wait_for_function(
-            "()=>Math.abs(document.querySelector('movi-player').currentTime-2)<0.2"
-        )
-        menu = _open_settings(player, touch=touch)
-        for name in ("Ambient mode", "Stable volume"):
-            expect(menu.get_by_role("button", name=name, exact=True)).to_be_visible()
-        quality = menu.locator('.movi-settings-row[data-page="quality"]')
-        quality.tap() if touch else quality.click()
-        expect(menu.locator(".movi-settings-page-title")).to_have_text("Quality")
-        original = menu.get_by_role("button", name="Original", exact=True)
-        expect(original).to_be_visible()
-        expect(original).to_have_attribute("aria-pressed", "true")
-        back = menu.locator(".movi-settings-back")
-        back.tap() if touch else back.click()
-        expect(quality).to_be_visible()
-        quality.tap() if touch else quality.click()
-        expect(
-            menu.get_by_role("group", name="Video quality", exact=True)
-        ).to_be_visible()
-        alternate = menu.get_by_role(
-            "button", name="Fixture alternate source", exact=True
-        )
-        expect(alternate).to_be_visible()
-        assert player.evaluate("element=>element.scrollLeft===0&&element.scrollTop===0")
-        bounds = menu.bounding_box()
-        assert bounds is not None
-        assert bounds["x"] >= -1 and bounds["x"] + bounds["width"] <= width + 1
-        assert bounds["y"] >= -1 and bounds["y"] + bounds["height"] <= height + 1
-        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
-        ARTIFACTS.mkdir(parents=True, exist_ok=True)
-        kind = "touch-phone" if touch else "desktop"
-        page.screenshot(path=ARTIFACTS / f"video-quality-settings-{kind}.png")
-        player.evaluate("element=>window.previousQualityPlayer=element")
-        alternate.tap() if touch else alternate.click()
-        page.wait_for_function("""()=>{
-          const player=document.querySelector('movi-player');
-          return player&&player!==window.previousQualityPlayer&&player.duration>4;
-        }""")
-        page.wait_for_function(
-            "()=>Math.abs(document.querySelector('movi-player').currentTime-2)<0.2"
-        )
-        assert player.evaluate("element=>element.paused")
-        expect(player.locator(".movi-poster-overlay")).to_be_hidden()
-        assert player.get_attribute("poster") is None
-        assert player.get_attribute("postertime") is None
-        expect(download).to_have_attribute("href", original_download)
-        expect(dialog.locator(".preview-quality")).to_have_count(0)
-        menu = _open_settings(player, touch=touch)
-        quality.tap() if touch else quality.click()
-        expect(alternate).to_have_attribute("aria-pressed", "true")
-        player.evaluate("element=>window.previousQualityPlayer=element")
-        original.tap() if touch else original.click()
-        page.wait_for_function("""()=>{
-          const player=document.querySelector('movi-player');
-          return player&&player!==window.previousQualityPlayer&&player.duration>4;
-        }""")
-        page.wait_for_function(
-            "()=>Math.abs(document.querySelector('movi-player').currentTime-2)<0.2"
-        )
-        assert player.evaluate("element=>element.paused")
-        expect(download).to_have_attribute("href", original_download)
-        assert errors == []
-    finally:
-        context.close()
-
-
-def test_video_without_alternate_sources_has_no_quality_row_or_preview_bar(
+def test_video_uses_original_even_when_the_media_api_advertises_an_alternate(
     server: Server, desktop: tuple[Any, Any]
 ) -> None:
     _, page = desktop
+    requests = []
+    page.on("request", lambda request: requests.append(request.url))
+    page.route(
+        "**/api/v1/media?*",
+        lambda route: route.fulfill(
+            json={"variants": [{"id": "fixture-alt", "label": "720p"}]}
+        ),
+    )
     login(page, server.url)
     page.get_by_role("button", name="Preview samples", exact=True).press("Enter")
     page.get_by_role("button", name="movtext-subtitles.mp4", exact=True).press("Enter")
@@ -710,55 +625,10 @@ def test_video_without_alternate_sources_has_no_quality_row_or_preview_bar(
     page.wait_for_function("()=>document.querySelector('movi-player')?.duration>4")
     expect(dialog.locator(".preview-quality")).to_have_count(0)
     menu = _open_settings(player, touch=False)
-    expect(menu.locator('.movi-settings-row[data-page="quality"]')).to_have_count(0)
-
-
-def test_quality_switch_in_fullscreen_keeps_video_position_and_f_exits(
-    server: Server, desktop: tuple[Any, Any]
-) -> None:
-    _, page = desktop
-    media_requests: list[str] = []
-    page.on(
-        "request",
-        lambda request: (
-            media_requests.append(request.url)
-            if "/file?" in request.url and request.method == "GET"
-            else None
-        ),
+    expect(menu.locator('.movi-settings-row[data-page="quality"]')).to_be_hidden()
+    expect(menu.get_by_role("button", name="Play compatible version")).to_have_count(0)
+    assert not any(
+        "/api/v1/media?" in url or "/api/v1/playback/" in url for url in requests
     )
-    login(page, server.url)
-    page.get_by_role("button", name="Preview samples", exact=True).press("Enter")
-    page.get_by_role("button", name="multitrack.mkv", exact=True).press("Enter")
-    dialog = preview_dialog(page)
-    player = dialog.locator("movi-player")
-    page.wait_for_function("()=>document.querySelector('movi-player')?.duration>4")
-    player.evaluate(
-        "async element=>{await element.pause();await element.player.seek(2)}"
-    )
-    page.wait_for_function(
-        "()=>Math.abs(document.querySelector('movi-player').currentTime-2)<0.2"
-    )
-    dialog.get_by_role("button", name="Enter Fullscreen", exact=True).click()
-    page.wait_for_function(
-        "()=>document.fullscreenElement===document.querySelector('movi-player')"
-    )
-    menu = _open_settings(player, touch=False)
-    menu.locator('.movi-settings-row[data-page="quality"]').click()
-    player.evaluate("element=>window.fullscreenQualityPlayer=element")
-    menu.get_by_role("button", name="Fixture alternate source", exact=True).click()
-    page.wait_for_function("""()=>{
-      const player=document.querySelector('movi-player');
-      return player&&player!==window.fullscreenQualityPlayer&&player.duration>4;
-    }""")
-    page.wait_for_function(
-        "()=>Math.abs(document.querySelector('movi-player').currentTime-2)<0.2"
-    )
-    assert player.evaluate("element=>element.paused")
-    assert player.evaluate("element=>!!document.fullscreenElement?.contains(element)")
-    assert any("quality=fixture-same-bytes" in url for url in media_requests)
-    expect(player).to_be_focused()
-    player.press("f")
-    page.wait_for_function("()=>!document.fullscreenElement")
-    expect(
-        dialog.get_by_role("button", name="Enter Fullscreen", exact=True)
-    ).to_be_focused()
+    ranges = [url for url in requests if "/file?" in url]
+    assert ranges and all("quality=" not in url for url in ranges)

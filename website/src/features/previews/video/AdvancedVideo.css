@@ -230,39 +230,10 @@
     padding: 8px 10px;
     font-size: 14px;
 }
-.advanced-quality-list {
-    display: grid;
-    gap: 2px;
-}
-.advanced-quality-list button {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    width: 100%;
-    min-height: 44px;
-    padding: 10px 12px;
-    border: 0;
-    border-radius: 4px;
-    background: transparent;
-    color: inherit;
-    font: inherit;
-    font-size: 14px;
-    text-align: start;
-    cursor: pointer;
-}
-.advanced-quality-list button:hover,
-.advanced-quality-list button[aria-pressed="true"] {
-    background: #303236;
-}
-.advanced-quality-list button span {
-    min-width: 0;
-    overflow-wrap: anywhere;
-}
-.advanced-quality-list svg {
-    flex-shrink: 0;
-    width: 18px;
-    height: 18px;
+/* Movi can show these inline when a container embeds multiple picture tracks. */
+.movi-quality-container,
+.movi-settings-row[data-page="quality"] {
+    display: none !important;
 }
 .movi-settings-row:hover,
 .movi-settings-row:active {

@@ -527,7 +527,9 @@ async def stream_telegram_file(
 
         if quality not in (None, "", "original") and not download:
             select = getattr(client, "select_media_variant", None)
-            if not callable(select):
+            # Alternate sizes are available for Telegram photos. Document
+            # playback always uses the stored original, including legacy videos.
+            if getattr(message, "photo", None) is None or not callable(select):
                 raise TelegramVariantNotFound("This media quality is unavailable")
             try:
                 message = select(message, quality)

@@ -131,28 +131,7 @@ class FixtureClient:
             "is_original": True,
             "size": len(self.payloads[message.id]),
         }
-        # This source-switch fixture deliberately reuses the real MKV bytes.
-        # It exercises player replacement and HTTP Range, not Telegram encoding.
-        variants = (
-            [
-                {
-                    **original,
-                    "id": "fixture-same-bytes",
-                    "label": "Fixture alternate source",
-                    "is_original": False,
-                }
-            ]
-            if self.payloads[message.id].startswith(b"\x1aE\xdf\xa3")
-            else []
-        )
-        return {"original": original, "variants": variants}
-
-    def select_media_variant(self, message: Any, quality_id: str) -> Any:
-        if quality_id == "fixture-same-bytes" and self.payloads[message.id].startswith(
-            b"\x1aE\xdf\xa3"
-        ):
-            return message
-        raise ValueError("The fixture media variant is unavailable")
+        return {"original": original, "variants": []}
 
     async def stream_media(self, message: Any, *, limit: int, offset: int):
         content = self.payloads[message.id]
@@ -1367,6 +1346,33 @@ async def seed_large_pdf(request: Request):
         "pages": 48,
         "single": runtime.preview_path + "/" + single["id"],
         "split": runtime.preview_path + "/" + split["id"],
+    }
+
+
+@app.post("/__test__/encrypted-video")
+async def seed_encrypted_video(request: Request):
+    from tests.support.media_fixtures import build_parts
+    from tgdrive.core import encryption
+
+    _control(request)
+    name = "encrypted-original.mkv"
+    content = (
+        Path(__file__).resolve().parents[1] / "fixtures" / "multitrack.mkv"
+    ).read_bytes()
+    boundary = len(content) // 3
+    chunks = (content[:boundary], content[boundary:])
+    parts = build_parts(chunks, identities=False)
+    for part, chunk in zip(parts, chunks, strict=True):
+        part["message_id"] = 951 + part["index"]
+        part["nonce"] = encryption.new_nonce()
+        runtime.payloads[part["message_id"]] = encryption.crypt(part["nonce"], 0, chunk)
+    item = runtime.store.add_file(
+        runtime.preview_path, name, parts[0]["message_id"], len(content), parts=parts
+    )
+    return {
+        "name": name,
+        "path": runtime.preview_path + "/" + item["id"],
+        "boundary": boundary,
     }
 
 
