@@ -562,6 +562,16 @@ function deletionReturnedToTrash(status: string) {
     return status !== "completed" && deletionTerminal.has(status);
 }
 
+function deletionChangedTrashVisibility(
+    before: string | undefined,
+    after: string,
+) {
+    return (
+        before !== undefined &&
+        deletionReturnedToTrash(before) !== deletionReturnedToTrash(after)
+    );
+}
+
 export class TransferManager {
     recoveryWarning = "";
     private items: Transfer[] = [];
@@ -920,11 +930,7 @@ export class TransferManager {
         this.deletionUpdates.set(id, ++this.deletionVersion);
         this.updateDeletionProgress();
         this.publish(false);
-        if (
-            previous &&
-            deletionReturnedToTrash(previous.status) !==
-                deletionReturnedToTrash(job.status)
-        )
+        if (deletionChangedTrashVisibility(previous?.status, job.status))
             window.dispatchEvent(
                 new CustomEvent("tgdrive:files-changed", {
                     detail: { deletion: true },
@@ -2461,14 +2467,12 @@ export class TransferManager {
                 if (!deletionTerminal.has(job.status))
                     this.noticedDeletions.add(job.id);
             this.updateDeletionProgress();
-            const deletionChanged = this.deletionJobs.some((job) => {
-                const previous = previousDeletions.get(job.id);
-                return (
-                    previous !== undefined &&
-                    deletionReturnedToTrash(previous) !==
-                        deletionReturnedToTrash(job.status)
-                );
-            });
+            const deletionChanged = this.deletionJobs.some((job) =>
+                deletionChangedTrashVisibility(
+                    previousDeletions.get(job.id),
+                    job.status,
+                ),
+            );
             this.mergeDismissed(this.historyStorageDirty);
             const changed: Transfer[] = [];
             const clearedKeys = new Set<string>();
