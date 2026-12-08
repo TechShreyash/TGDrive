@@ -243,6 +243,7 @@ function getLocation() {
             ? section!
             : "cache",
         previewId: url.searchParams.get("preview") || "",
+        previewFromListing: window.history.state?.tgdrivePreview === true,
         position: listingPosition(),
         returningToListing: false,
         highlightId:
@@ -1528,7 +1529,12 @@ export default function App() {
     }, [directory.breadcrumbs, isPublic, isFiles, isSearch, view]);
     useEffect(() => {
         if (!location.previewId) previewLookup.current = "";
-        if (!location.previewId || loading || listingPending || !isFiles)
+        if (
+            !location.previewId ||
+            loading ||
+            listingPending ||
+            (view !== "files" && !(isMarked && location.previewFromListing))
+        )
             return;
         const item = isMarked
             ? marked.rows.find((row) => row.id === location.previewId)
@@ -1561,8 +1567,9 @@ export default function App() {
         };
     }, [
         location.previewId,
+        location.previewFromListing,
         directory.contents,
-        isFiles,
+        view,
         isMarked,
         marked.rows,
         loading,
