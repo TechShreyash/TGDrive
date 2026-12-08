@@ -114,7 +114,9 @@ class Transport:
             )
         return result
 
-    async def publish(self, channel, path, *, random_id, caption, pin):
+    async def publish(
+        self, channel, path, *, random_id, caption, pin, expected_size, expected_sha256
+    ):
         self.remote.calls.append(("publish", channel, random_id))
         if channel == self.remote.publish_error_channel:
             raise ReplicaTransportError("Primary unavailable.", "REPLICA_ACCESS")
@@ -125,6 +127,9 @@ class Transport:
                 channel, path.read_bytes()
             )
         result = self.remote.receipts[identity]
+        content = self.remote.messages[channel, result]
+        assert len(content) == expected_size
+        assert hashlib.sha256(content).hexdigest() == expected_sha256
         if pin:
             self.remote.pins[channel] = result
         if self.remote.lose_publish_response_channel == channel:
@@ -389,6 +394,63 @@ async def test_manual_channel_recovery_respects_saved_provider_deadline(
         assert replica.journal.get("recovery") is None
         assert remote.instances == previous_instances
         assert remote.calls == previous_calls
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_startup_discovery_does_not_change_or_bypass_a_saved_wait(tmp_path):
+    from tgdrive.settings.managed_settings import SettingsProblem
+
+    _, store, remote, replica, _config = setup(tmp_path)
+    try:
+        deadline = time.time() + 120
+        error = {"code": "REPLICA_FLOOD_WAIT", "retry_at": deadline}
+        replica.update(phase="waiting", error=error)
+        with pytest.raises(SettingsProblem, match="retry time") as skipped:
+            await replica.discover_backup()
+        # Startup records inconclusive discovery, including a saved wait.
+        replica._record_failure(skipped.value)
+        assert replica.status()["error"] == error
+        assert remote.instances == []
+        assert replica.journal.get("candidate") is None
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("activated", [False, True])
+async def test_replacement_inspection_wait_keeps_prepared_recovery(
+    tmp_path, monkeypatch, activated
+):
+    _, store, _remote, replica, config = setup(tmp_path)
+    monkeypatch.setattr(replica, "start", lambda: None)
+    try:
+        await replica._sync(config)
+        await replica.inspect_recovery(BACKUP, TOKEN, replica.key())
+        token = "345678:" + "z" * 30
+        await replica.recover_to(REPLACEMENT, token, str(REPLACEMENT))
+        await replica._recover_copy(replica.journal.get("recovery"))
+        if activated:
+            replica.activate()
+        prior = replica.status()
+        expected_phase = "restart_required" if activated else "ready_to_activate"
+        assert prior["phase"] == expected_phase
+        assert prior["recovery_candidate"]["complete"]
+
+        async def rate_limited(self, channel, **kwargs):
+            raise ReplicaTransportError(
+                "Telegram requested a pause.", "REPLICA_FLOOD_WAIT", retry_after=120
+            )
+
+        monkeypatch.setattr(Transport, "inspect", rate_limited)
+        with pytest.raises(ReplicaTransportError, match="Telegram requested a pause"):
+            await replica.inspect_recovery(BACKUP, TOKEN, replica.key())
+
+        after = replica.status()
+        assert after["phase"] == expected_phase
+        assert after["recovery_candidate"] == prior["recovery_candidate"]
+        assert after["error"]["retry_at"] > time.time()
     finally:
         await dispose(replica, store)
 
@@ -2475,6 +2537,49 @@ async def test_backup_rechecks_the_first_pin_after_final_publication(
         assert replica.status()["restore_point"] == confirmed
         assert replica.status()["protected_revision"] == confirmed["revision"]
         assert remote.pins[BACKUP] == confirmed["backup_message_id"]
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("final_pin", [False, True], ids=["between-copies", "commit"])
+async def test_disabled_recovery_cannot_publish_after_resume(
+    tmp_path, monkeypatch, final_pin
+):
+    _, store, remote, replica, config = setup(tmp_path)
+    monkeypatch.setattr(replica, "start", lambda: None)
+    try:
+        await replica._sync(config)
+        prior = replica.status()["restore_point"]
+        archive = replica.backup_file()
+        assert archive is not None
+        await replica.inspect_recovery(BACKUP, TOKEN, replica.key())
+        token = "345678:" + "z" * 30
+        await replica.recover_to(REPLACEMENT, token, str(REPLACEMENT))
+        original_pin = Transport.pinned_message
+
+        async def abandon_after_publish(self, channel):
+            result = await original_pin(self, channel)
+            if channel == BACKUP and any(
+                call[:2] == ("publish", REPLACEMENT if final_pin else BACKUP)
+                for call in remote.calls
+            ):
+                await replica.action("disable")
+                await replica.action("resume")
+            return result
+
+        remote.calls.clear()
+        monkeypatch.setattr(Transport, "pinned_message", abandon_after_publish)
+        async with replica._operation:
+            await replica._recover_copy(replica.journal.get("recovery"))
+
+        assert replica.journal.get("recovery") is None
+        assert replica.status()["restore_point"] == prior
+        assert replica.backup_file() == archive
+        assert archive.is_file()
+        assert [call[1] for call in remote.calls if call[0] == "publish"] == (
+            [BACKUP, REPLACEMENT] if final_pin else [BACKUP]
+        )
     finally:
         await dispose(replica, store)
 

@@ -903,20 +903,38 @@ async def test_unresolved_numeric_channel_reports_access_without_provider_detail
         await transport.close()
 
 
+def expected_capsule(path):
+    content = path.read_bytes()
+    return {
+        "expected_size": len(content),
+        "expected_sha256": hashlib.sha256(content).hexdigest(),
+    }
+
+
 @pytest.mark.asyncio
 async def test_publish_verifies_remote_capsule_then_pins_backup(tmp_path):
     transport, native = await started()
     source = tmp_path / "snapshot.tgdb"
     source.write_bytes(b"authenticated encrypted bytes")
     result = await transport.publish(
-        BACKUP, source, random_id=12, caption="TGDrive replica", pin=True
+        BACKUP,
+        source,
+        random_id=12,
+        caption="TGDrive replica",
+        pin=True,
+        **expected_capsule(source),
     )
     assert result == 901 and native.pins[BACKUP] == 901
     assert native.uploads[0]["file_name"] == BACKUP_NAME
     assert native.downloads[0][1]["file_size"] == source.stat().st_size
     assert native.messages[BACKUP, 901].document.attributes[0].file_name == BACKUP_NAME
     result = await transport.publish(
-        MAIN, source, random_id=13, caption="TGDrive replica", pin=False
+        MAIN,
+        source,
+        random_id=13,
+        caption="TGDrive replica",
+        pin=False,
+        **expected_capsule(source),
     )
     assert result == 902 and MAIN not in native.pins
 
@@ -939,6 +957,7 @@ async def test_cancelled_publish_drains_file_worker_before_closing(
     transport, native = await started()
     path = tmp_path / "snapshot.tgdb"
     path.write_bytes(b"authenticated encrypted bytes")
+    expected = expected_capsule(path)
     entered, release, finished = threading.Event(), threading.Event(), threading.Event()
     handles = []
     original_open, original_digest = Path.open, hashlib.file_digest
@@ -969,7 +988,14 @@ async def test_cancelled_publish_drains_file_worker_before_closing(
     monkeypatch.setattr(Path, "open", opening)
     monkeypatch.setattr(hashlib, "file_digest", digest)
     task = asyncio.create_task(
-        transport.publish(BACKUP, path, random_id=12, caption="safe", pin=True)
+        transport.publish(
+            BACKUP,
+            path,
+            random_id=12,
+            caption="safe",
+            pin=True,
+            **expected,
+        )
     )
     try:
         assert await asyncio.to_thread(entered.wait, 2)
@@ -1009,9 +1035,38 @@ async def test_publish_does_not_pin_when_remote_size_or_bytes_do_not_match(tmp_p
 
     native.iter_download = corrupt
     with pytest.raises(ReplicaTransportError) as error:
-        await transport.publish(BACKUP, source, random_id=12, caption="safe", pin=True)
+        await transport.publish(
+            BACKUP,
+            source,
+            random_id=12,
+            caption="safe",
+            pin=True,
+            **expected_capsule(source),
+        )
     assert error.value.code == "REPLICA_VERIFY_FAILED"
     assert not native.pins
+
+
+@pytest.mark.asyncio
+async def test_publish_rejects_changed_staged_archive_against_saved_digest(tmp_path):
+    transport, native = await started()
+    source = tmp_path / "snapshot.tgdb"
+    original = b"authenticated encrypted bytes"
+    source.write_bytes(bytes(len(original)))
+    native.pins[BACKUP] = 700
+    with pytest.raises(ReplicaTransportError, match="archive changed") as error:
+        await transport.publish(
+            BACKUP,
+            source,
+            random_id=12,
+            caption="safe",
+            pin=True,
+            expected_size=len(original),
+            expected_sha256=hashlib.sha256(original).hexdigest(),
+        )
+    assert error.value.code == "REPLICA_VERIFY_FAILED"
+    assert not native.uploads
+    assert native.pins[BACKUP] == 700
 
 
 @pytest.mark.asyncio
@@ -1021,7 +1076,15 @@ async def test_publish_rejects_large_capsule_without_upload(tmp_path):
     with source.open("wb") as handle:
         handle.truncate(MAX_CAPSULE_BYTES + 1)
     with pytest.raises(ReplicaTransportError) as error:
-        await transport.publish(BACKUP, source, random_id=12, caption="safe", pin=True)
+        await transport.publish(
+            BACKUP,
+            source,
+            random_id=12,
+            caption="safe",
+            pin=True,
+            expected_size=MAX_CAPSULE_BYTES + 1,
+            expected_sha256="a" * 64,
+        )
     assert error.value.code == "REPLICA_ARCHIVE_TOO_LARGE"
     assert native.uploads == []
 

@@ -620,7 +620,10 @@ class ChannelReplica:
                 raise
 
     def _record_failure(self, error):
-        if self._resource_error():
+        if (
+            self._resource_error()
+            or getattr(error, "code", None) == "REPLICA_RETRY_PENDING"
+        ):
             return error
         from pymongo.errors import ConnectionFailure, PyMongoError
 
@@ -705,22 +708,24 @@ class ChannelReplica:
             )
         # Log the exception class, never arbitrary provider text or credentials.
         logger.warning("Independent backup failed: type=%s code=%s", failure_type, code)
-        phase = self.journal.get("status", {}).get("phase")
-        self.update(
-            phase=(
-                phase
-                if phase in {"paused", "disabled"}
-                else "waiting"
-                if retryable
-                else "error"
-            ),
-            error={
-                "code": code,
-                "detail": detail[:400],
-                "action": action,
-                "retry_at": time.time() + delay if retryable else 0,
-            },
-        )
+        with self.journal.lock:
+            phase = self.journal.get("status", {}).get("phase")
+            self.update(
+                phase=(
+                    phase
+                    if phase
+                    in {"paused", "disabled", "ready_to_activate", "restart_required"}
+                    else "waiting"
+                    if retryable
+                    else "error"
+                ),
+                error={
+                    "code": code,
+                    "detail": detail[:400],
+                    "action": action,
+                    "retry_at": time.time() + delay if retryable else 0,
+                },
+            )
         self.report("error", detail[:400])
         return error
 
@@ -1324,7 +1329,11 @@ class ChannelReplica:
                     "Check the backing-capacity probe and free space, then retry.",
                     status=503 if isinstance(error, CapacityUnavailable) else 507,
                 ) from None
-        staged = decode_bundle(read_private(path), key)
+        content = read_private(path)
+        ciphertext_digest = hashlib.sha256(content).hexdigest()
+        size = len(content)
+        staged = decode_bundle(content, key)
+        del content
         if (
             staged["catalog"] != catalog
             or staged["replica_catalog"] != replica
@@ -1334,8 +1343,6 @@ class ChannelReplica:
             raise ValueError(
                 "The staged recovery bundle does not match this restore point"
             )
-        with path.open("rb") as content:
-            ciphertext_digest = hashlib.file_digest(content, "sha256").hexdigest()
         credentials_digest = hashlib.sha256(
             json.dumps(credentials, sort_keys=True).encode()
         ).hexdigest()
@@ -1344,7 +1351,7 @@ class ChannelReplica:
             path,
             staged["version"],
             ciphertext_digest,
-            path.stat().st_size,
+            size,
             credentials_digest,
         )
 
@@ -1357,9 +1364,15 @@ class ChannelReplica:
                 status=409,
             )
 
-    def _confirm_publication(self, values):
+    def _publication_active(self, expected_recovery):
+        state = self.journal.get_many({"status": {}, "recovery": None})
+        return state["recovery"] == expected_recovery and state["status"].get(
+            "phase"
+        ) not in {"paused", "disabled"}
+
+    def _confirm_publication(self, expected_recovery, values):
         with self.journal.lock:
-            if self.journal.get("status", {}).get("phase") in {"paused", "disabled"}:
+            if not self._publication_active(expected_recovery):
                 return False
             self.journal.set_many(values)
             return True
@@ -1379,6 +1392,7 @@ class ChannelReplica:
         recovery_token=None,
         staged_value=None,
         staged_options=None,
+        expected_recovery=None,
     ):
         previous_file = await _worker(self.journal.get, "backup_file")
         (
@@ -1412,15 +1426,19 @@ class ChannelReplica:
         )
         ids = []
         for channel, pin in [(target, True), (source, pin_source)]:
-            if await self._stopped():
+            if not await _worker(self._publication_active, expected_recovery):
                 return None
             identity = f"bundle:{channel}:{ciphertext_digest}"
             random_id, message = await _worker(self.journal.intent, identity, size)
+            if not await _worker(self._publication_active, expected_recovery):
+                return None
             if message is None:
                 message = await transport.publish(
                     channel,
                     path,
                     random_id=random_id,
+                    expected_size=size,
+                    expected_sha256=ciphertext_digest,
                     caption="TGDrive encrypted recovery backup"
                     if database is not None or staged_value is not None
                     else "TGDrive independent recovery bundle v1",
@@ -1431,17 +1449,18 @@ class ChannelReplica:
                 await transport.verify_capsule(
                     channel, message, size, ciphertext_digest
                 )
-            if await self._stopped():
+            if not await _worker(self._publication_active, expected_recovery):
                 return None
             if pin:
                 await self._check_publication_pin(transport, channel, message)
             ids.append(message)
         # The first pin can change while work on the second channel is in flight.
-        if await self._stopped():
+        if not await _worker(self._publication_active, expected_recovery):
             return None
         await self._check_publication_pin(transport, target, ids[0])
         confirmed = await _worker(
             self._confirm_publication,
+            expected_recovery,
             {
                 "restore_point": {
                     "source_channel": source,
@@ -1850,6 +1869,7 @@ class ChannelReplica:
         """
         from tgdrive.replication.replica_transport import ReplicaTransportError
 
+        await _worker(self._check_recovery_wait)
         channel = self.settings.storage_channel
         key = self.key()
         last = None
@@ -1953,6 +1973,7 @@ class ChannelReplica:
             raise SettingsProblem(
                 "Telegram is waiting before recovery can retry. "
                 "Wait for the displayed retry time.",
+                code="REPLICA_RETRY_PENDING",
                 status=409,
             )
 
@@ -2362,6 +2383,7 @@ class ChannelReplica:
                     database=rebased,
                     recovery_token=candidate["token"],
                     pin_source=True,
+                    expected_recovery=recovery,
                 )
                 if published is None:
                     return
@@ -2380,6 +2402,7 @@ class ChannelReplica:
                     restored,
                     credentials,
                     candidate["key"],
+                    expected_recovery=recovery,
                 )
                 if published is None:
                     return
@@ -2523,6 +2546,7 @@ class ChannelReplica:
                     pin_source=True,
                     staged_value=candidate,
                     staged_options=options,
+                    expected_recovery=recovery,
                 )
                 if published is None:
                     return

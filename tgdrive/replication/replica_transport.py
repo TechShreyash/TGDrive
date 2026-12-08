@@ -838,6 +838,8 @@ class ReplicaTransport:
         caption: str,
         pin: bool,
         filename: str,
+        expected_size: int,
+        expected_sha256: str,
     ) -> int:
         client = self._ready()
         channel, random_id, path = _channel(channel), _random(random_id), Path(path)
@@ -857,6 +859,11 @@ class ReplicaTransport:
                 digest = await _worker(
                     lambda: hashlib.file_digest(source, "sha256").hexdigest()
                 )
+                if size != expected_size or digest != expected_sha256:
+                    raise ReplicaTransportError(
+                        "The staged recovery archive changed before publication.",
+                        "REPLICA_VERIFY_FAILED",
+                    )
                 source.seek(0)
                 uploaded = await self._request(
                     "upload_recovery_bundle",
@@ -886,7 +893,9 @@ class ReplicaTransport:
                 ),
             )
             identity = await self._sent(channel, result, random_id)
-            await self._verify_capsule(channel, identity, size, digest, filename)
+            await self._verify_capsule(
+                channel, identity, expected_size, expected_sha256, filename
+            )
             if pin:
                 await self._request(
                     "messages.updatePinnedMessage",
@@ -976,7 +985,15 @@ class ReplicaTransport:
         )
 
     async def publish(
-        self, channel: int, path: Path, *, random_id: int, caption: str, pin: bool
+        self,
+        channel: int,
+        path: Path,
+        *,
+        random_id: int,
+        caption: str,
+        pin: bool,
+        expected_size: int,
+        expected_sha256: str,
     ) -> int:
         return await self._publish(
             channel,
@@ -985,4 +1002,6 @@ class ReplicaTransport:
             caption=caption,
             pin=pin,
             filename=BACKUP_NAME,
+            expected_size=expected_size,
+            expected_sha256=expected_sha256,
         )
