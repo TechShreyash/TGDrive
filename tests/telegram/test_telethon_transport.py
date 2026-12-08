@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from itertools import count
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -15,6 +17,9 @@ from telethon.errors import (
     FilerefUpgradeNeededError,
 )
 
+from tgdrive.media import media_scheduler
+from tgdrive.media.media_scheduler import MediaScheduler
+from tgdrive.telegram import clients
 from tgdrive.telegram.clients import Client, TelegramMessage
 
 MIB = 1024**2
@@ -206,6 +211,73 @@ async def test_send_replays_real_raw_request_with_the_persisted_random_id(
         for call in cast(AsyncMock, client._upload_parts).await_args_list
     )
     native.get_messages.assert_awaited_once_with(CHANNEL, ids=77)
+
+
+async def test_upload_pipeline_reduction_drains_parts_before_admitting_more(
+    tmp_path, monkeypatch
+):
+    first_two_sent = asyncio.Event()
+    first_collected = asyncio.Event()
+    release = [asyncio.Event() for _ in range(3)]
+    submitted = []
+
+    class MultipartTransport(NativeTransport):
+        async def __call__(self, request: Any) -> Any:
+            if isinstance(request, functions.upload.SaveFilePartRequest):
+                index = request.file_part
+                submitted.append(index)
+                if index == 1:
+                    first_two_sent.set()
+                await release[index].wait()
+                return True
+            return await super().__call__(request)
+
+    async def progress(acknowledged, _length):
+        if acknowledged == MIB // 2:
+            first_collected.set()
+
+    async def read_inline(call, *args):
+        return call(*args)
+
+    clock = count()
+    monkeypatch.setattr(clients, "_worker", read_inline)
+    monkeypatch.setattr(
+        media_scheduler, "time", SimpleNamespace(monotonic=lambda: next(clock))
+    )
+    client = Client.__new__(Client)
+    client.native = cast(Any, MultipartTransport())
+    client._media_scheduler = MediaScheduler()
+    client.configure_transport(upload_pipeline=2, request_limit=8, parts_per_second=48)
+    staged = tmp_path / "file.bin"
+    staged.write_bytes(b"a" * (3 * MIB // 2))
+
+    async with asyncio.timeout(2), asyncio.TaskGroup() as tasks:
+        send = tasks.create_task(
+            client.send_staged(
+                CHANNEL,
+                staged,
+                file_name=staged.name,
+                random_id=17,
+                progress=progress,
+                generate_thumbnail=False,
+            )
+        )
+        try:
+            await first_two_sent.wait()
+            client.configure_transport(
+                upload_pipeline=1, request_limit=8, parts_per_second=48
+            )
+            release[0].set()
+            await first_collected.wait()
+            # Give the producer's newly scheduled RPC, if any, one turn to run.
+            await asyncio.sleep(0)
+            assert submitted == [0, 1]
+        finally:
+            for part in release:
+                part.set()
+
+    assert send.result().id == 77
+    assert submitted == [0, 1, 2]
 
 
 @pytest.mark.asyncio

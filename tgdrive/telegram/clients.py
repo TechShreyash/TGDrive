@@ -1153,7 +1153,7 @@ class Client:
 
         try:
             for index in range(part_count):
-                if len(pending) >= self._upload_pipeline:
+                while len(pending) >= self._upload_pipeline:
                     await collect()
                 # FileWindow must outlive reads through repeated cancellation.
                 payload = await _worker(source.read, part_size)

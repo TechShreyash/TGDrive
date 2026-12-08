@@ -2,17 +2,22 @@ from __future__ import annotations
 
 import asyncio
 import time
+from itertools import count
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar, cast
 from unittest.mock import AsyncMock
 
 import pytest
+from pydantic import SecretStr
 from telethon.errors import FloodPremiumWaitError, FloodWaitError
 
 import tgdrive.telegram.clients as clients
 from tests.support.mongo_fixtures import register_test_backend
+from tgdrive.core import governor
 from tgdrive.core.config import Settings
+from tgdrive.media import media_scheduler
+from tgdrive.settings.performance_preferences import get_performance_settings
 from tgdrive.telegram.connection_errors import TelegramConnectionError
 
 
@@ -264,6 +269,114 @@ async def test_main_bot_bootstraps_storage_with_a_separate_bot_mode_session(
         assert len({item.session.filename for item in NativeClient.instances}) == 2
     finally:
         await bot.stop()
+        await pool.stop()
+
+
+async def test_live_request_limit_reaches_main_bot_and_replaced_pool_client(
+    tmp_path, monkeypatch, mongo_backend
+):
+    value = settings(
+        tmp_path,
+        BOT_TOKENS="123456:" + "x" * 30,
+        STRING_SESSIONS="",
+        MAIN_BOT_TOKEN="123456:" + "x" * 30,
+        TELEGRAM_ADMIN_IDS="1",
+        TELEGRAM_REQUEST_LIMIT=2,
+    )
+    pool = clients.build_client_pool(value)
+    bot = clients.build_bot_mode_client(value)
+    assert bot is not None
+    state = SimpleNamespace(
+        mongo=mongo_backend, pool=pool, bot_mode=SimpleNamespace(client=bot)
+    )
+    service = get_performance_settings(value, state)
+    await service.initialize()
+
+    # Feed the normal governor application path a changed effective ceiling.
+    decide = governor.decide
+
+    request_limit = 1
+
+    def change_request_limit(measurements, previous, policy):
+        report = decide(measurements, previous, policy)
+        report["values"]["telegram_request_limit"] = request_limit
+        return report
+
+    monkeypatch.setattr(governor, "decide", change_request_limit)
+    monkeypatch.setattr(
+        governor,
+        "measure",
+        lambda *_: {
+            "memory_available": None,
+            "cpus": 1,
+            "disk_total": 100 * governor.GIB,
+            "disk_free": 50 * governor.GIB,
+        },
+    )
+
+    # Advance past request-rate spacing without wall-clock waits.
+    clock = count()
+    monkeypatch.setattr(
+        media_scheduler,
+        "time",
+        SimpleNamespace(monotonic=lambda: next(clock), time=time.time),
+    )
+
+    async def admitted_requests(client):
+        release = asyncio.Event()
+        first_started = asyncio.Event()
+        second_requested = asyncio.Event()
+        admitted = []
+
+        async def lookup(channel, *, ids):
+            admitted.append(ids)
+            if ids == 1:
+                first_started.set()
+            await release.wait()
+
+        async def second_request():
+            second_requested.set()
+            await client.get_messages(value.storage_channel, message_ids=2)
+
+        monkeypatch.setattr(client.native, "get_messages", lookup, raising=False)
+        async with asyncio.timeout(2), asyncio.TaskGroup() as tasks:
+            tasks.create_task(client.get_messages(value.storage_channel, message_ids=1))
+            try:
+                await first_started.wait()
+                tasks.create_task(second_request())
+                await second_requested.wait()
+                return admitted.copy()
+            finally:
+                release.set()
+
+    try:
+        await pool.start()
+        await bot.start()
+        async with pool.lease() as lease:
+            existing = cast(clients.Client, lease)
+            assert await admitted_requests(existing) == [1, 2]
+            assert await admitted_requests(bot) == [1, 2]
+
+            tuning = governor.Governor(value, state)
+            await tuning.tick()
+            assert await admitted_requests(existing) == [1]
+            assert await admitted_requests(bot) == [1]
+
+            value.bot_tokens_csv = SecretStr("654321:" + "y" * 30)
+            await pool.reconfigure(*clients.client_entries(value))
+            async with pool.lease() as replacement:
+                assert isinstance(replacement, clients.Client)
+                assert replacement is not existing
+                assert await admitted_requests(replacement) == [1]
+
+                request_limit = 2
+                await tuning.tick()
+                assert await admitted_requests(existing) == [1, 2]
+                assert await admitted_requests(replacement) == [1, 2]
+                assert await admitted_requests(bot) == [1, 2]
+    finally:
+        await bot.stop()
+        await state.preloads.close()
         await pool.stop()
 
 
