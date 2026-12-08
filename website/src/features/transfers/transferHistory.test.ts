@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { historyStatus, mergeHistory, visibleHistory } from "./transferHistory";
+import { mergeHistory, visibleHistory } from "./transferHistory";
 import { canCancelTransfer, fromJob, type Transfer } from "./transfers";
 import type { Job } from "../../shared/types";
-import { folderUploadLocationLabel } from "./transferTasks";
+import { folderUploadLocationLabel, transferStatus } from "./transferTasks";
 
 function local(change: Partial<Transfer> = {}): Transfer {
     return {
@@ -206,16 +206,16 @@ describe("history merged with live browser work", () => {
         });
     });
     it("distinguishes browser/server queue, active work, failures and cancellations", () => {
-        expect(historyStatus(local())).toBe("queued");
-        expect(historyStatus(local({ state: "receiving" }))).toBe("running");
+        expect(transferStatus(local())).toBe("queued");
+        expect(transferStatus(local({ state: "receiving" }))).toBe("running");
         expect(
-            historyStatus(
+            transferStatus(
                 local({ state: "uploading", serverStatus: "queued" }),
             ),
         ).toBe("queued");
-        expect(historyStatus(local({ state: "cancelling" }))).toBe("running");
-        expect(historyStatus(local({ state: "awaiting_file" }))).toBe("error");
-        expect(historyStatus(local({ state: "cancelled" }))).toBe("cancelled");
+        expect(transferStatus(local({ state: "cancelling" }))).toBe("running");
+        expect(transferStatus(local({ state: "awaiting_file" }))).toBe("error");
+        expect(transferStatus(local({ state: "cancelled" }))).toBe("cancelled");
         expect(mergeHistory([job({ kind: "delete" })], [], "all")).toEqual([]);
     });
 });

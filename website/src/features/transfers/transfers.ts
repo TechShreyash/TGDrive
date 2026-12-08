@@ -331,6 +331,10 @@ export function canCancelTransfer(item: Transfer): boolean {
         !["completed", "cancelled"].includes(item.state)
     );
 }
+function transferFileIsVisible(item: Transfer): boolean {
+    return item.state === "completed" || item.stage === "backup_pending";
+}
+
 function jobNeedsBotIntakeCleanup(job: Job): boolean {
     return (
         job.bot_intake_cleanup_pending === true ||
@@ -1635,6 +1639,7 @@ export class TransferManager {
     observeHistoryJobs(jobs: Job[]) {
         const records = new Map(jobs.map((job) => [job.id, job]));
         const changed: Transfer[] = [];
+        let filesChanged = false;
         for (const item of this.items) {
             const job = records.get(transferRecordId(item));
             if (!job) continue;
@@ -1644,6 +1649,7 @@ export class TransferManager {
                 !item.historyOnly &&
                 !olderJobState(job.updated_at, item.jobUpdatedAt);
             if (!newer && !archived) continue;
+            const wasVisible = transferFileIsVisible(item);
             Object.assign(item, fromJob(job, item.kind), {
                 jobId: job.id,
                 file: undefined,
@@ -1651,8 +1657,15 @@ export class TransferManager {
                 sentCurrent: undefined,
             });
             changed.push(item);
+            if (!wasVisible && transferFileIsVisible(item)) filesChanged = true;
         }
         if (changed.length) this.publish(true, changed);
+        if (filesChanged)
+            window.dispatchEvent(
+                new CustomEvent("tgdrive:files-changed", {
+                    detail: { deletion: false },
+                }),
+            );
     }
 
     async reviewBotIntake(jobId: string) {
@@ -1714,10 +1727,18 @@ export class TransferManager {
         });
         item.controller?.abort();
         const cancel = async () => {
+            if (
+                !this.reconcileDeviceTransfer(item) ||
+                !canCancelTransfer(item)
+            ) {
+                void this.startNext();
+                return;
+            }
+            const dispatchedJobId = item.jobId;
+            const dispatchedJobUpdatedAt = item.jobUpdatedAt;
             try {
-                if (!this.reconcileDeviceTransfer(item)) return;
-                if (item.jobId) {
-                    const result = await api.cancelJob(item.jobId);
+                if (dispatchedJobId) {
+                    const result = await api.cancelJob(dispatchedJobId);
                     if (
                         result.data &&
                         !olderJobState(
@@ -1741,6 +1762,12 @@ export class TransferManager {
                     });
                 }
             } catch (error) {
+                if (
+                    item.jobId !== dispatchedJobId ||
+                    !canCancelTransfer(item) ||
+                    olderJobState(dispatchedJobUpdatedAt, item.jobUpdatedAt)
+                )
+                    return;
                 if (
                     error instanceof ApiError &&
                     error.code === "BACKUP_PENDING"
@@ -2580,7 +2607,12 @@ export class TransferManager {
                     (item) => item.jobId === job.id || item.uploadId === job.id,
                 );
                 if (job.history_cleared && !item && !cleanupPending) continue;
-                if (olderJobState(job.updated_at, item?.jobUpdatedAt)) continue;
+                if (
+                    olderJobState(job.updated_at, item?.jobUpdatedAt) ||
+                    (item?.historyOnly &&
+                        !olderJobState(item.jobUpdatedAt, job.updated_at))
+                )
+                    continue;
                 if (!item) {
                     item = {
                         key: crypto.randomUUID(),
@@ -2607,9 +2639,7 @@ export class TransferManager {
                 }
                 this.deviceRetryAttempts.delete(item.key);
                 this.stagingRetries.delete(item.key);
-                const wasVisible =
-                    item.state === "completed" ||
-                    item.stage === "backup_pending";
+                const wasVisible = transferFileIsVisible(item);
                 const createdAt = item.createdAt;
                 const startedAt = item.startedAt;
                 Object.assign(item, fromJob(job, item.kind));
@@ -2629,11 +2659,7 @@ export class TransferManager {
                 else item.finishedAt = undefined;
                 item.meter = undefined;
                 changed.push(item);
-                if (
-                    !wasVisible &&
-                    (item.state === "completed" ||
-                        item.stage === "backup_pending")
-                )
+                if (!wasVisible && transferFileIsVisible(item))
                     filesChanged = true;
             }
             const unfinished = new Set(

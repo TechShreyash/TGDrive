@@ -1574,6 +1574,14 @@ function TransferRow({
     const [retrySaving, setRetrySaving] = useState(false);
     const [retryError, setRetryError] = useState("");
     const retryForm = useRef<HTMLFormElement>(null);
+    const canRetry = canRetryTransfer(item);
+    const canPromptForRetryPassword = canRetry && item.archivePasswordRequired;
+    useEffect(() => {
+        if (canPromptForRetryPassword) return;
+        setRetryPassword(null);
+        setRetryNewPassword("");
+        setRetryError("");
+    }, [canPromptForRetryPassword]);
     useEffect(() => {
         if (retryError && !retrySaving)
             retryForm.current?.querySelector("input")?.focus();
@@ -1635,7 +1643,6 @@ function TransferRow({
         meter.fraction !== undefined;
     const interruptionHelp = transferInterruptionHelp(item);
     const needsOriginal = canChooseOriginal(item);
-    const canRetry = canRetryTransfer(item);
     const canLocate =
         !!onLocate &&
         item.state === "completed" &&
@@ -1897,7 +1904,7 @@ function TransferRow({
                         </div>
                     </Modal>
                 )}
-                {canRetry && retryPassword !== null && (
+                {canPromptForRetryPassword && retryPassword !== null && (
                     <Modal
                         title={
                             retryOperation

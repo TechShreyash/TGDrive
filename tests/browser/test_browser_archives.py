@@ -372,6 +372,43 @@ def test_zip_password_and_retry_are_entered_separately(server, desktop, width, h
     assert "right-password" not in stored and "wrong-password" not in stored
 
 
+def test_new_job_state_discards_an_open_archive_retry_password(server, desktop):
+    _, page = desktop
+    page.clock.install()
+    archive = ArchiveRequests(page)
+    job = {
+        "id": "fixture-archive-0",
+        "name": ZIP_NAME,
+        "kind": "extract",
+        "status": "error",
+        "phase": "extracting",
+        "current": 0,
+        "total": 4096,
+        "updated_at": 1,
+        "archive_password_required": True,
+    }
+    archive.jobs.append(job)
+    login(page, server.url + "/?view=activity")
+    row = page.locator(".transfer-page .transfer-item").filter(has_text=ZIP_NAME)
+    retry = row.get_by_role("button", name=f"Retry {ZIP_NAME}", exact=True)
+    retry.click()
+    prompt = page.get_by_role("dialog", name="Retry password-protected ZIP")
+    field = prompt.get_by_label("ZIP password")
+    field.fill("discard-this-password")
+
+    job.update(status="running", updated_at=2, archive_password_required=False)
+    page.clock.fast_forward(61000)
+    expect(row).to_have_attribute("data-status", "uploading")
+    expect(prompt).to_have_count(0)
+
+    job.update(status="error", updated_at=3, archive_password_required=True)
+    page.clock.fast_forward(5000)
+    expect(row).to_have_attribute("data-status", "error")
+    expect(prompt).to_have_count(0)
+    retry.click()
+    expect(field).to_have_value("")
+
+
 def test_completed_extraction_opens_its_new_output_folder(server, desktop):
     _, page = desktop
     archive = ArchiveRequests(page)

@@ -22,8 +22,6 @@ export type HistoryFilter =
     | "completed"
     | "error"
     | "cancelled";
-export { transferStatus as historyStatus } from "./transferTasks";
-
 export function mergeHistory(
     jobs: Job[],
     local: Transfer[],
