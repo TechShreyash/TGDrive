@@ -519,7 +519,10 @@ permits longer waits, not throughput. Rate limits are protective application
 ceilings, not Telegram entitlements; provider waits take precedence.
 The governor retains these configured ceilings, apart from the preload CPU cap;
 per-account feedback can temporarily reduce effective Telegram capacity. Pacing
-and queue size keep their configured values.
+and queue size keep their configured values. The main bot and storage clients
+use the same account request settings for scheduled document reads, upload
+parts and metadata lookups. The main bot's native download fallback paces file
+payloads at Telethon's progress callbacks.
 
 <details>
 <summary>Splits, Premium and tuning tradeoffs</summary>
