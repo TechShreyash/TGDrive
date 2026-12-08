@@ -380,7 +380,7 @@ All routes are **Owner**.
 | `GET /api/v1/jobs` | All retained jobs, including finished ones and `history_cleared` markers | |
 | `GET /api/v1/jobs/{job_id}` | One job | `404` |
 | `POST /api/v1/jobs/{job_id}/cancel` | Cancel | May stay `cancelling` while Telegram work settles |
-| `POST /api/v1/jobs/{job_id}/retry` | Retry with the same operation identity | `409` for invalid transitions or a browser upload interrupted by server restart |
+| `POST /api/v1/jobs/{job_id}/retry` | Retry with the same operation identity | `409` for invalid transitions or browser uploads and URL or torrent imports interrupted by restart |
 | `POST /api/v1/jobs/{job_id}/review-bot-intake` | Owner confirms review of an uncertain temporary copy | Offered as `bot_intake_review_required` on the job. Jobs awaiting cleanup expose `bot_intake_cleanup_pending`. A saved import keeps its completed status and phase. Repeating confirmation is safe. `409` if the copy is known or dispatch is still active |
 | `POST /api/v1/jobs/{job_id}/torrent-files` | `{"files": [indexes]}`: choose torrent files | `422` for empty, duplicate or out-of-range indexes |
 
@@ -388,9 +388,11 @@ A job has `id`, `kind` (`upload`, `remote`, `delete`, `archive`, `extract`, …)
 `status` (`queued`, `running`, `cancelling`, `completed`, `error`, `cancelled`),
 `phase`, `current`/`total`, timestamps, nullable `speed_bytes_per_second` and
 `eta_seconds`, `queue` and `telegram_parts`. Treat unknown phases as normal; rates
-and ETAs cover only the current phase. The live list is bounded; use
-[transfer history](#transfer-history) for older work. Lifecycle:
-[the transfer pipeline](architecture.md#transfer-pipeline).
+and ETAs cover only the current phase. A browser upload or remote import ended
+by a restart has `status: "error"`, `phase: "interrupted"` and
+`interrupted_upload_recovery: "start_again"`. Submit a new job to start again.
+Use [transfer history](#transfer-history) for older work and see
+[the transfer pipeline](architecture.md#transfer-pipeline) for the lifecycle.
 
 ## Owner Logs
 
@@ -557,7 +559,8 @@ cancel and retry. Job snapshots omit the source link.
 | Peers | IPv4 DHT and public UDP trackers. TGDrive skips trackers that fail DNS or return any non-public IPv4 address. HTTP trackers and web seeds are ignored. |
 | Stall | Five minutes without progress fails with a retry option |
 | Automatic retry | Typed timeout/network interruptions only; four total attempts with 15/30/60-second waits. Waiting releases the download slot while retaining staging and file selection |
-| Terminal failures / manual retry | No-peer stalls and permanent peer, disk or input errors need owner action. Verified pieces and already uploaded files are kept; manual retry starts a fresh attempt budget |
+| Terminal failures / manual retry | No-peer stalls and permanent peer, disk or input errors need owner action. Verified pieces and already uploaded files are kept. Manual retry starts a fresh attempt budget. |
+| Server restart | Unfinished imports and their unfinished files become Failed. Start a new import to continue. Already saved files remain available. |
 
 <details>
 <summary>Torrent metadata processing limits</summary>

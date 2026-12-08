@@ -6,10 +6,10 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from fastapi.testclient import TestClient
 
-from tests.media.test_multipart_streaming import build_parts
 from tests.media.test_pooled_media import account
 from tests.media.test_telegram_cache import message
 from tests.support.app_fixtures import FakeRuntime, login, make_settings
+from tests.support.media_fixtures import build_parts
 from tests.support.mongo_fixtures import new_store, register_test_backend
 from tgdrive.media.media_reader import BLOCK
 from tgdrive.telegram.client_pool import ClientPool

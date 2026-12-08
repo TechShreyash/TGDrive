@@ -12,11 +12,11 @@ from fastapi import FastAPI, Request
 from starlette.requests import ClientDisconnect
 
 from tests.media.test_media_scheduler import wait_until
-from tests.media.test_multipart_streaming import build_parts
 from tests.media.test_pooled_media import account
 from tests.media.test_stream_delivery import request
 from tests.media.test_streaming import response_body
 from tests.media.test_telegram_cache import message
+from tests.support.media_fixtures import build_parts
 from tgdrive.media.media_policy import MediaCachePolicy
 from tgdrive.media.media_reader import BLOCK, MediaReadCache
 from tgdrive.media.streaming import stream_telegram_file

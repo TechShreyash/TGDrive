@@ -10,7 +10,7 @@ import math
 import os
 import secrets
 import time
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,6 +31,7 @@ from tgdrive.media.media_scheduler import (
     MediaAdmissionTurns,
     MediaPriority,
     MediaPriorityScope,
+    MediaTransfer,
     ReassignMediaRead,
     current_fair_group,
     effective_priority,
@@ -1359,6 +1360,14 @@ class MediaReadCache:
         await self.flush()
 
 
+def pooled_block_identity(
+    pool: object, message: object, offset: int = 0
+) -> tuple[tuple[object, ...], int] | None:
+    if callable(getattr(pool, "download_capacity", None)):
+        return _block_identity(message, offset)
+    return None
+
+
 async def stream_pooled_media(
     pool: Any,
     client: Any,
@@ -1368,10 +1377,10 @@ async def stream_pooled_media(
     limit: int,
     offset: int,
     background: bool = False,
-    authorize=None,
+    authorize: Callable[[], Awaitable[None]] | None = None,
     request_id: str | None = None,
     retain_hot: bool = False,
-    transfer: str | None = None,
+    transfer: MediaTransfer | None = None,
 ) -> AsyncGenerator[bytes]:
     """Authorization and initial message validation precede every cache read.
 
@@ -1385,8 +1394,8 @@ async def stream_pooled_media(
         return
     if authorize is not None:
         await authorize()
-    identity = _block_identity(message, offset)
-    if identity is None or not callable(getattr(pool, "download_capacity", None)):
+    identity = pooled_block_identity(pool, message, offset)
+    if identity is None:
         iterator = client.stream_media(message, limit=limit, offset=offset)
         try:
             async for data in iterator:
@@ -1622,14 +1631,16 @@ async def stream_pooled_media(
                 frame.head = True
             refill(index)
             try:
-                data = await frame.task
+                # Frame retirement cancels the transport once and waits for its
+                # cleanup before releasing scratch, even if the reader cancels again.
+                data = await asyncio.shield(frame.task)
             except MediaQueueFull:
                 if not was_ahead or background:
                     raise
                 # An ahead read may have been declined to preserve queue space.
                 # Retry this offset once as the awaited head, in the same frame.
                 frame.task = asyncio.create_task(read(index))
-                data = await frame.task
+                data = await asyncio.shield(frame.task)
             if authorize is not None:
                 await authorize()
             idle_timer = asyncio.get_running_loop().call_later(

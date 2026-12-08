@@ -10,6 +10,7 @@ from pathlib import Path
 
 from tgdrive.core.system_resources import cpu_snapshot, memory_snapshot
 from tgdrive.storage.capacity import measure_capacity
+from tgdrive.storage.mongo import DatabaseUnavailable
 
 logger = logging.getLogger(__name__)
 
@@ -211,6 +212,13 @@ class Governor:
 
     async def tick(self) -> None:
         service = self._service()
+        manager = getattr(self.runtime, "transfers", None)
+        reclaim = getattr(manager, "reclaim_interrupted_import_staging", None)
+        if reclaim is not None:
+            try:
+                await reclaim()
+            except DatabaseUnavailable:
+                logger.warning("Could not save interrupted import cleanup progress")
         directory = self.settings.resolved_cache_dir
         pool = getattr(self.runtime, "pool", None)
         media_directory = getattr(pool, "media_cache_dir", None) or (
@@ -232,7 +240,6 @@ class Governor:
             measure, directory, media_directory, **probes
         )
         measurements["sampled_at"] = time.time()
-        manager = getattr(self.runtime, "transfers", None)
         if manager is not None:
             from tgdrive.transfers.staging import staging_usage
 

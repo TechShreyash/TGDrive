@@ -1,8 +1,10 @@
 """Read an authorized range from a Telegram-backed file."""
 
+from contextlib import aclosing
+
 from fastapi import HTTPException
 
-from tgdrive.media.logical_media import PartLease, part_ranges
+from tgdrive.media.logical_media import part_ranges, read_logical_range
 from tgdrive.media.media_reader import media_cache_for, stream_pooled_media
 from tgdrive.media.previews import lease_media
 from tgdrive.media.ranges import ByteRange, plan_telegram_chunks
@@ -32,17 +34,17 @@ async def read_range(pool, channel, data, start, count, authorize, *, background
             data["parts"], size=data["size"], message_id=data["message_id"]
         )
         register(parts)
-        for part, interval in part_ranges(parts, selection):
-            lease = await PartLease(
-                pool, channel, part, authorize=authorize, background=background
-            ).open()
-            stream = lease.read(interval)
-            try:
-                async for block in stream:
-                    result.extend(block)
-            finally:
-                await stream.aclose()
-                await lease.close()
+        async with aclosing(
+            read_logical_range(
+                pool,
+                channel,
+                part_ranges(parts, selection),
+                authorize=authorize,
+                background=background,
+            )
+        ) as stream:
+            async for block in stream:
+                result.extend(block)
     else:
         async with lease_media(
             pool, channel, data["message_id"], background=background

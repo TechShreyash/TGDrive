@@ -305,6 +305,7 @@ class Runtime:
 
             await _worker(restore_uploads)
             await manager.settle_interrupted_uploads()
+            await manager.settle_interrupted_imports()
             self.governor = Governor(self.settings, self)
             await self.governor.tick()
             if await _worker(lambda: self.replica.blocked):
@@ -724,7 +725,7 @@ class Runtime:
                 raise ValueError("CACHE_DIR cleanup paths must stay inside CACHE_DIR")
         data_dir.mkdir(parents=True, exist_ok=True)
         cache_dir.mkdir(parents=True, exist_ok=True)
-        # Staged bytes belong to durable jobs and must survive restart.
+        # Preserve staging until the transfer journals can settle interrupted work.
 
     @staticmethod
     def _validate_runtime_path(path: Path, name: str) -> None:

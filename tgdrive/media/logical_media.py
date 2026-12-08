@@ -5,30 +5,45 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import time
-from collections.abc import AsyncGenerator
-from typing import Any
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable
+from contextlib import AbstractAsyncContextManager, aclosing
+from typing import TYPE_CHECKING, Any, NotRequired, TypedDict, cast
 
 from telethon.errors import FloodWaitError, RPCError
 
 from tgdrive.core import encryption
 from tgdrive.media.media_metadata import get_message
-from tgdrive.media.media_scheduler import media_priority
+from tgdrive.media.media_scheduler import MediaPriority, MediaTransfer, media_priority
 from tgdrive.media.ranges import ByteRange, plan_telegram_chunks
 from tgdrive.media.streaming import TelegramFileNotFound, _media_from_message
+
+if TYPE_CHECKING:
+    from tgdrive.telegram.client_pool import ClientPool, TelegramClientLifecycle
+
+
+class _ReadPart(TypedDict):
+    message_id: int
+    size: int
+    document_id: NotRequired[int]
+    sha256: NotRequired[str]
+    nonce: NotRequired[str]
+
+
+type _PartSpan = tuple[_ReadPart, ByteRange]
 
 
 def part_ranges(
     parts: list[dict[str, Any]],
     selected: ByteRange,
-) -> list[tuple[dict[str, Any], ByteRange]]:
-    spans = []
+) -> list[_PartSpan]:
+    spans: list[_PartSpan] = []
     for part in parts:
         start = max(selected.start, part["offset"])
         end = min(selected.end, part["offset"] + part["size"] - 1)
         if start <= end:
             spans.append(
                 (
-                    part,
+                    cast(_ReadPart, part),
                     ByteRange(
                         start - part["offset"],
                         end - part["offset"],
@@ -47,23 +62,23 @@ class PartLease:
 
     def __init__(
         self,
-        pool: Any,
+        pool: ClientPool,
         channel: int,
-        part: dict[str, Any],
+        part: _ReadPart,
         *,
-        authorize=None,
-        request_id=None,
-        background=False,
-        transfer=None,
+        authorize: Callable[[], Awaitable[None]] | None = None,
+        request_id: str | None = None,
+        background: bool = False,
+        transfer: MediaTransfer | None = None,
     ):
         self.pool, self.channel, self.part = pool, channel, part
         self.authorize, self.request_id = authorize, request_id
-        self.transfer = transfer
+        self.transfer: MediaTransfer | None = transfer
         self.background = background
-        self.lease: Any = None
+        self.lease: AbstractAsyncContextManager[TelegramClientLifecycle] | None = None
         self.client: Any = None
         self.message: Any = None
-        self._release_task: asyncio.Task | None = None
+        self._release_task: asyncio.Task[bool | None] | None = None
 
     async def _fetch(self) -> None:
         if self.authorize is not None:
@@ -93,14 +108,17 @@ class PartLease:
                 )
 
     async def _acquire(self, *, prefer_premium: bool = False) -> None:
-        priority = {"priority": "preload", "download": True} if self.background else {}
+        priority: MediaPriority = "preload" if self.background else "demand"
         if not self.background and (
             self.transfer in {"preview", "playback"}
             or media_priority.get() == "playback"
         ):
-            priority["priority"] = "playback"
+            priority = "playback"
         lease = self.pool.lease(
-            prefer_premium=prefer_premium, respect_cooldown=True, **priority
+            prefer_premium=prefer_premium,
+            respect_cooldown=True,
+            priority=priority,
+            download=self.background,
         )
         client = await lease.__aenter__()
         # A context that never yielded owns no client lease to release.
@@ -132,9 +150,9 @@ class PartLease:
                     await self.close()
                     self.lease = None
                     await self._acquire()
-            from tgdrive.telegram.clients import _block_identity
+            from tgdrive.media.media_reader import pooled_block_identity
 
-            if _block_identity(self.message, 0) is not None:
+            if pooled_block_identity(self.pool, self.message) is not None:
                 await self.close()
             return self
         except BaseException:
@@ -158,9 +176,7 @@ class PartLease:
         if interrupted:
             raise asyncio.CancelledError
 
-    async def read(
-        self, selected: ByteRange, *, authorize=None, request_id=None
-    ) -> AsyncGenerator[bytes]:
+    async def read(self, selected: ByteRange) -> AsyncGenerator[bytes]:
         plan = plan_telegram_chunks(selected)
         from tgdrive.media.media_reader import stream_pooled_media
 
@@ -171,52 +187,74 @@ class PartLease:
             channel=self.channel,
             limit=plan.part_count,
             offset=plan.offset // plan.chunk_size,
-            authorize=authorize or self.authorize,
-            request_id=request_id or self.request_id,
+            authorize=self.authorize,
+            request_id=self.request_id,
             background=self.background,
             transfer=self.transfer,
         )
-        emitted = 0
-        count = 0
         whole_part = selected.start == 0 and selected.length == self.part["size"]
-        digest = hashlib.sha256() if whole_part and "sha256" in self.part else None
+        sha256 = self.part.get("sha256") if whole_part else None
+        digest = hashlib.sha256() if sha256 is not None else None
         nonce = self.part.get("nonce")
         try:
-            async for chunk in iterator:
-                if count >= plan.part_count:
-                    break
-                chunk = encryption.crypt(
-                    nonce, plan.offset + count * plan.chunk_size, chunk
-                )
-                cut_start = plan.first_part_cut if count == 0 else 0
-                cut_end = (
-                    plan.last_part_cut if count == plan.part_count - 1 else len(chunk)
-                )
-                selected_bytes = chunk[cut_start:cut_end]
-                count += 1
-                emitted += len(selected_bytes)
+            for planned in plan.iter_chunks():
+                chunk = await anext(iterator, b"")
+                expected = min(planned.limit, self.part["size"] - planned.offset)
+                if len(chunk) != expected:
+                    raise OSError(
+                        "Telegram read did not match the declared block length"
+                    )
+                chunk = encryption.crypt(nonce, planned.offset, chunk)
+                selected_bytes = chunk[planned.cut_start : planned.cut_end]
                 if digest is not None:
                     digest.update(selected_bytes)
-                if count == plan.part_count:
-                    if emitted != selected.length:
-                        raise OSError(
-                            "Telegram file part ended before its declared length"
-                        )
-                    if digest is not None and digest.hexdigest() != self.part["sha256"]:
+                    if (
+                        planned.offset + expected == self.part["size"]
+                        and digest.hexdigest() != sha256
+                    ):
                         # Withhold the last block so an incorrect full part can never
                         # satisfy Content-Length and appear to download successfully.
                         raise OSError("Telegram file part failed its checksum")
-                if selected_bytes:
-                    yield selected_bytes
-            if emitted != selected.length:
-                raise OSError("Telegram file part ended before its declared length")
+                yield selected_bytes
         finally:
             await iterator.aclose()
 
 
+async def read_logical_range(
+    pool: ClientPool,
+    channel_id: int,
+    spans: Iterable[_PartSpan],
+    *,
+    authorize: Callable[[], Awaitable[None]] | None = None,
+    request_id: str | None = None,
+    background: bool = False,
+    transfer: MediaTransfer | None = None,
+    first: PartLease | None = None,
+) -> AsyncGenerator[bytes]:
+    """Stream selected parts in order, each with its own lease and read window."""
+    for index, (part, interval) in enumerate(spans):
+        lease = first
+        if index != 0 or lease is None:
+            lease = await PartLease(
+                pool,
+                channel_id,
+                part,
+                authorize=authorize,
+                request_id=request_id,
+                background=background,
+                transfer=transfer,
+            ).open()
+        try:
+            async with aclosing(lease.read(interval)) as stream:
+                async for chunk in stream:
+                    yield chunk
+        finally:
+            await lease.close()
+
+
 async def read_logical_prefix(
     *,
-    pool: Any,
+    pool: ClientPool,
     channel_id: int,
     parts: list[dict[str, Any]],
     size: int,
@@ -227,15 +265,9 @@ async def read_logical_prefix(
         raise ValueError("Logical prefix limit must be between 1 byte and 1 MiB")
     selection = ByteRange(0, min(size, limit) - 1, size, is_partial=False)
     output = bytearray()
-    for part, interval in part_ranges(parts, selection):
-        lease = await PartLease(pool, channel_id, part).open()
-        iterator = lease.read(interval)
-        try:
-            async for chunk in iterator:
-                output.extend(chunk)
-        finally:
-            try:
-                await iterator.aclose()
-            finally:
-                await lease.close()
+    async with aclosing(
+        read_logical_range(pool, channel_id, part_ranges(parts, selection))
+    ) as stream:
+        async for chunk in stream:
+            output.extend(chunk)
     return bytes(output)

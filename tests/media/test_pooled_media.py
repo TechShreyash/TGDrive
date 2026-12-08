@@ -223,7 +223,7 @@ def test_disk_cache_expiry_and_unavailable_path_are_safe(tmp_path):
 
 @pytest.mark.asyncio
 async def test_multipart_boundary_and_cached_reads_still_validate_message():
-    from tests.media.test_multipart_streaming import build_parts
+    from tests.support.media_fixtures import build_parts
     from tgdrive.media.streaming import TelegramFileNotFound
 
     contents = [b"a" * (3 * MIB), b"b" * (3 * MIB)]

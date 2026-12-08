@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import fcntl
 import hashlib
 import ipaddress
 import json
@@ -371,9 +372,22 @@ def _tracker_urls(metadata: dict) -> list[str]:
     ][:32]
 
 
+@contextlib.contextmanager
+def lock_torrent_workspace(directory: Path):
+    descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield descriptor
+    finally:
+        os.close(descriptor)
+
+
 class _Aria2:
-    def __init__(self, directory: Path, *, bandwidth=None):
+    def __init__(
+        self, directory: Path, *, workspace: Path | None = None, bandwidth=None
+    ):
         self.directory = directory
+        self.workspace = workspace if workspace is not None else directory
         self.secret = secrets.token_urlsafe(32)
         self.process = None
         self.session = None
@@ -391,47 +405,11 @@ class _Aria2:
             listener.bind(("127.0.0.1", 0))
             port = listener.getsockname()[1]
         self.url = f"http://127.0.0.1:{port}/jsonrpc"
-        self.process = await asyncio.create_subprocess_exec(
-            executable,
-            "--no-conf=true",
-            "--no-netrc=true",
-            "--enable-rpc=true",
-            "--rpc-listen-all=false",
-            "--rpc-allow-origin-all=false",
-            f"--rpc-listen-port={port}",
-            f"--rpc-secret={self.secret}",
-            "--rpc-max-request-size=16M",
-            "--rpc-save-upload-metadata=false",
-            f"--dir={self.directory}",
-            "--file-allocation=none",
-            "--auto-file-renaming=false",
-            "--allow-overwrite=false",
-            "--check-integrity=true",
-            # Retry keeps the staged pieces: verify them and fetch only the rest.
-            "--continue=true",
-            "--seed-time=0",
-            "--bt-enable-lpd=false",
-            "--enable-dht=true",
-            "--enable-dht6=false",
-            "--disable-ipv6=true",
-            "--dht-entry-point=router.bittorrent.com:6881",
-            f"--dht-file-path={self.directory / 'dht.dat'}",
-            "--listen-port=49152-65535",
-            "--dht-listen-port=49152-65535",
-            "--bt-exclude-tracker=*",
-            f"--bt-stop-timeout={STALL_TIMEOUT}",
-            "--max-concurrent-downloads=1",
-            "--follow-torrent=false",
-            "--follow-metalink=false",
-            "--quiet=true",
-            "--download-result=hide",
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL,
-        )
-        self.session = aiohttp.ClientSession(
-            timeout=aiohttp.ClientTimeout(total=5), trust_env=False
-        )
         try:
+            await self._start_process(executable, port)
+            self.session = aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=5), trust_env=False
+            )
             async with asyncio.timeout(10):
                 while True:
                     if self.process.returncode is not None:
@@ -448,6 +426,50 @@ class _Aria2:
         except BaseException:
             await self.__aexit__(None, None, None)
             raise
+
+    @_journalled
+    async def _start_process(self, executable: str, port: int) -> None:
+        # The subprocess retains the lock if TGDrive itself exits abruptly.
+        with lock_torrent_workspace(self.workspace) as workspace_fd:
+            self.process = await asyncio.create_subprocess_exec(
+                executable,
+                "--no-conf=true",
+                "--no-netrc=true",
+                f"--stop-with-process={os.getpid()}",
+                "--enable-rpc=true",
+                "--rpc-listen-all=false",
+                "--rpc-allow-origin-all=false",
+                f"--rpc-listen-port={port}",
+                f"--rpc-secret={self.secret}",
+                "--rpc-max-request-size=16M",
+                "--rpc-save-upload-metadata=false",
+                f"--dir={self.directory}",
+                "--file-allocation=none",
+                "--auto-file-renaming=false",
+                "--allow-overwrite=false",
+                "--check-integrity=true",
+                # Retry keeps the staged pieces: verify them and fetch only the rest.
+                "--continue=true",
+                "--seed-time=0",
+                "--bt-enable-lpd=false",
+                "--enable-dht=true",
+                "--enable-dht6=false",
+                "--disable-ipv6=true",
+                "--dht-entry-point=router.bittorrent.com:6881",
+                f"--dht-file-path={self.directory / 'dht.dat'}",
+                "--listen-port=49152-65535",
+                "--dht-listen-port=49152-65535",
+                "--bt-exclude-tracker=*",
+                f"--bt-stop-timeout={STALL_TIMEOUT}",
+                "--max-concurrent-downloads=1",
+                "--follow-torrent=false",
+                "--follow-metalink=false",
+                "--quiet=true",
+                "--download-result=hide",
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+                pass_fds=(workspace_fd,),
+            )
 
     @_journalled
     async def __aexit__(self, *_args):
@@ -714,12 +736,15 @@ async def _download(source, output_dir, remote, progress, admit, check_capacity)
 
     if not cached.exists():
         await capacity(MAX_METADATA_BYTES)
+    cached.parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(
-        prefix=".torrent-", dir=output_dir.parent
+        prefix="metadata-", dir=cached.parent
     ) as temporary:
         metadata_dir = Path(temporary)
         async with _Aria2(
-            metadata_dir, bandwidth=getattr(remote, "bandwidth", None)
+            metadata_dir,
+            workspace=output_dir,
+            bandwidth=getattr(remote, "bandwidth", None),
         ) as engine:
             if cached.exists():
                 metadata_path, trackers = cached, []
@@ -783,7 +808,6 @@ async def _download(source, output_dir, remote, progress, admit, check_capacity)
                 )
 
             def save_metadata():
-                cached.parent.mkdir(exist_ok=True)
                 with tempfile.NamedTemporaryFile(
                     dir=cached.parent, delete=False
                 ) as saved:
