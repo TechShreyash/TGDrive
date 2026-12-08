@@ -412,7 +412,7 @@ class _Aria2:
             )
             async with asyncio.timeout(10):
                 while True:
-                    if self.process.returncode is not None:
+                    if self.process is None or self.process.returncode is not None:
                         raise TorrentError("The torrent downloader could not start.")
                     try:
                         await self.call("getVersion")
