@@ -1,24 +1,40 @@
-import { Button, Checkbox, NativeSelect, TextInput } from "@mantine/core";
+import {
+    Button,
+    Checkbox,
+    NativeSelect,
+    Textarea,
+    TextInput,
+} from "@mantine/core";
 import {
     CircleCheck,
     CircleMinus,
     CircleX,
+    Copy,
     RefreshCw,
     Search,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { errorMessage, request } from "../../shared/api";
-import { ErrorNotice, Spinner } from "../../shared/components";
+import {
+    ErrorNotice,
+    Modal,
+    Spinner,
+    ToastNotice,
+} from "../../shared/components";
 import { formatTimestamp, getTimezone } from "../../shared/types";
 import "./OwnerLogs.css";
 
 interface LogEvent {
+    event_id: string;
     at: number;
     area: string;
     outcome: "Failed" | "Completed" | "Cancelled";
     filename?: string | null;
     code?: string | null;
     next_step?: string | null;
+    connection_position?: number | null;
+    summary: string | null;
+    support_text: string;
 }
 
 interface LogSnapshot {
@@ -36,31 +52,10 @@ const outcomeIcons = {
     Cancelled: CircleMinus,
 };
 
-const explanations: Record<string, string> = {
-    UPLOAD_INTERRUPTED: "TGDrive stopped before the upload finished.",
-    IMPORT_INTERRUPTED: "TGDrive stopped before this import finished.",
-    RECOVERY_REQUIRED: "Storage recovery is required.",
-    DATABASE_UNAVAILABLE: "The database was unavailable.",
-    STAGING_FULL: "There was not enough temporary storage.",
-    TELEGRAM_CREDENTIALS_REVOKED: "Telegram rejected the account credentials.",
-    TELEGRAM_CHANNEL_ACCESS:
-        "The account could not access the storage channel.",
-    TELEGRAM_ACCOUNT_REMOVED: "The Telegram account was removed.",
-    REMOTE_RETRIES_EXHAUSTED:
-        "The source could not be downloaded after retrying.",
-    REMOTE_URL_BLOCKED: "TGDrive blocked access to the source.",
-    REMOTE_FILE_TOO_LARGE: "The source exceeded the upload limit.",
-    CHECKPOINT_FAILED: "The backup checkpoint could not be confirmed.",
-    TRANSPORT_INTERRUPTED: "The connection was interrupted.",
-    REMOTE_HTTP_ERROR: "The source returned an error.",
-};
-
-function logExplanation(code: LogEvent["code"]): string {
-    if (!code) return "";
-    const response = /^REMOTE_HTTP_(\d{3})$/.exec(code);
-    return response
-        ? "The source returned HTTP " + response[1] + "."
-        : (explanations[code] ?? "");
+function connectionLabel(event: LogEvent): string | null {
+    return event.connection_position == null
+        ? null
+        : "Saved connection " + event.connection_position;
 }
 
 export default function OwnerLogs() {
@@ -74,6 +69,22 @@ export default function OwnerLogs() {
     const [failedOnly, setFailedOnly] = useState(false);
     const [limit, setLimit] = useState(PAGE_SIZE);
     const searchInput = useRef<HTMLInputElement>(null);
+    const eventIdPrefix = useId();
+    const [manualCopy, setManualCopy] = useState("");
+    const [copied, setCopied] = useState<{
+        message: string;
+        error: boolean;
+    } | null>(null);
+
+    const copySupportDetails = async (details: string) => {
+        try {
+            await navigator.clipboard.writeText(details);
+            setCopied({ message: "Support details copied.", error: false });
+        } catch {
+            setCopied(null);
+            setManualCopy(details);
+        }
+    };
 
     useEffect(() => {
         const controller = new AbortController();
@@ -148,7 +159,8 @@ export default function OwnerLogs() {
                     event.filename,
                     event.outcome,
                     event.code,
-                    logExplanation(event.code),
+                    event.summary,
+                    connectionLabel(event),
                     event.next_step,
                 ]
                     .join(" ")
@@ -270,14 +282,14 @@ export default function OwnerLogs() {
                 <p role="status" className="owner-logs-empty">
                     {events.length
                         ? "No events match these filters."
-                        : "No transfer events have been recorded yet."}
+                        : "No events have been recorded yet."}
                 </p>
             )}
             {filtered.length > 0 && (
                 <ol
                     className="owner-logs-timeline"
                     role="list"
-                    aria-label="Transfer events"
+                    aria-label="Recent events"
                 >
                     {filtered.slice(0, limit).map((event, index) => {
                         const timestamp = event.at * 1000;
@@ -286,13 +298,19 @@ export default function OwnerLogs() {
                             ? dayFormat.format(filtered[index - 1].at * 1000)
                             : "";
                         const Icon = outcomeIcons[event.outcome];
-                        const explanation = logExplanation(event.code);
+                        const title =
+                            event.filename || event.summary || event.area;
+                        const id = eventIdPrefix + event.event_id;
+                        const titleId = id + "-title";
+                        const timeId = id + "-time";
+                        const connectionId = id + "-connection";
+                        const connection = connectionLabel(event);
                         const nextStep =
                             event.next_step &&
                             event.next_step.charAt(0).toUpperCase() +
                                 event.next_step.slice(1);
                         return (
-                            <li key={event.at + ":" + index}>
+                            <li key={event.event_id}>
                                 {day !== previousDay && (
                                     <h2 className="owner-logs-day">{day}</h2>
                                 )}
@@ -304,32 +322,72 @@ export default function OwnerLogs() {
                                         <Icon size={18} aria-hidden="true" />
                                     </span>
                                     <div className="owner-logs-event">
-                                        <strong className="owner-logs-filename">
-                                            {event.filename || event.area}
+                                        <strong
+                                            className="owner-logs-filename"
+                                            id={titleId}
+                                        >
+                                            {title}
                                         </strong>
                                         <div className="owner-logs-event-meta">
                                             <span className="owner-logs-outcome">
                                                 {event.outcome}
                                             </span>
-                                            {event.filename && (
+                                            {title !== event.area && (
                                                 <span>{event.area}</span>
                                             )}
+                                            {connection && (
+                                                <span id={connectionId}>
+                                                    {connection}
+                                                </span>
+                                            )}
                                         </div>
-                                        {explanation && <p>{explanation}</p>}
+                                        {event.summary &&
+                                            event.summary !== title && (
+                                                <p>{event.summary}</p>
+                                            )}
                                         {nextStep && (
                                             <p className="owner-logs-next-step">
                                                 {nextStep}
                                             </p>
                                         )}
                                     </div>
-                                    <time
-                                        dateTime={new Date(
-                                            timestamp,
-                                        ).toISOString()}
-                                        title={formatTimestamp(event.at)}
-                                    >
-                                        {timeFormat.format(timestamp)}
-                                    </time>
+                                    <div className="owner-logs-row-details">
+                                        <time
+                                            id={timeId}
+                                            dateTime={new Date(
+                                                timestamp,
+                                            ).toISOString()}
+                                            title={formatTimestamp(event.at)}
+                                        >
+                                            {timeFormat.format(timestamp)}
+                                        </time>
+                                        {event.support_text && (
+                                            <Button
+                                                variant="subtle"
+                                                size="compact-sm"
+                                                leftSection={
+                                                    <Copy
+                                                        size={16}
+                                                        aria-hidden="true"
+                                                    />
+                                                }
+                                                aria-describedby={[
+                                                    titleId,
+                                                    connection && connectionId,
+                                                    timeId,
+                                                ]
+                                                    .filter(Boolean)
+                                                    .join(" ")}
+                                                onClick={() =>
+                                                    void copySupportDetails(
+                                                        event.support_text,
+                                                    )
+                                                }
+                                            >
+                                                Copy Support Details
+                                            </Button>
+                                        )}
+                                    </div>
                                 </div>
                             </li>
                         );
@@ -343,6 +401,25 @@ export default function OwnerLogs() {
                 >
                     Show older events
                 </Button>
+            )}
+            {copied && (
+                <ToastNotice toast={copied} close={() => setCopied(null)} />
+            )}
+            {manualCopy && (
+                <Modal
+                    title="Copy Support Details"
+                    description="Select and copy the details below."
+                    onClose={() => setManualCopy("")}
+                >
+                    <Textarea
+                        aria-label="Support details"
+                        readOnly
+                        autosize
+                        minRows={5}
+                        value={manualCopy}
+                        onFocus={(event) => event.currentTarget.select()}
+                    />
+                </Modal>
             )}
         </div>
     );

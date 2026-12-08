@@ -16,6 +16,8 @@ from telethon import TelegramClient, functions, types, utils
 from telethon.sessions import StringSession
 
 from tgdrive.core.config import Settings
+from tgdrive.observability.log_descriptions import SystemOperation
+from tgdrive.observability.owner_logs import OwnerLogs
 from tgdrive.settings.managed_settings import (
     ManagedClient,
     ManagedDocument,
@@ -400,7 +402,9 @@ class ConnectionManager:
             )
         return result
 
-    async def refresh_connections(self) -> dict[str, Any]:
+    async def refresh_connections(
+        self, *, owner_logs: OwnerLogs | None = None
+    ) -> dict[str, Any]:
         """Check saved credentials in isolated sessions; never block startup."""
         async with self.lock:
             if not self._check_tasks and time.monotonic() >= self._refresh_not_before:
@@ -421,19 +425,46 @@ class ConnectionManager:
                 if callable(retry) and revision == self._applied_revision:
                     await retry()
                 gate = asyncio.Semaphore(2)
-                for row in rows:
+                for position, row in enumerate(rows, 1):
                     if not row.enabled:
                         continue
                     task = asyncio.create_task(
-                        self._check_connection(revision, api_id, api_hash, row, gate)
+                        self._check_connection(
+                            revision,
+                            api_id,
+                            api_hash,
+                            row,
+                            gate,
+                            owner_logs,
+                            connection_position=position,
+                        )
                     )
                     self._check_tasks.add(task)
                     task.add_done_callback(self._check_tasks.discard)
         return await self.snapshot()
 
-    async def _check_connection(self, revision, api_id, api_hash, row, gate):
+    async def _check_connection(
+        self,
+        revision,
+        api_id,
+        api_hash,
+        row,
+        gate,
+        owner_logs: OwnerLogs | None,
+        *,
+        connection_position: int,
+    ):
         state = self._checks[row.id]
         name = _runtime_name(row)
+
+        def record_outcome(outcome: Literal["Completed", "Failed"]) -> None:
+            if owner_logs is not None and self._checks.get(row.id) is state:
+                owner_logs.record_system(
+                    SystemOperation.CONNECTION_CHECK,
+                    outcome,
+                    connection_position=connection_position,
+                )
+
         try:
             deadline = 0.0
             for attempt in range(3):
@@ -511,6 +542,7 @@ class ConnectionManager:
                             connection_check_error=None,
                             connection_checked_at=time.time(),
                         )
+                        record_outcome("Completed")
                         return
                     except Exception as error:
                         # Only our sanitized verifier messages may reach the browser.
@@ -553,6 +585,7 @@ class ConnectionManager:
                                 connection_checked_at=time.time(),
                                 connection_retry_at=deadline if limited else None,
                             )
+                            record_outcome("Failed")
                             return
                         state.update(
                             connection_check="waiting",
@@ -568,6 +601,7 @@ class ConnectionManager:
                 connection_checked_at=time.time(),
                 connection_retry_at=None,
             )
+            record_outcome("Failed")
 
     async def close(self) -> None:
         tasks = list(self._check_tasks)

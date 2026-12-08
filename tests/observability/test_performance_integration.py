@@ -122,6 +122,9 @@ def test_lazy_resource_api_without_telegram_runtime_is_controlled(
             assert performance.json()["server"]["stale_after_seconds"] == 15
             assert client.get("/api/v1/preloads").status_code == 503
             assert client.post("/api/v1/preloads/clear", json={}).status_code == 503
+            [event] = client.get("/api/v1/logs").json()["events"]
+            assert (event["area"], event["outcome"]) == ("Maintenance", "Failed")
+            assert event["summary"] == "Cached preload data could not be cleared."
     finally:
         runtime.transfers.registry.close()
         store.close()

@@ -109,3 +109,40 @@ def test_failed_log_write_does_not_change_the_completed_transfer(app_client):
         return completed.status
 
     assert client.portal.call(complete) == TransferStatus.COMPLETED
+
+
+def test_log_records_share_outcomes_without_private_details(app_client):
+    client, store, _, _ = app_client
+    login(client)
+    item = store.add_file("/", "private-brief.pdf", 12, 42)
+    created = client.post(
+        "/api/v1/shares",
+        json={
+            "path": "/" + item["id"],
+            "label": "private-client",
+            "password": "private-password",
+        },
+    )
+    assert created.status_code == 201
+    missing = client.post(
+        "/api/v1/shares",
+        json={"path": "/unknown-item", "password": "other-private-password"},
+    )
+    assert missing.status_code == 404
+
+    assert client.get("/api/v1/shares").status_code == 200
+    logs = client.get("/api/v1/logs")
+    failed, completed = logs.json()["events"]
+    assert [event["area"] for event in (failed, completed)] == ["Sharing", "Sharing"]
+    assert failed["outcome"] == "Failed"
+    assert failed["summary"] == "A share link could not be created."
+    assert "Check that the item is still in My Files" in failed["support_text"]
+    assert completed["outcome"] == "Completed"
+    assert completed["summary"] == "A share link was created."
+    for private in (
+        "private-",
+        item["id"],
+        created.json()["id"],
+        created.json()["auth"],
+    ):
+        assert private not in logs.text
