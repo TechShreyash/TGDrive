@@ -17,6 +17,7 @@ from tests.support.mongo_fixtures import new_store, register_test_backend
 from tests.transfers.test_multipart_transfers import Account, Ledger, registry_for
 from tgdrive.core import encryption
 from tgdrive.core.config import Settings
+from tgdrive.observability.owner_logs import OwnerLogs
 from tgdrive.storage.demo_files import DemoFilesReadOnly
 from tgdrive.telegram.client_pool import ClientPool
 from tgdrive.transfers import archives
@@ -529,7 +530,12 @@ async def test_restart_fails_pending_extracted_children_and_keeps_the_saved_outp
             "staging_directory": str(directory),
         },
     )
-    await manager.registry.update(parent.id, status=parent_status)
+    original_error = (
+        "The extracted file could not be uploaded."
+        if parent_status is TransferStatus.ERROR
+        else None
+    )
+    await manager.registry.update(parent.id, status=parent_status, error=original_error)
     published = source(manager, ledger, "saved.txt", b"published")
     published_path = store.resolve_id(published["id"])
     completed = await manager.registry.create(
@@ -559,7 +565,12 @@ async def test_restart_fails_pending_extracted_children_and_keeps_the_saved_outp
             job = recovered.registry.get(identity)
             assert job.status is TransferStatus.ERROR
             assert job.as_dict()["interrupted_upload_recovery"] == "start_again"
-            assert "Start a new extraction." in (job.error or "")
+            if identity == parent.id and original_error:
+                assert job.error == original_error
+                assert job.phase == "uploading"
+            else:
+                assert "Start a new extraction." in (job.error or "")
+                assert job.phase == "interrupted"
             assert job.task is None
         assert recovered.registry.get(completed.id).status is TransferStatus.COMPLETED
         assert recovered.store.get_file(published_path)["id"] == published["id"]
@@ -570,7 +581,7 @@ async def test_restart_fails_pending_extracted_children_and_keeps_the_saved_outp
         await dispose(recovered)
 
 
-async def test_restart_retries_local_cleanup_without_following_a_stale_archive_path(
+async def test_restart_reclaims_failed_pdf_staging_without_rewriting_failure_history(
     tmp_path, monkeypatch
 ):
     manager, ledger, _ = await manager_for(tmp_path)
@@ -592,13 +603,19 @@ async def test_restart_retries_local_cleanup_without_following_a_stale_archive_p
             "local_path": str(unrelated),
         },
     )
-    await manager.registry.update(job.id, status=TransferStatus.ERROR)
+    original_failure = "The current PDF password is incorrect."
+    await manager.registry.update(
+        job.id, status=TransferStatus.ERROR, error=original_failure
+    )
+    updated_at, finished_at = job.updated_at, job.finished_at
     await manager.close()
     await manager.pool.stop()
 
+    logs = OwnerLogs(tmp_path / "logs")
     recovered, _, _ = await manager_for(
         tmp_path, store=store, ledger=ledger, registry=registry_for(tmp_path)
     )
+    recovered.registry.owner_logs = logs
     real_rmtree = shutil.rmtree
 
     def deny_cleanup(path, *args, **kwargs):
@@ -609,10 +626,14 @@ async def test_restart_retries_local_cleanup_without_following_a_stale_archive_p
     with monkeypatch.context() as permissions:
         permissions.setattr(shutil, "rmtree", deny_cleanup)
         await recovered.recover()
-        interrupted = recovered.registry.get(job.id)
-        assert interrupted.as_dict()["interrupted_upload_recovery"] == "start_again"
-        assert "Start a new PDF password operation." in (interrupted.error or "")
+        failed = recovered.registry.get(job.id)
+        assert failed.as_dict()["interrupted_upload_recovery"] == "start_again"
+        assert failed.error == original_failure
+        assert failed.phase == "rewriting"
+        assert (failed.updated_at, failed.finished_at) == (updated_at, finished_at)
         assert workspace.exists()
+        await logs.flush()
+        assert logs.read()["events"] == []
         assert staging_usage(recovered) == (16, 0)
 
     await recovered.close()
@@ -622,7 +643,13 @@ async def test_restart_retries_local_cleanup_without_following_a_stale_archive_p
     )
     try:
         await reopened.recover()
-        assert reopened.registry.get(job.id).status is TransferStatus.ERROR
+        failed = reopened.registry.get(job.id)
+        assert failed.status is TransferStatus.ERROR
+        assert failed.error == original_failure
+        assert failed.phase == "rewriting"
+        assert (failed.updated_at, failed.finished_at) == (updated_at, finished_at)
+        with pytest.raises(ValueError, match="The current PDF password is incorrect"):
+            await reopened.retry_job(job.id)
         assert not workspace.exists()
         assert staging_usage(reopened) == (0, 0)
         assert unrelated.read_bytes() == b"keep"

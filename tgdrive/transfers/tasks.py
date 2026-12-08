@@ -410,8 +410,14 @@ class TransferRecord:
         recovery = self.context.get("interrupted_upload_recovery")
         if (
             self.status is TransferStatus.ERROR
-            and self.phase == "interrupted"
             and recovery
+            and (
+                self.phase == "interrupted"
+                or (
+                    self.requires_new_upload
+                    and self.workspace_job_kind in _ARCHIVE_KINDS
+                )
+            )
         ):
             result["interrupted_upload_recovery"] = recovery
         if self.archive_needs_password:
@@ -588,7 +594,21 @@ class TransferRegistry:
             or (
                 record.status is TransferStatus.ERROR
                 and not record.requires_new_upload
-                and (record.phase == "interrupted" or workspace_kind in _ARCHIVE_KINDS)
+                and (
+                    record.phase == "interrupted"
+                    or (
+                        workspace_kind in _ARCHIVE_KINDS
+                        and any(
+                            context.get(key)
+                            for key in (
+                                "staging_directory",
+                                "staging_size",
+                                "local_path",
+                                "restart_retryable",
+                            )
+                        )
+                    )
+                )
             )
         ):
             self._workspace_jobs_on_open.add(record.id)
@@ -676,17 +696,30 @@ class TransferRegistry:
             )
             for identity in ordered:
                 record = self.get(identity)
-                if not record.requires_new_upload:
+                if not record.requires_new_upload and (
+                    not record.terminal or record.status is TransferStatus.ERROR
+                ):
                     context = record.context
-                    record.status = TransferStatus.ERROR
-                    record.phase = "interrupted"
                     kind = record.workspace_job_kind
                     assert kind is not None
-                    guidance = _WORKSPACE_RESTART_GUIDANCE[kind]
-                    record.error = (
-                        f"TGDrive stopped before this transfer finished. {guidance}"
-                    )
-                    record.updated_at = time.time()
+                    if (
+                        not record.terminal
+                        or record.phase == "interrupted"
+                        or kind not in _ARCHIVE_KINDS
+                        or (
+                            context.get("restart_retryable") is True
+                            and context.get("send_started") is True
+                        )
+                    ):
+                        guidance = _WORKSPACE_RESTART_GUIDANCE[kind]
+                        record.status = TransferStatus.ERROR
+                        record.phase = "interrupted"
+                        record.error = (
+                            f"TGDrive stopped before this transfer finished. {guidance}"
+                        )
+                        record.updated_at = time.time()
+                    # Closed archive failures still own local staging. Remove the
+                    # stale retry action while keeping the recorded failure.
                     context["interrupted_upload_recovery"] = "start_again"
                     context.pop("restart_retryable", None)
                     if record.workspace_parent_id in workspace_owners:
@@ -844,7 +877,9 @@ class TransferRegistry:
             record.phase,
             record.started_at is not None,
             retry_at,
-            record.requires_new_upload and record.workspace_job_kind is not None,
+            record.requires_new_upload
+            and record.phase == "interrupted"
+            and record.workspace_job_kind is not None,
         )
 
     def _log_record(
@@ -1789,11 +1824,15 @@ class TransferRegistry:
                     await self.persist(record)
                 else:
                     if retryable:
-                        if record.workspace_job_kind is None:
+                        workspace_kind = record.workspace_job_kind
+                        if workspace_kind is None or (
+                            workspace_kind in _ARCHIVE_KINDS
+                            and record.context.get("send_started") is True
+                        ):
                             record.context["restart_retryable"] = True
                         recovery = (
                             "Restore the connection and retry this transfer."
-                            if record.ordinary_upload or record.workspace_job_kind
+                            if record.ordinary_upload or workspace_kind
                             else "Retry this transfer, or restart TGDrive after "
                             "restoring the connection."
                         )

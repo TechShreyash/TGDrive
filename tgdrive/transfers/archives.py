@@ -746,8 +746,7 @@ async def _stage_source(manager, record, source):
     if context.get("archive_downloaded"):
         if not await _worker(source.exists):
             raise ArchiveError(
-                "Temporary source bytes are missing. Cancel this job and "
-                "start again; preserve CACHE_DIR across restarts."
+                "Temporary source bytes are missing. Cancel this job and start again."
             )
         return
     context["staging_written"] = 0
@@ -1181,7 +1180,7 @@ async def _upload_extracted(manager, record, directory):
         ):
             raise ArchiveError(
                 "Temporary extracted files are missing. Cancel this extraction "
-                "and start again; preserve CACHE_DIR across restarts."
+                "and start again."
             )
         if child.status is TransferStatus.ERROR:
             await manager.retry_job(child.id)
@@ -1232,7 +1231,7 @@ async def run_archive(manager, record, *, password=None, new_password=None):
             ):
                 raise ArchiveError(
                     "Temporary output bytes are missing. Cancel this job and "
-                    "start again; preserve CACHE_DIR across restarts."
+                    "start again."
                 )
             await manager._upload_path(
                 record,
