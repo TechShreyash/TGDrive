@@ -196,7 +196,9 @@ version-compatible recovery. Recognizing its name does not validate its contents
 Open **Restore backup** on the recovery screen, choose your `.tgdb` file and
 **Inspect backup**. If a saved bot token was revoked, open **Channel access
 changed?** and enter a working token for the surviving channel. Continue with the
-steps the screen shows.
+steps the screen shows. If another file is rejected, the screen shows the error
+and identifies the earlier option by its backup revision and channel. Confirm
+the restore destination before continuing and activate only after verification.
 
 </details>
 

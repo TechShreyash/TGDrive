@@ -27,16 +27,23 @@ KEY = "c" * 64
 def keep_console_errors(desktop, request):
     _, page = desktop
     errors = []
+    expected_http_errors = set()
 
     def collect(message):
         if message.type == "error":
             text = message.text
+            if (
+                message.location["url"] in expected_http_errors
+                and text.startswith("Failed to load resource:")
+                and "422" in text
+            ):
+                return
             for secret in (BOT, MAIN_BOT, KEY):
                 text = text.replace(secret, "<redacted>")
             errors.append(text)
 
     page.on("console", collect)
-    yield
+    yield expected_http_errors
     ARTIFACTS.mkdir(parents=True, exist_ok=True)
     (ARTIFACTS / (request.node.name + "-console.json")).write_text(json.dumps(errors))
     assert errors == []
@@ -476,6 +483,62 @@ def test_recovery_only_inspection_confirmation_resume_and_activation(
         + "'))"
     )
     capture(page, f"channel-recovery-activated-{theme}-{width}.png")
+
+
+@pytest.mark.parametrize("width,theme", [(1536, "light"), (390, "dark")])
+def test_invalid_recovery_replacement_keeps_previous_option(
+    server, desktop, keep_console_errors, width, theme
+):
+    _, page = desktop
+    page.set_viewport_size({"width": width, "height": 844 if width < 700 else 695})
+    page.add_init_script(f"localStorage.setItem('tgdrive.appearance', '{theme}')")
+    assert page.request.post(
+        server.url + "/__test__/replica/recovery-only", headers=CONTROL
+    ).ok
+    login(page, server.url)
+    section = page.get_by_role("region", name="Recover your drive", exact=True)
+    file_input = section.get_by_label("Recovery file (required)", exact=True)
+    inspect = section.get_by_role("button", name="Inspect backup", exact=True)
+    file_input.set_input_files(
+        {
+            "name": "saved-backup.tgdb",
+            "mimeType": "application/octet-stream",
+            "buffer": b"synthetic encrypted recovery file",
+        }
+    )
+    inspect.click()
+    candidate = section.get_by_role("heading", name="Recovery copy found", exact=True)
+    expect(candidate).to_be_visible()
+    expect(section.get_by_text("-1001234567890", exact=True)).to_be_visible()
+    expect(section.get_by_text("7", exact=True)).to_be_visible()
+
+    import_url = server.url + "/api/v1/replica/import"
+    keep_console_errors.add(import_url)
+    file_input.set_input_files(
+        {
+            "name": "invalid-replacement.tgdb",
+            "mimeType": "application/octet-stream",
+            "buffer": b"invalid recovery file",
+        }
+    )
+    with page.expect_response(import_url) as rejected:
+        inspect.click()
+    assert rejected.value.status == 422
+    alert = section.get_by_role("alert")
+    expect(alert).to_contain_text("Recovery key or file validation failed")
+    expect(alert).to_contain_text(
+        "Still showing the previously inspected option for revision 7 "
+        "on channel -1001234567890."
+    )
+    expect(candidate).to_be_visible()
+    expect(section.get_by_text("-1001234567890", exact=True)).to_be_visible()
+    expect(
+        section.get_by_role("button", name="Verify and prepare database restore")
+    ).to_be_disabled()
+    expect(
+        section.get_by_role("button", name="Activate recovered drive", exact=True)
+    ).to_have_count(0)
+    capture(page, f"recovery-rejected-replacement-{theme}-{width}.png")
 
 
 def test_file_import_validates_and_accepts_replacement_access(server, desktop):
