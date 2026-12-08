@@ -596,7 +596,7 @@ class TransferRegistry:
             self._interrupted_on_open.discard(identity)
 
     @_journalled
-    async def fail_interrupted_imports(self) -> list[TransferRecord]:
+    async def fail_interrupted_imports(self) -> None:
         async with self._journal_lock:
             for identity in tuple(self._imports_on_open):
                 child = self._records[identity]
@@ -654,11 +654,13 @@ class TransferRegistry:
                     await self._persist(record)
                 self._interrupted_on_open.discard(identity)
                 self._imports_on_open.remove(identity)
-            return [
-                record
-                for record in self._records.values()
-                if record.context.get("interrupted_import_cleanup_pending")
-            ]
+
+    def interrupted_import_staging(self) -> list[TransferRecord]:
+        return [
+            record
+            for record in self._records.values()
+            if record.context.get("interrupted_import_cleanup_pending")
+        ]
 
     @_journalled
     async def fail_interrupted_jobs(self) -> None:

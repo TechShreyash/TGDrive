@@ -521,7 +521,8 @@ On startup, unfinished URL and torrent imports and their unfinished torrent
 children become Failed. The journal preserves completed rows. Startup removes
 only the failed import's managed local workspace and releases its staging claim
 as cleanup succeeds. The torrent downloader holds its workspace lock through
-exit. Startup retains the reservation when cleanup cannot take the lock. Files
+exit. TGDrive keeps the staging reservation while the lock is held and retries
+local cleanup during regular storage checks. Files
 already saved keep their catalog entries. Startup also leaves Telegram documents
 from earlier sends in place, including sends awaiting confirmation or cancellation.
 A new import receives a fresh job identity and uses normal collision handling.

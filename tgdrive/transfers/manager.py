@@ -200,6 +200,7 @@ class TransferManager:
         )
         self._archive_cleanup_pending: set[str] = set()
         self._settled_startup_uploads = False
+        self._import_cleanup_lock = asyncio.Lock()
 
     def background_slot(self):
         background = getattr(self.pool, "background", None)
@@ -1365,36 +1366,53 @@ class TransferManager:
                 shutil.rmtree(directory)
 
     async def settle_interrupted_imports(self) -> None:
-        for record in await self.registry.fail_interrupted_imports():
-            context = record.context
-            identity = context.get("torrent_parent_id", record.id)
-            area = "torrents" if record.remote_import_kind == "torrent" else "remote"
-            # Only delete the job-owned workspace. Journaled paths can be stale.
-            if not isinstance(identity, str) or not re.fullmatch(
-                r"[A-Za-z0-9_-]{24}", identity
-            ):
-                logger.warning("Invalid interrupted import staging id=%s", record.id)
-                continue
-            directory = self.cache_dir / area / identity
-            context.pop("local_path", None)
-            try:
-                await _worker(self._discard_interrupted_import_stage, directory)
-            except OSError:
-                context["staging_directory"] = str(directory)
-                logger.warning(
-                    "Could not reclaim interrupted import staging id=%s; "
-                    "check the staging drive and restart TGDrive",
-                    record.id,
+        await self.registry.fail_interrupted_imports()
+        await self.reclaim_interrupted_import_staging(report_failures=True)
+
+    async def reclaim_interrupted_import_staging(
+        self, *, report_failures: bool = False
+    ) -> None:
+        async with self._import_cleanup_lock:
+            for record in self.registry.interrupted_import_staging():
+                context = record.context
+                identity = context.get("torrent_parent_id", record.id)
+                area = (
+                    "torrents" if record.remote_import_kind == "torrent" else "remote"
                 )
-            else:
-                for key in (
-                    "interrupted_import_cleanup_pending",
-                    "staging_directory",
-                    "staging_size",
-                    "staging_written",
+                # Only delete the job-owned workspace. Journaled paths can be stale.
+                if not isinstance(identity, str) or not re.fullmatch(
+                    r"[A-Za-z0-9_-]{24}", identity
                 ):
-                    context.pop(key, None)
-            await self.registry.persist(record)
+                    if report_failures:
+                        logger.warning(
+                            "Invalid interrupted import staging id=%s", record.id
+                        )
+                    continue
+                directory = self.cache_dir / area / identity
+                had_local_path = context.pop("local_path", None) is not None
+                try:
+                    await _worker(self._discard_interrupted_import_stage, directory)
+                except OSError:
+                    if report_failures:
+                        logger.warning(
+                            "Could not reclaim interrupted import staging id=%s; "
+                            "TGDrive will retry cleanup",
+                            record.id,
+                        )
+                    if had_local_path or context.get("staging_directory") != str(
+                        directory
+                    ):
+                        context["staging_directory"] = str(directory)
+                        await self.registry.persist(record)
+                else:
+                    for key in (
+                        "interrupted_import_cleanup_pending",
+                        "staging_directory",
+                        "staging_size",
+                        "staging_written",
+                    ):
+                        context.pop(key, None)
+                    await self.registry.persist(record)
 
     async def recover(self) -> None:
         if not self._settled_startup_uploads:
