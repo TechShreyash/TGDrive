@@ -942,7 +942,7 @@ def test_existing_public_preview_can_unlock_after_password_change(
             data={"share_id": share["id"], "password": "new browser fixture password"},
         )
         assert updated.ok, updated.text()
-        file.click()
+        file.press("Enter")
         field = page.get_by_label("Share password", exact=True)
         expect(field).to_be_visible()
         expect(page.get_by_role("link", name="Download Original")).to_have_count(0)

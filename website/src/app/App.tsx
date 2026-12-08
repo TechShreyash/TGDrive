@@ -602,6 +602,8 @@ export default function App() {
     } | null>(null);
     const currentPath = location.path;
     const isPublic = currentPath.startsWith("/share_");
+    const publicShareLocked =
+        isPublic && Boolean(lockedShare) && lockedShare === location.auth;
     const isSearch = currentPath.startsWith("/search_");
     const view = location.view;
     const activeTool = TOOLS_NAVIGATION.links.find(
@@ -1185,7 +1187,12 @@ export default function App() {
         listingRefresh.current?.request();
     }, [refresh]);
     useEffect(() => {
-        if (config.recovery_only || (!authenticated && !isPublic) || !isFiles) {
+        if (
+            config.recovery_only ||
+            (!authenticated && !isPublic) ||
+            !isFiles ||
+            publicShareLocked
+        ) {
             loadedListing.current = null;
             setDisplayedKey("");
             setLoading(false);
@@ -1197,6 +1204,7 @@ export default function App() {
         const retryNotice =
             "Could not update your files. Retrying automatically.";
         const queue = createListingRefreshQueue(async () => {
+            if (controller.signal.aborted) return false;
             clearTimeout(retryTimer);
             const background = loadedListing.current === listingKey;
             const savedPage =
@@ -1476,6 +1484,7 @@ export default function App() {
         listingKey,
         notify,
         config.recovery_only,
+        publicShareLocked,
         reload,
         isPaged,
         folderSort,
@@ -2310,15 +2319,12 @@ export default function App() {
             )}
         </div>
     );
-    if (isPublic && lockedShare && lockedShare === location.auth)
+    if (publicShareLocked)
         return (
             <SharedUnlock
                 key={location.auth}
                 auth={location.auth}
-                onUnlocked={() => {
-                    setLockedShare("");
-                    reload();
-                }}
+                onUnlocked={() => setLockedShare("")}
             />
         );
     if (authenticated === null && !isPublic)
