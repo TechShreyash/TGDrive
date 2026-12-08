@@ -122,7 +122,16 @@ class Telegram:
             assert hashlib.file_digest(source, "sha256").hexdigest() == digest
 
     async def publish(
-        self, channel, path, *, random_id, caption, pin, expected_size, expected_sha256
+        self,
+        channel,
+        path,
+        *,
+        random_id,
+        caption,
+        pin,
+        expected_size,
+        expected_sha256,
+        can_pin=None,
     ):
         receipt = channel, random_id
         if receipt not in self.receipts:
@@ -134,6 +143,8 @@ class Telegram:
         message = self.receipts[receipt]
         await self.verify_capsule(channel, message, expected_size, expected_sha256)
         if pin:
+            if can_pin is not None and not await can_pin():
+                return None
             self.pins[channel] = message
         return message
 

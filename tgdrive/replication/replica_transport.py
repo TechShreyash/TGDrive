@@ -840,7 +840,8 @@ class ReplicaTransport:
         filename: str,
         expected_size: int,
         expected_sha256: str,
-    ) -> int:
+        can_pin: Callable[[], Awaitable[bool]] | None,
+    ) -> int | None:
         client = self._ready()
         channel, random_id, path = _channel(channel), _random(random_id), Path(path)
         if not isinstance(caption, str) or len(caption) > 1024:
@@ -897,15 +898,23 @@ class ReplicaTransport:
                 channel, identity, expected_size, expected_sha256, filename
             )
             if pin:
-                await self._request(
-                    "messages.updatePinnedMessage",
-                    self._client,
-                    functions.messages.UpdatePinnedMessageRequest(
-                        peer=peer,
-                        id=identity,
-                        silent=True,
-                    ),
-                )
+
+                async def pin_checkpoint():
+                    if can_pin is not None and not await can_pin():
+                        return False
+                    await client(
+                        functions.messages.UpdatePinnedMessageRequest(
+                            peer=peer,
+                            id=identity,
+                            silent=True,
+                        )
+                    )
+                    return True
+
+                if not await self._request(
+                    "messages.updatePinnedMessage", pin_checkpoint
+                ):
+                    return None
             return identity
 
     async def _download(
@@ -994,7 +1003,8 @@ class ReplicaTransport:
         pin: bool,
         expected_size: int,
         expected_sha256: str,
-    ) -> int:
+        can_pin: Callable[[], Awaitable[bool]] | None = None,
+    ) -> int | None:
         return await self._publish(
             channel,
             path,
@@ -1004,4 +1014,5 @@ class ReplicaTransport:
             filename=BACKUP_NAME,
             expected_size=expected_size,
             expected_sha256=expected_sha256,
+            can_pin=can_pin,
         )

@@ -8,6 +8,7 @@ import hashlib
 import inspect
 import stat
 import threading
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -946,6 +947,49 @@ async def test_publish_verifies_remote_capsule_then_pins_backup(tmp_path):
     assert error.value.code == "REPLICA_VERIFY_FAILED"
     assert len(native.uploads) == 2
     assert native.pins[BACKUP] == 901
+
+
+@pytest.mark.asyncio
+async def test_archive_verification_checks_operation_before_dispatching_pin(
+    tmp_path, monkeypatch
+):
+    transport, native = await started()
+    source = tmp_path / "snapshot.tgdb"
+    source.write_bytes(b"authenticated encrypted bytes")
+    native.pins[BACKUP] = 700
+    active = True
+    slot = transport._pacer.slot
+
+    @asynccontextmanager
+    async def disable_in_pin_slot():
+        nonlocal active
+        async with slot():
+            if native.downloads:
+                active = False
+            yield
+
+    async def can_pin():
+        return active
+
+    monkeypatch.setattr(transport._pacer, "slot", disable_in_pin_slot)
+    assert (
+        await transport.publish(
+            BACKUP,
+            source,
+            random_id=12,
+            caption="safe",
+            pin=True,
+            can_pin=can_pin,
+            **expected_capsule(source),
+        )
+        is None
+    )
+    assert len(native.downloads) == 1
+    assert native.pins[BACKUP] == 700
+    assert not any(
+        isinstance(request, functions.messages.UpdatePinnedMessageRequest)
+        for request in native.requests
+    )
 
 
 @pytest.mark.asyncio

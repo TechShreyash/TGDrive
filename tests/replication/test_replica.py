@@ -115,7 +115,16 @@ class Transport:
         return result
 
     async def publish(
-        self, channel, path, *, random_id, caption, pin, expected_size, expected_sha256
+        self,
+        channel,
+        path,
+        *,
+        random_id,
+        caption,
+        pin,
+        expected_size,
+        expected_sha256,
+        can_pin=None,
     ):
         self.remote.calls.append(("publish", channel, random_id))
         if channel == self.remote.publish_error_channel:
@@ -127,10 +136,10 @@ class Transport:
                 channel, path.read_bytes()
             )
         result = self.remote.receipts[identity]
-        content = self.remote.messages[channel, result]
-        assert len(content) == expected_size
-        assert hashlib.sha256(content).hexdigest() == expected_sha256
+        await self.verify_capsule(channel, result, expected_size, expected_sha256)
         if pin:
+            if can_pin is not None and not await can_pin():
+                return None
             self.remote.pins[channel] = result
         if self.remote.lose_publish_response_channel == channel:
             self.remote.lose_publish_response_channel = None
@@ -2585,6 +2594,39 @@ async def test_disabled_recovery_cannot_publish_after_resume(
 
 
 @pytest.mark.asyncio
+async def test_disable_during_recovery_archive_verification_preserves_surviving_pin(
+    tmp_path, monkeypatch
+):
+    _, store, remote, replica, config = setup(tmp_path)
+    monkeypatch.setattr(replica, "start", lambda: None)
+    try:
+        await replica._sync(config)
+        prior = replica.status()["restore_point"]
+        surviving_pin = remote.pins[BACKUP]
+        await replica.inspect_recovery(BACKUP, TOKEN, replica.key())
+        token = "345678:" + "z" * 30
+        await replica.recover_to(REPLACEMENT, token, str(REPLACEMENT))
+        original_verify = Transport.verify_capsule
+
+        async def disable_after_verify(self, channel, *args):
+            await original_verify(self, channel, *args)
+            if channel == BACKUP:
+                await replica.action("disable")
+                await replica.action("resume")
+
+        monkeypatch.setattr(Transport, "verify_capsule", disable_after_verify)
+        async with replica._operation:
+            await replica._recover_copy(replica.journal.get("recovery"))
+
+        assert replica.status()["restore_point"] == prior
+        assert remote.pins[BACKUP] == surviving_pin
+        assert REPLACEMENT not in remote.pins
+        assert replica.journal.get("recovery") is None
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("replacement", [None, 9000])
 async def test_health_check_detects_changed_pin_without_overwriting_it(
     tmp_path, replacement
@@ -2737,6 +2779,53 @@ async def test_empty_database_finds_pinned_backup_and_restores_in_one_click(
         assert found.status()["phase"] == "restart_required"
         assert remote.pins[configured.storage_channel] == pinned
         assert not [c for c in remote.calls if c[0] == "copy" and c[3] != BACKUP]
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_discovery_flood_wait_stops_other_bots_and_keeps_retry_time(tmp_path):
+    from pydantic import SecretStr
+
+    from tgdrive.settings.managed_settings import SettingsProblem
+
+    configured, store, remote, replica, config = setup(tmp_path)
+    try:
+        await replica._sync(config)
+        token = configured.bot_tokens[0]
+        spare = "345678:" + "z" * 30
+        replica.settings = configured.model_copy(
+            update={"bot_tokens_csv": SecretStr(f"{token},{spare}")}
+        )
+        attempts = []
+
+        class RateLimitedDiscovery(DiscoveryTransport):
+            async def download(self, *args, **kwargs):
+                attempts.append(self.token)
+                if self.token == token:
+                    raise ReplicaTransportError(
+                        "Telegram requested a pause.",
+                        "REPLICA_FLOOD_WAIT",
+                        retry_after=120,
+                    )
+                return await super().download(*args, **kwargs)
+
+        replica.factory = lambda settings, access: RateLimitedDiscovery(
+            remote, settings, access
+        )
+        with pytest.raises(SettingsProblem, match="retry time") as skipped:
+            await replica.discover_backup()
+
+        error = replica.status()["error"]
+        assert error["code"] == "REPLICA_FLOOD_WAIT"
+        assert error["retry_at"] > time.time()
+        replica._record_failure(skipped.value)
+        with pytest.raises(SettingsProblem, match="retry time"):
+            await replica.discover_backup()
+
+        assert replica.status()["error"] == error
+        assert replica.journal.get("candidate") is None
+        assert attempts == [token]
     finally:
         await dispose(replica, store)
 

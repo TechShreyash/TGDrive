@@ -1364,11 +1364,14 @@ class ChannelReplica:
                 status=409,
             )
 
-    def _publication_active(self, expected_recovery):
+    def _publication_active(self, expected_recovery, *, allow_paused=False):
         state = self.journal.get_many({"status": {}, "recovery": None})
-        return state["recovery"] == expected_recovery and state["status"].get(
-            "phase"
-        ) not in {"paused", "disabled"}
+        phase = state["status"].get("phase")
+        return (
+            state["recovery"] == expected_recovery
+            and phase != "disabled"
+            and (allow_paused or phase != "paused")
+        )
 
     def _confirm_publication(self, expected_recovery, values):
         with self.journal.lock:
@@ -1424,6 +1427,15 @@ class ChannelReplica:
                 outstanding_bytes=self._remaining_staging_bytes(),
             )
         )
+        # Pause keeps the recovery journal so a dispatched send can finish and be
+        # acknowledged. Disable abandons the recovery and must stop its pin.
+        can_pin = (
+            partial(
+                _worker, self._publication_active, expected_recovery, allow_paused=True
+            )
+            if expected_recovery is not None
+            else None
+        )
         ids = []
         for channel, pin in [(target, True), (source, pin_source)]:
             if not await _worker(self._publication_active, expected_recovery):
@@ -1443,7 +1455,10 @@ class ChannelReplica:
                     if database is not None or staged_value is not None
                     else "TGDrive independent recovery bundle v1",
                     pin=pin,
+                    can_pin=can_pin,
                 )
+                if message is None:
+                    return None
                 await _worker(self.journal.confirm, identity, message)
             else:
                 await transport.verify_capsule(
@@ -1906,8 +1921,11 @@ class ChannelReplica:
                     ) from None
                 return await self._save_discovery(bundle, channel, token, key)
             except ReplicaTransportError as error:
+                if error.retry_after:
+                    await _worker(self._record_failure, error)
+                    await _worker(self._check_recovery_wait)
+                    raise
                 last = error
-                continue
             finally:
                 path.unlink(missing_ok=True)
                 await _worker(self._discard_staged, bundle)
