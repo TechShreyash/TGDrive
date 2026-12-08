@@ -50,6 +50,13 @@ def test_revoked_during_preview_work_is_not_delivered_even_to_owner(
             404,
         ),
         (
+            "/api/v1/media",
+            "tgdrive.web.app.describe_media",
+            "preview.mkv",
+            TelegramFileNotFound(),
+            404,
+        ),
+        (
             "/api/v1/books",
             "tgdrive.media.archive_preview.parse_archive",
             "preview.zip",

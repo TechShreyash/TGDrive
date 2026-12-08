@@ -126,7 +126,7 @@ from tgdrive.web.schemas import (
     TransferRequest,
     TrashRequest,
 )
-from tgdrive.web.share_links import share_unlock
+from tgdrive.web.share_links import share_unlock, unlock_cookie_name
 
 logger = logging.getLogger(__name__)
 RECENT_WRITE_SECONDS = 600
@@ -1142,7 +1142,9 @@ def create_app(
         path = data["path"].rstrip("/") + "/" + data["id"]
         return path, data
 
-    def stored_file_identity(data: dict[str, Any]) -> tuple[Any, ...]:
+    def stored_file_identity(
+        data: dict[str, Any],
+    ) -> tuple[int, int, list[dict[str, Any]] | None]:
         return data["message_id"], data["size"], data.get("parts")
 
     def buffered_access_check(
@@ -1151,9 +1153,7 @@ def create_app(
         auth: str | None,
         file_data: dict[str, Any] | None = None,
         *,
-        source_identity: Callable[
-            [dict[str, Any]], tuple[Any, ...]
-        ] = stored_file_identity,
+        source_identity: Callable[[dict[str, Any]], object] = stored_file_identity,
         changed_detail: str = "File changed; refresh the directory",
     ) -> Callable[[], Awaitable[None]]:
         expected = source_identity(file_data) if file_data is not None else None
@@ -1164,6 +1164,18 @@ def create_app(
                 raise HTTPException(409, changed_detail)
 
         return recheck
+
+    def image_load_scope(
+        request: Request, file_id: str, auth: str | None
+    ) -> tuple[str, bytes]:
+        credentials = (
+            (request.cookies.get(SESSION_COOKIE),)
+            if auth is None
+            else (auth, request.cookies.get(unlock_cookie_name(auth)))
+        )
+        return file_id, hmac.digest(
+            stream_fair_key, repr(credentials).encode(), "sha256"
+        )
 
     from tgdrive.media.compatible_playback import register_compatibility_routes
 
@@ -1423,6 +1435,7 @@ def create_app(
             thumbnail = await app.state.thumbnails.get(
                 key,
                 load_cover,
+                load_scope=image_load_scope(request, file_data["id"], auth),
                 missing_revision=version.data_revision if version is not None else None,
             )
         except ThumbnailBusy:
@@ -1458,8 +1471,8 @@ def create_app(
         path, file_data = await asyncio.to_thread(authorized_file, request, path, auth)
         headers = {"Cache-Control": "private, no-cache", "Vary": "Cookie"}
 
-        def poster_source(data: dict[str, Any]) -> tuple[Any, ...]:
-            return (*stored_file_identity(data), data.get("poster"))
+        def poster_source(data: dict[str, Any]):
+            return stored_file_identity(data), data.get("poster")
 
         authorize = buffered_access_check(
             request, path, auth, file_data, source_identity=poster_source
@@ -1487,7 +1500,9 @@ def create_app(
             )
 
         try:
-            image = await app.state.posters.get(key, load)
+            image = await app.state.posters.get(
+                key, load, load_scope=image_load_scope(request, file_data["id"], auth)
+            )
         except ThumbnailBusy:
             await authorize()
             return JSONResponse(
