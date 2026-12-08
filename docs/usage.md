@@ -230,19 +230,13 @@ Open a file to preview; **Download** gets the original. Escape or browser Back
 closes the preview. When a format has no browser preview, the file details put
 **Download File** above the metadata. In a very short window, the download
 action comes before the file details. If a preview fails, **Try Preview Again**
-or **Reload Viewer** appears above the error details. Use fullscreen where supported. If the
-device cannot decode a video, choose **Play compatible version** when offered,
-or download the original for a suitable app. The compatible version starts
-playing when ready. If your browser requests another gesture, use the player's
-Play control.
+or **Reload Viewer** appears above the error details. Use fullscreen where supported.
 
-Compatible playback converts requested portions on the server to H.264/AAC at up
-to 720p, including supported ProRes MOV and WMV sources. It uses the first audio
-track; original subtitle/track and quality choices are unavailable in this mode.
-The original file stays unchanged and saved progress still belongs to that file.
-Conversion uses server CPU and bandwidth. Busy servers, insufficient memory or
-files outside the conversion limits can still require an original download.
-[Conversion limits](performance.md#compatible-video-playback).
+Video playback uses the original upload at its stored resolution. If the player
+cannot decode a file on your device, download it to watch in a video app. If a
+wait persists or playback fails, open **Playback diagnostics** from the player
+or its Settings menu. Copy the report or take a screenshot of the report dialog
+and use **Report playback issue** to share it with TGDrive maintainers.
 
 | File | Preview |
 | --- | --- |

@@ -18,6 +18,7 @@ from tgdrive.media.media_policy import MediaCachePolicy
 from tgdrive.media.media_reader import BLOCK
 from tgdrive.media.preloading import PreloadManager
 from tgdrive.media.streaming import (
+    TelegramVariantNotFound,
     _ActivityBody,
     _not_modified,
     _PrimedBody,
@@ -380,7 +381,9 @@ async def test_tiny_http_range_probes_do_not_count_whole_telegram_blocks_as_play
 
 
 @pytest.mark.asyncio
-async def test_alternate_quality_does_not_schedule_original_file_preloads(tmp_path):
+async def test_video_alternate_is_hidden_and_rejected_before_fetching_payload(tmp_path):
+    from tgdrive.media.previews import describe_media
+
     original = b"o" * (8 * BLOCK)
     alternate = b"a" * (5 * BLOCK)
     client = account("bot", original)
@@ -396,12 +399,18 @@ async def test_alternate_quality_does_not_schedule_original_file_preloads(tmp_pa
         pool, policy=MediaCachePolicy(auto_preload=True, min_free_bytes=0)
     )
     try:
-        selected = await response(pool, original, quality=quality)
-        assert await response_body(selected) == alternate
+        description = await describe_media(
+            pool=pool,
+            channel_id=-100,
+            message_id=1,
+            file_name="movie.mp4",
+            size=len(original),
+        )
+        assert description["variants"] == []
+        with pytest.raises(TelegramVariantNotFound):
+            await response(pool, original, quality=quality)
         assert not manager._observed and not manager._jobs and not manager._auto_tasks
-        assert all(identity == 2 for identity, _offset in client.native.requests)
-        files = (await manager.cache.snapshot())["files"]
-        assert len(files) == 1 and files[0]["complete"]
+        assert not client.native.requests
     finally:
         await manager.close()
         await pool.stop()

@@ -72,15 +72,22 @@ def test_playback_diagnostics_copy_or_select_without_file_identity(
     player = page.locator("movi-player")
     page.wait_for_function("() => document.querySelector('movi-player')?.duration > 0")
     player.locator(".movi-settings-btn").click()
-    action = player.get_by_role("button", name="Copy playback diagnostics", exact=True)
+    action = player.get_by_role("button", name="Playback diagnostics", exact=True)
     action.press("Enter")
+    dialog = page.get_by_role("dialog", name="Playback diagnostics", exact=True)
+    field = dialog.get_by_role("textbox", name="Playback diagnostics", exact=True)
+    expect(field).to_be_focused()
+    report = field.input_value()
+    assert field.evaluate("node => node.selectionEnd - node.selectionStart") == len(
+        report
+    )
+    expect(dialog.get_by_role("link", name="Report playback issue")).to_have_attribute(
+        "href", "https://github.com/TechShreyash/TGDrive/issues/new"
+    )
+    dialog.get_by_role("button", name="Copy report", exact=True).click()
     if clipboard == "blocked":
-        dialog = page.get_by_role("dialog", name="Playback diagnostics", exact=True)
-        field = dialog.get_by_role("textbox", name="Playback diagnostics", exact=True)
-        expect(field).to_be_focused()
-        report = field.input_value()
-        assert field.evaluate("node => node.selectionEnd - node.selectionStart") == len(
-            report
+        expect(dialog.get_by_role("status")).to_contain_text(
+            "Clipboard access is unavailable"
         )
         page.screenshot(path=ARTIFACTS / "playback-diagnostics-fallback.png")
         field.press("Escape")
@@ -90,10 +97,12 @@ def test_playback_diagnostics_copy_or_select_without_file_identity(
         expect(
             page.get_by_text("Playback diagnostics copied.", exact=True)
         ).to_be_visible()
-        report = page.evaluate("window.copiedDiagnostics")
+        assert report == page.evaluate("window.copiedDiagnostics")
     for label in (
         "Build",
         "Mode",
+        "Player state",
+        "Player message",
         "Container",
         "Video codec",
         "Position",
@@ -105,6 +114,29 @@ def test_playback_diagnostics_copy_or_select_without_file_identity(
     assert "Matroska" in report
     assert "multitrack.mkv" not in report and server.url not in report
     assert "auth=" not in report and "path=" not in report
+
+
+def test_unsupported_original_has_a_report_and_original_download(server, desktop):
+    _, page = desktop
+    login(page, server.url)
+    page.get_by_role("button", name="Preview samples", exact=True).dblclick()
+    name = "unsupported-msmpeg4.wmv"
+    page.get_by_role("button", name=name, exact=True).dblclick()
+    expect(page.get_by_role("alert")).to_contain_text(
+        "codec is unsupported on this device",
+        timeout=15000,
+    )
+    page.get_by_role("button", name="Playback diagnostics", exact=True).click()
+    report = page.get_by_role("textbox", name="Playback diagnostics").input_value()
+    assert "Player state: error" in report
+    assert "codec is unsupported" in report and name not in report
+    page.keyboard.press("Escape")
+    with page.expect_download() as result:
+        page.get_by_role("link", name="Download Original", exact=True).click()
+    assert (
+        Path(result.value.path()).read_bytes()
+        == (ROOT / "tests/fixtures" / name).read_bytes()
+    )
 
 
 def test_chapters_belong_to_autohiding_player_controls(
@@ -699,6 +731,19 @@ def test_time_buffer_survives_network_loss_and_ten_second_skips(
     page.wait_for_function("()=>document.querySelector('movi-player').currentTime>20.2")
     assert failed_requests == []
     expect(page.get_by_role("alert")).to_have_count(0)
+
+    # Reconnect and seek beyond the retained window. The renderer must paint
+    # the new position and keep playing without waiting for the old range.
+    page.unroute("**/file?*", offline)
+    assert player.evaluate("el => el.player.getBufferEndTime()") < 150
+    player.evaluate("el => { el.currentTime = 155; }")
+    page.wait_for_function(
+        """() => {
+            const el = document.querySelector('movi-player');
+            return !el.paused && el.player.videoRenderer.getLastPresentedTime() > 155.5;
+        }""",
+        timeout=15000,
+    )
 
 
 def test_video_only_backpressure_does_not_search_ahead_for_nonexistent_audio(

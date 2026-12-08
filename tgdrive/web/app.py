@@ -1195,12 +1195,6 @@ def create_app(
             stream_fair_key, repr(credentials).encode(), "sha256"
         )
 
-    from tgdrive.media.compatible_playback import register_compatibility_routes
-
-    register_compatibility_routes(
-        app, settings, _runtime, authorized_file, file_access_check
-    )
-
     @app.get("/api/v1/embed")
     async def embed_file(
         request: Request,

@@ -545,13 +545,13 @@ export default function Preview({
     const src =
         fileUrl(path, auth) +
         "&preview=1" +
-        (quality === "original"
+        (kind !== "image" || quality === "original"
             ? ""
             : "&quality=" + encodeURIComponent(quality));
     useEffect(() => {
         setVariants([]);
         setQuality("original");
-        if (kind !== "image" && kind !== "video") return;
+        if (kind !== "image") return;
         const controller = new AbortController();
         const params = new URLSearchParams({ path });
         if (auth) params.set("auth", auth);
@@ -844,7 +844,7 @@ export default function Preview({
                     </section>
                 ) : (
                     <>
-                        {kind !== "video" && variants.length > 0 && (
+                        {kind === "image" && variants.length > 0 && (
                             <label
                                 className="preview-quality"
                                 hidden={fullscreen && toolbarCollapsed}
@@ -946,18 +946,6 @@ export default function Preview({
                                     size={item.size ?? 0}
                                     name={item.name}
                                     playback={playback}
-                                    qualityControl={
-                                        variants.length > 0
-                                            ? {
-                                                  variants,
-                                                  selected: quality,
-                                                  onChange: (value) => {
-                                                      setFailed(false);
-                                                      setQuality(value);
-                                                  },
-                                              }
-                                            : undefined
-                                    }
                                 />
                             ) : kind === "audio" ? (
                                 <div className="audio-card">

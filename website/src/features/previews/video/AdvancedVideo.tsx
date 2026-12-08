@@ -1,24 +1,22 @@
 import {
     useEffect,
     useLayoutEffect,
+    useMemo,
     useReducer,
     useRef,
     useState,
 } from "react";
 import { createPortal } from "react-dom";
 import { Copy, LoaderCircle, Play, RefreshCw } from "lucide-react";
-import { Textarea } from "@mantine/core";
+import { Button, Group, Textarea } from "@mantine/core";
 import type { MoviElement } from "movi-player/element/slim";
 import wasmUrl from "movi-player/movi.wasm?url";
 import MovTextRenderer, { isMovTextCodec } from "./MovTextRenderer";
 import {
     attachVideoPresentation,
     refreshVideoActions,
-    clearVideoQualityControl,
     installVideoPresentation,
-    setVideoQualityControl,
     videoFramePeriod,
-    type VideoQualityControl,
 } from "./videoPlayerPresentation";
 import { installVideoPlayerPip } from "./videoPlayerPip";
 import { attachVideoGestures } from "./videoPlayerGestures";
@@ -27,6 +25,10 @@ import { formatBytes } from "../../../shared/types";
 import { Modal } from "../../../shared/components";
 import {
     playbackDiagnostics,
+    playbackDeliveryStatus,
+    playbackFileStatusUrl,
+    playbackWaitMessage,
+    type PlaybackDeliveryStatus,
     type BufferingTransition,
 } from "./playbackDiagnostics";
 import { videoSourceMemoryBudgetMiB } from "./videoBufferMemory";
@@ -42,101 +44,6 @@ import {
 } from "./videoWatchProgress";
 import "./AdvancedVideo.css";
 import advancedStyles from "./AdvancedVideo.css?inline";
-
-export function compatibilityManifestUrl(
-    src: string,
-    origin: string,
-): string | null {
-    const source = new URL(src, origin);
-    const path = source.searchParams.get("path");
-    if (source.origin !== origin || source.pathname !== "/file" || !path)
-        return null;
-    const params = new URLSearchParams({ path });
-    const auth = source.searchParams.get("auth");
-    if (auth !== null) params.set("auth", auth);
-    return "/api/v1/playback/compatibility.m3u8?" + params.toString();
-}
-
-/** Pinned Movi creates stream engines during load; ready is too late to bound fetches. */
-export function limitCompatibilityBuffers(element: unknown): void {
-    function assignment(
-        target: Record<string, unknown>,
-        key: string,
-        apply: (value: Record<string, unknown>) => void,
-    ) {
-        let value = target[key];
-        const update = () => {
-            if (value && typeof value === "object")
-                apply(value as Record<string, unknown>);
-        };
-        Object.defineProperty(target, key, {
-            configurable: true,
-            enumerable: true,
-            get: () => value,
-            set(next) {
-                value = next;
-                update();
-            },
-        });
-        update();
-    }
-    assignment(element as Record<string, unknown>, "player", (core) => {
-        assignment(core, "streamWrapper", (wrapper) => {
-            const video = wrapper.videoElement as HTMLVideoElement | undefined;
-            const render = wrapper.renderFrame as (() => void) | undefined;
-            const destroy = wrapper.destroy as (() => unknown) | undefined;
-            if (video && render && destroy) {
-                const controller = new AbortController();
-                const paintPaused = () => {
-                    if (video.paused && video.readyState >= 2)
-                        render.call(wrapper);
-                };
-                for (const event of ["loadeddata", "seeked", "pause"]) {
-                    video.addEventListener(event, paintPaused, {
-                        signal: controller.signal,
-                    });
-                }
-                wrapper.destroy = function () {
-                    controller.abort();
-                    return destroy.call(this);
-                };
-            }
-            assignment(wrapper, "player", (engine) => {
-                const player = engine as unknown as {
-                    configure(value: unknown): boolean;
-                };
-                if (
-                    !player.configure({
-                        streaming: {
-                            bufferingGoal: 6,
-                            rebufferingGoal: 1,
-                            bufferBehind: 6,
-                            segmentPrefetchLimit: 0,
-                            preferNativeHls: false,
-                        },
-                    })
-                )
-                    throw new Error(
-                        "Bounded compatible playback is unavailable.",
-                    );
-            });
-            assignment(wrapper, "hls", (engine) => {
-                Object.assign(engine.config as object, {
-                    maxBufferLength: 6,
-                    maxMaxBufferLength: 6,
-                    backBufferLength: 6,
-                    maxBufferSize: 8 * 1024 ** 2,
-                });
-            });
-            if (typeof wrapper.loadNative === "function")
-                wrapper.loadNative = async () => {
-                    throw new Error(
-                        "Bounded compatible playback requires Media Source support.",
-                    );
-                };
-        });
-    });
-}
 
 let stylesInstalled = false;
 /** Compatibility adapter for pinned 0.4.1: retain strict style CSP and local fonts. */
@@ -376,6 +283,7 @@ export type VideoBufferSnapshot = {
     measured: boolean;
     decodedSeconds: number;
     deliveryWaiting: boolean;
+    httpFailure?: number;
     decodeBound: boolean;
     softwareDecoding: boolean;
 };
@@ -412,6 +320,7 @@ export function videoBufferSnapshot(player: {
     }
     const source = player.player?.getSource?.() as {
         getNetworkStats?: () => { totalBytes?: number; currentSpeed?: number };
+        lastRangeHttpStatus?: number;
     } | null;
     const stats = source?.getNetworkStats?.();
     const positive = (value: number | undefined) =>
@@ -425,6 +334,9 @@ export function videoBufferSnapshot(player: {
             (stats?.totalBytes ?? -1) >= 0,
         decodedSeconds: positive(player.player?.pictureRunwaySeconds?.()),
         deliveryWaiting: player.player?.deliveryStarved?.() === true,
+        ...(source?.lastRangeHttpStatus
+            ? { httpFailure: source.lastRangeHttpStatus }
+            : {}),
         decodeBound: player.player?.isDecodeBound?.() === true,
         softwareDecoding: player.player?.isSoftwareDecoding?.() === true,
     };
@@ -433,7 +345,7 @@ const phaseCopy = {
     player: "Initializing video engine…",
     opening: "Opening video…",
     preparing: "Preparing media tracks…",
-    buffering: "Buffering video…",
+    buffering: "Waiting for video data…",
     seeking: "Loading this part…",
 };
 /** Bytes alone do not prove that a decoder can make playback usable. */
@@ -448,7 +360,6 @@ export default function AdvancedVideo({
     size,
     name,
     playback,
-    qualityControl,
 }: {
     fileId: string;
     progressMode: VideoProgressMode | null;
@@ -457,60 +368,31 @@ export default function AdvancedVideo({
     size: number;
     name: string;
     playback: { current: { time: number; playing: boolean } | null };
-    qualityControl?: VideoQualityControl;
 }) {
-    const [compatibleSource, setCompatibleSource] = useState<string | null>(
-        null,
-    );
-    const compatible = compatibleSource === src;
-    const compatibleStart = useRef<{ src: string; time: number } | null>(null);
-    const compatibilityUrl = compatibilityManifestUrl(
-        src,
-        window.location.origin,
-    );
     const host = useRef<HTMLDivElement>(null);
     const activePlayer = useRef<MoviElement | null>(null);
     const restorePlayerFocus = useRef(false);
-    const qualityControlRef = useRef(qualityControl);
-    qualityControlRef.current = qualityControl;
-    const currentQualityControl = (): VideoQualityControl | undefined => {
-        if (compatible) return;
-        const control = qualityControlRef.current;
-        if (!control) return;
-        return {
-            ...control,
-            onChange: (value) => {
-                restorePlayerFocus.current = true;
-                const surface = host.current?.parentElement;
-                // Keep the stable player surface fullscreen while replacing its engine.
-                // Request synchronously from the quality button's user activation.
-                if (
-                    document.fullscreenElement === activePlayer.current &&
-                    surface
-                ) {
-                    void surface
-                        .requestFullscreen()
-                        .catch(() => {})
-                        .then(() => {
-                            qualityControlRef.current?.onChange(value);
-                        });
-                } else control.onChange(value);
-            },
-        };
-    };
-    useEffect(() => {
-        if (activePlayer.current)
-            setVideoQualityControl(
-                activePlayer.current,
-                currentQualityControl(),
-            );
-    }, [qualityControl, compatible]);
+    const [attempt, setAttempt] = useState(0);
+    const source = useMemo(() => {
+        const url = new URL(src, window.location.origin);
+        if (url.origin === window.location.origin && url.pathname === "/file")
+            url.searchParams.set("request_id", crypto.randomUUID());
+        return url.href;
+    }, [src, attempt]);
     const [state, dispatch] = useReducer(
         videoLoadTransition,
         initialVideoLoadState,
     );
     const [diagnosticsText, setDiagnosticsText] = useState("");
-    const [diagnosticsCopied, setDiagnosticsCopied] = useState(false);
+    const [copyResult, setCopyResult] = useState<
+        "copied" | "unavailable" | null
+    >(null);
+    const diagnosticContext = useRef({
+        phase: "player",
+        explanation: "",
+        waitSeconds: 0,
+    });
+    const lastProblem = useRef<string | undefined>(undefined);
     const bufferingTransition = useRef<BufferingTransition | null>(null);
     const lastDiagnosticFrame = useRef<number | undefined>(undefined);
     useEffect(() => {
@@ -525,36 +407,89 @@ export default function AdvancedVideo({
             };
         }
     }, [state.phase]);
-    useEffect(() => {
-        if (!diagnosticsCopied) return;
-        const timer = window.setTimeout(
-            () => setDiagnosticsCopied(false),
-            3000,
-        );
-        return () => window.clearTimeout(timer);
-    }, [diagnosticsCopied]);
-    const copyDiagnostics = async () => {
+    const openDiagnostics = () => {
         const player = activePlayer.current;
-        const report = playbackDiagnostics({
-            player,
-            compatible,
-            buffer: player ? videoBufferSnapshot(player) : undefined,
-            lastFrame: lastDiagnosticFrame.current,
-            buffering: bufferingTransition.current,
-        });
+        setCopyResult(null);
+        setDiagnosticsText(
+            playbackDiagnostics({
+                player,
+                buffer: player ? videoBufferSnapshot(player) : undefined,
+                lastFrame: lastDiagnosticFrame.current,
+                buffering: bufferingTransition.current,
+                lastProblem: lastProblem.current,
+                ...diagnosticContext.current,
+            }),
+        );
+    };
+    const copyReport = async () => {
         try {
-            await navigator.clipboard.writeText(report);
-            setDiagnosticsCopied(true);
+            await navigator.clipboard.writeText(diagnosticsText);
+            setCopyResult("copied");
         } catch {
-            setDiagnosticsText(report);
+            setCopyResult("unavailable");
         }
     };
-    const [attempt, setAttempt] = useState(0);
     const [slow, setSlow] = useState(false);
     const [waitSeconds, setWaitSeconds] = useState(0);
     const [seekAttempt, setSeekAttempt] = useState(0);
     const [showStatus, setShowStatus] = useState(false);
     const [playbackError, setPlaybackError] = useState("");
+    const codecError =
+        "This video’s codec is unsupported on this device. Download the original to open it in a video app.";
+    const [offline, setOffline] = useState(() => navigator.onLine === false);
+    useEffect(() => {
+        const update = () => setOffline(navigator.onLine === false);
+        window.addEventListener("offline", update);
+        window.addEventListener("online", update);
+        return () => {
+            window.removeEventListener("offline", update);
+            window.removeEventListener("online", update);
+        };
+    }, []);
+    const statusUrl = playbackFileStatusUrl(source, window.location.origin);
+    const waiting =
+        !offline &&
+        ((Boolean(playbackError) && playbackError !== codecError) ||
+            (showStatus &&
+                state.phase !== "ready" &&
+                state.phase !== "player"));
+    const statusScope = useMemo(
+        () => ({ statusUrl }),
+        [statusUrl, waiting, state.phase, seekAttempt],
+    );
+    const [statusSample, setStatusSample] = useState<{
+        scope: typeof statusScope;
+        delivery: PlaybackDeliveryStatus;
+    } | null>(null);
+    useEffect(() => {
+        if (!statusUrl || !waiting) return;
+        const controller = new AbortController();
+        let timer: number | undefined;
+        const poll = async () => {
+            let delivery = null;
+            try {
+                const response = await fetch(statusUrl, {
+                    cache: "no-store",
+                    signal: AbortSignal.any([
+                        controller.signal,
+                        AbortSignal.timeout(2500),
+                    ]),
+                });
+                if (response.ok)
+                    delivery = playbackDeliveryStatus(await response.json());
+            } catch {
+                // Delivery can still recover if the status request fails.
+            }
+            if (controller.signal.aborted) return;
+            setStatusSample(delivery ? { scope: statusScope, delivery } : null);
+            timer = window.setTimeout(poll, 2500);
+        };
+        void poll();
+        return () => {
+            controller.abort();
+            window.clearTimeout(timer);
+        };
+    }, [waiting, statusUrl, statusScope]);
     const [continueTime, setContinueTime] = useState<number | null>(null);
     const [progressNotice, setProgressNotice] = useState("");
     const [progressAttempt, setProgressAttempt] = useState(0);
@@ -889,8 +824,9 @@ export default function AdvancedVideo({
         let pendingWait: "waiting" | "seeking" = "waiting";
         const listeners: [string, EventListener][] = [];
         bufferingTransition.current = null;
+        lastProblem.current = undefined;
         lastDiagnosticFrame.current = undefined;
-        setDiagnosticsCopied(false);
+        setCopyResult(null);
         dispatch("reset");
         setPlaybackError("");
         setTransfer(null);
@@ -921,6 +857,7 @@ export default function AdvancedVideo({
             if (!cancelled && !failed) {
                 failed = true;
                 clearWaiting();
+                if (player) setTransfer(videoBufferSnapshot(player));
                 setPlaybackError(
                     "The video could not play. Try again, or download it to watch on your device.",
                 );
@@ -1186,11 +1123,7 @@ export default function AdvancedVideo({
                     failed = true;
                     codecRejected = true;
                     clearWaiting();
-                    setPlaybackError(
-                        "This video’s codec" +
-                            (codec === "unknown" ? "" : " (" + codec + ")") +
-                            " is not supported by the player on this device. Download the original to open it in a video app.",
-                    );
+                    setPlaybackError(codecError);
                     return;
                 }
             }
@@ -1286,18 +1219,16 @@ export default function AdvancedVideo({
                 installLocalStyles(MoviElement);
                 installVideoPresentation(MoviElement);
                 player = document.createElement("movi-player");
-                if (compatible) limitCompatibilityBuffers(player);
                 activePlayer.current = player;
-                setVideoQualityControl(player, currentQualityControl());
                 detachPresentation = attachVideoPresentation(
                     player,
-                    () => void copyDiagnostics(),
+                    openDiagnostics,
                 );
                 detachPip = installVideoPlayerPip(player);
                 detachGestures = attachVideoGestures(player);
                 detachPreviews = attachVideoPreviews(player);
                 player.setAttribute("wasmurl", wasmUrl);
-                player.setAttribute("engine", compatible ? "auto" : "wasm");
+                player.setAttribute("engine", "wasm");
                 player.setAttribute("sw", "auto");
                 // This ceiling is separate from decoded pictures. The source allocates
                 // gradually toward its bitrate-aware time goal, rather than reserving
@@ -1320,22 +1251,13 @@ export default function AdvancedVideo({
                 player.setAttribute("themecolor", "#647dff");
                 player.setAttribute("fastseek", "keys gestures");
                 // Keyframes reuse the player's caches without precise frame walks.
-                if (!compatible) player.setAttribute("thumb", "");
+                player.setAttribute("thumb", "");
                 player.setAttribute("controlslist", "notimeline nospinner");
                 player.setAttribute("role", "group");
                 player.setAttribute(
                     "aria-label",
                     "Enhanced video player for " + name,
                 );
-                // The outgoing player records its own state during cleanup.
-                // Apply the explicit play action once the replacement is created.
-                if (compatible && compatibleStart.current?.src === src) {
-                    playback.current = {
-                        time: compatibleStart.current.time,
-                        playing: true,
-                    };
-                    compatibleStart.current = null;
-                }
                 const saved = playback.current;
                 if (saved) {
                     resume = {
@@ -1571,10 +1493,7 @@ export default function AdvancedVideo({
                     restorePlayerFocus.current = false;
                     player.focus({ preventScroll: true });
                 }
-                player.src = new URL(
-                    compatible ? compatibilityUrl! : src,
-                    window.location.origin,
-                ).href;
+                player.src = source;
                 const presentedFrame = (_now: number, metadata: unknown) => {
                     if (!player || cancelled) return;
                     const mediaTime = (
@@ -1644,7 +1563,6 @@ export default function AdvancedVideo({
             if (player) {
                 restorePlayerFocus.current ||=
                     document.activeElement === player;
-                clearVideoQualityControl(player);
                 if (frameCallback !== undefined)
                     frameSource?.cancelVideoFrameCallback(frameCallback);
                 if (
@@ -1685,7 +1603,7 @@ export default function AdvancedVideo({
             }
             if (posterSource) URL.revokeObjectURL(posterSource);
         };
-    }, [fileId, src, posterUrl, size, name, playback, attempt, compatible]);
+    }, [fileId, source, posterUrl, size, name, playback, attempt]);
     useLayoutEffect(
         () => () => {
             // Capture before custom-element disconnection resets its clock to zero.
@@ -1694,14 +1612,32 @@ export default function AdvancedVideo({
         },
         [fileId],
     );
+    const waitMessage = playbackWaitMessage({
+        offline,
+        delivery:
+            statusSample?.scope === statusScope ? statusSample.delivery : null,
+        buffer: transfer,
+        decodingWait: state.phase === "buffering",
+        position: activePlayer.current?.currentTime,
+    });
     const copy =
-        state.phase === "buffering" && transfer?.decodeBound
-            ? "Waiting for video decoding…"
-            : state.phase === "buffering" && transfer?.deliveryWaiting
-              ? "Waiting for video data…"
-              : state.phase !== "ready"
-                ? phaseCopy[state.phase]
-                : null;
+        state.phase !== "ready"
+            ? (waitMessage ?? phaseCopy[state.phase])
+            : null;
+    const errorMessage =
+        playbackError === codecError
+            ? codecError
+            : playbackError && (waitMessage ?? playbackError);
+    useEffect(() => {
+        const problem =
+            errorMessage || (state.phase !== "ready" && waitMessage);
+        if (problem) lastProblem.current = problem;
+    }, [errorMessage, state.phase, waitMessage]);
+    diagnosticContext.current = {
+        phase: playbackError ? "error" : state.phase,
+        explanation: errorMessage || copy || "No current playback wait.",
+        waitSeconds: playbackError || copy ? waitSeconds : 0,
+    };
     const loadingStatus =
         playbackError || (copy && showStatus) ? (
             <div
@@ -1724,15 +1660,7 @@ export default function AdvancedVideo({
                         {playbackError ? (
                             <>
                                 <h3>Can’t play this video</h3>
-                                <p>{playbackError}</p>
-                                {compatibilityUrl && !compatible && (
-                                    <p>
-                                        Compatible playback uses server CPU and
-                                        network for up to 720p video and the
-                                        first audio track. The original file
-                                        stays unchanged.
-                                    </p>
-                                )}
+                                <p>{errorMessage}</p>
                             </>
                         ) : (
                             <div className="advanced-wait-label">
@@ -1773,28 +1701,6 @@ export default function AdvancedVideo({
                     )}
                     {(slow || playbackError) && (
                         <div className="advanced-state-actions">
-                            {playbackError &&
-                                !compatible &&
-                                compatibilityUrl && (
-                                    <button
-                                        type="button"
-                                        onClick={() => {
-                                            compatibleStart.current = {
-                                                src,
-                                                time:
-                                                    (hasStartedWatching.current
-                                                        ? activePlayer.current
-                                                              ?.currentTime
-                                                        : knownPosition.current) ??
-                                                    0,
-                                            };
-                                            setCompatibleSource(src);
-                                        }}
-                                    >
-                                        <Play size={16} aria-hidden="true" />{" "}
-                                        Play compatible version
-                                    </button>
-                                )}
                             <button
                                 type="button"
                                 onClick={() => setAttempt((value) => value + 1)}
@@ -1802,12 +1708,9 @@ export default function AdvancedVideo({
                                 <RefreshCw size={16} aria-hidden="true" /> Try
                                 again
                             </button>
-                            <button
-                                type="button"
-                                onClick={() => void copyDiagnostics()}
-                            >
-                                <Copy size={16} aria-hidden="true" /> Copy
-                                playback diagnostics
+                            <button type="button" onClick={openDiagnostics}>
+                                <Copy size={16} aria-hidden="true" /> Playback
+                                diagnostics
                             </button>
                         </div>
                     )}
@@ -1874,12 +1777,7 @@ export default function AdvancedVideo({
         <>
             {loadingStatus}
             {continueButton}
-            {diagnosticsCopied && (
-                <p className="advanced-progress-notice" role="status">
-                    Playback diagnostics copied.
-                </p>
-            )}
-            {!diagnosticsCopied && progressNotice && (
+            {progressNotice && (
                 <p className="advanced-progress-notice" role="status">
                     {progressNotice}
                     {progressDecision === "failed" &&
@@ -1913,7 +1811,7 @@ export default function AdvancedVideo({
             {diagnosticsText && (
                 <Modal
                     title="Playback diagnostics"
-                    description="Clipboard access is unavailable. Select and copy the report below."
+                    description="Copy the report or take a screenshot to share with TGDrive maintainers."
                     onClose={() => setDiagnosticsText("")}
                 >
                     <Textarea
@@ -1921,10 +1819,31 @@ export default function AdvancedVideo({
                         readOnly
                         autosize
                         minRows={6}
-                        maxRows={12}
+                        maxRows={16}
                         value={diagnosticsText}
                         onFocus={(event) => event.currentTarget.select()}
                     />
+                    <Group mt="md">
+                        <Button onClick={() => void copyReport()}>
+                            Copy report
+                        </Button>
+                        <Button
+                            component="a"
+                            href="https://github.com/TechShreyash/TGDrive/issues/new"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            variant="default"
+                        >
+                            Report playback issue
+                        </Button>
+                    </Group>
+                    {copyResult && (
+                        <p role="status">
+                            {copyResult === "copied"
+                                ? "Playback diagnostics copied."
+                                : "Clipboard access is unavailable. Select and copy the report above."}
+                        </p>
+                    )}
                 </Modal>
             )}
         </div>

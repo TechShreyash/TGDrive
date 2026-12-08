@@ -3,6 +3,162 @@ export function patchMoviSeeking(source: string): string {
     const lowMemoryDesktop =
         "!MoviPlayer._isMobileDevice && typeof navigator !== 'undefined' && navigator.deviceMemory > 0 && navigator.deviceMemory <= 4";
     const edits = [
+        // Same-origin interruptions use the bounded delivery retry path.
+        // The cross-origin probe cannot diagnose these requests.
+        [
+            "  async originRefusesUs() {",
+            `  isSameOrigin() {
+    try {
+      return new URL(this.url, location.href).origin === location.origin;
+    } catch {
+      return false;
+    }
+  }
+  async originRefusesUs() {
+    if (this.isSameOrigin()) return false;`,
+        ],
+        [
+            "      if (B3) if (Q3) E2 = 0;",
+            "      if (B3 && !this.isSameOrigin()) if (Q3) E2 = 0;",
+        ],
+        // A 206 header alone does not show the connection delivered anything.
+        ["      C2 = 0, E2 = 0, B2 ||", "      B2 ||"],
+        [
+            "        const { done: B3, value: Q3 } = await G2.read();",
+            `        const { done: B3, value: Q3 } = await G2.read();
+        if (I2 !== this.streamGeneration) break;`,
+        ],
+        [
+            "          this.size > 0 && A4 < this.size && F2 > 0 ||",
+            `          if (this.size > 0 && A4 < this.size && F2 === 0)
+            throw new Error("The video range ended before delivering any data");
+          this.size > 0 && A4 < this.size && F2 > 0 ||`,
+        ],
+        [
+            "              this.atomicSetWritePos(A6);\n              const C5 =",
+            "              this.atomicSetWritePos(A6);\n              if (Q3.length > 0) C2 = 0, E2 = 0;\n              const C5 =",
+        ],
+        // The previous range writer can be asleep in the prefetch gate when
+        // cancelled. It must finish cleanup before a new writer owns the reader.
+        [
+            "if (await this.stopStream(), g.info(QA, `Starting stream from ${A2}`), this.fatalError)",
+            `const stopped = this.stopStream();
+      const generation = this.streamGeneration;
+      await stopped;
+      if (this.closed || this._netSuspended || generation !== this.streamGeneration) return;
+      if (g.info(QA, \`Starting stream from \${A2}\`), this.fatalError)`,
+        ],
+        [
+            "this.streamGeneration++, this.fullyBuffered = false",
+            "this.fullyBuffered = false",
+        ],
+        [
+            "this.readStreamBackground(A2).catch((A3) => {",
+            "this.rangeWriter = this.readStreamBackground(A2).catch((A3) => {",
+        ],
+        [
+            "      const M2 = R2;\n      if (403 === c2.status",
+            `      if (I2 !== this.streamGeneration) {
+        c2.body?.cancel().catch(() => {});
+        break;
+      }
+      const M2 = R2;
+      if (403 === c2.status`,
+        ],
+        // Measure the deadline when the response arrives. A prefetched response
+        // may already have spent time waiting for the previous range to finish.
+        [
+            `    if (!bytes) return fetch(this.url, {
+      headers: await this.buildRequestHeaders({offset, length: end - offset + 1, openEnded}),
+      cache: "no-store", signal
+    });`,
+            `    if (!bytes) {
+      const response = await fetch(this.url, {
+        headers: await this.buildRequestHeaders({offset, length: end - offset + 1, openEnded}),
+        cache: "no-store", signal
+      });
+      if (response.status === 429 || response.status === 503) {
+        const hint = response.headers.get("Retry-After")?.trim();
+        const now = Date.now();
+        const delay = hint && /^\\d+$/.test(hint)
+          ? Number(hint) * 1000 : Date.parse(hint ?? "") - now;
+        if (Number.isFinite(delay) && delay > 0) {
+          this.rangeRetryDeadlines ??= new WeakMap();
+          this.rangeRetryDeadlines.set(response, now + Math.min(delay, 2147483647));
+        }
+      }
+      return response;
+    }`,
+        ],
+        [
+            "      if (Q2 = 0, (c2.ok || 206 === c2.status)",
+            `      this.lastRangeHttpStatus = c2.ok || c2.status === 416 ? undefined : c2.status;
+      this.rangeRetryUntil = this.rangeRetryDeadlines?.get(c2) ?? 0;
+      if (c2.status === 429 || c2.status === 503) {
+        c2.body?.cancel().catch(() => {});
+        throw new Error(\`HTTP \${c2.status}\`);
+      }
+      if (Q2 = 0, (c2.ok || 206 === c2.status)`,
+        ],
+        [
+            'if ("AbortError" === A3.name) break;\n      const I3 = A3.message',
+            'if (I2 !== this.streamGeneration || "AbortError" === A3.name) break;\n      const I3 = A3.message',
+        ],
+        [
+            "        if (await this.originRefusesUs()) {",
+            `        const refused = await this.originRefusesUs();
+        if (I2 !== this.streamGeneration) break;
+        if (refused) {`,
+        ],
+        [
+            '      if (this.reader = null, "undefined" != typeof self && self.navigator && !self.navigator.onLine) {',
+            `      if (I2 !== this.streamGeneration) break;
+      if (this.reader = null, (this.rangeRetryUntil ?? 0) <= Date.now() && "undefined" != typeof self && self.navigator && !self.navigator.onLine) {`,
+        ],
+        // Keep the request and its reader on the same retry schedule.
+        [
+            "      const s3 = Math.min(1e3 * Math.pow(1.5, C2), 1e4), n3 = this.abortController?.signal;",
+            `      const serverDelay = (this.rangeRetryUntil ?? 0) - Date.now();
+      const s3 = Math.max(serverDelay, Math.min(1e3 * Math.pow(1.5, C2), 1e4)), n3 = this.abortController?.signal;`,
+        ],
+        [
+            '          g.info(QA, "Online event during backoff — retrying immediately")',
+            `          if ((this.rangeRetryUntil ?? 0) > Date.now()) return;
+          g.info(QA, "Online event during backoff — retrying immediately")`,
+        ],
+        [
+            "      const h3 = I3 - n2;",
+            `      const retryUntil = this.rangeRetryUntil ?? 0;
+      if (retryUntil > n2) {
+        n2 = retryUntil;
+        Q2 = Math.max(Q2, retryUntil + C2);
+      }
+      const h3 = I3 - n2;`,
+        ],
+        [
+            `  async stopStream() {
+    if (this.atomicSetStreaming(false), this.abortController && (this.abortController.abort(), this.abortController = null), this.reader) {
+      try {
+        await this.reader.cancel();
+      } catch {
+      }
+      this.reader = null;
+    }
+  }`,
+            `  async stopStream() {
+    ++this.streamGeneration;
+    const writer = this.rangeWriter;
+    const reader = this.reader;
+    this.lastRangeHttpStatus = undefined;
+    this.rangeRetryUntil = 0;
+    this.atomicSetStreaming(false);
+    this.abortController?.abort();
+    this.abortController = null;
+    this.reader = null;
+    try { await reader?.cancel(); } catch {}
+    await writer;
+  }`,
+        ],
         // Asyncify has a single suspended stack and pending read per module.
         // Keep the result copy inside the operation, including for subtitles.
         [
@@ -30,6 +186,88 @@ export function patchMoviSeeking(source: string): string {
         [
             "if (!t2 && this.atomicIsStreaming() && (!this.seekHinted",
             "if (!t2 && (this._probing || this.atomicIsStreaming()) && (!this.seekHinted",
+        ],
+        // A demux seek can wait on a one-off range while its ordinary range
+        // stays open. Apply the same first-byte and idle budgets to the probe.
+        [
+            "  hintSeek(A2 = -1) {",
+            `  hintSeek(A2 = -1) {
+    this.probeSeekAbort?.abort();
+    this.probeSeekAbort = undefined;`,
+        ],
+        [
+            "  async _readInternal(A2, I2) {",
+            `  async readProbeRange(offset, length, seekSignal) {
+    const controller = new AbortController();
+    const signal = AbortSignal.any([this.lifetimeAbort.signal, seekSignal, controller.signal]);
+    const expire = () => controller.abort(new DOMException("Video range timed out", "TimeoutError"));
+    let timer = setTimeout(expire, 6000);
+    try {
+      const response = await fetch(this.url, {
+        headers: await this.buildRequestHeaders({offset, length}),
+        signal
+      });
+      const range = /^bytes (\\d+)-(\\d+)\\/(?:\\d+|\\*)$/i.exec(response.headers.get("Content-Range") ?? "");
+      if (response.status !== 206 || !response.body || !range ||
+          Number(range[1]) !== offset || Number(range[2]) !== offset + length - 1)
+        return null;
+      const reader = response.body.getReader();
+      const bytes = new Uint8Array(length);
+      let received = 0;
+      while (received < length) {
+        const {done, value} = await reader.read();
+        if (done || received + value.length > length) return null;
+        if (!value.length) continue;
+        bytes.set(value, received);
+        received += value.length;
+        clearTimeout(timer);
+        timer = setTimeout(expire, 15000);
+      }
+      return bytes;
+    } finally {
+      clearTimeout(timer);
+      controller.abort();
+    }
+  }
+  async _readInternal(A2, I2) {`,
+        ],
+        [
+            `      try {
+        const g2 = (this.size > 0 ? Math.min(A2 + I2 - 1, this.size - 1) : A2 + I2 - 1) - A2 + 1, C3 = await fetch(this.url, { headers: await this.buildRequestHeaders({ offset: A2, length: g2 }), signal: this.lifetimeAbort.signal });
+        if (206 === C3.status || C3.ok) {
+          const I3 = C3.headers.get("content-length");
+          if (I3 && parseInt(I3, 10) > 1.5 * g2) throw new Error(\`Server ignored Range (Content-Length \${I3} for a \${g2}-byte request)\`);
+          const B3 = await C3.arrayBuffer();
+          if (206 !== C3.status && B3.byteLength > 1.5 * g2) throw new Error(\`Server ignored Range (returned \${B3.byteLength} bytes for a \${g2}-byte request)\`);
+          const Q3 = new Uint8Array(B3), E3 = this.getBuffer(), t3 = A2 - this.atomicGetBufferStart();
+          t3 >= 0 && t3 + Q3.length <= E3.length && E3.set(Q3, t3);
+          const s3 = new Uint8Array(Q3.length);
+          return s3.set(Q3), this.position = A2 + Q3.length, this.consecutiveForceRestarts = 0, this._probing || this.readIsSeekSearch(A2) || this.consecutiveOneOffFetches++, s3.buffer;
+        }
+      } catch (A3) {
+        g.warn(QA, "One-off range fetch failed, falling back to stream restart", A3);
+      }`,
+            `      const generation = this.streamGeneration;
+      const seekSignal = (this.probeSeekAbort ??= new AbortController()).signal;
+      let bytes;
+      try {
+        const length = this.size > 0 ? Math.min(I2, this.size - A2) : I2;
+        bytes = await this.readProbeRange(A2, length, seekSignal);
+      } catch (error) {
+        if (!this.closed && !seekSignal.aborted)
+          g.warn(QA, "One-off range fetch failed, falling back to stream restart", error);
+      }
+      if (this.closed || seekSignal.aborted || generation !== this.streamGeneration)
+        throw new DOMException("Video read superseded", "AbortError");
+      if (bytes) {
+        const buffer = this.getBuffer();
+        const index = A2 - this.atomicGetBufferStart();
+        if (index >= 0 && index + bytes.length <= buffer.length) buffer.set(bytes, index);
+        this.position = A2 + bytes.length;
+        this.consecutiveForceRestarts = 0;
+        if (!this._probing && !this.readIsSeekSearch(A2)) this.consecutiveOneOffFetches++;
+        return bytes.buffer;
+      }`,
         ],
         // A newer seek can start while native I/O is suspended. Only its owner
         // may move the playback clock, clear decoder state or reposition audio.
