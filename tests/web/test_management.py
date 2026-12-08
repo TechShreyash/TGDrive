@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import AsyncMock
@@ -823,6 +825,34 @@ async def test_premium_login_is_allowed_while_transfers_run(managed):
     manager, runtime, _, _ = managed
     await runtime.transfers.registry.create("uploading")
     assert manager.login_api()[2] == 0
+
+
+async def test_storage_meter_measures_staged_files_off_loop(managed, monkeypatch):
+    manager, runtime, settings, _ = managed
+    staged = settings.resolved_cache_dir / "import.bin"
+    staged.write_bytes(b"some data")
+    await runtime.transfers.registry.create(
+        "downloading",
+        context={"kind": "remote", "local_path": str(staged), "staging_size": 20},
+    )
+    event_loop_thread = threading.get_ident()
+    original = Path.stat
+    failed = False
+
+    def read(path, *args, **kwargs):
+        if path == staged:
+            assert threading.get_ident() != event_loop_thread
+            if failed:
+                raise PermissionError("synthetic inaccessible staging")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", read)
+    assert (await manager.snapshot())["stats"]["staging_reserved_bytes"] == 20
+
+    failed = True
+    stats = (await manager.snapshot())["stats"]
+    assert stats["staging_reserved_bytes"] is None
+    assert stats["disk_capacity"]["filesystem"]["available"] is True
 
 
 async def test_storage_meter_reports_shared_claims_until_cleanup(managed):

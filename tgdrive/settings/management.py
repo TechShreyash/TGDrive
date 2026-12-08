@@ -30,6 +30,11 @@ from tgdrive.telegram.channel_state import storage_channel_problem
 from tgdrive.telegram.client_identity import IdentityCache, account_identity
 from tgdrive.telegram.client_pool import ClientStatus
 from tgdrive.telegram.connection_errors import connection_problem
+from tgdrive.transfers.staging import (
+    StagingSnapshot,
+    StorageUnavailable,
+    capture_staging,
+)
 from tgdrive.transfers.tasks import _journalled
 
 logger = logging.getLogger(__name__)
@@ -539,15 +544,12 @@ class ConnectionManager:
         revision, api_id, _, rows = await asyncio.to_thread(self._desired)
         active = await self._active_snapshot(rows)
         return await asyncio.to_thread(
-            self._snapshot, revision, api_id, rows, active, self._staging_reserved()
+            self._snapshot, revision, api_id, rows, active, self._staging_snapshot()
         )
 
-    def _staging_reserved(self) -> int:
-        from tgdrive.transfers.staging import staging_usage
-
-        # The admission journals and provisional claims belong to the event loop.
+    def _staging_snapshot(self) -> tuple[int, StagingSnapshot]:
         manager = getattr(self.runtime, "transfers", None)
-        return staging_usage(manager)[0] if manager is not None else 0
+        return self.settings.staging_budget_bytes, capture_staging(manager)
 
     def _snapshot(
         self,
@@ -555,7 +557,7 @@ class ConnectionManager:
         api_id: int,
         rows: list[ManagedClient],
         active: list[dict[str, Any]],
-        staging_reserved: int,
+        staging: tuple[int, StagingSnapshot],
     ) -> dict[str, Any]:
         active_by_id = {row["id"]: row for row in active}
         clients = []
@@ -617,13 +619,18 @@ class ConnectionManager:
             "storage_channel_error": getattr(
                 self.runtime, "storage_channel_error", None
             ),
-            "stats": self._stats(staging_reserved),
+            "stats": self._stats(staging),
             "recovery": protection_status(store)
             if store is not None and callable(protection_status)
             else None,
         }
 
-    def _stats(self, staging_reserved: int) -> dict[str, Any]:
+    def _stats(self, staging: tuple[int, StagingSnapshot]) -> dict[str, Any]:
+        staging_budget, claims = staging
+        try:
+            staging_reserved, _ = claims.measure()
+        except StorageUnavailable:
+            staging_reserved = None
         store = getattr(self.runtime, "store", None)
         result: dict[str, Any] = {
             "files": 0,
@@ -650,7 +657,7 @@ class ConnectionManager:
             active_jobs=counts["running"] + counts["cancelling"],
             queued_jobs=counts["queued"],
             failed_jobs=counts["error"],
-            staging_budget_bytes=self.settings.staging_budget_bytes,
+            staging_budget_bytes=staging_budget,
             staging_reserved_bytes=staging_reserved,
             free_disk_bytes=None,
         )
@@ -870,7 +877,7 @@ class ConnectionManager:
                 document.api_id,
                 rows,
                 active,
-                self._staging_reserved(),
+                self._staging_snapshot(),
             )
             if repair is None:
                 await asyncio.to_thread(self._ensure_idle, include_work=not addition)
