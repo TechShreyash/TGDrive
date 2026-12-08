@@ -881,6 +881,10 @@ export default function PerformancePanel({
         useState<number | null>(null);
     const [error, setError] = useState("");
     const [usage, setUsage] = useState<ManagementStats | null>(null);
+    const [settingsStorage, setSettingsStorage] = useState<{
+        stats: ManagementStats;
+        checkedAtMs: number;
+    } | null>(null);
     const [usageError, setUsageError] = useState("");
     const [usageUpdatedAt, setUsageUpdatedAt] = useState<number | null>(null);
     const [loading, setLoading] = useState(true);
@@ -977,16 +981,24 @@ export default function PerformancePanel({
         try {
             const value = await api.settings(signal);
             if (signal.aborted) return false;
+            const checkedAtMs = Date.now();
+            setSettingsStorage({ stats: value.stats, checkedAtMs });
+            if (value.stats.staging_reserved_bytes === null) {
+                setUsageError("Upload reservation readings are unavailable.");
+                return false;
+            }
             setUsage(value.stats);
-            setUsageUpdatedAt(Date.now() / 1000);
+            setUsageUpdatedAt(checkedAtMs / 1000);
             setUsageError("");
             return true;
         } catch (cause) {
-            if (!signal.aborted)
+            if (!signal.aborted) {
+                setSettingsStorage(null);
                 setUsageError(
                     "Upload reservation readings are unavailable. " +
                         errorMessage(cause),
                 );
+            }
             return false;
         }
     }, []);
@@ -1076,14 +1088,14 @@ export default function PerformancePanel({
               ? (resourceSummary.memory.cgroup_limit_bytes ?? 0)
               : 0;
     const settingsStagingCurrent = useCurrentStagingCapacity(
-        usageUpdatedAt === null
-            ? null
-            : usageUpdatedAt * 1000 + STAGING_CAPACITY_MAX_AGE_MS,
+        settingsStorage
+            ? settingsStorage.checkedAtMs + STAGING_CAPACITY_MAX_AGE_MS
+            : null,
     );
     const performanceStagingCurrent = useCurrentStagingCapacity(
         performanceStagingExpiresAtMs,
     );
-    const currentUsage = settingsStagingCurrent && !usageError ? usage : null;
+    const currentUsage = settingsStagingCurrent ? settingsStorage?.stats : null;
     const performanceStagingCapacity =
         performanceStagingCurrent && !error
             ? resourceSummary?.storage.cache
@@ -2395,12 +2407,12 @@ export default function PerformancePanel({
                             </p>
                             <ErrorNotice message={usageError} />
                             <div className="performance-staging-layout">
-                                {usage && (
+                                {usage?.staging_reserved_bytes != null && (
                                     <UsageMeter
                                         label="Upload staging reservations"
                                         used={usage.staging_reserved_bytes}
                                         total={usage.staging_budget_bytes}
-                                        detail="Reserved by uploads in progress."
+                                        detail="Shared by browser uploads, imports, and archive jobs."
                                     />
                                 )}
                                 <dl className="performance-facts performance-memory-details">

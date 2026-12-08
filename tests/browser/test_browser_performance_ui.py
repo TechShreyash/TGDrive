@@ -1408,10 +1408,16 @@ def test_upload_headroom_respects_staging_capacity_sources(
 
 
 @pytest.mark.parametrize(
-    "performance_reading", ["verified", "failed_probe", "failed_poll"]
+    ("performance_reading", "settings_reading"),
+    [
+        ("verified", "failed_poll"),
+        ("failed_probe", "failed_poll"),
+        ("failed_poll", "failed_poll"),
+        ("verified", "unavailable_reservations"),
+    ],
 )
 def test_upload_headroom_refresh_keeps_reservations_when_settings_fails(
-    server, desktop, performance_reading
+    server, desktop, performance_reading, settings_reading
 ):
     _, page = desktop
     login(page, server.url)
@@ -1431,7 +1437,13 @@ def test_upload_headroom_refresh_keeps_reservations_when_settings_fails(
     refreshed = False
 
     def settings(route):
-        route.fulfill(status=503 if refreshed else 200, json=management)
+        if refreshed and settings_reading == "unavailable_reservations":
+            route.fulfill(
+                json=management
+                | {"stats": management["stats"] | {"staging_reserved_bytes": None}}
+            )
+        else:
+            route.fulfill(status=503 if refreshed else 200, json=management)
 
     def performance(route):
         if refreshed and performance_reading == "failed_poll":
@@ -1486,12 +1498,16 @@ def test_upload_headroom_refresh_keeps_reservations_when_settings_fails(
     expect(staging).to_contain_text("Upload reservation readings are unavailable.")
     expect(reservation_time).to_have_text(previous_time)
     expect(staging).to_contain_text("2 GiB / 8 GiB")
-    expect(headroom).to_have_text(
-        "20 GiB" if performance_reading == "verified" else "Unavailable"
-    )
-    expect(filesystem_free).to_have_text(
-        "Unavailable" if performance_reading == "failed_poll" else "63 GiB"
-    )
+    if settings_reading == "unavailable_reservations":
+        expect(headroom).to_have_text("18 GiB")
+        expect(filesystem_free).to_have_text("72 GiB")
+    else:
+        expect(headroom).to_have_text(
+            "20 GiB" if performance_reading == "verified" else "Unavailable"
+        )
+        expect(filesystem_free).to_have_text(
+            "Unavailable" if performance_reading == "failed_poll" else "63 GiB"
+        )
     if performance_reading != "failed_poll":
         media = page.get_by_role("region", name="Disk and caches", exact=True)
         expect(

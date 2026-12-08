@@ -80,6 +80,11 @@ staging updates preserve that cooldown/recovery state.
 - Cache sizing uses remaining free disk; staging adds its allocated bytes back
   to the total budget so an admitted transfer does not consume its own limit as
   it writes. Unrelated disk exhaustion can still stop it.
+- The **Upload staging reservations** meter in **Performance → Storage** shows
+  the same total and current limit used for admission. Browser uploads, imports,
+  and archive jobs share the budget. Archive and torrent workspaces count once,
+  including their upload children. Retained staging can hold a reservation until
+  its cleanup reclaims the space.
 - cgroup v2 `memory.current` includes the page cache, so heavy file I/O lowers
   the measured available memory and shrinks the memory cache.
 - Owner ceilings are saved; live resource values are recomputed at restart

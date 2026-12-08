@@ -134,7 +134,7 @@ covered in [connection management](architecture.md#connection-management).
 
 | Method and route | Purpose | Notes and errors |
 | --- | --- | --- |
-| `GET /api/v1/settings` | Redacted configuration, running clients, `stats` and recovery state | Never calls Telegram |
+| `GET /api/v1/settings` | Redacted configuration, running clients, `stats` and recovery state | Never calls Telegram. `stats.staging_reserved_bytes` is null when staging reservations cannot be measured |
 | `PATCH /api/v1/settings` | `expected_revision`, optional `api_id`, `api_hash`, `clients` (the full desired list) | `409 SETTINGS_CONFLICT`, `409 SETTINGS_BUSY`, `422 SETTINGS_INVALID`, `503 SETTINGS_PREFLIGHT_FAILED` |
 | `POST /api/v1/settings/refresh` | Re-check saved accounts and channel access in the background | `202` |
 | `GET`, `PATCH /api/v1/settings/bot-mode` | Bot upload folder, `site_url` and `encrypt` | `no-store` |
