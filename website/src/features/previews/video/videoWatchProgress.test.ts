@@ -458,8 +458,12 @@ describe("owner server video progress", () => {
         previous.start();
         previous.save(8, 100);
         await vi.advanceTimersByTimeAsync(0);
-        const final = Promise.withResolvers<Response>();
-        fetcher.mockReturnValueOnce(final.promise);
+        let release!: (response: Response) => void;
+        fetcher.mockReturnValueOnce(
+            new Promise<Response>((resolve) => {
+                release = resolve;
+            }),
+        );
         previous.close();
         await vi.advanceTimersByTimeAsync(0);
 
@@ -473,7 +477,7 @@ describe("owner server video progress", () => {
                 final: false,
             });
         } finally {
-            final.resolve(
+            release(
                 Response.json(
                     { code: "VIDEO_PROGRESS_SESSION_CHANGED" },
                     { status: 409 },
