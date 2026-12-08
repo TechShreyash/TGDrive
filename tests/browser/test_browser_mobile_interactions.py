@@ -14,8 +14,9 @@ import pytest
 if os.environ.get("TGDRIVE_E2E") != "1":
     pytest.skip("Set TGDRIVE_E2E=1 for Chromium checks", allow_module_level=True)
 
-import tests.browser.test_browser_e2e as fixtures
-from tests.browser.test_browser_e2e import ARTIFACTS, expect, login
+import tests.browser.test_browser_e2e as scenarios
+from tests.support import browser_fixtures as fixtures
+from tests.support.browser_fixtures import ARTIFACTS, expect, login
 
 browser, server = fixtures.browser, fixtures.server
 pytestmark = pytest.mark.e2e
@@ -285,7 +286,7 @@ def test_phone_navigation_search_new_and_owner_controls_are_reachable(
                     and response.url.endswith("/complete")
                 )
             ):
-                fixtures.upload(page, ["landscape.bin"])
+                scenarios.upload(page, ["landscape.bin"])
             badge = page.locator(".mobile-tab-count")
             expect(badge).to_have_text("1")
             expect(status).to_have_count(0)
@@ -419,7 +420,7 @@ def test_phone_navigation_search_new_and_owner_controls_are_reachable(
                     status=400, json={"detail": "Fixture upload rejected"}
                 ),
             )
-            fixtures.upload(page, ["needs-attention.bin"])
+            scenarios.upload(page, ["needs-attention.bin"])
             expect(status).to_contain_text("needs-attention.bin")
             expect(status).to_contain_text("Transfer needs attention")
             status.tap()

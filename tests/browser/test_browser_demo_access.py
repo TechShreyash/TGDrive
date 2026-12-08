@@ -10,8 +10,9 @@ import pytest
 if os.environ.get("TGDRIVE_E2E") != "1":
     pytest.skip("Set TGDRIVE_E2E=1 for Chromium checks", allow_module_level=True)
 
-import tests.browser.test_browser_e2e as fixtures
-from tests.browser.test_browser_e2e import ARTIFACTS, expect, login
+import tests.browser.test_browser_e2e as scenarios
+from tests.support import browser_fixtures as fixtures
+from tests.support.browser_fixtures import ARTIFACTS, expect, login
 
 browser, desktop, server = fixtures.browser, fixtures.desktop, fixtures.server
 pytestmark = pytest.mark.e2e
@@ -32,13 +33,13 @@ def navigate(page, label):
     if label in ("Cache settings", "Transfer limits", "Timezone"):
         sections = page.get_by_role("navigation", name="Settings sections")
         if not sections.is_visible():
-            fixtures.open_admin(page)
+            scenarios.open_admin(page)
             page.get_by_role("link", name="Settings", exact=True).click()
         sections.get_by_role(
             "link", name="Cache" if label == "Cache settings" else label, exact=True
         ).click()
         return
-    fixtures.open_admin(page)
+    scenarios.open_admin(page)
     page.get_by_role("link", name=label, exact=True).click()
 
 
@@ -52,7 +53,7 @@ def new_folder(page, name):
 
 
 def logout(page):
-    fixtures.open_admin(page)
+    scenarios.open_admin(page)
     page.get_by_role("button", name="Log Out", exact=True).click()
     expect(page.locator("#login-dialog")).to_be_visible()
 
@@ -150,7 +151,7 @@ def test_demo_passwords_switch_permissions_and_preserve_readable_samples(
             }
         ]
     )
-    started = fixtures.finish_fixture_uploads(page, full_demo_server, 1)
+    started = scenarios.finish_fixture_uploads(page, full_demo_server, 1)
     assert started[0]["destination"] == "/tgdrive-demo-files"
     expect(
         page.get_by_role("button", name="Demo welcome.txt", exact=True)

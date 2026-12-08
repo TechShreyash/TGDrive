@@ -115,7 +115,11 @@ class FakeRuntime:
 
     def __init__(self, store: MongoStore) -> None:
         self.store = store
-        self.mongo = FakeMongoBackend()
+        self.mongo = (
+            store.backend
+            if isinstance(store.backend, FakeMongoBackend)
+            else FakeMongoBackend()
+        )
         self.transfers = FakeTransfers()
         self.transfers.store = store
         self.pool = object()

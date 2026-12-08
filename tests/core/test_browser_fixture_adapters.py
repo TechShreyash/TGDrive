@@ -61,3 +61,27 @@ def test_fixture_transaction_rolls_back_existing_and_new_collections():
     assert row is not None and row["bytes"] == 1
     assert list(backend.db.telemetry_minutes.find({})) == []
     backend.transaction(lambda session: backend.fence(session))
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        {"name": {"$unknown": 1}},
+        {"$or": [{"name": "sample"}, {"$unknown": 1}]},
+        {"name": {"$in": [], "$unknown": 1}},
+    ],
+)
+def test_fixture_collection_rejects_unknown_query_operators(query):
+    rows = FixtureMongoBackend().db.samples
+    with pytest.raises(AssertionError, match=r"Unsupported fixture query.*unknown"):
+        rows.find(query)
+
+
+def test_fixture_collection_rejects_unknown_update_before_writing():
+    rows = FixtureMongoBackend().db.samples
+    rows.insert_one({"_id": 1, "name": "before"})
+
+    with pytest.raises(AssertionError, match=r"Unsupported fixture update.*unknown"):
+        rows.update_one({"_id": 1}, {"$set": {"name": "after"}, "$unknown": {}})
+
+    assert rows.find_one({"_id": 1}) == {"_id": 1, "name": "before"}

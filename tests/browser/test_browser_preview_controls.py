@@ -11,11 +11,13 @@ import pytest
 if os.environ.get("TGDRIVE_E2E") != "1":
     pytest.skip("Set TGDRIVE_E2E=1 for Chromium checks", allow_module_level=True)
 
-import tests.browser.test_browser_e2e as fixtures
 from tests.browser.test_browser_e2e import (
+    fixture_nodes,
+)
+from tests.support import browser_fixtures as fixtures
+from tests.support.browser_fixtures import (
     ARTIFACTS,
     expect,
-    fixture_nodes,
     login,
 )
 

@@ -29,6 +29,53 @@ def _value(document, key):
     return document
 
 
+_FIELD_OPERATORS = {
+    "$in",
+    "$nin",
+    "$ne",
+    "$exists",
+    "$gt",
+    "$gte",
+    "$lt",
+    "$lte",
+    "$regex",
+    "$options",
+    "$all",
+    "$elemMatch",
+}
+_UPDATE_OPERATORS = {
+    "$set",
+    "$setOnInsert",
+    "$unset",
+    "$inc",
+    "$max",
+    "$push",
+    "$addToSet",
+    "$pull",
+}
+
+
+def _check_query(query):
+    for key, expected in query.items():
+        if key in {"$or", "$and"}:
+            for clause in expected:
+                _check_query(clause)
+        elif key.startswith("$"):
+            raise AssertionError(f"Unsupported fixture query: {key}")
+        elif isinstance(expected, dict):
+            unknown = expected.keys() - _FIELD_OPERATORS
+            if unknown:
+                raise AssertionError(f"Unsupported fixture query: {sorted(unknown)}")
+            if "$elemMatch" in expected:
+                _check_query({"value": expected["$elemMatch"]})
+
+
+def _check_update(update):
+    unknown = update.keys() - _UPDATE_OPERATORS
+    if unknown:
+        raise AssertionError(f"Unsupported fixture update: {sorted(unknown)}")
+
+
 def _matches(document, query):
     for key, expected in query.items():
         if key == "$or":
@@ -62,12 +109,12 @@ def _matches(document, query):
                     return False
                 if operator == "$lte" and not (actual is not None and actual <= value):
                     return False
-                if operator == "$regex" and not (
-                    any(re.search(value, str(item)) for item in actual)
-                    if isinstance(actual, list)
-                    else re.search(value, str(actual or ""))
-                ):
-                    return False
+                if operator == "$regex":
+                    flags = re.IGNORECASE if expected.get("$options") == "i" else 0
+                    pattern = re.compile(value, flags)
+                    candidates = actual if isinstance(actual, list) else [actual or ""]
+                    if not any(pattern.search(str(item)) for item in candidates):
+                        return False
                 if operator == "$all" and not (
                     isinstance(actual, list) and all(item in actual for item in value)
                 ):
@@ -193,9 +240,11 @@ class Collection:
 
     @_locked
     def find(self, query=None, projection=None, **_kwargs):
+        query = query or {}
+        _check_query(query)
         return Cursor(
             copy.deepcopy(
-                [_project(r, projection) for r in self.rows if _matches(r, query or {})]
+                [_project(r, projection) for r in self.rows if _matches(r, query)]
             )
         )
 
@@ -213,6 +262,7 @@ class Collection:
         rows = list(self.rows)
         for stage in pipeline:
             if "$match" in stage:
+                _check_query(stage["$match"])
                 rows = [row for row in rows if _matches(row, stage["$match"])]
             elif "$graphLookup" in stage:
                 spec = stage["$graphLookup"]
@@ -242,6 +292,7 @@ class Collection:
             elif "$lookup" in stage:
                 spec = stage["$lookup"]
                 match, project = spec["pipeline"]
+                _check_query(match["$match"])
                 joined = [
                     _project(candidate, project["$project"])
                     for candidate in self.database[spec["from"]].rows
@@ -294,6 +345,7 @@ class Collection:
 
     @_locked
     def replace_one(self, query, document, *, upsert=False, **_kwargs):
+        _check_query(query)
         document = copy.deepcopy(document)
         if "_id" not in document and "_id" in query:
             document["_id"] = query["_id"]
@@ -307,12 +359,14 @@ class Collection:
 
     @_locked
     def delete_many(self, query, **_kwargs):
+        _check_query(query)
         before = len(self.rows)
         self.rows[:] = [row for row in self.rows if not _matches(row, query)]
         return SimpleNamespace(deleted_count=before - len(self.rows))
 
     @_locked
     def delete_one(self, query, **_kwargs):
+        _check_query(query)
         row = next((r for r in self.rows if _matches(r, query)), None)
         if row is not None:
             self.rows.remove(row)
@@ -320,6 +374,8 @@ class Collection:
 
     @_locked
     def update_many(self, query, update, **_kwargs):
+        _check_query(query)
+        _check_update(update)
         count = 0
         for row in self.rows:
             if _matches(row, query):
@@ -329,6 +385,8 @@ class Collection:
 
     @_locked
     def update_one(self, query, update, *, upsert=False, **_kwargs):
+        _check_query(query)
+        _check_update(update)
         for row in self.rows:
             if _matches(row, query):
                 _apply(row, update)
@@ -343,6 +401,8 @@ class Collection:
 
     @_locked
     def find_one_and_update(self, query, update, *, return_document=False, **_kwargs):
+        _check_query(query)
+        _check_update(update)
         for row in self.rows:
             if _matches(row, query):
                 before = copy.deepcopy(row)

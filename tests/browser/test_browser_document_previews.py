@@ -1,15 +1,17 @@
 import pytest
 
 from tests.browser.test_browser_e2e import (
+    file_details_dialog,
+)
+from tests.support.browser_fixtures import (
     ARTIFACTS,
     expect,
-    file_details_dialog,
     login,
     preview_dialog,
 )
 
 pytestmark = pytest.mark.e2e
-pytest_plugins = ("tests.browser.test_browser_e2e",)
+pytest_plugins = ("tests.support.browser_fixtures",)
 
 
 @pytest.mark.parametrize(

@@ -11,9 +11,10 @@ import pytest
 if os.environ.get("TGDRIVE_E2E") != "1":
     pytest.skip("Set TGDRIVE_E2E=1 to run Chromium checks", allow_module_level=True)
 
-import tests.browser.test_browser_e2e as fixtures
+import tests.browser.test_browser_e2e as scenarios
 from tests.browser.node_pages import NODES, fetch_with_rows, is_listing, node_query
-from tests.browser.test_browser_e2e import ARTIFACTS, expect, login
+from tests.support import browser_fixtures as fixtures
+from tests.support.browser_fixtures import ARTIFACTS, expect, login
 
 browser = fixtures.browser
 desktop = fixtures.desktop
@@ -93,7 +94,7 @@ def test_admin_navigation_separates_categories_preserves_drafts_and_supports_key
     login(page, server.url)
 
     def open_drawer():
-        fixtures.open_admin(page)
+        scenarios.open_admin(page)
 
     sections = page.get_by_role("navigation", name="Settings sections")
 
@@ -250,7 +251,7 @@ def test_sidebar_logout_busy_error_retry_and_server_transfer_survives(
     _, page = desktop
     page.set_viewport_size({"width": width, "height": 844})
     login(page, server.url)
-    fixtures.upload(page, ["logout-keeps-server-transfer.bin"])
+    scenarios.upload(page, ["logout-keeps-server-transfer.bin"])
     started = server.wait_started(1)
     if page.locator(".sidebar").get_attribute("inert") is not None:
         page.get_by_role("button", name="Toggle Navigation", exact=True).click()

@@ -236,8 +236,8 @@ TGDRIVE_E2E=1 uv run --frozen --group e2e python -m pytest \
 
 On Windows, install Chromium and its libraries inside WSL. Evidence stays in ignored `cache/browser-e2e`
 and feature folders. These render real UI against a test backend, without proving
-live Telegram transfers. The synthetic browser server uses one in-memory MongoDB
-adapter per app for its catalog, sessions, settings and telemetry. Put reusable
+live Telegram transfers. The synthetic browser server and shared HTTP fixture
+each use one in-memory MongoDB adapter per app for catalog and runtime data. Put reusable
 scenario setup in `tests/support/` so a test can run directly by its pytest node
 ID as well as with the rest of its module. Only dedicated tests generate
 image-heavy PDF fixtures.

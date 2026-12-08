@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 import tests.browser.test_browser_player_gestures as gestures
-from tests.browser.test_browser_e2e import (
+from tests.support.browser_fixtures import (
     ARTIFACTS,
     Server,
     expect,
@@ -17,7 +17,7 @@ from tests.browser.test_browser_e2e import (
 )
 
 pytestmark = pytest.mark.e2e
-pytest_plugins = ("tests.browser.test_browser_e2e",)
+pytest_plugins = ("tests.support.browser_fixtures",)
 long_video_bytes = gestures.long_video_bytes
 
 

@@ -11,9 +11,9 @@ import pytest
 if os.environ.get("TGDRIVE_E2E") != "1":
     pytest.skip("Set TGDRIVE_E2E=1 for Chromium checks", allow_module_level=True)
 
-import tests.browser.test_browser_e2e as fixtures
-from tests.browser.test_browser_e2e import Server, expect, preview_dialog
 from tests.browser.test_browser_player_settings import open_video
+from tests.support import browser_fixtures as fixtures
+from tests.support.browser_fixtures import Server, expect, preview_dialog
 
 browser, server, desktop = fixtures.browser, fixtures.server, fixtures.desktop
 pytestmark = pytest.mark.e2e

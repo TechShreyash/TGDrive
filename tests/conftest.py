@@ -13,6 +13,8 @@ from typing import Any
 import pytest
 from coverage import Coverage
 
+pytest.register_assert_rewrite("tests.support.browser_fixtures")
+
 _WORKERS = frozenset(
     {
         "tgdrive.media.archive_preview_worker",

@@ -10,15 +10,17 @@ from typing import Any
 import pytest
 
 from tests.browser.test_browser_e2e import (
-    ARTIFACTS,
     UPLOAD_RECOVERY_RECORDS,
+)
+from tests.support.browser_fixtures import (
+    ARTIFACTS,
     Server,
     expect,
     login,
 )
 
 pytestmark = pytest.mark.e2e
-pytest_plugins = ("tests.browser.test_browser_e2e",)
+pytest_plugins = ("tests.support.browser_fixtures",)
 
 
 def _choose_upload(page: Any, name: str, size: int) -> None:

@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from tests.browser.test_browser_e2e import (
+from tests.support.browser_fixtures import (
     ARTIFACTS,
     Server,
     expect,
@@ -15,7 +15,7 @@ from tests.browser.test_browser_e2e import (
 )
 
 pytestmark = pytest.mark.e2e
-pytest_plugins = ("tests.browser.test_browser_e2e",)
+pytest_plugins = ("tests.support.browser_fixtures",)
 
 
 def _watch_csp(page: Any) -> None:

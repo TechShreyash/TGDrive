@@ -33,12 +33,9 @@ from tests.support.browser_fixtures import (
     login,
     preview_dialog,
 )
-from tests.support.browser_fixtures import browser as browser
-from tests.support.browser_fixtures import desktop as desktop
-from tests.support.browser_fixtures import playwright as playwright
-from tests.support.browser_fixtures import server as server
 
 pytestmark = pytest.mark.e2e
+pytest_plugins = ("tests.support.browser_fixtures",)
 UPLOAD_RECOVERY_RECORDS = """(() => {
     const prefix = 'tgdrive.uploads.v2:';
     const rows = new Map(JSON.parse(localStorage.getItem('tgdrive.uploads.v2') || '[]')

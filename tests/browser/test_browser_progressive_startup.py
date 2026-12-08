@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from tests.browser.test_browser_e2e import (
+from tests.support.browser_fixtures import (
     ARTIFACTS,
     ROOT,
     Server,
@@ -14,7 +14,7 @@ from tests.browser.test_browser_e2e import (
 )
 
 pytestmark = pytest.mark.e2e
-pytest_plugins = ("tests.browser.test_browser_e2e",)
+pytest_plugins = ("tests.support.browser_fixtures",)
 
 
 def test_video_plays_while_the_rest_of_its_response_is_held(server: Server, desktop):

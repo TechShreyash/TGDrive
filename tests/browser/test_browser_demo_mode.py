@@ -11,8 +11,9 @@ import pytest
 if os.environ.get("TGDRIVE_E2E") != "1":
     pytest.skip("Set TGDRIVE_E2E=1 to run Chromium checks", allow_module_level=True)
 
-import tests.browser.test_browser_e2e as fixtures
-from tests.browser.test_browser_e2e import ARTIFACTS, expect, login
+import tests.browser.test_browser_e2e as scenarios
+from tests.support import browser_fixtures as fixtures
+from tests.support.browser_fixtures import ARTIFACTS, expect, login
 
 browser = fixtures.browser
 desktop = fixtures.desktop
@@ -96,7 +97,7 @@ def test_demo_pages_lock_changes_keep_navigation_and_file_features(
                 "link", name=label, exact=True
             ).click()
         else:
-            fixtures.open_admin(page)
+            scenarios.open_admin(page)
             page.get_by_role("link", name=label, exact=True).click()
         expect(page.locator(".demo-mode-notice")).to_contain_text("read-only")
 
@@ -161,7 +162,7 @@ def test_demo_pages_lock_changes_keep_navigation_and_file_features(
     assert management_writes == []
 
     # Regular visitor features still use real UI actions and the normal API.
-    fixtures.open_admin(page)
+    scenarios.open_admin(page)
     page.get_by_role("link", name="My Files", exact=True).click()
     expect(page.locator(".demo-mode-notice")).to_have_count(0)
     folder = page.request.post(
@@ -169,5 +170,5 @@ def test_demo_pages_lock_changes_keep_navigation_and_file_features(
         data={"path": "/", "name": "Public demo folder"},
     )
     assert folder.ok
-    fixtures.upload(page, ["public-demo-upload.bin"])
+    scenarios.upload(page, ["public-demo-upload.bin"])
     assert demo_server.wait_started(1)[0]["name"] == "public-demo-upload.bin"

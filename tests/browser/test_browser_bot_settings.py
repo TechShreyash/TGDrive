@@ -12,13 +12,15 @@ if os.environ.get("TGDRIVE_E2E") != "1":
 
 from tests.browser.node_pages import NODES  # noqa: E402
 from tests.browser.test_browser_e2e import (  # noqa: E402
+    set_appearance,
+)
+from tests.support.browser_fixtures import (  # noqa: E402
     ARTIFACTS,
     browser,  # noqa: F401
     desktop,  # noqa: F401
     expect,
     login,
     server,  # noqa: F401
-    set_appearance,
 )
 
 

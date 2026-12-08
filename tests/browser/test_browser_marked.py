@@ -4,10 +4,10 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
-from tests.browser.test_browser_e2e import browser as browser_fixture
-from tests.browser.test_browser_e2e import desktop as desktop_fixture
-from tests.browser.test_browser_e2e import expect, login
-from tests.browser.test_browser_e2e import server as server_fixture
+from tests.support.browser_fixtures import browser as browser_fixture
+from tests.support.browser_fixtures import desktop as desktop_fixture
+from tests.support.browser_fixtures import expect, login
+from tests.support.browser_fixtures import server as server_fixture
 
 pytestmark = pytest.mark.e2e
 browser, desktop, server = browser_fixture, desktop_fixture, server_fixture

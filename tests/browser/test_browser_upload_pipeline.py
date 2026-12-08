@@ -11,19 +11,21 @@ import pytest
 
 from tests.browser.node_pages import NODES, fetch_with_rows, is_listing
 from tests.browser.test_browser_e2e import (
-    ARTIFACTS,
     UPLOAD_RECOVERY_RECORDS,
-    Server,
-    expect,
     fixture_nodes,
-    login,
     select_folder,
     select_item,
     upload,
 )
-from tests.browser.test_browser_e2e import browser as browser_fixture
-from tests.browser.test_browser_e2e import desktop as desktop_fixture
-from tests.browser.test_browser_e2e import server as server_fixture
+from tests.support.browser_fixtures import (
+    ARTIFACTS,
+    Server,
+    expect,
+    login,
+)
+from tests.support.browser_fixtures import browser as browser_fixture
+from tests.support.browser_fixtures import desktop as desktop_fixture
+from tests.support.browser_fixtures import server as server_fixture
 
 pytestmark = pytest.mark.e2e
 browser, desktop, server = browser_fixture, desktop_fixture, server_fixture

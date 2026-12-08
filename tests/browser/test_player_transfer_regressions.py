@@ -7,20 +7,22 @@ from typing import Any
 import pytest
 
 from tests.browser.test_browser_e2e import (
-    ARTIFACTS,
     UPLOAD_RECOVERY_RECORDS,
+)
+from tests.support.browser_fixtures import (
+    ARTIFACTS,
     Server,
     expect,
     login,
     preview_dialog,
 )
-from tests.browser.test_browser_e2e import (
+from tests.support.browser_fixtures import (
     browser as browser_fixture,
 )
-from tests.browser.test_browser_e2e import (
+from tests.support.browser_fixtures import (
     desktop as desktop_fixture,
 )
-from tests.browser.test_browser_e2e import (
+from tests.support.browser_fixtures import (
     server as server_fixture,
 )
 

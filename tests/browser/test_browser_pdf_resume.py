@@ -7,16 +7,18 @@ import time
 import pytest
 
 from tests.browser.test_browser_e2e import (
-    ARTIFACTS,
     assert_pdf_canvas_budget,
     assert_rendered_pdf_page,
+)
+from tests.support.browser_fixtures import (
+    ARTIFACTS,
     expect,
     login,
     preview_dialog,
 )
 
 pytestmark = pytest.mark.e2e
-pytest_plugins = ("tests.browser.test_browser_e2e",)
+pytest_plugins = ("tests.support.browser_fixtures",)
 
 
 def _open_pdf(page):

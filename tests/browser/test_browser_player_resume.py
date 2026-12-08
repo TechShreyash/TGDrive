@@ -14,18 +14,20 @@ from tests.browser.test_browser_demo_access import (
     full_demo_server,  # noqa: F401 - pytest fixture
 )
 from tests.browser.test_browser_e2e import (
+    open_admin,
+    set_appearance,
+)
+from tests.browser.test_browser_file_views import choose_view
+from tests.support.browser_fixtures import (
     ARTIFACTS,
     Server,
     expect,
     login,
-    open_admin,
     preview_dialog,
-    set_appearance,
 )
-from tests.browser.test_browser_file_views import choose_view
 
 pytestmark = pytest.mark.e2e
-pytest_plugins = ("tests.browser.test_browser_e2e",)
+pytest_plugins = ("tests.support.browser_fixtures",)
 
 
 def _open_video(page: Any, name: str = "multitrack.mkv") -> tuple[Any, Any, str]:

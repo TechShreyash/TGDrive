@@ -1,9 +1,9 @@
 import pytest
 
-from tests.browser.test_browser_e2e import ARTIFACTS, expect, login
+from tests.support.browser_fixtures import ARTIFACTS, expect, login
 
 pytestmark = pytest.mark.e2e
-pytest_plugins = ("tests.browser.test_browser_e2e",)
+pytest_plugins = ("tests.support.browser_fixtures",)
 
 
 def test_move_starts_in_source_folder_and_can_navigate_to_root(server, desktop):

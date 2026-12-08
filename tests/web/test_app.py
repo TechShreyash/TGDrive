@@ -18,7 +18,18 @@ from tests.support.mongo_fixtures import (
     new_store,
     register_test_backend,
 )
+from tgdrive.storage.mongo import for_directory
 from tgdrive.web.app import create_app
+
+
+def test_app_client_shares_catalog_with_runtime_and_registered_backend(app_client):
+    _, store, runtime, settings = app_client
+    folder = store.create_folder("/", "Shared catalog")
+
+    assert for_directory(settings.resolved_data_dir) is runtime.mongo
+    assert runtime.mongo.db.nodes.find_one({"_id": folder["id"]})["name"] == (
+        "Shared catalog"
+    )
 
 
 def test_home_security_headers_and_static_traversal(

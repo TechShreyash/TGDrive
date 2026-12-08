@@ -13,13 +13,15 @@ if os.environ.get("TGDRIVE_E2E") != "1":
     pytest.skip("Set TGDRIVE_E2E=1 for Chromium tests", allow_module_level=True)
 
 from tests.browser.test_browser_e2e import (  # noqa: E402
+    set_appearance,
+)
+from tests.support.browser_fixtures import (  # noqa: E402
     ARTIFACTS,
     browser,  # noqa: F401 - shared pytest fixture
     desktop,  # noqa: F401 - shared pytest fixture
     expect,
     login,
     server,  # noqa: F401 - shared pytest fixture
-    set_appearance,
 )
 
 

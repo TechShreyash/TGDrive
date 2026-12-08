@@ -2,12 +2,14 @@
 
 import pytest
 
-import tests.browser.test_browser_e2e as fixtures
 from tests.browser.test_browser_e2e import (
+    select_item,
+)
+from tests.support import browser_fixtures as fixtures
+from tests.support.browser_fixtures import (
     ARTIFACTS,
     expect,
     login,
-    select_item,
 )
 
 browser, desktop, server = fixtures.browser, fixtures.desktop, fixtures.server

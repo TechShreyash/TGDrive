@@ -12,7 +12,6 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
-import tests.browser.test_browser_e2e as fixtures
 from tests.browser.node_pages import (
     NODES,
     ROOT_FOLDER,
@@ -21,7 +20,8 @@ from tests.browser.node_pages import (
     node_page,
     node_query,
 )
-from tests.browser.test_browser_e2e import ARTIFACTS, expect, login
+from tests.support import browser_fixtures as fixtures
+from tests.support.browser_fixtures import ARTIFACTS, expect, login
 
 browser, desktop, server = fixtures.browser, fixtures.desktop, fixtures.server
 pytestmark = pytest.mark.e2e
