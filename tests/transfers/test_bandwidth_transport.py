@@ -6,7 +6,7 @@ import time
 import pytest
 
 from tests.media.test_media_scheduler import wait_until
-from tests.replication.test_replica_transport import BACKUP, started
+from tests.replication.test_replica_transport import BACKUP, expected_capsule, started
 from tests.transfers.test_upload_pipeline import PART, Native, client
 from tgdrive.transfers.bandwidth import FileBandwidth
 from tgdrive.transfers.file_window import FileWindow
@@ -84,7 +84,12 @@ async def test_independent_backup_bundle_counts_one_upload_and_its_verification_
     path.write_bytes(payload)
     try:
         await transport.publish(
-            BACKUP, path, random_id=42, caption="synthetic", pin=True
+            BACKUP,
+            path,
+            random_id=42,
+            caption="synthetic",
+            pin=True,
+            **expected_capsule(path),
         )
         assert native.body == payload
         assert bandwidth.upload.admitted_bytes == len(payload)
