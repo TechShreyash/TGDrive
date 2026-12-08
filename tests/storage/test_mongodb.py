@@ -1508,13 +1508,10 @@ async def test_protected_deletion_resumes_after_committed_catalog_cleanup(
 ):
     from unittest.mock import AsyncMock
 
-    from tests.transfers.test_durable_jobs import Telegram, manager_for
+    from tests.support.transfer_fixtures import Telegram, manager_for
     from tgdrive.settings.managed_settings import SettingsProblem
     from tgdrive.storage import mongo_store
     from tgdrive.telegram.client_pool import ClientPool
-
-    class ProcessStopped(BaseException):
-        pass
 
     telegram = Telegram()
     pool = ClientPool([telegram])
@@ -1565,7 +1562,7 @@ async def test_protected_deletion_resumes_after_committed_catalog_cleanup(
         def stop_after_batch(identities, deadline):
             nonlocal completed_batches
             if completed_batches:
-                raise ProcessStopped
+                raise ConnectionError("connection lost between cleanup batches")
             count = remove_nodes(identities, deadline)
             completed_batches += 1
             return count
@@ -1583,19 +1580,15 @@ async def test_protected_deletion_resumes_after_committed_catalog_cleanup(
                 )
             retry = await manager.retry_job(job.id)
             assert retry.task is not None
-            if larger_subtree:
-                with pytest.raises(ProcessStopped):
-                    await retry.task
-            else:
-                await retry.task
-        assert retry.status is (
-            TransferStatus.RUNNING if larger_subtree else TransferStatus.ERROR
-        )
+            await retry.task
+        assert retry.status is TransferStatus.ERROR
+        assert retry.phase == "deletion_retry_pending"
         protection.assert_awaited_once()
         assert store.list_trash() == {}
         assert store.statistics()["trashed_files"] == (3 if larger_subtree else 0)
         if larger_subtree:
             assert completed_batches == 1
+            assert store.pending_deletions()[0]["state"] == "pending"
             with pytest.raises(ValidationError, match="pending permanent deletion"):
                 store.set_trashed(target, False)
         with pytest.raises(ValueError, match="cannot be cancelled"):

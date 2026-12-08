@@ -257,3 +257,62 @@ def test_delete_reports_all_items_whose_deletion_could_not_start(
         "status": "error",
         "error": "Deletion did not start.",
     }
+
+
+def test_bulk_delete_confirmation_retries_a_backup_blocked_job(
+    app_client, monkeypatch, tmp_path
+):
+    from unittest.mock import AsyncMock
+
+    from tests.support.transfer_fixtures import Telegram, manager_for
+    from tgdrive.settings.managed_settings import SettingsProblem
+    from tgdrive.telegram.client_pool import ClientPool
+    from tgdrive.transfers.tasks import TransferRegistry, TransferStatus
+
+    client, store, runtime, _ = app_client
+    manager = manager_for(
+        tmp_path, ClientPool([Telegram()]), store=store, registry=TransferRegistry()
+    )
+    protect = AsyncMock(
+        side_effect=SettingsProblem("The backup channel is unavailable.")
+    )
+    manager._ensure_replica = protect
+    item = store.add_file("/", "blocked.txt", 771, 12)
+    path = "/" + item["id"]
+    store.set_trashed(path, True)
+    login(client)
+    assert client.portal is not None
+
+    async def wait_for_job(identity):
+        record = manager.registry.get(identity)
+        assert record.task is not None
+        await record.task
+        return record.status
+
+    with monkeypatch.context() as production_deletion:
+        production_deletion.setattr(runtime, "transfers", manager)
+        try:
+            first = client.post(
+                "/api/v1/nodes/bulk", json={"action": "delete", "paths": [path]}
+            )
+            assert first.status_code == 202
+            [initial] = first.json()["results"]
+            identity = initial["id"]
+            assert client.portal.call(wait_for_job, identity) is TransferStatus.ERROR
+            assert set(store.list_trash()) == {item["id"]}
+
+            protect.side_effect = None
+            second = client.post(
+                "/api/v1/nodes/bulk", json={"action": "delete", "paths": [path]}
+            )
+            assert second.status_code == 202
+            assert second.json()["results"] == [
+                {"path": path, "id": identity, "status": "deleting"}
+            ]
+            assert (
+                client.portal.call(wait_for_job, identity) is TransferStatus.COMPLETED
+            )
+            assert protect.await_count == 2
+            assert store.list_trash() == {}
+        finally:
+            client.portal.call(manager.close)

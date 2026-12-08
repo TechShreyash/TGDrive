@@ -1559,7 +1559,7 @@ class TransferManager:
         active_deletions = {intent["id"] for intent in intents}
         for record in self.registry.list():
             if (
-                record.status is TransferStatus.ERROR
+                record.status in {TransferStatus.ERROR, TransferStatus.CANCELLED}
                 and record.context.get("kind") == "delete"
                 and record.id not in active_deletions
             ):
@@ -1567,7 +1567,7 @@ class TransferManager:
                     self.store.deletion_intent, record.id, include_completed=True
                 )
                 if completed is not None and completed["state"] == "completed":
-                    await self._complete_deletion_job(record)
+                    await self.registry.acknowledge_deletion(record.id)
             elif not record.terminal and (record.task is None or record.task.done()):
                 await self._resume(record)
 
@@ -1921,15 +1921,15 @@ class TransferManager:
                             self.store.fail_deletion, intent["id"], type(exc).__name__
                         )
                     raise
-                records.append(record)
-                if (
-                    intent["state"] == "failed"
-                    and not record.terminal
-                    and (record.task is None or record.task.done())
-                ):
+                if intent["state"] == "failed":
+                    if record.task is not None and not record.task.done():
+                        await asyncio.shield(record.task)
                     await asyncio.to_thread(
                         self.store.confirm_deletion_messages, intent["id"], []
                     )
+                    if record.terminal:
+                        record = await self.registry.retry(record.id)
+                records.append(record)
         except Exception as exc:
             if records or report_partial:
                 raise PartialDeletionError(records, str(exc)) from exc
@@ -1952,13 +1952,14 @@ class TransferManager:
         *,
         protect: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
-        intent = await asyncio.to_thread(
-            self.store.deletion_intent, record.context["deletion_id"]
-        )
-        if intent is None:
-            await self._complete_deletion_job(record)
-            return
+        intent = None
         try:
+            intent = await asyncio.to_thread(
+                self.store.deletion_intent, record.context["deletion_id"]
+            )
+            if intent is None:
+                await self.registry.acknowledge_deletion(record.id)
+                return
             await self._verify_lineage(record)
             protect = protect or self._ensure_replica
             if protect is not None:
@@ -1999,25 +2000,25 @@ class TransferManager:
             # Permanent deletion forgets the catalog subtree, not its Telegram
             # documents. This policy applies consistently to every file age.
             await self._verify_lineage(record)
+            record.context["deletion_cleanup_started"] = True
             await self.registry.update(record.id, phase="deleting")
             options = {"return_messages": False} if "message_count" in intent else {}
             await _worker(self.store.finish_deletion, intent["id"], **options)
         except Exception as exc:
-            reason = str(exc) if isinstance(exc, TransferError) else type(exc).__name__
-            with suppress(NotFoundError):
-                # A lost completion acknowledgement can leave no active intent.
-                await asyncio.to_thread(self.store.fail_deletion, intent["id"], reason)
+            if (
+                intent is not None
+                and not record.context.get("deletion_cleanup_started")
+                and isinstance(
+                    exc, (TransferError, BackupError, SettingsProblem, BackupPending)
+                )
+            ):
+                await asyncio.to_thread(
+                    self.store.fail_deletion, intent["id"], str(exc)
+                )
+            else:
+                await self.registry.update(record.id, phase="deletion_retry_pending")
             raise
-        await self._complete_deletion_job(record)
-
-    async def _complete_deletion_job(self, record: TransferRecord) -> None:
-        await self.registry.update(
-            record.id,
-            status=TransferStatus.COMPLETED,
-            phase="completed",
-            current=record.total,
-            error=None,
-        )
+        await self.registry.acknowledge_deletion(record.id)
 
     async def delete_telegram_messages(self, message_ids: list[int]) -> None:
         if not message_ids:

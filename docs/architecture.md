@@ -540,8 +540,10 @@ from earlier sends in place, including sends awaiting confirmation or cancellati
 A new import receives a fresh job identity and uses normal collision handling.
 
 Permanent deletion journals all accepted intents before starting removal. Pending
-roots are hidden from Trash listings; backup failures return the affected items
-with the reason and wait for an owner retry. A bulk request shares one
+roots are hidden from Trash listings. Before cleanup starts, backup failures
+return the affected items with the reason and wait for an owner retry.
+Interruptions after cleanup starts keep the intent pending and hidden. A bulk
+request shares one
 independent-backup check before any of its newly started jobs remove catalog
 rows. Each subtree is processed independently. Unfinished accepted intents
 resume on restart and perform fresh backup checks. Recovery rebuilds missing

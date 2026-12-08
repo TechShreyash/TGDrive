@@ -1821,6 +1821,28 @@ class TransferRegistry:
             return record
 
     @_journalled
+    async def acknowledge_deletion(self, transfer_id: str) -> TransferRecord:
+        # The catalog may have committed after the last transfer update failed.
+        async with self._journal_lock:
+            record = self.get(transfer_id)
+            if record.context.get("kind") != "delete":
+                raise ValueError(
+                    "Only permanent deletions have a catalog acknowledgement"
+                )
+            if record.status is not TransferStatus.COMPLETED:
+                record.status = TransferStatus.COMPLETED
+                record.phase = "completed"
+                record.current = record.total
+                record.error = None
+                record.updated_at = record.finished_at = time.time()
+                record.context.pop("restart_retryable", None)
+                record.context.pop("cancel_requested", None)
+                record.context.pop("deletion_cleanup_started", None)
+                record.cancel_event.clear()
+                await self._persist(record)
+            return record
+
+    @_journalled
     async def cancel(self, transfer_id: str) -> TransferRecord:
         async with self._journal_lock:
             record = self.get(transfer_id)
