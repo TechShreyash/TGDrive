@@ -34,6 +34,7 @@ async def test_torrent_process_holds_workspace_lock_until_exit(tmp_path, monkeyp
         with pytest.raises(BlockingIOError), torrent.lock_torrent_workspace(tmp_path):
             pytest.fail("The workspace can be deleted while the child is running")
     with torrent.lock_torrent_workspace(tmp_path):
+        assert engine.process is not None
         assert engine.process.returncode is not None
 
 
