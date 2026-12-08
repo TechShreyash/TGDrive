@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import io
+import shutil
 import stat
 import struct
 from types import SimpleNamespace
@@ -16,6 +17,7 @@ from tests.support.mongo_fixtures import new_store, register_test_backend
 from tests.transfers.test_multipart_transfers import Account, Ledger, registry_for
 from tgdrive.core import encryption
 from tgdrive.core.config import Settings
+from tgdrive.observability.owner_logs import OwnerLogs
 from tgdrive.storage.demo_files import DemoFilesReadOnly
 from tgdrive.telegram.client_pool import ClientPool
 from tgdrive.transfers import archives
@@ -454,42 +456,205 @@ async def test_cancel_drains_source_read_and_removes_only_workspace(tmp_path):
         await dispose(manager)
 
 
-async def test_archive_retry_reuses_dispatched_upload_after_restart(tmp_path):
+async def test_restart_fails_the_interrupted_archive_and_allows_a_fresh_run(tmp_path):
     manager, ledger, _ = await manager_for(tmp_path)
     file = source(manager, ledger, "file.txt", b"content")
+    original_path = manager.store.resolve_id(file["id"])
     ledger.lose_once = True
     job = await manager.start_archive(
-        paths=[manager.store.resolve_id(file["id"])],
-        destination="/",
-        name="archive.zip",
+        paths=[original_path], destination="/", name="archive.zip"
     )
     await finish(job)
     assert job.status is TransferStatus.ERROR
     first_requests = set(ledger.requests)
+    saved_messages = set(ledger.messages)
+    directory = manager.cache_dir / "archives" / job.id
+    assert directory.exists()
+    assert staging_usage(manager)[0] > 0
     await manager.close()
     await manager.pool.stop()
+
     store = manager.store
     recovered, _, _ = await manager_for(
         tmp_path, store=store, ledger=ledger, registry=registry_for(tmp_path)
     )
     try:
         await recovered.recover()
-        job = recovered.registry.get(job.id)
-        await finish(job)
-        assert job.status is TransferStatus.COMPLETED, job.error
+        interrupted = recovered.registry.get(job.id)
+        assert interrupted.status is TransferStatus.ERROR
+        assert interrupted.phase == "interrupted"
+        assert interrupted.task is None
+        assert "Create the ZIP again" in (interrupted.error or "")
         assert set(ledger.requests) == first_requests
-        assert (
-            len(
-                [
-                    row
-                    for row in store.list_directory("/").values()
-                    if row["name"] == "archive.zip"
-                ]
-            )
-            == 1
+        assert set(ledger.messages) == saved_messages
+        assert not directory.exists()
+        assert staging_usage(recovered) == (0, 0)
+        with pytest.raises(ValueError, match="Create the ZIP again"):
+            await recovered.retry_job(job.id)
+        assert recovered.store.get_file(original_path)["id"] == file["id"]
+
+        fresh = await recovered.start_archive(
+            paths=[original_path], destination="/", name="archive.zip"
         )
+        await finish(fresh)
+        assert fresh.id != job.id
+        assert fresh.status is TransferStatus.COMPLETED, fresh.error
+        assert [
+            row["name"]
+            for row in store.list_directory("/").values()
+            if row["name"].endswith(".zip")
+        ] == ["archive.zip"]
     finally:
         await dispose(recovered)
+
+
+@pytest.mark.parametrize(
+    "parent_status", [TransferStatus.RUNNING, TransferStatus.ERROR]
+)
+async def test_restart_fails_pending_extracted_children_and_keeps_the_saved_output(
+    tmp_path, parent_status
+):
+    manager, ledger, _ = await manager_for(tmp_path)
+    store = manager.store
+    parent_id = "a" * 24
+    directory = manager.cache_dir / "archives" / parent_id
+    directory.mkdir(parents=True)
+    (directory / "1.file").write_bytes(b"pending")
+    parent = await manager.registry.create(
+        "uploading",
+        transfer_id=parent_id,
+        context={
+            "kind": "extract",
+            "staging_size": 40,
+            "staging_written": 7,
+            "staging_directory": str(directory),
+        },
+    )
+    original_error = (
+        "The extracted file could not be uploaded."
+        if parent_status is TransferStatus.ERROR
+        else None
+    )
+    await manager.registry.update(parent.id, status=parent_status, error=original_error)
+    published = source(manager, ledger, "saved.txt", b"published")
+    published_path = store.resolve_id(published["id"])
+    completed = await manager.registry.create(
+        "uploading",
+        transfer_id=parent.id + "_0",
+        context={"kind": "upload", "archive_parent_id": parent.id},
+    )
+    await manager.registry.update(completed.id, status=TransferStatus.COMPLETED)
+    pending = await manager.registry.create(
+        "queued",
+        transfer_id=parent.id + "_1",
+        context={
+            "kind": "upload",
+            "archive_parent_id": parent.id,
+            "local_path": str(directory / "1.file"),
+        },
+    )
+    await manager.close()
+    await manager.pool.stop()
+
+    recovered, _, _ = await manager_for(
+        tmp_path, store=store, ledger=ledger, registry=registry_for(tmp_path)
+    )
+    try:
+        await recovered.recover()
+        for identity in (parent.id, pending.id):
+            job = recovered.registry.get(identity)
+            assert job.status is TransferStatus.ERROR
+            assert job.as_dict()["interrupted_upload_recovery"] == "start_again"
+            if identity == parent.id and original_error:
+                assert job.error == original_error
+                assert job.phase == "uploading"
+            else:
+                assert "Start a new extraction." in (job.error or "")
+                assert job.phase == "interrupted"
+            assert job.task is None
+        assert recovered.registry.get(completed.id).status is TransferStatus.COMPLETED
+        assert recovered.store.get_file(published_path)["id"] == published["id"]
+        assert ledger.messages[published["message_id"]].content == b"published"
+        assert not directory.exists()
+        assert staging_usage(recovered) == (0, 0)
+    finally:
+        await dispose(recovered)
+
+
+async def test_restart_reclaims_failed_pdf_staging_without_rewriting_failure_history(
+    tmp_path, monkeypatch
+):
+    manager, ledger, _ = await manager_for(tmp_path)
+    store = manager.store
+    workspace_id = "b" * 24
+    workspace = manager.cache_dir / "archives" / workspace_id
+    workspace.mkdir(parents=True)
+    (workspace / "source.pdf").write_bytes(b"staged")
+    unrelated = tmp_path / "outside"
+    unrelated.write_bytes(b"keep")
+    job = await manager.registry.create(
+        "rewriting",
+        transfer_id=workspace_id,
+        context={
+            "kind": "pdf_password",
+            "staging_size": 16,
+            "staging_written": 6,
+            "staging_directory": str(workspace),
+            "local_path": str(unrelated),
+        },
+    )
+    original_failure = "The current PDF password is incorrect."
+    await manager.registry.update(
+        job.id, status=TransferStatus.ERROR, error=original_failure
+    )
+    updated_at, finished_at = job.updated_at, job.finished_at
+    await manager.close()
+    await manager.pool.stop()
+
+    logs = OwnerLogs(tmp_path / "logs")
+    recovered, _, _ = await manager_for(
+        tmp_path, store=store, ledger=ledger, registry=registry_for(tmp_path)
+    )
+    recovered.registry.owner_logs = logs
+    real_rmtree = shutil.rmtree
+
+    def deny_cleanup(path, *args, **kwargs):
+        if path == workspace:
+            raise PermissionError("staging unavailable")
+        return real_rmtree(path, *args, **kwargs)
+
+    with monkeypatch.context() as permissions:
+        permissions.setattr(shutil, "rmtree", deny_cleanup)
+        await recovered.recover()
+        failed = recovered.registry.get(job.id)
+        assert failed.as_dict()["interrupted_upload_recovery"] == "start_again"
+        assert failed.error == original_failure
+        assert failed.phase == "rewriting"
+        assert (failed.updated_at, failed.finished_at) == (updated_at, finished_at)
+        assert workspace.exists()
+        await logs.flush()
+        assert logs.read()["events"] == []
+        assert staging_usage(recovered) == (16, 0)
+
+    await recovered.close()
+    await recovered.pool.stop()
+    reopened, _, _ = await manager_for(
+        tmp_path, store=store, ledger=ledger, registry=registry_for(tmp_path)
+    )
+    try:
+        await reopened.recover()
+        failed = reopened.registry.get(job.id)
+        assert failed.status is TransferStatus.ERROR
+        assert failed.error == original_failure
+        assert failed.phase == "rewriting"
+        assert (failed.updated_at, failed.finished_at) == (updated_at, finished_at)
+        with pytest.raises(ValueError, match="The current PDF password is incorrect"):
+            await reopened.retry_job(job.id)
+        assert not workspace.exists()
+        assert staging_usage(reopened) == (0, 0)
+        assert unrelated.read_bytes() == b"keep"
+    finally:
+        await dispose(reopened)
 
 
 async def test_extract_parent_owns_child_staging_once(tmp_path):

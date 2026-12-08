@@ -272,9 +272,11 @@ smaller of the upload limit and the original size plus 4 MiB.
 | Metadata | 4 MiB manifest/job-plan bound; ZIP central directory at most 8 MiB, checked before allocating entry objects |
 | Worker | Separate process; 512 MiB virtual address-space and 600-second CPU-time limits where supported. Expensive valid archives may be rejected; originals remain downloadable |
 
-Failed jobs keep their staged bytes for **Retry**; cancel to release the space.
-Files already saved stay in the drive. Pipeline details:
-[archive jobs](architecture.md#archive-jobs).
+While TGDrive keeps running, failed jobs keep their staged bytes for **Retry**.
+Cancel to release the space. After a restart, ZIP creation, extraction, and PDF
+password jobs that did not finish require a new operation. TGDrive reclaims the
+local workspace and keeps files already saved in My Files. See the
+[archive pipeline](architecture.md#archive-jobs).
 
 ## Resumable browser receipts
 
@@ -380,7 +382,7 @@ All routes are **Owner**.
 | `GET /api/v1/jobs` | All retained jobs, including finished ones and `history_cleared` markers | |
 | `GET /api/v1/jobs/{job_id}` | One job | `404` |
 | `POST /api/v1/jobs/{job_id}/cancel` | Cancel | May stay `cancelling` while Telegram work settles |
-| `POST /api/v1/jobs/{job_id}/retry` | Retry with the same operation identity | `409` for invalid transitions or browser uploads and URL or torrent imports interrupted by restart |
+| `POST /api/v1/jobs/{job_id}/retry` | Retry with the same operation identity | `409` for invalid transitions or browser uploads, URL or torrent imports, and archive or PDF password jobs interrupted by restart |
 | `POST /api/v1/jobs/{job_id}/review-bot-intake` | Owner confirms review of an uncertain temporary copy | Offered as `bot_intake_review_required` on the job. Jobs awaiting cleanup expose `bot_intake_cleanup_pending`. A saved import keeps its completed status and phase. Repeating confirmation is safe. `409` if the copy is known or dispatch is still active |
 | `POST /api/v1/jobs/{job_id}/torrent-files` | `{"files": [indexes]}`: choose torrent files | `422` for empty, duplicate or out-of-range indexes |
 

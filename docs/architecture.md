@@ -558,8 +558,8 @@ identities and backup handling in one place. The browser queues work and display
 progress; it does not hold the source bytes or need to remain open after acceptance.
 
 Extraction uses one visible parent job with internal upload children. Completed
-children stay retained until their parent records progress, so retry reconciles
-existing uploads instead of deliberately sending them again.
+children stay retained until their parent records progress or is closed after
+restart. A retry during the same run reconciles existing uploads.
 
 The existing libarchive dependency handles extraction inside a separate process
 with memory/CPU limits and a minimal environment. The worker streams archive
@@ -570,10 +570,12 @@ children are created afterward.
 
 Workspace admission shares the upload staging budget and disk reserve. Archive paths
 and entry metadata are checked before extraction publishes output. Existing items
-are kept when names collide. Persisted job state allows retry without deliberately
-recreating completed outputs; cancellation and failures can retain earlier
-committed files and folders. [Archive limits and API](api.md#archive-jobs)
-are the canonical contract.
+are kept when names collide. The extractor and PDF password workers close their
+pipes and are reaped when cancelled. After restart, unfinished ZIP creation,
+extraction, and PDF password jobs and their unfinished children are Failed. TGDrive
+cleans their local workspaces and releases reservations without changing published
+files or Telegram messages. [Archive limits and API](api.md#archive-jobs) are the
+canonical contract.
 
 ### Permanent deletion intents
 

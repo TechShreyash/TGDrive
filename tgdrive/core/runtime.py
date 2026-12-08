@@ -305,7 +305,7 @@ class Runtime:
 
             await _worker(restore_uploads)
             await manager.settle_interrupted_uploads()
-            await manager.settle_interrupted_imports()
+            await manager.settle_interrupted_workspace_jobs()
             self.governor = Governor(self.settings, self)
             await self.governor.tick()
             if await _worker(lambda: self.replica.blocked):
