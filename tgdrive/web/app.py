@@ -361,15 +361,11 @@ def create_app(
         from tgdrive.observability.traffic import checkpoint_history, sample_performance
 
         @_journalled
-        async def close(sampler, log_maintenance):
+        async def close(sampler):
             async with AsyncExitStack() as cleanup:
-                cleanup.push_async_callback(logs.flush)
+                if runtime_logs is None:
+                    cleanup.push_async_callback(logs.close)
                 cleanup.push_async_callback(app_runtime.stop)
-                if log_maintenance is not None:
-                    log_maintenance.cancel()
-                    cleanup.push_async_callback(
-                        asyncio.gather, log_maintenance, return_exceptions=True
-                    )
                 cleanup.push_async_callback(_app.state.posters.close)
                 cleanup.push_async_callback(_app.state.thumbnails.close)
                 cleanup.push_async_callback(_app.state.thumbnail_rebuild.close)
@@ -401,7 +397,7 @@ def create_app(
         try:
             await _app.state.thumbnail_repair.start()
             await app_runtime.start()
-            sampler = log_maintenance = None
+            sampler = None
             try:
                 await _app.state.thumbnail_rebuild.restore()
                 demo_store = app_runtime.store if settings.demo_mode else None
@@ -415,12 +411,9 @@ def create_app(
                     ),
                     name="tgdrive-performance-sampler",
                 )
-                log_maintenance = asyncio.create_task(
-                    logs.maintain(), name="tgdrive-owner-logs-retention"
-                )
                 yield
             finally:
-                await close(sampler, log_maintenance)
+                await close(sampler)
         finally:
             sessions.close()
 

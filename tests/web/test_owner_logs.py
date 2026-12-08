@@ -56,6 +56,7 @@ def test_logs_show_committed_failure_during_provider_outage(app_client, monkeypa
     client.portal.call(fail, "https://shared.invalid/?auth=private-filename")
     client.portal.call(fail, "eyJzdWIiOiJvd25lciJ9." + "s" * 43)
     client.portal.call(fail, "Q7dZ9-kLt2P5g_jN4X1s6TBYvqRywz8U")
+    client.portal.call(fail, "Q7dZ9-kLt2P5g_jN4X1s6TBY")
     unavailable = Mock(side_effect=AssertionError("Logs contacted a provider"))
     monkeypatch.setattr(runtime.mongo, "write", unavailable)
     monkeypatch.setattr(runtime.mongo.db.sessions, "find", unavailable)

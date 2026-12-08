@@ -7,6 +7,7 @@ import logging
 import os
 import re
 from collections import deque
+from contextlib import suppress
 from pathlib import Path
 from threading import Lock
 from time import time
@@ -55,6 +56,10 @@ def _filename(value: object) -> str | None:
     ).strip()
     if not clean or _SECRET_NAME.search(clean):
         return None
+
+    # An 18-byte session nonce is encoded as 24 URL-safe characters.
+    if re.fullmatch(r"[A-Za-z0-9_-]{24}", clean):
+        return None
     if re.fullmatch(r"[A-Za-z0-9_-]{32,}", clean) and len(set(clean)) >= 14:
         return None
     return clean[:160]
@@ -82,6 +87,26 @@ class OwnerLogs:
         self._lock = Lock()
         self._pending: deque[LogEvent] = deque(maxlen=_MAX_PENDING)
         self._writer: asyncio.Task[None] | None = None
+        self._maintenance: asyncio.Task[None] | None = None
+        self._stopping = asyncio.Event()
+
+    def start(self) -> None:
+        if self._maintenance is None:
+            self._stopping.clear()
+            self._maintenance = asyncio.create_task(
+                self._maintain(), name="owner-logs-retention"
+            )
+
+    async def close(self) -> None:
+        # Signal rather than cancel: cancelling the asyncio waiter cannot
+        # stop a filesystem operation already running in the worker thread.
+        self._stopping.set()
+        try:
+            if self._maintenance is not None:
+                await self._maintenance
+        finally:
+            self._maintenance = None
+            await self.flush()
 
     def record(
         self,
@@ -112,11 +137,11 @@ class OwnerLogs:
         if self._writer is not None:
             await asyncio.shield(self._writer)
 
-    async def maintain(self) -> None:
+    async def _maintain(self) -> None:
         """Remove expired events even when no owner has the page open."""
-        while True:
+        while not self._stopping.is_set():
             try:
-                snapshot = await asyncio.to_thread(self.read)
+                snapshot = await asyncio.to_thread(self.read, prune=True)
                 oldest = snapshot["oldest_at"]
                 delay = (
                     max(1.0, oldest + RETENTION_SECONDS - time())
@@ -125,7 +150,8 @@ class OwnerLogs:
                 )
             except OSError:
                 delay = 60
-            await asyncio.sleep(delay)
+            with suppress(TimeoutError):
+                await asyncio.wait_for(self._stopping.wait(), timeout=delay)
 
     async def _drain(self) -> None:
         while self._pending:
@@ -136,21 +162,23 @@ class OwnerLogs:
     def _write_events(self, events: tuple[LogEvent, ...]) -> None:
         try:
             with self._lock:
-                self._load(events)
+                self._load(events, persist=True)
         except OSError:
             # The transfer has already committed. Local diagnostics cannot
             # change its outcome or introduce another retry.
             logger.warning("Could not retain transfer events for owner Logs")
 
-    def read(self) -> LogSnapshot:
+    def read(self, *, prune: bool = False) -> LogSnapshot:
         with self._lock:
-            events = self._load()
+            events = self._load(persist=prune)
         return {
             "events": events[::-1],
             "oldest_at": events[0].at if events else None,
         }
 
-    def _load(self, added: tuple[LogEvent, ...] = ()) -> list[LogEvent]:
+    def _load(
+        self, added: tuple[LogEvent, ...] = (), *, persist: bool = False
+    ) -> list[LogEvent]:
         try:
             with os.fdopen(
                 os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW), "rb"
@@ -177,8 +205,7 @@ class OwnerLogs:
                 break
             encoded.append(line)
             size += len(line)
-        result = b"".join(reversed(encoded))
-        if result != original:
+        if persist and (result := b"".join(reversed(encoded))) != original:
             self._replace(result)
         return events[len(events) - len(encoded) :]
 

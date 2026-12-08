@@ -967,6 +967,108 @@ async def test_cleanup_drains_transfers_before_pool_even_when_replica_close_fail
         store.close()
 
 
+@pytest.mark.parametrize("failed_start", [False, True])
+async def test_logs_drain_under_directory_ownership_before_cleanup(
+    tmp_path, mongo_backend, monkeypatch, failed_start
+):
+    import threading
+
+    pool = FakePool()
+    runtime = Runtime(settings(tmp_path), pool=cast(ClientPool, pool))
+    logs = runtime.owner_logs
+    prune_entered, finish_prune = threading.Event(), threading.Event()
+    write_entered, finish_write = threading.Event(), threading.Event()
+    prune_finished, write_finished = threading.Event(), threading.Event()
+    finish_open, pool_stopped = asyncio.Event(), asyncio.Event()
+    read, write = logs.read, logs._write_events
+
+    def hold_prune(*args, **kwargs):
+        prune_entered.set()
+        assert finish_prune.wait(5)
+        try:
+            return read(*args, **kwargs)
+        finally:
+            prune_finished.set()
+
+    def hold_write(events):
+        write_entered.set()
+        assert finish_write.wait(5)
+        try:
+            write(events)
+        finally:
+            write_finished.set()
+
+    async def open_catalog():
+        await finish_open.wait()
+        if failed_start:
+            raise RuntimeError("Synthetic catalog startup failure")
+        return False
+
+    async def stop_pool(**_kwargs):
+        pool_stopped.set()
+        return ()
+
+    monkeypatch.setattr(logs, "read", hold_prune)
+    monkeypatch.setattr(logs, "_write_events", hold_write)
+    monkeypatch.setattr(runtime, "_open_catalog", open_catalog)
+    pool.stop = stop_pool
+
+    def release_ownership():
+        assert prune_finished.is_set()
+        assert write_finished.is_set()
+
+    mongo_backend.release.side_effect = release_ownership
+    start = asyncio.create_task(runtime.start())
+    closing = start
+    try:
+        assert await asyncio.to_thread(prune_entered.wait, 2)
+        assert runtime._owner_lock is not None
+        logs.record(area="Uploads", outcome="Completed", name="saved.txt")
+        assert await asyncio.to_thread(write_entered.wait, 2)
+        finish_open.set()
+        if not failed_start:
+            await start
+            closing = asyncio.create_task(runtime.stop())
+        await asyncio.wait_for(pool_stopped.wait(), 2)
+        assert not closing.done()
+        mongo_backend.release.assert_not_called()
+        finish_prune.set()
+        assert await asyncio.to_thread(prune_finished.wait, 2)
+        assert not closing.done()
+        assert runtime._owner_lock is not None
+        finish_write.set()
+        if failed_start:
+            with pytest.raises(RuntimeError, match="Synthetic catalog startup failure"):
+                await closing
+        else:
+            await closing
+        assert runtime._owner_lock is None
+        mongo_backend.release.assert_called_once()
+    finally:
+        finish_open.set()
+        finish_prune.set()
+        finish_write.set()
+        await asyncio.gather(start, closing, return_exceptions=True)
+        if runtime._owner_lock is not None:
+            await runtime._cleanup_failed_start()
+
+
+async def test_rejected_directory_owner_does_not_start_log_maintenance(
+    tmp_path, monkeypatch
+):
+    import fcntl
+
+    runtime = Runtime(settings(tmp_path), pool=cast(ClientPool, FakePool()))
+    runtime._prepare_runtime_directories()
+    start_logs = Mock()
+    monkeypatch.setattr(runtime.owner_logs, "start", start_logs, raising=False)
+    with (runtime.settings.resolved_data_dir / ".instance.lock").open("a") as owner:
+        fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(RuntimeError, match="Another TGDrive instance"):
+            await runtime.start()
+    start_logs.assert_not_called()
+
+
 async def test_bot_upload_guard_runs_blocking_admission_off_loop():
     import threading
 

@@ -144,6 +144,7 @@ class Runtime:
                 raise RuntimeError(
                     "Another TGDrive instance owns this data directory"
                 ) from exc
+            self.owner_logs.start()
             from tgdrive.replication.replica import ChannelReplica
 
             # Database configuration, connectivity and ownership are startup
@@ -621,12 +622,18 @@ class Runtime:
                     logger.exception("Failed to close local persistence")
                     failures.append(exc)
         finally:
-            await _worker(self._release_owner_lock)
+            await self._close_owned_logs_and_release()
         if failures:
             logger.error("Shutdown completed with %s error(s)", len(failures))
         else:
             logger.info("TGDrive runtime stopped cleanly")
         return failures
+
+    async def _close_owned_logs_and_release(self) -> None:
+        try:
+            await self.owner_logs.close()
+        finally:
+            await _worker(self._release_owner_lock)
 
     def _release_owner_lock(self) -> None:
         if self._mongo_acquired:
@@ -640,7 +647,7 @@ class Runtime:
     async def _cleanup_failed_start(self) -> None:
         self.ready = False
         async with AsyncExitStack() as cleanup:
-            cleanup.push_async_callback(_worker, self._release_owner_lock)
+            cleanup.push_async_callback(self._close_owned_logs_and_release)
             if self.store is not None:
                 cleanup.callback(self.store.close)
             cleanup.callback(self.registry.close)

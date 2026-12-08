@@ -1,7 +1,6 @@
 """Owner Logs age out safely and evict the oldest records when storage fills."""
 
 import asyncio
-from contextlib import suppress
 
 from tgdrive.observability import owner_logs
 
@@ -29,22 +28,22 @@ async def test_owner_logs_discard_oldest_at_the_disk_limit_and_expire(
     assert reopened.path.stat().st_mode & 0o777 == 0o600
 
     current += 30 * 24 * 3600
+    assert reopened.read() == {"events": [], "oldest_at": None}
+    assert reopened.path.stat().st_size > 0
     checked = asyncio.Event()
     loop = asyncio.get_running_loop()
     read = reopened.read
 
-    def observe_read():
-        snapshot = read()
+    def observe_read(**options):
+        snapshot = read(**options)
         loop.call_soon_threadsafe(checked.set)
         return snapshot
 
     monkeypatch.setattr(reopened, "read", observe_read)
-    maintenance = asyncio.create_task(reopened.maintain())
+    reopened.start()
     try:
         await asyncio.wait_for(checked.wait(), timeout=2)
         assert reopened.path.read_bytes() == b""
         assert read() == {"events": [], "oldest_at": None}
     finally:
-        maintenance.cancel()
-        with suppress(asyncio.CancelledError):
-            await maintenance
+        await reopened.close()
