@@ -16,7 +16,6 @@ import os
 import re
 import secrets
 import stat
-import unicodedata
 from contextlib import closing
 from pathlib import Path
 
@@ -447,23 +446,13 @@ def _history(rows):
             continue
         registry._load_record(row["_id"], copy.deepcopy(row["data"]))
         record = registry.get(row["_id"])
-        if record.history_hidden or record.context.get("kind") == "delete":
+        if not record.history_visible:
             continue
         if record.status not in {TransferStatus.COMPLETED, TransferStatus.CANCELLED}:
             record.status = TransferStatus.CANCELLED
             record.phase = "cancelled"
             record.finished_at = record.updated_at
-        summary = registry.history_snapshot(record, retained=False)
-        history.append(
-            {
-                "_id": record.id,
-                "archived": True,
-                "created_at": record.created_at,
-                "status": record.status.value,
-                "search_name": unicodedata.normalize("NFC", summary["name"]).casefold(),
-                "summary": summary,
-            }
-        )
+        history.append(registry.history_archive(record))
     return history
 
 
