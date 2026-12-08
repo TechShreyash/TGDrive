@@ -7,6 +7,7 @@
 .owner-logs-toolbar {
     display: grid;
     grid-template-columns: minmax(0, 2.25fr) minmax(0, 1fr) minmax(0, 1.1fr);
+    align-items: end;
     gap: 12px;
 }
 
@@ -15,6 +16,15 @@
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: end;
     gap: 8px;
+}
+
+/* Preserve the leading icon space even under the shared input padding rule. */
+.owner-logs .owner-logs-search input.owner-logs-search-input {
+    padding-inline-start: var(--input-left-section-size);
+}
+
+.owner-logs-search .mantine-Button-root {
+    min-height: 42px;
 }
 
 .owner-logs-summary,
@@ -154,6 +164,27 @@
     gap: 8px;
     margin: 22px 0;
     color: var(--muted);
+}
+
+@media (max-width: 720px), (pointer: coarse) {
+    .owner-logs
+        :is(
+            .owner-logs-search-input,
+            .mantine-NativeSelect-input,
+            .mantine-Button-root,
+            .owner-logs-failures-label
+        ) {
+        min-height: 44px;
+    }
+
+    .owner-logs-options .mantine-Checkbox-body,
+    .owner-logs-failures-label {
+        align-items: center;
+    }
+
+    .owner-logs-failures-label {
+        display: flex;
+    }
 }
 
 @media (max-width: 720px) {

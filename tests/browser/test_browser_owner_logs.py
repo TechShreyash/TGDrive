@@ -90,6 +90,35 @@ def test_owner_filters_recent_transfer_logs(server, browser, width, theme):
         expect(page.get_by_text("Oldest available event", exact=False)).to_be_visible()
         expect(events.get_by_role("listitem")).to_have_count(5)
         expect(events.get_by_role("listitem").first).to_contain_text("HTTP 403")
+        search = page.get_by_role("searchbox", name="Search logs")
+        assert search.evaluate("""input => {
+            const icon = input.parentElement.querySelector(
+                '[data-position="left"] svg',
+            );
+            const style = getComputedStyle(input);
+            const left = input.getBoundingClientRect().left;
+            const textStart = left + parseFloat(style.paddingInlineStart);
+            return icon && textStart >= icon.getBoundingClientRect().right + 4;
+        }""")
+        controls = (
+            search,
+            page.get_by_role("button", name="Refresh", exact=True),
+            page.get_by_label("Area", exact=True),
+            page.get_by_label("Date range", exact=True),
+        )
+        if mobile:
+            targets = (*controls, page.get_by_text("Failures only", exact=True))
+            for target in targets:
+                assert (
+                    target.evaluate("element => element.getBoundingClientRect().height")
+                    >= 44
+                )
+        else:
+            bottoms = [
+                control.evaluate("element => element.getBoundingClientRect().bottom")
+                for control in controls
+            ]
+            assert max(bottoms) - min(bottoms) <= 1
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         if width in {1536, 390}:
             ARTIFACTS.mkdir(parents=True, exist_ok=True)
@@ -101,7 +130,6 @@ def test_owner_filters_recent_transfer_logs(server, browser, width, theme):
         page.get_by_label("Date range", exact=True).select_option("1")
         expect(page.get_by_text("No events match these filters.")).to_be_visible()
         page.get_by_label("Area", exact=True).select_option("")
-        search = page.get_by_role("searchbox", name="Search logs")
         search.press("Tab")
         expect(page.get_by_role("button", name="Refresh", exact=True)).to_be_focused()
         page.keyboard.press("Tab")
@@ -123,6 +151,31 @@ def test_owner_filters_recent_transfer_logs(server, browser, width, theme):
         if width in {1536, 390}:
             search.focus()
             page.screenshot(path=ARTIFACTS / f"owner-logs-{width}-{theme}-filtered.png")
+
+        page.get_by_role("button", name="Clear filters", exact=True).click()
+        area = page.get_by_label("Area", exact=True)
+        area.select_option(label="Archives")
+        expect(events).to_contain_text("field-recordings.zip")
+        page.unroute("**/api/v1/logs")
+        page.route(
+            "**/api/v1/logs",
+            lambda route: route.fulfill(
+                json={
+                    "events": [
+                        {
+                            "at": now - 60,
+                            "area": "Uploads",
+                            "outcome": "Completed",
+                            "filename": "notes.txt",
+                        }
+                    ],
+                    "oldest_at": now - 60,
+                }
+            ),
+        )
+        page.get_by_role("button", name="Refresh", exact=True).click()
+        expect(page.get_by_text("No events match these filters.")).to_be_visible()
+        expect(area).to_have_value("Archives")
     finally:
         page.close()
 

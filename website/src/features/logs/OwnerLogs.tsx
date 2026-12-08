@@ -119,7 +119,9 @@ export default function OwnerLogs() {
         (event) => event.at * 1000 > now - RETENTION_MS,
     );
     const oldestEvent = events.at(-1)?.at;
-    const areas = [...new Set(events.map((event) => event.area))].sort();
+    const areas = [...new Set([area, ...events.map((event) => event.area)])]
+        .filter(Boolean)
+        .sort();
     const cutoff = days ? now - Number(days) * DAY_MS : 0;
     const term = query.trim().toLowerCase();
     const filtering = Boolean(term || area || days || failedOnly);
@@ -159,6 +161,7 @@ export default function OwnerLogs() {
                 <div className="owner-logs-search">
                     <TextInput
                         ref={searchInput}
+                        classNames={{ input: "owner-logs-search-input" }}
                         label="Search logs"
                         type="search"
                         placeholder="Filename or message"
@@ -213,6 +216,7 @@ export default function OwnerLogs() {
                 <div className="owner-logs-options">
                     <Checkbox
                         label="Failures only"
+                        classNames={{ label: "owner-logs-failures-label" }}
                         checked={failedOnly}
                         onChange={(event) => {
                             setFailedOnly(event.currentTarget.checked);
