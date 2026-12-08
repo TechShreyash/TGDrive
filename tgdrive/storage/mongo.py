@@ -381,17 +381,23 @@ def bootstrap_values(settings: Any) -> dict[str, Any]:
     return values
 
 
-def database_is_empty(backend: MongoBackend) -> bool:
+def database_is_empty(backend: MongoBackend, *, session=None) -> bool:
     from tgdrive.recovery.mongo_backup import COLLECTIONS
 
-    return not any(backend.db[name].find_one({}) for name in COLLECTIONS)
+    # Owner access to the recovery shell can create sessions before a drive exists.
+    return not any(
+        backend.db[name].find_one(
+            {"recovery_shell": {"$ne": True}} if name == "sessions" else {},
+            session=session,
+        )
+        for name in COLLECTIONS
+    )
 
 
 def initialize_if_empty(settings: Any, backend: MongoBackend) -> bool:
     """Commit a pristine catalog under ownership before opening the store."""
     from tgdrive.core import encryption
     from tgdrive.core.errors import CorruptStoreError
-    from tgdrive.recovery.mongo_backup import COLLECTIONS
     from tgdrive.settings.managed_settings import (
         ManagedDocument,
         initial_clients,
@@ -402,7 +408,7 @@ def initialize_if_empty(settings: Any, backend: MongoBackend) -> bool:
         backend.fence(session)
         if backend.db.catalog.find_one({"_id": "catalog"}, session=session):
             return False
-        if any(backend.db[name].find_one({}, session=session) for name in COLLECTIONS):
+        if not database_is_empty(backend, session=session):
             raise CorruptStoreError(
                 "MongoDB has saved drive state but no catalog. Preserve it and "
                 "recover the existing drive; it was not initialized again."

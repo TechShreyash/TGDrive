@@ -718,7 +718,11 @@ def create_app(
         response = JSONResponse({"status": "ok"})
         response.set_cookie(
             SESSION_COOKIE,
-            await asyncio.to_thread(sessions.create, demo_admin=demo_admin),
+            await asyncio.to_thread(
+                sessions.create,
+                demo_admin=demo_admin,
+                recovery_shell=getattr(_runtime(request), "recovery_only", False),
+            ),
             max_age=settings.session_ttl_seconds,
             httponly=True,
             secure=settings.cookie_secure,

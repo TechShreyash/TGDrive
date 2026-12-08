@@ -12,11 +12,11 @@ from contextlib import closing, contextmanager
 from dataclasses import replace
 from functools import partial
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from tests.support.mongo_fixtures import store_from_payload
+from tests.support.mongo_fixtures import new_store, store_from_payload
 from tgdrive.core.errors import DuplicateNameError, NotFoundError, ValidationError
 from tgdrive.core.security import InvalidSession, SessionManager
 from tgdrive.storage.mongo import DatabaseUnavailable, MongoBackend, configure
@@ -93,6 +93,84 @@ async def test_pristine_startup_builds_catalog_indexes_once(
         assert "active_sibling_names" in backend.db.nodes.index_information()
     finally:
         store.close()
+
+
+def test_discovery_retries_after_owner_signs_in_to_empty_drive(
+    backend, tmp_path, monkeypatch
+):
+    from fastapi.testclient import TestClient
+
+    from tests.support.app_fixtures import login, make_settings
+    from tgdrive.core.runtime import Runtime
+    from tgdrive.replication.replica import ChannelReplica
+    from tgdrive.replication.replica_transport import ReplicaTransportError
+    from tgdrive.web.app import create_app
+
+    settings = make_settings(tmp_path)
+    backend.release()
+    monkeypatch.setattr("tgdrive.storage.mongo.for_settings", lambda _: backend)
+    outcomes = iter(("unavailable", "clean"))
+
+    async def discover(self):
+        if next(outcomes) == "unavailable":
+            raise ReplicaTransportError("Channel access was lost.", "REPLICA_ACCESS")
+        return False
+
+    monkeypatch.setattr(ChannelReplica, "discover_backup", discover)
+    for first_start in (True, False):
+        runtime = Runtime(settings)
+        monkeypatch.setattr(
+            runtime.pool,
+            "start",
+            AsyncMock(side_effect=ConnectionError("Offline synthetic Telegram")),
+        )
+        with TestClient(
+            create_app(settings, runtime=runtime), base_url="https://testserver"
+        ) as client:
+            assert runtime.recovery_only is first_start
+            if first_start:
+                login(client)
+                status = client.get("/api/v1/replica").json()
+                assert status["backup_discovery_unconfirmed"] is True
+                assert backend.db.sessions.count_documents({}) == 1
+                assert backend.db.catalog.count_documents({}) == 0
+            else:
+                assert runtime.ready
+                assert backend.db.catalog.count_documents({"_id": "catalog"}) == 1
+
+
+def test_empty_catalog_keeps_a_saved_candidate_for_recovery(
+    backend, tmp_path, monkeypatch
+):
+    from fastapi.testclient import TestClient
+
+    from tests.replication.test_replica_activation import candidate
+    from tests.support.app_fixtures import login, make_settings
+    from tgdrive.core.runtime import Runtime
+    from tgdrive.replication.replica import ChannelReplica
+    from tgdrive.replication.replica_state import ReplicaJournal
+    from tgdrive.web.app import create_app
+
+    settings = make_settings(tmp_path)
+    with closing(new_store()) as source:
+        source.bind_storage_channel(settings.storage_channel)
+        source.add_file("/", "retained.txt", 77, 3)
+        saved = candidate(source.export())
+    ReplicaJournal(tmp_path, backend).set("candidate", saved)
+    backend.release()
+    monkeypatch.setattr("tgdrive.storage.mongo.for_settings", lambda _: backend)
+    discovery = Mock(side_effect=AssertionError("Saved recovery must take precedence"))
+    monkeypatch.setattr(ChannelReplica, "discover_backup", discovery)
+    runtime = Runtime(settings)
+    with TestClient(
+        create_app(settings, runtime=runtime), base_url="https://testserver"
+    ) as client:
+        assert runtime.recovery_only and runtime.store is None
+        assert runtime.replica.journal.get("candidate") == saved
+        assert backend.db.catalog.count_documents({}) == 0
+        login(client)
+        assert client.get("/api/v1/replica").status_code == 200
+    discovery.assert_not_called()
 
 
 def test_pending_deletion_survives_an_unrelated_precommit_receipt_read(

@@ -104,7 +104,13 @@ class SessionManager:
             self._mongo_sessions.pop(digest, None)
             return
 
-    def create(self, *, now: int | None = None, demo_admin: bool = False) -> str:
+    def create(
+        self,
+        *,
+        now: int | None = None,
+        demo_admin: bool = False,
+        recovery_shell: bool = False,
+    ) -> str:
         signing_key = self._demo_admin_key if demo_admin else self._key
         if signing_key is None:
             raise ValueError("Demo administrator sign-in is not configured")
@@ -139,6 +145,7 @@ class SessionManager:
                 {
                     "_id": hashlib.sha256(token.encode()).hexdigest(),
                     "expires": payload["exp"],
+                    **({"recovery_shell": True} if recovery_shell else {}),
                 },
             )
             self._mongo_sessions[hashlib.sha256(token.encode()).hexdigest()] = payload[

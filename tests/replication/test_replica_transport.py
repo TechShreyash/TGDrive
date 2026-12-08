@@ -130,7 +130,10 @@ class Native:
             identity = utils.get_peer_id(request.channel)
             return SimpleNamespace(
                 chats=[self.chats[identity]],
-                full_chat=SimpleNamespace(pinned_msg_id=self.pins.get(identity)),
+                full_chat=SimpleNamespace(
+                    id=utils.resolve_id(identity)[0],
+                    pinned_msg_id=self.pins.get(identity),
+                ),
             )
         if isinstance(request, functions.messages.UpdatePinnedMessageRequest):
             self.pins[utils.get_peer_id(request.peer)] = request.id
@@ -1275,6 +1278,27 @@ async def test_pinned_message_reads_only_current_pin_without_messages_or_history
     native.pins[BACKUP] = True
     with pytest.raises(ReplicaTransportError):
         await transport.pinned_message(BACKUP)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("malformed", ["missing_pin", "wrong_channel"])
+async def test_startup_pin_requires_a_complete_response_for_the_expected_channel(
+    monkeypatch, malformed
+):
+    transport, native = await started()
+    original = type(native).__call__
+
+    async def bad_channel(self, request):
+        result = await original(self, request)
+        if malformed == "missing_pin":
+            del result.full_chat.pinned_msg_id
+        else:
+            result.full_chat.id = utils.resolve_id(MAIN)[0]
+        return result
+
+    monkeypatch.setattr(type(native), "__call__", bad_channel)
+    with pytest.raises(ReplicaTransportError):
+        await transport.pinned_message(BACKUP, writable_if_unpinned=True)
 
 
 @pytest.mark.asyncio

@@ -530,7 +530,7 @@ async def test_known_legacy_pin_stops_fresh_initialization(
         async def inspect(self, *_args, **_kwargs):
             return {}
 
-        async def pinned_message(self, _channel):
+        async def pinned_message(self, _channel, **_kwargs):
             return 77
 
         async def download(self, *_args, **_kwargs):

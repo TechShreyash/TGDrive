@@ -148,7 +148,7 @@ class Telegram:
             self.pins[channel] = message
         return message
 
-    async def pinned_message(self, channel):
+    async def pinned_message(self, channel, **_kwargs):
         return self.pins.get(channel)
 
     async def download(self, channel, message, destination):

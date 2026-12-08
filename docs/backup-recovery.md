@@ -186,7 +186,8 @@ If TGDrive reports **Telegram backup not confirmed**, read the reason on the
 recovery screen. Check the bot's channel access and original encryption key.
 If the expected checkpoint is missing, pin a known TGDrive recovery message.
 Restart TGDrive to check again, or inspect a saved recovery file on the same
-page.
+page. If Telegram has paused requests, restart after the time shown on the
+recovery screen.
 
 You can still browse and download from a healthy main drive when a Channel
 Backup recovery operation pauses writes. If the main drive itself needs

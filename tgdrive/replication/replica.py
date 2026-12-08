@@ -13,6 +13,7 @@ import tempfile
 import time
 from collections.abc import Awaitable, Callable, Iterable
 from contextlib import closing, suppress
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -135,6 +136,12 @@ class _CopyMapping:
         self.path.unlink(missing_ok=True)
 
 
+@dataclass(frozen=True, slots=True)
+class StartupRecoveryEvidence:
+    pending_recovery: bool
+    existing_drive: bool
+
+
 class ChannelReplica:
     def __init__(self, settings, runtime, *, transport_factory=None):
         from tgdrive.replication.replica_transport import (
@@ -190,7 +197,7 @@ class ChannelReplica:
 
             raise ActivationError(problem["detail"], code=problem["code"])
 
-    def _check_saved_state(self):
+    def _check_saved_state(self, *, presence=()):
         self._check_resources()
         return self.journal.get_many(
             dict.fromkeys(
@@ -205,6 +212,16 @@ class ChannelReplica:
                 )
             ),
             retain={"recovery", "activation"},
+            presence=presence,
+        )
+
+    def startup_recovery_evidence(self) -> StartupRecoveryEvidence:
+        pending = ("candidate", "recovery", "activation")
+        existing = ("config", "job", "restore_point")
+        saved = self._check_saved_state(presence=pending + existing)
+        return StartupRecoveryEvidence(
+            pending_recovery=any(saved[key] for key in pending),
+            existing_drive=any(saved[key] for key in existing),
         )
 
     def status(self):
@@ -1893,16 +1910,20 @@ class ChannelReplica:
         await _worker(self._check_recovery_wait)
         channel = self.settings.storage_channel
         key = self.key()
-        last = None
+        last = pin_error = None
         for token in self.settings.bot_tokens:
             transport = self._recovery_transport(token)
             path = self.directory / (".replica-discover-" + secrets.token_hex(12))
             bundle = None
+            pinned = None
             try:
                 await transport.start()
-                pinned = await transport.pinned_message(channel)
+                pinned = await transport.pinned_message(
+                    channel, writable_if_unpinned=True
+                )
                 if pinned is None:
-                    await transport.inspect(channel)
+                    if pin_error is not None:
+                        continue
                     return False
                 await transport.download(
                     channel,
@@ -1927,11 +1948,14 @@ class ChannelReplica:
                     await _worker(self._record_failure, error)
                     await _worker(self._check_recovery_wait)
                     raise
+                if pinned is not None:
+                    pin_error = error
                 last = error
             finally:
                 path.unlink(missing_ok=True)
                 await _worker(self._discard_staged, bundle)
                 await transport.close()
+        last = pin_error or last
         if last is None:
             last = ReplicaTransportError(
                 "No storage bot is configured to verify the Telegram backup pin.",

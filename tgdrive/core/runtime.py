@@ -33,7 +33,7 @@ if TYPE_CHECKING:
     from tgdrive.core.governor import Governor
     from tgdrive.media.preloading import PreloadManager
     from tgdrive.observability.traffic import TrafficCounters
-    from tgdrive.replication.replica import ChannelReplica
+    from tgdrive.replication.replica import ChannelReplica, StartupRecoveryEvidence
     from tgdrive.replication.replica_activation import ActivationError
     from tgdrive.transfers.uploads import ResumableUploads
 
@@ -383,7 +383,7 @@ class Runtime:
         from tgdrive.storage.mongo import database_is_empty, initialize_if_empty
 
         try:
-            await _worker(self.replica._check_saved_state)
+            recovery_evidence = await _worker(self.replica.startup_recovery_evidence)
             if activation_error := getattr(self, "_activation_unavailable", None):
                 raise activation_error
             await _worker(apply_activation, self.settings, self.mongo)
@@ -393,7 +393,7 @@ class Runtime:
             await _worker(upgrade, self.mongo, self.settings)
             created = False
             if await _worker(database_is_empty, self.mongo):
-                if await self._offer_backup_restore():
+                if await self._offer_backup_restore(recovery_evidence):
                     return False
                 created = await _worker(initialize_if_empty, self.settings, self.mongo)
             logger.info(
@@ -671,19 +671,16 @@ class Runtime:
             if getattr(self, "governor", None) is not None:
                 cleanup.push_async_callback(self.governor.stop)
 
-    async def _offer_backup_restore(self) -> bool:
+    async def _offer_backup_restore(self, evidence: StartupRecoveryEvidence) -> bool:
         """Keep an empty MongoDB in recovery until discovery confirms a clean setup."""
         replica = self.replica
         self.backup_discovery_unconfirmed = False
-        saved = await _worker(replica._check_saved_state)
-        if any(saved[key] for key in ("candidate", "recovery", "activation")):
+        if evidence.pending_recovery:
             found = True
         else:
             try:
                 found = await replica.discover_backup()
-                if not found and any(
-                    saved[key] for key in ("config", "job", "restore_point")
-                ):
+                if not found and evidence.existing_drive:
                     from tgdrive.settings.managed_settings import SettingsProblem
 
                     raise SettingsProblem(

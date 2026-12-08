@@ -636,6 +636,13 @@ export default function ChannelBackup({
                             {state.error?.code ===
                             "LEGACY_BACKUP_REQUIRES_UPGRADE" ? (
                                 <p>{state.error.action}</p>
+                            ) : state.error?.retry_at ? (
+                                <p>
+                                    Restart TGDrive after{" "}
+                                    {retryTime(state.error.retry_at)} to check
+                                    again. You can also inspect a saved recovery
+                                    file below.
+                                </p>
                             ) : (
                                 <p>
                                     Check access to the Telegram storage channel

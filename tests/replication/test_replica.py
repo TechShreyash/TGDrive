@@ -148,9 +148,10 @@ class Transport:
             )
         return result
 
-    async def pinned_message(self, channel):
-        await self.inspect(channel, writable=False)
-        return self.remote.pins.get(channel)
+    async def pinned_message(self, channel, *, writable_if_unpinned=False):
+        pinned = self.remote.pins.get(channel)
+        await self.inspect(channel, writable=writable_if_unpinned and pinned is None)
+        return pinned
 
     async def verify(self, channel, message_id, expected_size):
         await self.inspect(channel)
@@ -2850,6 +2851,38 @@ async def test_discovery_flood_wait_stops_other_bots_and_keeps_retry_time(tmp_pa
         assert replica.status()["error"] == error
         assert replica.journal.get("candidate") is None
         assert attempts == [token]
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_discovery_keeps_observed_pin_when_another_bot_reports_no_pin(tmp_path):
+    from pydantic import SecretStr
+
+    configured, store, remote, replica, _ = setup(tmp_path)
+    primary = configured.bot_tokens[0]
+    spare = "345678:" + "z" * 30
+    replica.settings = configured.model_copy(
+        update={"bot_tokens_csv": SecretStr(f"{primary},{spare}")}
+    )
+
+    class ContradictoryProbe(DiscoveryTransport):
+        async def pinned_message(self, channel, **kwargs):
+            return 901 if self.token == primary else None
+
+        async def download(self, *args, **kwargs):
+            raise ReplicaTransportError(
+                "The observed pin is unavailable.", "REPLICA_MESSAGE_MISSING"
+            )
+
+    replica.factory = lambda settings, token: ContradictoryProbe(
+        remote, settings, token
+    )
+    try:
+        with pytest.raises(ReplicaTransportError) as caught:
+            await replica.discover_backup()
+        assert caught.value.code == "REPLICA_MESSAGE_MISSING"
+        assert replica.journal.get("candidate") is None
     finally:
         await dispose(replica, store)
 
