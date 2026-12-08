@@ -14,7 +14,8 @@ import pytest
 from tests.storage.test_mongodb import backend as backend_fixture
 from tests.transfers.test_resumable_uploads import Manager
 from tgdrive.storage.mongo import DatabaseUnavailable
-from tgdrive.transfers.uploads import ResumableUploads
+from tgdrive.transfers.tasks import TransferStatus
+from tgdrive.transfers.uploads import CHUNK_SIZE, ResumableUploads, UploadError
 
 backend = backend_fixture
 pytestmark = pytest.mark.skipif(
@@ -130,4 +131,40 @@ async def test_failed_cloud_receipt_commit_keeps_old_offset_and_retries_exactly_
         assert backend.db.receipts.find_one({"_id": item["id"]})["data"] == committed
     finally:
         uploads.close()
+        manager.registry.close()
+
+
+async def test_interrupted_receipt_stays_failed_when_mongodb_reopens(backend, tmp_path):
+    uploads, manager = receipt_for(backend, tmp_path)
+    item = await uploads.create_async("interrupted.bin", "/", CHUNK_SIZE + 1)
+    await uploads.append(item["id"], 0, b"a" * CHUNK_SIZE)
+    uploads.close()
+    manager.registry.close()
+
+    restarted, manager = receipt_for(backend, tmp_path)
+    try:
+        await restarted.settle_interrupted()
+        assert not restarted.path(item["id"]).exists()
+        assert restarted.reservations() == []
+    finally:
+        restarted.close()
+        manager.registry.close()
+
+    restarted, manager = receipt_for(backend, tmp_path)
+    try:
+        await restarted.settle_interrupted()
+        failed = manager.registry.get(item["id"])
+        assert failed.status is TransferStatus.ERROR
+        assert failed.current == CHUNK_SIZE
+        assert failed.finished_at is not None
+        with pytest.raises(UploadError, match="Start a new upload") as error:
+            await restarted.inspect(item["id"])
+        assert error.value.status == 410
+        replacement = await restarted.create_async(
+            "interrupted.bin", "/", CHUNK_SIZE + 1
+        )
+        assert replacement["id"] != item["id"]
+        assert replacement["offset"] == 0
+    finally:
+        restarted.close()
         manager.registry.close()
