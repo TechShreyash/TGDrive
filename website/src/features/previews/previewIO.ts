@@ -1,3 +1,6 @@
+import { ApiError } from "../../shared/api";
+import { publicMediaFailure } from "../shares/shareOutcome";
+
 export class PreviewLimitError extends Error {}
 /** Read no more than limit bytes, releasing the request on every early exit. */
 export async function readBoundedResponse(
@@ -47,4 +50,27 @@ export async function readBoundedResponse(
         offset += chunk.length;
     }
     return data;
+}
+
+export async function readSharedMediaError(
+    response: Response,
+    signal: AbortSignal,
+) {
+    let code = "";
+    try {
+        const body = await readBoundedResponse(response, 4096, signal);
+        const data: { code?: unknown } | null = JSON.parse(
+            new TextDecoder().decode(body),
+        );
+        if (typeof data?.code === "string") code = data.code;
+    } catch {
+        // A proxy may return HTML. The HTTP status still identifies the outcome.
+        signal.throwIfAborted();
+    }
+    const error = new ApiError("", response.status, code);
+    return new ApiError(
+        publicMediaFailure(error).message,
+        error.status,
+        error.code,
+    );
 }

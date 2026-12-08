@@ -214,6 +214,8 @@ export default function AdvancedVideo({
     size,
     name,
     playback,
+    onPlaybackFailure,
+    onPlaybackReady,
 }: {
     fileId: string;
     progressMode: VideoProgressMode | null;
@@ -222,6 +224,8 @@ export default function AdvancedVideo({
     size: number;
     name: string;
     playback: { current: { time: number; playing: boolean } | null };
+    onPlaybackFailure?: (signal: AbortSignal) => Promise<void>;
+    onPlaybackReady?: () => void;
 }) {
     const host = useRef<HTMLDivElement>(null);
     const activePlayer = useRef<MoviElement | null>(null);
@@ -478,6 +482,7 @@ export default function AdvancedVideo({
     }, []);
     useEffect(() => {
         const playbackAttempt = createVideoPlaybackAttempt();
+        let accessCheck: AbortController | undefined;
         let failed = false;
         let codecRejected = false;
         let usable = false;
@@ -577,6 +582,13 @@ export default function AdvancedVideo({
                 setPlaybackError(
                     "The video could not play. Try again, or download it to watch on your device.",
                 );
+                if (onPlaybackFailure && !accessCheck) {
+                    // A failed player load can already have aborted its own media requests.
+                    const controller = new AbortController();
+                    accessCheck = controller;
+                    playbackAttempt.onDispose(() => controller.abort());
+                    void onPlaybackFailure(controller.signal);
+                }
             }
         };
         const updateStartPosition = () => {
@@ -849,6 +861,7 @@ export default function AdvancedVideo({
                 }
             }
             recover();
+            if (!usable) onPlaybackReady?.();
             usable = true;
             updateBuffer();
             updateChapters();
@@ -1296,7 +1309,17 @@ export default function AdvancedVideo({
                         activePlayer.current = null;
                 }
             });
-    }, [fileId, source, posterUrl, size, name, playback, attempt]);
+    }, [
+        fileId,
+        source,
+        posterUrl,
+        size,
+        name,
+        playback,
+        attempt,
+        onPlaybackFailure,
+        onPlaybackReady,
+    ]);
     useLayoutEffect(
         () => () => {
             // Capture before custom-element disconnection resets its clock to zero.

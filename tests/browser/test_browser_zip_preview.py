@@ -87,3 +87,67 @@ def test_zip_preview_share_is_scoped_and_revocable(server: Server, desktop, brow
         )
     finally:
         public.close()
+
+
+@pytest.mark.parametrize("outcome", ["temporary", "password", "revoked"])
+def test_zip_preview_uses_public_link_outcomes(
+    server: Server, desktop, browser, outcome
+):
+    _, owner = desktop
+    login(owner, server.url)
+    path = server.control("/zip", method="POST")["path"]
+    response = owner.request.post(server.url + "/api/v1/shares", data={"path": path})
+    assert response.ok, response.text()
+    share = response.json()
+
+    with browser.new_context() as guest:
+        page = guest.new_page()
+        pending = []
+        # Verify the ZIP request owns the outcome without its optional queue check.
+        page.route("**/api/v1/file-status?*", lambda route: route.fulfill(json={}))
+        page.route("**/api/v1/books?*", lambda route: pending.append(route))
+        page.goto(
+            server.url + "/embed?" + urlencode({"path": path, "auth": share["auth"]})
+        )
+        expect(page.get_by_text("Reading ZIP directory…")).to_be_visible()
+        assert len(pending) == 1
+        held = pending.pop()
+        if outcome == "temporary":
+            held.fulfill(status=503, json={"detail": "Private parser failure"})
+            expect(page.get_by_role("alert")).to_contain_text(
+                "The shared item could not load. Check your connection and try again."
+            )
+            expect(page.get_by_text("Private parser failure")).to_have_count(0)
+            page.unroute("**/api/v1/books?*")
+            page.get_by_role("button", name="Try again", exact=True).click()
+        else:
+            if outcome == "password":
+                changed = owner.request.patch(
+                    server.url + "/api/v1/shares",
+                    data={
+                        "share_id": share["id"],
+                        "password": "new ZIP fixture password",
+                    },
+                )
+            else:
+                changed = owner.request.delete(
+                    server.url + "/api/v1/shares", data={"share_id": share["id"]}
+                )
+            assert changed.ok, changed.text()
+            held.continue_()
+            page.unroute("**/api/v1/books?*")
+            if outcome == "revoked":
+                expect(page.get_by_role("alert")).to_contain_text(
+                    "Ask the owner for a new link."
+                )
+                expect(page.get_by_role("button", name="Try again")).to_have_count(0)
+                expect(
+                    page.get_by_role("link", name="Download Original")
+                ).to_have_count(0)
+                return
+            field = page.get_by_label("Share password", exact=True)
+            expect(field).to_be_visible()
+            field.fill("new ZIP fixture password")
+            field.press("Enter")
+
+        expect(page.get_by_role("region", name="ZIP contents")).to_be_visible()

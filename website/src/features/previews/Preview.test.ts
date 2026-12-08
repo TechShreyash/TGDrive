@@ -80,6 +80,55 @@ describe("bounded safe previews", () => {
         ).rejects.toThrow("Ask the owner for a new link.");
         expect(expired).not.toHaveBeenCalled();
     });
+    it("preserves the public password outcome from a bounded preview response", async () => {
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async () =>
+                Response.json(
+                    { code: "SHARE_PASSWORD_REQUIRED", detail: "private data" },
+                    { status: 403 },
+                ),
+            ),
+        );
+        await expect(
+            loadPreview("/id", "share token", new AbortController().signal),
+        ).rejects.toMatchObject({
+            status: 403,
+            code: "SHARE_PASSWORD_REQUIRED",
+            message: "This link requires a password.",
+        });
+    });
+    it("gives public retry guidance without exposing service failure details", async () => {
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async () =>
+                Response.json({ detail: "private data" }, { status: 503 }),
+            ),
+        );
+        await expect(
+            loadPreview("/id", "share token", new AbortController().signal),
+        ).rejects.toThrow(
+            "The shared item could not load. Check your connection and try again.",
+        );
+    });
+    it("keeps a missing media object distinct from an unavailable share link", async () => {
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async () =>
+                Response.json(
+                    { detail: "Private media detail" },
+                    { status: 404 },
+                ),
+            ),
+        );
+        await expect(
+            loadPreview("/id", "share token", new AbortController().signal),
+        ).rejects.toMatchObject({
+            status: 404,
+            message:
+                "The shared item could not load. Check your connection and try again.",
+        });
+    });
     it("does not let a delayed preview 401 dismiss a newer login", async () => {
         const events = new EventTarget();
         const expired = vi.fn();

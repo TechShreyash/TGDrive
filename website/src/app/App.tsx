@@ -49,12 +49,8 @@ import {
 } from "lucide-react";
 import { api, ApiError, errorMessage } from "../shared/api";
 import { useShareOpen } from "../features/shares/useShareOpen";
-import SharedUnlock, {
-    needsSharePassword,
-    shareLinkUnavailable,
-    SHARE_LOAD_FAILED_MESSAGE,
-    SHARE_UNAVAILABLE_MESSAGE,
-} from "../features/shares/SharedUnlock";
+import SharedUnlock from "../features/shares/SharedUnlock";
+import { publicShareFailure } from "../features/shares/shareOutcome";
 import {
     itemLink,
     itemPath,
@@ -388,6 +384,7 @@ export default function App() {
     const pageSource = useRef<{
         fetch: FetchPage;
         pending: Set<string>;
+        onError: (error: unknown) => void;
     } | null>(null);
     const folderPage = useRef(0);
     const marked = useMarkedListing();
@@ -605,6 +602,8 @@ export default function App() {
     } | null>(null);
     const currentPath = location.path;
     const isPublic = currentPath.startsWith("/share_");
+    const publicShareLocked =
+        isPublic && Boolean(lockedShare) && lockedShare === location.auth;
     const isSearch = currentPath.startsWith("/search_");
     const view = location.view;
     const activeTool = TOOLS_NAVIGATION.links.find(
@@ -1188,7 +1187,12 @@ export default function App() {
         listingRefresh.current?.request();
     }, [refresh]);
     useEffect(() => {
-        if (config.recovery_only || (!authenticated && !isPublic) || !isFiles) {
+        if (
+            config.recovery_only ||
+            (!authenticated && !isPublic) ||
+            !isFiles ||
+            publicShareLocked
+        ) {
             loadedListing.current = null;
             setDisplayedKey("");
             setLoading(false);
@@ -1200,6 +1204,7 @@ export default function App() {
         const retryNotice =
             "Could not update your files. Retrying automatically.";
         const queue = createListingRefreshQueue(async () => {
+            if (controller.signal.aborted) return false;
             clearTimeout(retryTimer);
             const background = loadedListing.current === listingKey;
             const savedPage =
@@ -1313,6 +1318,22 @@ export default function App() {
                         pageSource.current = {
                             fetch: fetchPage,
                             pending: new Set(),
+                            onError(error) {
+                                const shareFailure = isPublic
+                                    ? publicShareFailure(error)
+                                    : null;
+                                if (
+                                    shareFailure &&
+                                    shareFailure.kind !== "retry"
+                                ) {
+                                    failed(error, false);
+                                } else {
+                                    setPageError(
+                                        shareFailure?.message ??
+                                            errorMessage(error),
+                                    );
+                                }
+                            },
                         };
                         return true;
                     })
@@ -1395,54 +1416,49 @@ export default function App() {
                     if (!controller.signal.aborted) setLoading(false);
                 });
         });
-        const failed = (error: ApiError, background: boolean) => {
-            if (controller.signal.aborted) return false;
-            if (error.name !== "AbortError") {
-                if (isPublic && needsSharePassword(error))
+        const failed = (error: unknown, background: boolean) => {
+            if (
+                controller.signal.aborted ||
+                (error instanceof Error && error.name === "AbortError")
+            )
+                return false;
+            const shareFailure = isPublic ? publicShareFailure(error) : null;
+            if (shareFailure && shareFailure.kind !== "retry") {
+                // Reject any other page still loading with the old access.
+                controller.abort();
+                pageSource.current = null;
+                setLoading(false);
+                setDialog(null);
+                if (shareFailure.kind === "password")
                     setLockedShare(location.auth);
-                if (
-                    keepListing &&
-                    !background &&
-                    (!error.status ||
-                        error.status === 408 ||
-                        error.status === 429 ||
-                        error.status >= 500)
-                ) {
-                    setFilterFailure(errorMessage(error));
-                    return false;
-                }
-                if (
-                    background &&
-                    (!error.status ||
-                        error.status === 408 ||
-                        error.status === 429 ||
-                        error.status >= 500)
-                ) {
-                    notify(retryNotice, true);
-                    retryTimer = setTimeout(reload, 3000);
-                    return false;
-                }
-                loadedListing.current = null;
-                setDisplayedKey(listingKey);
-                if (isSearch) {
-                    setSearchItems([]);
-                    setSearchMore(false);
-                    setSearchCapped(false);
-                    setNextSearchOffset(null);
-                }
-                const unavailable = isPublic && shareLinkUnavailable(error);
-                setLoadFailure({
-                    unavailable,
-                    message: !isPublic
-                        ? errorMessage(error)
-                        : unavailable
-                          ? SHARE_UNAVAILABLE_MESSAGE
-                          : SHARE_LOAD_FAILED_MESSAGE,
-                });
-                setDirectory({ contents: {} });
-                pagesRef.current = emptyFolderPages;
-                setPages(emptyFolderPages);
             }
+            const status = error instanceof ApiError ? error.status : 0;
+            const temporary =
+                !status || status === 408 || status === 429 || status >= 500;
+            if (keepListing && !background && temporary) {
+                setFilterFailure(shareFailure?.message ?? errorMessage(error));
+                return false;
+            }
+            if (background && temporary) {
+                notify(retryNotice, true);
+                retryTimer = setTimeout(reload, 3000);
+                return false;
+            }
+            loadedListing.current = null;
+            setDisplayedKey(listingKey);
+            if (isSearch) {
+                setSearchItems([]);
+                setSearchMore(false);
+                setSearchCapped(false);
+                setNextSearchOffset(null);
+            }
+            setLoadFailure({
+                unavailable: shareFailure?.kind === "unavailable",
+                message: shareFailure?.message ?? errorMessage(error),
+            });
+            setDirectory({ contents: {} });
+            pagesRef.current = emptyFolderPages;
+            setPages(emptyFolderPages);
             return false;
         };
         listingRefresh.current = queue;
@@ -1468,6 +1484,7 @@ export default function App() {
         listingKey,
         notify,
         config.recovery_only,
+        publicShareLocked,
         reload,
         isPaged,
         folderSort,
@@ -1494,8 +1511,7 @@ export default function App() {
                     setPages((current) => applyPage(current, request, result));
             })
             .catch((error) => {
-                if (pageSource.current === source)
-                    setPageError(errorMessage(error));
+                if (pageSource.current === source) source.onError(error);
             })
             .finally(() => source.pending.delete(key));
     }, []);
@@ -2303,15 +2319,12 @@ export default function App() {
             )}
         </div>
     );
-    if (isPublic && lockedShare && lockedShare === location.auth)
+    if (publicShareLocked)
         return (
             <SharedUnlock
                 key={location.auth}
                 auth={location.auth}
-                onUnlocked={() => {
-                    setLockedShare("");
-                    reload();
-                }}
+                onUnlocked={() => setLockedShare("")}
             />
         );
     if (authenticated === null && !isPublic)

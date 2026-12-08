@@ -115,3 +115,63 @@ def test_embed_reuses_share_expiry_revocation_and_trash_rules(
             ).status_code
             == 403
         )
+
+
+def test_legacy_and_paged_shared_folder_visibility_tracks_catalog_changes(app_client):
+    client, store, _, _ = app_client
+    login(client)
+    shared = store.create_folder("/", "Shared")
+    shared_path = "/" + shared["id"]
+    folder = store.create_folder(shared_path, "Folder")
+    folder_path = shared_path + "/" + folder["id"]
+    private = store.create_folder("/", "Private")
+    private_path = "/" + private["id"]
+    report = store.add_file(folder_path, "report.pdf", 115, 8)
+    report_path = folder_path + "/" + report["id"]
+    store.set_starred(folder_path, True)
+    store.set_starred(report_path, True)
+    folder_token = store.create_share(shared_path)
+    file_token = store.create_share(report_path)
+
+    def listings(item_id):
+        return (
+            client.post(
+                "/api/getDirectory",
+                json={"path": "/share_" + item_id, "auth": folder_token},
+            ),
+            client.get(
+                "/api/v1/shared/nodes",
+                params={"parent_id": "/" + item_id, "auth": folder_token},
+            ),
+        )
+
+    store.rename(folder_path, "Renamed")
+    legacy, paged = listings(folder["id"])
+    assert legacy.status_code == paged.status_code == 200
+    legacy_data = legacy.json()
+    paged_data = paged.json()
+    assert set(legacy_data) == {"status", "data", "auth_home_path"}
+    assert legacy_data["auth_home_path"] == paged_data["share_home"] == shared_path
+    assert legacy_data["data"]["breadcrumbs"] == paged_data["folder"]["breadcrumbs"]
+    assert [crumb["name"] for crumb in paged_data["folder"]["breadcrumbs"]] == [
+        "Shared",
+        "Renamed",
+    ]
+    assert list(legacy_data["data"]["contents"].values()) == paged_data["items"]
+    assert paged_data["items"][0]["id"] == report["id"]
+    assert "starred" not in paged_data["items"][0]
+    assert "starred" not in legacy_data["data"]
+
+    store.move(folder_path, private_path)
+    for item_id in (folder["id"], report["id"], "missing"):
+        for response in listings(item_id):
+            assert response.status_code == 403
+            assert response.json() == {"detail": "Invalid share link"}
+
+    file_params = {"path": report_path, "auth": file_token}
+    moved = client.get("/api/v1/embed", params=file_params)
+    assert moved.status_code == 200
+    assert moved.json()["name"] == "report.pdf"
+    store.set_trashed("/" + report["id"], True)
+    store.set_trashed("/" + report["id"], False)
+    assert client.get("/api/v1/embed", params=file_params).status_code == 403

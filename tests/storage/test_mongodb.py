@@ -179,8 +179,9 @@ def test_search_hydration_uses_the_candidate_snapshot(store, monkeypatch, mutati
     )
 
 
-def test_shared_page_cannot_read_private_rows_added_after_scope_changes(
-    store, monkeypatch
+@pytest.mark.parametrize("listing_style", ["paged", "legacy"])
+def test_shared_listing_has_one_catalog_snapshot_when_a_folder_moves(
+    store, monkeypatch, listing_style
 ):
     import threading
     from concurrent.futures import ThreadPoolExecutor
@@ -204,19 +205,27 @@ def test_shared_page_cannot_read_private_rows_added_after_scope_changes(
         return result
 
     monkeypatch.setattr(store, "_authorized", hold_after_authorization)
+
+    def shared_items(folder):
+        if listing_style == "legacy":
+            result, home = store.get_shared_directory(folder, token)
+            return list(result["contents"].values()), home
+        result = store.list_page(folder, share_token=token)
+        return result["items"], result["share_home"]
+
     with ThreadPoolExecutor(max_workers=1) as workers:
-        listing = workers.submit(store.list_page, path(child), share_token=token)
+        listing = workers.submit(shared_items, path(child))
         try:
             assert entered.wait(3)
             moved = store.move(path(child), path(private))
             store.move(path(secret), path(moved))
         finally:
             release.set()
-        result = listing.result(timeout=3)
-    assert [row["id"] for row in result["items"]] == [public_file["id"]]
-    assert all(row["id"] != secret["id"] for row in result["items"])
+        items, home = listing.result(timeout=3)
+    assert home == path(shared)
+    assert [row["id"] for row in items] == [public_file["id"]]
     with pytest.raises(ShareDenied):
-        store.list_page("/" + child["id"], share_token=token)
+        shared_items("/" + child["id"])
 
 
 def test_performance_history_survives_restart_without_local_sqlite(

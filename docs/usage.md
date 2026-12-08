@@ -371,9 +371,10 @@ direct `/file` links remain usable for file bytes.
 Folder links include accessible current and future descendants. To require a
 password, enter one when creating the link or edit the link in **Shared Links**.
 Recipients open the link in a browser and enter its password before viewing or
-downloading. If unlocking fails, focus returns to the password field for another
-attempt. The browser unlock lasts up to eight hours. Changing the password
-or revoking the link ends existing unlocks immediately. Labels organize links,
+downloading. If the password is incorrect, focus returns to the password field.
+The browser unlock lasts up to eight hours. Changing the password prompts the
+viewer to unlock again. For an expired or revoked link, ask the owner for a new
+one. A temporary loading failure offers **Try Again**. Labels organize links,
 and each item can have up to 100 independent links.
 
 Links survive moves/renames. Moving into a shared folder asks for confirmation;

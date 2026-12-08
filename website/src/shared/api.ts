@@ -265,8 +265,12 @@ export const api = {
             undefined,
             { signal },
         ),
-    sharedNodes: (query: NodeQuery, auth: string, signal?: AbortSignal) =>
-        request<NodePage>(
+    sharedNodes: (query: NodeQuery, auth: string, signal?: AbortSignal) => {
+        if (!auth)
+            return Promise.reject(
+                new ApiError("This share link is incomplete.", 404),
+            );
+        return request<NodePage>(
             "/api/v1/shared/nodes?" +
                 nodeParams({
                     ...query,
@@ -275,8 +279,9 @@ export const api = {
                     auth,
                 }),
             undefined,
-            { signal },
-        ),
+            { signal, notifySessionExpiry: false },
+        );
+    },
     /** Every subfolder of a folder; folder lists are small, so follow the cursor. */
     folders: async (parent_id: string, signal?: AbortSignal) => {
         const folders: DriveItem[] = [];
