@@ -7,7 +7,12 @@ from starlette.responses import Response
 
 from tgdrive.media.streaming import _LeasedStreamingResponse
 from tgdrive.transfers.bandwidth import FileBandwidth
-from tgdrive.web.file_bandwidth import FileBandwidthMiddleware, PacedReceive
+from tgdrive.web.file_bandwidth import (
+    DELIVERY_RECHECK_SECONDS,
+    FILE_DELIVERY_CHECK,
+    FileBandwidthMiddleware,
+    PacedReceive,
+)
 
 
 def scope(path="/file", *, method="GET", spec="2.4"):
@@ -89,6 +94,53 @@ async def test_cached_file_and_range_delivery_obey_finite_aggregate_cap(status):
     assert max(map(len, bodies)) <= 102
     assert elapsed >= len(payload) / 1024 * 0.8
     assert limits.upload.admitted_bytes == len(payload)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "delayed,keep_access,checks",
+    [(False, True, 1), (True, True, 2), (True, False, 2)],
+)
+async def test_first_body_uses_current_access_after_slow_headers(
+    delayed, keep_access, checks
+):
+    payload = b"preview"
+    response = Response(payload)
+    received = asyncio.Queue()
+    sent = []
+    allowed = True
+    verified = 0
+
+    async def authorize():
+        nonlocal verified
+        verified += 1
+        if not allowed:
+            raise PermissionError("File access ended")
+
+    async def preview(scope, receive, send):
+        scope[FILE_DELIVERY_CHECK] = authorize
+        await authorize()
+        await response(scope, receive, send)
+
+    async def send(message):
+        nonlocal allowed
+        sent.append(message)
+        if message["type"] == "http.response.start" and delayed:
+            allowed = keep_access
+            await asyncio.sleep(DELIVERY_RECHECK_SECONDS)
+
+    delivery = FileBandwidthMiddleware(preview, bandwidth=FileBandwidth())(
+        scope("/api/v1/books"), received.get, send
+    )
+    if keep_access:
+        await delivery
+    else:
+        with pytest.raises(PermissionError, match="File access ended"):
+            await delivery
+    assert verified == checks
+    assert b"".join(message.get("body", b"") for message in sent) == (
+        payload if keep_access else b""
+    )
 
 
 @pytest.mark.asyncio

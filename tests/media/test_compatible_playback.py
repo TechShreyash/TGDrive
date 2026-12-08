@@ -59,6 +59,42 @@ def test_probe_requires_finite_bounded_duration(value):
 
 
 @pytest.mark.asyncio
+async def test_block_waiters_recheck_access_after_an_in_progress_read():
+    allowed = True
+    fetching = asyncio.Event()
+    finish = asyncio.Event()
+
+    async def authorize():
+        if not allowed:
+            raise HTTPException(403, "Playback access ended")
+
+    async def fetch(start, count):
+        if start:
+            fetching.set()
+            await finish.wait()
+        return b"x" * count
+
+    source = playback.PlaybackSource(
+        {"size": 2 * playback.BLOCK_BYTES}, fetch, authorize
+    )
+    assert await source.block(0) == b"x" * playback.BLOCK_BYTES
+    reading = asyncio.create_task(source.block(playback.BLOCK_BYTES))
+    try:
+        await asyncio.wait_for(fetching.wait(), 1)
+        cached = asyncio.create_task(source.block(0))
+        await asyncio.sleep(0)
+        allowed = False
+        finish.set()
+
+        for result in await asyncio.gather(reading, cached, return_exceptions=True):
+            assert isinstance(result, HTTPException)
+            assert result.status_code == 403
+    finally:
+        finish.set()
+        await asyncio.gather(reading, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_private_source_exact_token_range_lru_and_cached_reauthorization():
     reads = []
     allowed = True

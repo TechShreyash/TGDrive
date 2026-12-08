@@ -135,11 +135,14 @@ def test_cached_zip_listing_requires_current_link_access(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("owner", [False, True])
+@pytest.mark.parametrize("owner,paced", [(False, False), (True, False), (True, True)])
 async def test_revoking_a_share_stops_cached_http_body_even_with_owner_cookie(
-    tmp_path, owner
+    tmp_path, owner, paced
 ):
+    import asyncio
     from urllib.parse import urlencode
+
+    from starlette.types import Message
 
     from tests.media.test_pooled_media import account
     from tests.media.test_stream_delivery import request
@@ -149,6 +152,7 @@ async def test_revoking_a_share_stops_cached_http_body_even_with_owner_cookie(
     from tgdrive.media.media_reader import BLOCK
     from tgdrive.media.streaming import stream_telegram_file
     from tgdrive.telegram.client_pool import ClientPool
+    from tgdrive.transfers.bandwidth import FileBandwidth
 
     settings = make_settings(tmp_path)
     payload = b"".join(bytes([index]) * BLOCK for index in range(8))
@@ -159,8 +163,14 @@ async def test_revoking_a_share_stops_cached_http_body_even_with_owner_cookie(
     identity = store.add_file("/", "private.mkv", 77, len(payload))["id"]
     path = "/" + identity
     token = store.create_share(path)
-    runtime = FakeRuntime(store)
+    limits = FileBandwidth()
+
+    class PacedRuntime(FakeRuntime):
+        bandwidth = limits
+
+    runtime = PacedRuntime(store) if paced else FakeRuntime(store)
     runtime.pool = pool
+    wire_chunk = limits.upload.quantum() if paced else BLOCK
     app = app_module.create_app(settings, runtime=runtime)
     headers = [(b"host", b"testserver")]
     cookie = None
@@ -186,8 +196,12 @@ async def test_revoking_a_share_stops_cached_http_body_even_with_owner_cookie(
             "asgi": {"version": "3.0", "spec_version": "2.4"},
         }
 
-    async def receive():
-        return {"type": "http.disconnect"}
+    receive = asyncio.Queue[Message]().get
+
+    async def let_wire_wait():
+        if paced:
+            # A slow downstream connection can stall between wire slices.
+            await asyncio.sleep(0.6)
 
     sent = []
     try:
@@ -203,9 +217,11 @@ async def test_revoking_a_share_stops_cached_http_body_even_with_owner_cookie(
         reads = sum(client.native.requests.values())
 
         async def revoke_on_first_body(value):
+            first_body = not any(message.get("body") for message in sent)
             sent.append(value)
-            if value["type"] == "http.response.body" and value.get("body"):
+            if first_body and value.get("body"):
                 store.revoke_share(path)
+                await let_wire_wait()
 
         # Once headers/body have started, ASGI cannot replace the status with
         # 403. It aborts delivery instead, keeping already-sent bytes unrecalled.
@@ -216,7 +232,7 @@ async def test_revoking_a_share_stops_cached_http_body_even_with_owner_cookie(
             for value in sent
             if value["type"] == "http.response.body"
         )
-        assert delivered == payload[:BLOCK]
+        assert delivered == payload[:wire_chunk]
         assert sum(client.native.requests.values()) == reads
         assert pool._media_read_cache.scratch.used == 0
         assert pool._media_read_cache._active_streams == 0
@@ -238,30 +254,40 @@ async def test_revoking_a_share_stops_cached_http_body_even_with_owner_cookie(
             sent.clear()
 
             async def replace_on_first_body(value):
+                first_body = not any(message.get("body") for message in sent)
                 sent.append(value)
-                if value["type"] == "http.response.body" and value.get("body"):
+                if first_body and value.get("body"):
                     store.db.nodes.update_one(
                         {"_id": identity}, {"$set": {"message_id": 78}}
                     )
+                    await let_wire_wait()
 
             with pytest.raises(
                 RuntimeError, match="response already started"
             ) as replaced:
                 await app(scope(supplied_token=False), receive, replace_on_first_body)
             assert getattr(replaced.value.__cause__, "status_code", None) == 409
-            assert b"".join(value.get("body", b"") for value in sent) == payload[:BLOCK]
+            assert (
+                b"".join(value.get("body", b"") for value in sent)
+                == payload[:wire_chunk]
+            )
             assert all(row.active_leases == 0 for row in await pool.status())
             store.db.nodes.update_one({"_id": identity}, {"$set": {"message_id": 77}})
             sent.clear()
 
             async def logout_on_first_body(value):
+                first_body = not any(message.get("body") for message in sent)
                 sent.append(value)
-                if value["type"] == "http.response.body" and value.get("body"):
+                if first_body and value.get("body"):
                     app.state.sessions.revoke(cookie)
+                    await let_wire_wait()
 
             with pytest.raises(RuntimeError, match="response already started"):
                 await app(scope(supplied_token=False), receive, logout_on_first_body)
-            assert b"".join(value.get("body", b"") for value in sent) == payload[:BLOCK]
+            assert (
+                b"".join(value.get("body", b"") for value in sent)
+                == payload[:wire_chunk]
+            )
             assert sum(client.native.requests.values()) == reads
             assert all(row.active_leases == 0 for row in await pool.status())
         assert store.get_file(path)["size"] == len(payload)

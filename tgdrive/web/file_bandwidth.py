@@ -6,6 +6,8 @@ import asyncio
 
 from tgdrive.transfers.bandwidth import PayloadBudget
 
+FILE_DELIVERY_CHECK = "tgdrive.file_delivery_check"
+DELIVERY_RECHECK_SECONDS = 0.5
 FILE_ROUTES = frozenset(
     {
         "/file",
@@ -83,6 +85,8 @@ class FileBandwidthMiddleware:
         condition = asyncio.Condition()
         disconnected = asyncio.Event()
         success = False
+        headers_started_at: float | None = None
+        clock = asyncio.get_running_loop().time
 
         async def relay():
             # Only this task reads upstream; StreamingResponse receives the relay.
@@ -109,9 +113,10 @@ class FileBandwidthMiddleware:
                 return {"type": "http.disconnect"}
 
         async def write(message):
-            nonlocal success
+            nonlocal headers_started_at, success
             if message["type"] == "http.response.start":
                 success = message["status"] in {200, 206}
+                headers_started_at = clock()
             if (
                 success
                 and message["type"] == "http.response.body"
@@ -119,7 +124,20 @@ class FileBandwidthMiddleware:
             ):
                 body = message["body"]
                 offset = 0
+                authorize = scope.get(FILE_DELIVERY_CHECK)
+                checked_at = (
+                    headers_started_at if headers_started_at is not None else clock()
+                )
+                headers_started_at = None
                 async for block in paced_body(body, self.bandwidth.upload):
+                    # The reader checked this ASGI message. Check again if
+                    # pacing or downstream backpressure delays its delivery.
+                    if (
+                        authorize is not None
+                        and clock() - checked_at >= DELIVERY_RECHECK_SECONDS
+                    ):
+                        await authorize()
+                        checked_at = clock()
                     offset += len(block)
                     await send(
                         {

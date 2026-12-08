@@ -675,7 +675,9 @@ older files without posters. See [poster behavior and limits](thumbnails.md#vide
 preloading and eviction. Shared file validation reads catalog ancestry and the
 indexed share token hash in the same MongoDB snapshot. Delivery checks current
 scope, expiry and password authorization during streaming, including when
-serving cached bytes. Revocation cannot recall sent bytes.
+serving cached bytes. When bandwidth pacing or a slow connection delays a
+response block, TGDrive checks access again before continuing its delivery.
+Revocation cannot recall sent bytes.
 
 The video player's [browser buffer](performance.md#browser-playback-buffer) is
 separate from server cache and decoder memory. Neither cache nor extra bots
