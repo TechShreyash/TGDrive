@@ -90,7 +90,7 @@ measure live Telegram/MongoDB throughput or certify deployment.
 | Change | Checks to include |
 | --- | --- |
 | Backend behavior | Focused Python tests; MongoDB tests for persistence changes |
-| Interface | Typecheck, frontend tests/build and relevant Chromium workflows |
+| Interface | Formatting, typecheck, frontend tests and build, and relevant Chromium workflows |
 | Transfer/recovery | Retry, cancellation, interruption and ownership-loss cases |
 | Release | Full checks below, then a clean extracted archive |
 
@@ -105,7 +105,7 @@ measure live Telegram/MongoDB throughput or certify deployment.
 <details>
 <summary>Focused archive, URL, torrent and download commands</summary>
 
-For archive work, use the service/format/API and UI checks after approval:
+For archive work, run the service, format, API and UI checks.
 
 ```bash
 uv run --frozen --all-groups python -m pytest -q \
@@ -176,6 +176,7 @@ temporary filesystem can fail replication and activation cases.
 
 ```bash
 uv lock --check
+npm run format:check --prefix website
 npm run typecheck --prefix website
 npm test --prefix website
 npm run build --prefix website
@@ -370,9 +371,9 @@ Use the existing tool policies: Python follows the Ruff rules and 88-column limi
 in `pyproject.toml`; frontend TypeScript uses strict checking and the 80-column
 Prettier configuration in `website/.prettierrc.json`. Authored code uses four-space
 indentation. `.editorconfig` keeps UTF-8, LF and final newlines consistent across
-editors. After approval,
-`npm run format:check --prefix website` checks authored frontend formatting;
-`npm run format --prefix website` applies it.
+editors. Run `npm run format:check --prefix website` to check authored frontend
+source. CI runs the same check. `npm run format --prefix website` applies the
+formatter.
 
 - Before adding a helper or abstraction, check the existing owner and its callers;
   reuse it when it covers the behavior. Keep a single-use change local unless a

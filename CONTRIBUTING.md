@@ -13,7 +13,9 @@ Thanks for helping. This page covers how to propose changes; the
 ## Pull requests
 
 - Keep each PR to one change. Follow the [code conventions](docs/development.md#code-conventions).
-- Add or update tests for behavior changes, and say in the PR which checks you ran.
+- Add or update tests for behavior changes, run the relevant
+  [development checks](docs/development.md#validation-commands), and say in the PR
+  which checks you ran. Agents follow the [owner rules for each push](AGENTS.md#owner-approval-rules).
 - Update documentation in the same PR when behavior, settings, defaults or limits change.
 - Use a specific, imperative commit title, such as `Adapt device upload concurrency
   to measured throughput`. The description explains the problem, the change,
