@@ -397,7 +397,7 @@ def test_multipart_progress_distinguishes_sent_bytes_from_channel_publication():
         (ValueError("invalid configuration"), False),
     ],
 )
-async def test_only_temporary_connection_errors_are_marked_for_restart(
+async def test_only_temporary_connection_errors_remain_retryable(
     tmp_path, error, retryable
 ):
     backend = FakeMongoBackend()
@@ -414,7 +414,7 @@ async def test_only_temporary_connection_errors_are_marked_for_restart(
         assert bool(record.context.get("restart_retryable")) is retryable
         if retryable:
             assert record.error is not None
-            assert "restart TGDrive" in record.error
+            assert "retry this transfer" in record.error
         (await registry.retry(record.id))
         assert "restart_retryable" not in record.context
     finally:

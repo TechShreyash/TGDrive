@@ -159,11 +159,13 @@ class ResumableUploads:
             ):
                 continue
             record = self._existing_job(upload_id)
-            if record is not None and (
-                str(record.status) not in {"completed", "cancelled", "error"}
-                or (record.task is not None and not record.task.done())
-            ):
-                continue
+            if record is not None:
+                settled = str(record.status) in {"completed", "cancelled"} or (
+                    self._items[upload_id]["state"] == "failed"
+                    and record.requires_new_upload
+                )
+                if not settled or (record.task is not None and not record.task.done()):
+                    continue
             del self._items[upload_id]
             del self._terminal_expiry[upload_id]
 
@@ -172,9 +174,10 @@ class ResumableUploads:
 
         document = {"_id": item["id"], "data": item}
         if item["state"] in _SETTLED:
-            document["purge_at"] = datetime.fromtimestamp(
-                max(item["expires_at"], time.time() + 86400), UTC
-            )
+            purge_at = time.time() + 86400
+            if item["state"] != "failed":
+                purge_at = max(item["expires_at"], purge_at)
+            document["purge_at"] = datetime.fromtimestamp(purge_at, UTC)
         self._mongo_backend.write(
             self._mongo, "replace_one", {"_id": item["id"]}, document, upsert=True
         )

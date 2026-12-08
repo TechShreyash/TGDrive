@@ -6,19 +6,15 @@ import asyncio
 import hashlib
 import threading
 from contextvars import ContextVar
-from types import SimpleNamespace
-from typing import cast
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 import tgdrive.transfers.uploads as upload_module
-from tests.support.mongo_fixtures import new_store, register_test_backend, reopen_store
+from tests.support.mongo_fixtures import new_store, register_test_backend
 from tests.transfers.test_multipart_transfers import (
-    Account,
     dispose,
     manager_for,
-    registry_for,
     staged,
 )
 from tests.transfers.test_resumable_uploads import make
@@ -28,9 +24,6 @@ from tgdrive.core.errors import (
     PersistenceError,
     TrashedItemError,
 )
-from tgdrive.telegram.client_pool import ClientPool
-from tgdrive.transfers.manager import TransferManager
-from tgdrive.transfers.remote import RemoteClient
 from tgdrive.transfers.tasks import TransferStatus
 from tgdrive.transfers.uploads import UploadError
 
@@ -194,44 +187,25 @@ async def test_receipt_rejects_destination_with_pending_permanent_deletion(recei
         uploads.create("new.bin", target, 3)
 
 
-async def test_queued_restart_follows_uuid_after_destination_move(tmp_path):
-    manager, ledger = await manager_for(tmp_path)
+async def test_live_queued_upload_follows_uuid_after_destination_move(tmp_path):
+    manager, _ = await manager_for(tmp_path)
     target = folder(manager.store, "Target")
     source = staged(manager, b"abcdefghij")
     manager._semaphore = asyncio.Semaphore(0)
     record = await manager.enqueue_upload(source, target, "ten.bin", 10)
-    await asyncio.sleep(0)
-    await manager.close()
-    manager.store.move(target, folder(manager.store, "Other"))
-    expected = manager.store.resolve_id(target[1:])
-    settings = manager.settings
-    manager.registry.close()
-    manager.store.close()
-    await manager.pool.stop()
-    pool = ClientPool([Account("bot-one", ledger), Account("bot-two", ledger)])
-    await pool.start()
-    recovered = TransferManager(
-        settings=settings,
-        pool=pool,
-        store=reopen_store(tmp_path / "drive"),
-        registry=registry_for(tmp_path),
-        remote=cast(RemoteClient, SimpleNamespace(close=AsyncMock())),
-    )
     try:
-        await recovered.recover()
-        current = recovered.registry.get(record.id)
-        assert current.task is not None
-        await current.task
-        assert current.status == TransferStatus.COMPLETED
-        assert current.context["destination"] == expected
-        assert current.context["destination_id"] == target[1:]
-        items = recovered.store.list_directory(expected)
-        assert len(items) == 1
-        assert (
-            recovered.store.get_file(expected + "/" + next(iter(items)))["size"] == 10
-        )
+        manager.store.move(target, folder(manager.store, "Other"))
+        expected = manager.store.resolve_id(target[1:])
+        manager._semaphore.release()
+        assert record.task is not None
+        await record.task
+        assert record.status == TransferStatus.COMPLETED
+        assert record.context["destination"] == expected
+        assert record.context["destination_id"] == target[1:]
+        [item] = manager.store.list_directory(expected)
+        assert manager.store.get_file(expected + "/" + item)["size"] == 10
     finally:
-        await dispose(recovered)
+        await dispose(manager)
 
 
 async def test_move_during_remote_send_commits_in_same_current_shared_folder(tmp_path):
