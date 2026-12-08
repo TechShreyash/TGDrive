@@ -476,6 +476,10 @@ Filter by **All / Successful /
 Failed / Cancelled**, or search names across history pages.
 Each page holds 20 tasks; a folder counts once and expands to its files.
 Completed files offer **Show in folder**; folder batches offer **Show folder**.
+The floating panel and **Transfers** show the same file states and actions.
+A folder shows device upload progress until the server accepts all its files.
+A transfer interrupted by restart shows how to start a new one. **Retry** stays
+available for live failures that can still be retried.
 **Cancel All** appears next to the first group when there is work you can
 cancel. It opens a confirmation before changing any transfers.
 

@@ -24,6 +24,7 @@ import {
 } from "./transferHistory";
 import type { Job, TransferTaskHistoryPage } from "../../shared/types";
 import { transfers, type Transfer } from "./transfers";
+import { transferRecordId } from "./transferTasks";
 import {
     useManualRefresh,
     type RefreshNotice,
@@ -103,6 +104,7 @@ export default function TransferHistory({
                     setPageNumber(response.page);
                     return true;
                 }
+                transfers.observeHistoryJobs(response.jobs);
                 setJobs(response.jobs);
                 setLocalItems(response.localItems);
                 setPage(response);
@@ -207,7 +209,7 @@ export default function TransferHistory({
     );
     const visibleJobIds = new Set(jobs.map((job) => job.id));
     for (const item of items) {
-        if (item.jobId && visibleJobIds.has(item.jobId))
+        if (visibleJobIds.has(transferRecordId(item)))
             pageItems.set(item.key, item);
     }
     for (const item of matchHistoryTasks(liveHistoryRows(items), query))

@@ -208,6 +208,80 @@ def test_device_receipts_finish_while_telegram_waits_and_survive_tab_close(
     reopened.screenshot(path=ARTIFACTS / f"pipeline-{selection}-server-finished.png")
 
 
+def test_mixed_folder_keeps_one_task_through_the_device_handoff(
+    server: Server, desktop: tuple[Any, Any], tmp_path: Path
+) -> None:
+    _, page = desktop
+    login(page, server.url)
+    directory = tmp_path / "Mixed folder"
+    directory.mkdir()
+    for index in range(3):
+        (directory / f"mixed-{index}.bin").write_bytes(b"x" * 65536)
+
+    accepted_patches = 0
+    held: list[Any] = []
+
+    def hold_third_receipt(route: Any) -> None:
+        nonlocal accepted_patches
+        if route.request.method != "PATCH":
+            route.continue_()
+        elif accepted_patches < 2:
+            accepted_patches += 1
+            route.continue_()
+        else:
+            held.append(route)
+
+    page.route("**/api/v1/uploads/*", hold_third_receipt)
+    try:
+        dialog = select_folder(page, directory)
+        dialog.get_by_role("button", name="Upload", exact=True).click()
+        started = _wait_started(page, server, 2)
+        assert len(started) == 2
+        server.finish(started[0]["id"])
+
+        def check_mixed_folder():
+            expect(batch).to_have_count(1)
+            expect(batch).to_have_attribute("data-stage", "device")
+            batch.get_by_role("button", name="Show Files", exact=True).click()
+            expect(batch.locator(".transfer-child")).to_have_count(3)
+            complete = batch.locator('.transfer-child[data-status="completed"]')
+            expect(complete).to_contain_text(started[0]["name"])
+            expect(
+                complete.get_by_role(
+                    "button", name=f"Show {started[0]['name']} in folder"
+                )
+            ).to_be_visible()
+            owned = batch.locator('.transfer-child[data-status="uploading"]')
+            expect(owned).to_contain_text(started[1]["name"])
+            expect(owned.locator(".transfer-phase")).to_have_text("Received")
+            expect(
+                batch.locator('.transfer-child[data-status="receiving"]')
+            ).to_have_count(1)
+
+        batch = page.locator(".transfer-batch")
+        check_mixed_folder()
+        assert held
+        identity = batch.get_attribute("data-batch-id")
+        assert identity
+
+        page.locator(".drive-nav").get_by_role(
+            "link", name="Transfers", exact=False
+        ).click()
+        expect(page.locator(".transfer-batch")).to_have_count(1)
+        expect(batch).to_have_attribute("data-batch-id", identity)
+        check_mixed_folder()
+    finally:
+        for route in held:
+            route.continue_()
+        page.unroute("**/api/v1/uploads/*", hold_third_receipt)
+
+    assert len(_wait_started(page, server, 3)) == 3
+    expect(batch).to_have_attribute("data-stage", "telegram")
+    expect(batch.locator('.transfer-child[data-status="completed"]')).to_contain_text(
+        started[0]["name"]
+    )
+
+
 def test_slow_listing_refresh_coalesces_upload_bursts_without_unmounting_rows(
     server: Server, desktop: tuple[Any, Any]
 ) -> None:
