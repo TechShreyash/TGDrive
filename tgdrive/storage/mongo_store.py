@@ -2981,11 +2981,12 @@ class MongoStore:
         finally:
             cursor.close()
 
-    def deletion_intent(self, identity):
+    def deletion_intent(self, identity, *, include_completed=False):
+        query = {"_id": identity}
+        if not include_completed:
+            query["state"] = {"$in": ["pending", "failed"]}
         with self._transaction():
-            row = self._one(
-                "deletions", {"_id": identity, "state": {"$in": ["pending", "failed"]}}
-            )
+            row = self._one("deletions", query)
             return self._deletion(row) if row is not None else None
 
     @staticmethod

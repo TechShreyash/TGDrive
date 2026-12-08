@@ -21,6 +21,9 @@ export default function DeletionNotice({
 }) {
     const active = jobs.filter((job) => !terminalStates.has(job.status));
     const failed = jobs.filter((job) => failedStates.has(job.status));
+    const pendingCleanup = failed.filter(
+        (job) => job.phase === "deletion_retry_pending",
+    );
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState("");
     if (!active.length && !failed.length) return null;
@@ -57,10 +60,18 @@ export default function DeletionNotice({
             {failed.length > 0 && (
                 <details className="deletion-errors">
                     <summary>View Failed Items ({failed.length})</summary>
-                    <p>
-                        These items are back in Trash. You can retry their
-                        deletion.
-                    </p>
+                    {failed.length > pendingCleanup.length && (
+                        <p>
+                            Items whose deletion could not begin are back in
+                            Trash. You can retry their deletion.
+                        </p>
+                    )}
+                    {pendingCleanup.length > 0 && (
+                        <p>
+                            Items with paused cleanup stay hidden. Retry now or
+                            let TGDrive resume their deletion after a restart.
+                        </p>
+                    )}
                     <ul>
                         {failed.map((job) => (
                             <li key={job.id}>

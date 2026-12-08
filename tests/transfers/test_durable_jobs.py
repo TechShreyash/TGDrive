@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import gc
-import hashlib
 import weakref
 from types import SimpleNamespace
 from typing import cast
@@ -11,116 +10,16 @@ from unittest.mock import AsyncMock
 import pytest
 from pymongo.errors import ConnectionFailure
 
-from tests.support.mongo_fixtures import new_store, register_test_backend, reopen_store
-from tgdrive.core.config import Settings
-from tgdrive.core.errors import NotFoundError
-from tgdrive.storage.mongo import DatabaseUnavailable, for_directory
+from tests.support.mongo_fixtures import reopen_store
+from tests.support.transfer_fixtures import Telegram, manager_for, registry_for
+from tests.support.transfer_fixtures import mongo_backend as mongo_backend
+from tgdrive.core.errors import NotFoundError, ValidationError
+from tgdrive.storage.mongo import DatabaseUnavailable
 from tgdrive.telegram.client_pool import ClientPool
-from tgdrive.transfers.manager import PartialDeletionError, TransferManager
-from tgdrive.transfers.remote import RemoteClient
-from tgdrive.transfers.tasks import TransferNotFound, TransferRegistry, TransferStatus
+from tgdrive.transfers.manager import PartialDeletionError
+from tgdrive.transfers.tasks import TransferNotFound, TransferStatus
 
 pytestmark = pytest.mark.usefixtures("mongo_backend")
-
-
-@pytest.fixture
-def mongo_backend(tmp_path, monkeypatch):
-    return register_test_backend(monkeypatch, tmp_path)
-
-
-def registry_for(path, **kwargs):
-    backend = for_directory(path.parent)
-    assert backend is not None
-    return TransferRegistry(mongo=backend.db.jobs, mongo_backend=backend, **kwargs)
-
-
-class Telegram:
-    def __init__(self):
-        self.name = "stable-test-account"
-        self.is_connected = False
-        self.messages = {}
-        self.random_ids = {}
-        self.calls = []
-        self.deleted = []
-        self.lose_response = False
-        self.block = False
-        self.started = asyncio.Event()
-        self.fail_delete_call = 0
-        self.delete_calls = 0
-
-    async def start(self):
-        self.is_connected = True
-
-    async def stop(self):
-        self.is_connected = False
-
-    async def send_staged(
-        self,
-        _channel,
-        path,
-        *,
-        random_id,
-        file_name,
-        progress,
-        offset=0,
-        size=None,
-        expected_sha256=None,
-        before_dispatch=None,
-        nonce=None,
-    ):
-        end = offset + size if size is not None else None
-        content = path.read_bytes()[offset:end]
-        if expected_sha256 is not None:
-            assert hashlib.sha256(content).hexdigest() == expected_sha256
-        if before_dispatch is not None:
-            (await before_dispatch())
-        self.calls.append(random_id)
-        if random_id not in self.random_ids:
-            message_id = 101 + len(self.random_ids)
-            message = SimpleNamespace(
-                id=message_id, document=SimpleNamespace(file_size=len(content))
-            )
-            self.random_ids[random_id] = message
-            self.messages[message_id] = message
-        self.started.set()
-        if self.block:
-            await asyncio.Event().wait()
-        if self.lose_response:
-            self.lose_response = False
-            raise TimeoutError("accepted message response was lost")
-        return self.random_ids[random_id]
-
-    async def get_messages(self, _channel, *, message_ids):
-        if isinstance(message_ids, list):
-            return [self.messages.get(message_id) for message_id in message_ids]
-        return self.messages.get(message_ids)
-
-    async def delete_messages(self, _channel, message_ids):
-        self.delete_calls += 1
-        if self.fail_delete_call == self.delete_calls:
-            raise TimeoutError("delete response lost")
-        for message_id in (
-            message_ids if isinstance(message_ids, list) else [message_ids]
-        ):
-            self.messages.pop(message_id, None)
-            self.deleted.append(message_id)
-
-
-def manager_for(tmp_path, pool, *, store=None, registry=None):
-    settings = SimpleNamespace(
-        resolved_cache_dir=tmp_path / "cache",
-        max_concurrent_transfers=1,
-        storage_channel=-100123,
-        bot_upload_limit=2_000_000_000,
-        upload_limit=4_000_000_000,
-    )
-    return TransferManager(
-        settings=cast(Settings, settings),
-        pool=pool,
-        store=store or new_store(tmp_path / "drive"),
-        registry=registry or registry_for(tmp_path / "jobs"),
-        remote=cast(RemoteClient, SimpleNamespace(close=AsyncMock())),
-    )
 
 
 async def test_lost_send_response_retries_same_sender_and_random_id(tmp_path):
@@ -372,6 +271,249 @@ async def test_failed_delete_retries_as_catalog_removal_after_restart(
     await pool.stop()
 
 
+@pytest.mark.parametrize("legacy_interrupted_error", [False, True])
+async def test_accepted_delete_recovers_existing_job_after_restart(
+    tmp_path, legacy_interrupted_error
+):
+    telegram = Telegram()
+    telegram.messages[77] = SimpleNamespace(id=77)
+    pool = ClientPool([telegram])
+    manager = manager_for(tmp_path, pool)
+    item = manager.store.add_file("/", "protected.bin", 77, 1)
+    path = "/" + item["id"]
+    manager.store.set_trashed(path, True)
+    checking_backup = asyncio.Event()
+
+    async def protect():
+        checking_backup.set()
+        await asyncio.Future()
+
+    manager._ensure_replica = protect
+    job = await manager.start_deletion(path)
+    await asyncio.wait_for(checking_backup.wait(), 1)
+    await manager.close()
+    if legacy_interrupted_error:
+        await manager.registry.update(
+            job.id, status=TransferStatus.ERROR, phase="interrupted"
+        )
+    manager.registry.close()
+    manager.store.close()
+
+    recovered = manager_for(
+        tmp_path,
+        pool,
+        store=reopen_store(tmp_path / "drive"),
+        registry=registry_for(tmp_path / "jobs"),
+    )
+    recovered._ensure_replica = protect_again = AsyncMock()
+    try:
+        assert recovered.store.list_trash() == {}
+        with pytest.raises(ValidationError, match="pending permanent deletion"):
+            recovered.store.set_trashed(path, False)
+        with pytest.raises(ValueError, match="cannot be cancelled"):
+            await recovered.cancel_job(job.id)
+
+        await recovered.recover()
+        resumed = recovered.registry.get(job.id)
+        assert resumed.task is not None
+        await resumed.task
+        assert resumed.status is TransferStatus.COMPLETED
+        assert resumed.current == resumed.total == 1
+        protect_again.assert_awaited_once()
+        assert recovered.store.pending_deletions() == []
+        assert recovered.store.list_trash() == {}
+        assert set(telegram.messages) == {77}
+        assert telegram.delete_calls == 0
+    finally:
+        await recovered.close()
+        recovered.registry.close()
+        recovered.store.close()
+
+
+async def test_accepted_delete_recovers_missing_job_even_at_capacity(tmp_path):
+    telegram = Telegram()
+    telegram.messages[77] = SimpleNamespace(id=77)
+    registry = registry_for(tmp_path / "jobs", max_entries=1)
+    manager = manager_for(tmp_path, ClientPool([telegram]), registry=registry)
+    await registry.create("receiving")
+    item = manager.store.add_file("/", "accepted.bin", 77, 1)
+    path = "/" + item["id"]
+    manager.store.set_trashed(path, True)
+    # Stop at the acceptance boundary before the auxiliary transfer row exists.
+    intent = manager.store.begin_deletion(path, channel_id=-100123)
+    assert manager.store.list_trash() == {}
+    manager._ensure_replica = protection = AsyncMock()
+    try:
+        await manager.recover()
+        resumed = registry.get(intent["id"])
+        assert resumed.task is not None
+        await resumed.task
+        assert resumed.status is TransferStatus.COMPLETED
+        assert resumed.context["name"] == "accepted.bin"
+        protection.assert_awaited_once()
+        assert manager.store.pending_deletions() == []
+        assert set(telegram.messages) == {77}
+        assert telegram.delete_calls == 0
+    finally:
+        await manager.close()
+        registry.close()
+        manager.store.close()
+
+
+async def test_restart_reports_persisted_backup_failure_until_owner_retries(tmp_path):
+    telegram = Telegram()
+    telegram.messages[77] = SimpleNamespace(id=77)
+    pool = ClientPool([telegram])
+    manager = manager_for(tmp_path, pool)
+    item = manager.store.add_file("/", "blocked.bin", 77, 1)
+    path = "/" + item["id"]
+    manager.store.set_trashed(path, True)
+    checking_backup = asyncio.Event()
+
+    async def protect():
+        checking_backup.set()
+        await asyncio.Future()
+
+    manager._ensure_replica = protect
+    job = await manager.start_deletion(path)
+    await asyncio.wait_for(checking_backup.wait(), 1)
+    reason = "The backup channel is unavailable. Check Channel Backup and retry."
+    # Stop after the catalog outcome commits, before the transfer outcome does.
+    manager.store.fail_deletion(job.id, reason)
+    await manager.close()
+    manager.registry.close()
+    manager.store.close()
+
+    recovered = manager_for(
+        tmp_path,
+        pool,
+        store=reopen_store(tmp_path / "drive"),
+        registry=registry_for(tmp_path / "jobs"),
+    )
+    recovered._ensure_replica = protect_again = AsyncMock()
+    try:
+        await recovered.recover()
+        failed = recovered.registry.get(job.id)
+        assert failed.status is TransferStatus.ERROR
+        assert failed.error == reason
+        assert failed.task is None
+        protect_again.assert_not_awaited()
+        assert set(recovered.store.list_trash()) == {item["id"]}
+
+        retry = await recovered.retry_job(job.id)
+        assert retry.task is not None
+        await retry.task
+        assert retry.status is TransferStatus.COMPLETED
+        protect_again.assert_awaited_once()
+        assert recovered.store.list_trash() == {}
+        assert set(telegram.messages) == {77}
+        assert telegram.delete_calls == 0
+    finally:
+        await recovered.close()
+        recovered.registry.close()
+        recovered.store.close()
+
+
+@pytest.mark.parametrize("catalog_committed", [False, True])
+async def test_catalog_cleanup_error_reconciles_after_restart(
+    tmp_path, monkeypatch, catalog_committed
+):
+    from tgdrive.settings.managed_settings import SettingsProblem
+
+    telegram = Telegram()
+    telegram.messages[77] = SimpleNamespace(id=77)
+    pool = ClientPool([telegram])
+    manager = manager_for(tmp_path, pool)
+    item = manager.store.add_file("/", "accepted.bin", 77, 1)
+    path = "/" + item["id"]
+    manager.store.set_trashed(path, True)
+    finish = manager.store.finish_deletion
+
+    def failed_ack(intent_id, **kwargs):
+        if catalog_committed:
+            finish(intent_id, **kwargs)
+        raise ConnectionError("catalogue cleanup lost its connection")
+
+    monkeypatch.setattr(manager.store, "finish_deletion", failed_ack)
+    job = await manager.start_deletion(path)
+    assert job.task is not None
+    await job.task
+    assert job.status is TransferStatus.ERROR
+    assert manager.store.list_trash() == {}
+    if not catalog_committed:
+        assert manager.store.pending_deletions()[0]["state"] == "pending"
+        with pytest.raises(ValidationError, match="pending permanent deletion"):
+            manager.store.set_trashed(path, False)
+    await manager.close()
+    manager.registry.close()
+    manager.store.close()
+
+    recovered = manager_for(
+        tmp_path,
+        pool,
+        store=reopen_store(tmp_path / "drive"),
+        registry=registry_for(tmp_path / "jobs"),
+    )
+    try:
+        if not catalog_committed:
+            recovered._ensure_replica = AsyncMock(
+                side_effect=SettingsProblem("The backup channel is unavailable.")
+            )
+        await recovered.recover()
+        resumed = recovered.registry.get(job.id)
+        if not catalog_committed:
+            assert resumed.task is not None
+            await resumed.task
+            assert recovered.store.list_trash() == {}
+            assert recovered.store.pending_deletions()[0]["state"] == "pending"
+            recovered._ensure_replica = AsyncMock()
+            await recovered.recover()
+            assert resumed.task is not None
+            await resumed.task
+        assert resumed.status is TransferStatus.COMPLETED
+        assert resumed.current == resumed.total == 1
+        assert resumed.error is None
+        assert recovered.store.pending_deletions() == []
+        assert set(telegram.messages) == {77}
+        assert telegram.delete_calls == 0
+    finally:
+        await recovered.close()
+        recovered.registry.close()
+        recovered.store.close()
+
+
+async def test_repeating_delete_retries_the_original_job_when_backup_recovers(tmp_path):
+    from tgdrive.settings.managed_settings import SettingsProblem
+
+    manager = manager_for(tmp_path, ClientPool([Telegram()]))
+    item = manager.store.add_file("/", "blocked.bin", 77, 1)
+    path = "/" + item["id"]
+    manager.store.set_trashed(path, True)
+    manager._ensure_replica = protect = AsyncMock(
+        side_effect=SettingsProblem("The backup channel is unavailable.")
+    )
+    try:
+        initial = await manager.start_deletion(path)
+        assert initial.task is not None
+        await initial.task
+        assert initial.status is TransferStatus.ERROR
+        assert set(manager.store.list_trash()) == {item["id"]}
+
+        protect.side_effect = None
+        [retry] = await manager.start_deletions([path])
+        assert retry.id == initial.id
+        assert retry.task is not None
+        await retry.task
+        assert retry.status is TransferStatus.COMPLETED
+        assert protect.await_count == 2
+        assert manager.store.list_trash() == {}
+        assert manager.store.pending_deletions() == []
+    finally:
+        await manager.close()
+        manager.registry.close()
+        manager.store.close()
+
+
 async def test_permanent_delete_needs_no_telegram_client_and_revokes_shares(tmp_path):
     pool = ClientPool([Telegram()])  # Deliberately not started.
     manager = manager_for(tmp_path, pool)
@@ -545,6 +687,30 @@ async def test_bulk_acceptance_failure_keeps_accepted_deletions_running(
         assert job.status is TransferStatus.COMPLETED
         assert manager.store.pending_deletions() == []
         assert manager.store.list_trash() == {}
+    finally:
+        await manager.close()
+        manager.registry.close()
+        manager.store.close()
+
+
+async def test_bulk_deletion_reports_no_accepted_items_on_first_failure(tmp_path):
+    registry = registry_for(tmp_path / "jobs", max_entries=1)
+    manager = manager_for(tmp_path, ClientPool([Telegram()]), registry=registry)
+    await registry.create("queued")
+    paths = []
+    for name, message in (("first.bin", 77), ("second.bin", 78)):
+        item = manager.store.add_file("/", name, message, 1)
+        path = "/" + item["id"]
+        manager.store.set_trashed(path, True)
+        paths.append(path)
+    try:
+        with pytest.raises(
+            PartialDeletionError, match="too many active transfers"
+        ) as err:
+            await manager.start_deletions(paths)
+        assert err.value.accepted == []
+        assert {row["path"] for row in manager.store.pending_deletions()} == {paths[0]}
+        assert set(manager.store.list_trash()) == {path[1:] for path in paths}
     finally:
         await manager.close()
         manager.registry.close()

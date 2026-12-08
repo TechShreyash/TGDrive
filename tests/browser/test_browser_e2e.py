@@ -707,9 +707,25 @@ def test_queued_deletion_is_not_reported_complete_early(
     expect(page.get_by_role("dialog")).to_contain_text(
         "You cannot restore them after deletion."
     )
-    page.get_by_role("dialog").get_by_role(
-        "button", name="Delete Permanently", exact=True
-    ).click()
+    failed_refreshes = []
+
+    def trash_refresh(route):
+        if not failed_refreshes:
+            failed_refreshes.append(True)
+            route.fulfill(status=503, json={"detail": "Temporary listing failure"})
+        else:
+            route.continue_()
+
+    trash_listing = re.compile(r"/api/v1/trash\?.*\blimit=")
+    page.route(trash_listing, trash_refresh)
+    with page.expect_response(
+        lambda response: trash_listing.search(response.url) and response.status == 200
+    ):
+        page.get_by_role("dialog").get_by_role(
+            "button", name="Delete Permanently", exact=True
+        ).click()
+    page.unroute(trash_listing, trash_refresh)
+    assert failed_refreshes
     expect(page.get_by_role("dialog")).to_have_count(0)
     expect(
         page.get_by_role("region", name="File Deletion").get_by_role("status")
@@ -717,6 +733,7 @@ def test_queued_deletion_is_not_reported_complete_early(
     expect(page.get_by_role("button", name="Private folder", exact=True)).to_have_count(
         0
     )
+    expect(page.get_by_role("heading", name="Trash Is Empty")).to_be_visible()
     expect(page.get_by_text("Permanently deleted 1 item.", exact=True)).to_have_count(0)
     page.locator(".drive-nav").get_by_role("link", name="My Files", exact=True).click()
     expect(page.get_by_role("region", name="File Deletion")).to_have_count(0)
@@ -727,25 +744,11 @@ def test_queued_deletion_is_not_reported_complete_early(
     deletion_id = next(
         key for key, value in records.items() if value["phase"] == "deleting"
     )
-    failed_refreshes = []
-
-    def trash_refresh(route):
-        if not failed_refreshes:
-            failed_refreshes.append(True)
-            route.fulfill(status=503, json={"detail": "Temporary listing failure"})
-        else:
-            route.continue_()
-
-    page.route("**/api/v1/trash*", trash_refresh)
-    with page.expect_response(
-        lambda response: "/api/v1/trash" in response.url and response.status == 200
-    ):
-        server.finish(deletion_id)
+    server.finish(deletion_id)
     expect(page.get_by_role("region", name="File Deletion")).to_have_count(0)
     expect(page.get_by_role("heading", name="Trash Is Empty")).to_be_visible(
         timeout=10000
     )
-    assert failed_refreshes
 
 
 @pytest.mark.parametrize("automatic_dismissal", [False, True])
