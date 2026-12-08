@@ -444,8 +444,8 @@ only** in TGDrive's proxy; keep owner pages protected.
 
 Open **Logs** in the **Activity** navigation group to review recent completed,
 cancelled, and failed transfers. On a phone, open the navigation menu first.
-Search by filename, outcome, or next step, and narrow the timeline by area
-or date. The newest event appears first and **Oldest available event** shows
+Search by filename, outcome, or next step. Narrow the timeline by area or
+date, or choose **Failures only**. The newest event appears first and **Oldest available event** shows
 how far the retained history goes.
 
 TGDrive keeps up to 30 days of events in a 256 KiB local history. When space is

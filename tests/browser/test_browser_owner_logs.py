@@ -19,7 +19,9 @@ server = fixtures.server
 pytestmark = pytest.mark.e2e
 
 
-@pytest.mark.parametrize(("width", "theme"), [(1536, "dark"), (390, "light")])
+@pytest.mark.parametrize(
+    ("width", "theme"), [(1536, "dark"), (390, "light"), (320, "light")]
+)
 def test_owner_filters_recent_transfer_logs(server, browser, width, theme):
     mobile = width < 721
     page = browser.new_page(
@@ -40,7 +42,22 @@ def test_owner_filters_recent_transfer_logs(server, browser, width, theme):
                             "area": "URL imports",
                             "outcome": "Failed",
                             "filename": "movie.mkv",
+                            "code": "REMOTE_HTTP_403",
                             "next_step": "Check source availability before retrying.",
+                        },
+                        {
+                            "at": now - 3600,
+                            "area": "Bot imports",
+                            "outcome": "Failed",
+                            "filename": "camera-export.mp4",
+                            "code": "TELEGRAM_CHANNEL_ACCESS",
+                            "next_step": "Check the storage channel in Connections.",
+                        },
+                        {
+                            "at": now - 4 * 3600,
+                            "area": "Archives",
+                            "outcome": "Completed",
+                            "filename": "field-recordings.zip",
                         },
                         {
                             "at": now - 2 * 86400,
@@ -48,8 +65,14 @@ def test_owner_filters_recent_transfer_logs(server, browser, width, theme):
                             "outcome": "Completed",
                             "filename": "notes.txt",
                         },
+                        {
+                            "at": now - 3 * 86400,
+                            "area": "Torrents",
+                            "outcome": "Cancelled",
+                            "filename": "public-domain-audio",
+                        },
                     ],
-                    "oldest_at": now - 2 * 86400,
+                    "oldest_at": now - 3 * 86400,
                 }
             ),
         )
@@ -65,6 +88,13 @@ def test_owner_filters_recent_transfer_logs(server, browser, width, theme):
             "Check source availability"
         )
         expect(page.get_by_text("Oldest available event", exact=False)).to_be_visible()
+        expect(events.get_by_role("listitem")).to_have_count(5)
+        expect(events.get_by_role("listitem").first).to_contain_text("HTTP 403")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        if width in {1536, 390}:
+            ARTIFACTS.mkdir(parents=True, exist_ok=True)
+            page.evaluate("document.fonts.ready")
+            page.screenshot(path=ARTIFACTS / f"owner-logs-{width}-{theme}-timeline.png")
         page.get_by_label("Area", exact=True).select_option(label="Uploads")
         expect(events.get_by_role("listitem")).to_have_count(1)
         expect(events).to_contain_text("notes.txt")
@@ -73,13 +103,26 @@ def test_owner_filters_recent_transfer_logs(server, browser, width, theme):
         page.get_by_label("Area", exact=True).select_option("")
         search = page.get_by_role("searchbox", name="Search logs")
         search.press("Tab")
+        expect(page.get_by_role("button", name="Refresh", exact=True)).to_be_focused()
+        page.keyboard.press("Tab")
         expect(page.get_by_label("Area", exact=True)).to_be_focused()
         search.fill("check source")
         expect(events.get_by_role("listitem")).to_have_count(1)
         expect(events).to_contain_text("movie.mkv")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-        ARTIFACTS.mkdir(parents=True, exist_ok=True)
-        page.screenshot(path=ARTIFACTS / f"owner-logs-{width}-{theme}.png")
+        page.get_by_role("button", name="Clear filters", exact=True).click()
+        expect(search).to_be_focused()
+        failures = page.get_by_role("checkbox", name="Failures only", exact=True)
+        failures.focus()
+        failures.press("Space")
+        expect(failures).to_be_checked()
+        expect(events.get_by_role("listitem")).to_have_count(2)
+        expect(page.get_by_text("2 of 5 events", exact=True)).to_be_visible()
+        expect(events).to_contain_text("camera-export.mp4")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        if width in {1536, 390}:
+            search.focus()
+            page.screenshot(path=ARTIFACTS / f"owner-logs-{width}-{theme}-filtered.png")
     finally:
         page.close()
 

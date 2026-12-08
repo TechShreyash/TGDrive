@@ -1,9 +1,15 @@
-import { Button, NativeSelect, TextInput } from "@mantine/core";
-import { RefreshCw } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Button, Checkbox, NativeSelect, TextInput } from "@mantine/core";
+import {
+    CircleCheck,
+    CircleMinus,
+    CircleX,
+    RefreshCw,
+    Search,
+} from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { errorMessage, request } from "../../shared/api";
 import { ErrorNotice, Spinner } from "../../shared/components";
-import { formatTimestamp } from "../../shared/types";
+import { formatTimestamp, getTimezone } from "../../shared/types";
 import "./OwnerLogs.css";
 
 interface LogEvent {
@@ -24,6 +30,11 @@ const PAGE_SIZE = 30;
 const DAY_MS = 86400000;
 const RETENTION_MS = 30 * DAY_MS;
 const REFRESH_MS = 60000;
+const outcomeIcons = {
+    Failed: CircleX,
+    Completed: CircleCheck,
+    Cancelled: CircleMinus,
+};
 
 const explanations: Record<string, string> = {
     UPLOAD_INTERRUPTED: "TGDrive stopped before the upload finished.",
@@ -59,7 +70,9 @@ export default function OwnerLogs() {
     const [query, setQuery] = useState("");
     const [area, setArea] = useState("");
     const [days, setDays] = useState("");
+    const [failedOnly, setFailedOnly] = useState(false);
     const [limit, setLimit] = useState(PAGE_SIZE);
+    const searchInput = useRef<HTMLInputElement>(null);
 
     useEffect(() => {
         const controller = new AbortController();
@@ -109,9 +122,22 @@ export default function OwnerLogs() {
     const areas = [...new Set(events.map((event) => event.area))].sort();
     const cutoff = days ? now - Number(days) * DAY_MS : 0;
     const term = query.trim().toLowerCase();
+    const filtering = Boolean(term || area || days || failedOnly);
+    const timeZone = getTimezone();
+    const dayFormat = new Intl.DateTimeFormat(undefined, {
+        timeZone,
+        dateStyle: "long",
+    });
+    const timeFormat = new Intl.DateTimeFormat(undefined, {
+        timeZone,
+        hour: "numeric",
+        minute: "2-digit",
+        second: "2-digit",
+    });
     const filtered = events.filter(
         (event) =>
             (!area || event.area === area) &&
+            (!failedOnly || event.outcome === "Failed") &&
             event.at * 1000 >= cutoff &&
             (!term ||
                 [
@@ -130,16 +156,32 @@ export default function OwnerLogs() {
     return (
         <div className="owner-logs" aria-busy={loading}>
             <div className="owner-logs-toolbar">
-                <TextInput
-                    label="Search logs"
-                    type="search"
-                    placeholder="Filename or message"
-                    value={query}
-                    onChange={(event) => {
-                        setQuery(event.currentTarget.value);
-                        setLimit(PAGE_SIZE);
-                    }}
-                />
+                <div className="owner-logs-search">
+                    <TextInput
+                        ref={searchInput}
+                        label="Search logs"
+                        type="search"
+                        placeholder="Filename or message"
+                        leftSection={<Search size={16} aria-hidden="true" />}
+                        value={query}
+                        onChange={(event) => {
+                            setQuery(event.currentTarget.value);
+                            setLimit(PAGE_SIZE);
+                        }}
+                    />
+                    <Button
+                        variant="default"
+                        leftSection={<RefreshCw size={16} aria-hidden="true" />}
+                        disabled={loading}
+                        onClick={() => {
+                            setLoading(true);
+                            setError("");
+                            setReload((current) => current + 1);
+                        }}
+                    >
+                        Refresh
+                    </Button>
+                </div>
                 <NativeSelect
                     label="Area"
                     data={[
@@ -155,7 +197,7 @@ export default function OwnerLogs() {
                 <NativeSelect
                     label="Date range"
                     data={[
-                        { label: "All retained dates", value: "" },
+                        { label: "All dates", value: "" },
                         { label: "Last 24 hours", value: "1" },
                         { label: "Last 7 days", value: "7" },
                         { label: "Last 30 days", value: "30" },
@@ -166,31 +208,61 @@ export default function OwnerLogs() {
                         setLimit(PAGE_SIZE);
                     }}
                 />
-                <Button
-                    variant="default"
-                    leftSection={<RefreshCw size={16} aria-hidden="true" />}
-                    disabled={loading}
-                    onClick={() => {
-                        setLoading(true);
-                        setError("");
-                        setReload((current) => current + 1);
-                    }}
-                >
-                    Refresh
-                </Button>
+            </div>
+            <div className="owner-logs-summary">
+                <div className="owner-logs-options">
+                    <Checkbox
+                        label="Failures only"
+                        checked={failedOnly}
+                        onChange={(event) => {
+                            setFailedOnly(event.currentTarget.checked);
+                            setLimit(PAGE_SIZE);
+                        }}
+                    />
+                    {filtering && (
+                        <Button
+                            variant="subtle"
+                            onClick={() => {
+                                setQuery("");
+                                setArea("");
+                                setDays("");
+                                setFailedOnly(false);
+                                setLimit(PAGE_SIZE);
+                                searchInput.current?.focus();
+                            }}
+                        >
+                            Clear filters
+                        </Button>
+                    )}
+                </div>
+                {snapshot && (
+                    <div className="owner-logs-range">
+                        <span role="status">
+                            {filtering
+                                ? filtered.length +
+                                  " of " +
+                                  events.length +
+                                  " events"
+                                : events.length +
+                                  (events.length === 1 ? " event" : " events")}
+                        </span>
+                        {oldestEvent != null && (
+                            <span>
+                                Oldest available event{" "}
+                                {dayFormat.format(oldestEvent * 1000)}
+                            </span>
+                        )}
+                    </div>
+                )}
             </div>
             <ErrorNotice message={error} />
-            <p className="owner-logs-range">
-                Oldest available event{" "}
-                {oldestEvent == null ? "—" : formatTimestamp(oldestEvent)}
-            </p>
             {loading && !snapshot && (
-                <p role="status">
+                <p role="status" className="owner-logs-empty">
                     <Spinner /> Loading logs…
                 </p>
             )}
             {snapshot && !filtered.length && (
-                <p role="status">
+                <p role="status" className="owner-logs-empty">
                     {events.length
                         ? "No events match these filters."
                         : "No transfer events have been recorded yet."}
@@ -199,39 +271,64 @@ export default function OwnerLogs() {
             {filtered.length > 0 && (
                 <ol
                     className="owner-logs-timeline"
+                    role="list"
                     aria-label="Transfer events"
                 >
-                    {filtered.slice(0, limit).map((event, index) => (
-                        <li key={event.at + ":" + index}>
-                            <time
-                                dateTime={new Date(
-                                    event.at * 1000,
-                                ).toISOString()}
-                            >
-                                {formatTimestamp(event.at)}
-                            </time>
-                            <div className="owner-logs-event">
-                                <div className="owner-logs-event-title">
-                                    <strong>
-                                        {event.filename || event.area}
-                                    </strong>
-                                    <span
-                                        data-failed={
-                                            event.outcome === "Failed" ||
-                                            undefined
-                                        }
-                                    >
-                                        {event.outcome}
-                                    </span>
-                                </div>
-                                {event.filename && <span>{event.area}</span>}
-                                {logExplanation(event.code) && (
-                                    <p>{logExplanation(event.code)}</p>
+                    {filtered.slice(0, limit).map((event, index) => {
+                        const timestamp = event.at * 1000;
+                        const day = dayFormat.format(timestamp);
+                        const previousDay = index
+                            ? dayFormat.format(filtered[index - 1].at * 1000)
+                            : "";
+                        const Icon = outcomeIcons[event.outcome];
+                        const explanation = logExplanation(event.code);
+                        const nextStep =
+                            event.next_step &&
+                            event.next_step.charAt(0).toUpperCase() +
+                                event.next_step.slice(1);
+                        return (
+                            <li key={event.at + ":" + index}>
+                                {day !== previousDay && (
+                                    <h2 className="owner-logs-day">{day}</h2>
                                 )}
-                                {event.next_step && <p>{event.next_step}</p>}
-                            </div>
-                        </li>
-                    ))}
+                                <div
+                                    className="owner-logs-row"
+                                    data-outcome={event.outcome}
+                                >
+                                    <span className="owner-logs-marker">
+                                        <Icon size={18} aria-hidden="true" />
+                                    </span>
+                                    <div className="owner-logs-event">
+                                        <strong className="owner-logs-filename">
+                                            {event.filename || event.area}
+                                        </strong>
+                                        <div className="owner-logs-event-meta">
+                                            <span className="owner-logs-outcome">
+                                                {event.outcome}
+                                            </span>
+                                            {event.filename && (
+                                                <span>{event.area}</span>
+                                            )}
+                                        </div>
+                                        {explanation && <p>{explanation}</p>}
+                                        {nextStep && (
+                                            <p className="owner-logs-next-step">
+                                                {nextStep}
+                                            </p>
+                                        )}
+                                    </div>
+                                    <time
+                                        dateTime={new Date(
+                                            timestamp,
+                                        ).toISOString()}
+                                        title={formatTimestamp(event.at)}
+                                    >
+                                        {timeFormat.format(timestamp)}
+                                    </time>
+                                </div>
+                            </li>
+                        );
+                    })}
                 </ol>
             )}
             {filtered.length > limit && (
