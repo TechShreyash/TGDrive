@@ -98,6 +98,7 @@ from tgdrive.transfers.remote import RemoteError, RemoteTooLarge, UnsafeRemoteUR
 from tgdrive.transfers.tasks import TransferNotFound, TransferRecord, _journalled
 from tgdrive.web.api_v1 import register_routes
 from tgdrive.web.demo_access import session_access
+from tgdrive.web.file_bandwidth import FILE_DELIVERY_CHECK
 from tgdrive.web.http_guard import (
     ApiBodyGuardMiddleware,
     SameOriginMiddleware,
@@ -1164,7 +1165,7 @@ def create_app(
     ) -> tuple[int, int, list[dict[str, Any]] | None]:
         return data["message_id"], data["size"], data.get("parts")
 
-    def buffered_access_check(
+    def file_access_check(
         request: Request,
         path: str,
         auth: str | None,
@@ -1196,7 +1197,9 @@ def create_app(
 
     from tgdrive.media.compatible_playback import register_compatibility_routes
 
-    register_compatibility_routes(app, settings, _runtime, authorized_file)
+    register_compatibility_routes(
+        app, settings, _runtime, authorized_file, file_access_check
+    )
 
     @app.get("/api/v1/embed")
     async def embed_file(
@@ -1218,7 +1221,7 @@ def create_app(
         path, file_data = await asyncio.to_thread(authorized_file, request, path, auth)
         if auth is None:
             record_opened(_store(request), file_data["id"])
-        recheck = buffered_access_check(request, path, auth)
+        recheck = file_access_check(request, path, auth)
         try:
             result = await describe_preview(
                 pool=_runtime(request).pool,
@@ -1263,13 +1266,14 @@ def create_app(
         semaphore = getattr(app.state, "zip_slots", None)
         if semaphore is None:
             semaphore = app.state.zip_slots = asyncio.Semaphore(2)
-        authorize = buffered_access_check(
+        authorize = file_access_check(
             request,
             path,
             auth,
             data,
             changed_detail="The stored ZIP changed. Reopen it.",
         )
+        request.scope[FILE_DELIVERY_CHECK] = authorize
         app.state.zip_requests = pending + 1
         acquired = False
 
@@ -1366,9 +1370,10 @@ def create_app(
         }
         version = cache.cached_source_version(**source) if cache is not None else None
 
-        recheck = buffered_access_check(
+        recheck = file_access_check(
             request, path, auth, file_data, source_identity=file_identity
         )
+        request.scope[FILE_DELIVERY_CHECK] = recheck
 
         async def load_cover():
             from tgdrive.media.generated_thumbnails import _owned_disk_call, read, save
@@ -1491,9 +1496,10 @@ def create_app(
         def poster_source(data: dict[str, Any]):
             return stored_file_identity(data), data.get("poster")
 
-        authorize = buffered_access_check(
+        authorize = file_access_check(
             request, path, auth, file_data, source_identity=poster_source
         )
+        request.scope[FILE_DELIVERY_CHECK] = authorize
         poster = file_data.get("poster")
         if poster is None:
             await authorize()
@@ -1544,7 +1550,7 @@ def create_app(
         path, file_data = await asyncio.to_thread(authorized_file, request, path, auth)
         if auth is None:
             record_opened(_store(request), file_data["id"])
-        recheck = buffered_access_check(request, path, auth)
+        recheck = file_access_check(request, path, auth)
         try:
             result = await describe_media(
                 pool=_runtime(request).pool,
@@ -1613,15 +1619,14 @@ def create_app(
                 while len(requests) > 4096:
                     requests.pop(next(iter(requests)))
 
-        async def authorize():
-            _, current = await asyncio.to_thread(authorized_file, request, path, auth)
-            if any(
-                current.get(key) != file_data.get(key)
-                for key in ("message_id", "size", "parts")
-            ):
-                raise HTTPException(
-                    409, "The stored file changed. Restart the download."
-                )
+        authorize = file_access_check(
+            request,
+            path,
+            auth,
+            file_data,
+            changed_detail="The stored file changed. Restart the download.",
+        )
+        request.scope[FILE_DELIVERY_CHECK] = authorize
 
         if request.method == "HEAD" and quality is None:
             from tgdrive.media.ranges import (

@@ -62,9 +62,9 @@ class PlaybackSource:
         self.error = None
 
     async def block(self, offset):
-        await self.authorize()
         async with self.lock:
             if offset not in self.cache:
+                await self.authorize()
                 count = min(BLOCK_BYTES, self.data["size"] - offset)
                 if self.fetched_bytes + count > MAX_SOURCE_BYTES:
                     raise HTTPException(
@@ -78,7 +78,9 @@ class PlaybackSource:
                 while len(self.cache) > 4:
                     self.cache.popitem(last=False)
             self.cache.move_to_end(offset)
-            return self.cache[offset]
+            block = self.cache[offset]
+        await self.authorize()
+        return block
 
     async def handle(self, request):
         if request.path != "/" + self.token or request.query_string:
@@ -269,7 +271,9 @@ async def _drain(*tasks):
     await asyncio.gather(*tasks, return_exceptions=True)
 
 
-def register_compatibility_routes(app, settings, runtime, authorized_file):
+def register_compatibility_routes(
+    app, settings, runtime, authorized_file, file_access_check
+):
     jobs = PlaybackJobs()
     probe_key = secrets.token_bytes(32)
 
@@ -288,10 +292,14 @@ def register_compatibility_routes(app, settings, runtime, authorized_file):
             )
         version = file_version(data)
 
-        async def authorize():
-            _, current = await asyncio.to_thread(authorized_file, request, path, auth)
-            if file_version(current) != version:
-                raise HTTPException(409, "The video changed. Reopen it.")
+        authorize = file_access_check(
+            request,
+            path,
+            auth,
+            data,
+            source_identity=file_version,
+            changed_detail="The video changed. Reopen it.",
+        )
 
         async def fetch(start, count):
             with media_priority.set("playback"):
