@@ -434,6 +434,8 @@ export interface AccountPerformance {
     } | null;
 }
 export interface PerformanceSnapshot {
+    reported_at?: number;
+    drive_sampled_at?: number;
     bandwidth?: {
         upload: {
             configured_bytes_per_second: number | null;
