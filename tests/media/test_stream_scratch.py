@@ -150,6 +150,51 @@ async def test_repeated_cancellation_drains_inflight_scratch_reservations(tmp_pa
         await pool.stop()
 
 
+async def test_repeated_cancellation_does_not_interrupt_uncached_transport_cleanup():
+    client = account("bot", b"payload")
+    pool = ClientPool([client])
+    entered = asyncio.Event()
+    cleaning = asyncio.Event()
+    release = asyncio.Event()
+    closed = asyncio.Event()
+
+    async def transport(message, **_options):
+        entered.set()
+        try:
+            await asyncio.Future()
+            yield b"payload"
+        finally:
+            cleaning.set()
+            await release.wait()
+            closed.set()
+
+    client.stream_media = transport
+    await pool.start()
+    source = await client.get_messages(CHANNEL, message_ids=77)
+    stream = stream_pooled_media(
+        pool, client, source, channel=CHANNEL, limit=1, offset=0, transfer="intake"
+    )
+    reader = asyncio.create_task(anext(stream))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        reader.cancel()
+        await asyncio.wait_for(cleaning.wait(), 2)
+        reader.cancel()
+        await asyncio.sleep(0)
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(reader, 2)
+        assert closed.is_set()
+        assert (await pool.health()).active_leases == 0
+        assert pool._media_read_cache.activity_snapshot()["scratch"]["bytes"] == 0
+    finally:
+        release.set()
+        reader.cancel()
+        await asyncio.gather(reader, return_exceptions=True)
+        await stream.aclose()
+        await pool.stop()
+
+
 @pytest.mark.asyncio
 async def test_sustained_reader_can_use_full_scratch_and_many_origin_fills(
     tmp_path, monkeypatch, sustained_reader

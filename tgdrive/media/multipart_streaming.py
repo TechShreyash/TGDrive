@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import mimetypes
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 from typing import Any
 
 from fastapi import Request
 from fastapi.responses import Response
 
-from tgdrive.media.logical_media import PartLease, part_ranges
+from tgdrive.media.logical_media import PartLease, part_ranges, read_logical_range
 from tgdrive.media.ranges import RangeNotSatisfiable, parse_byte_range
 from tgdrive.media.streaming import (
     PDF_PREVIEW_BYTES,
@@ -146,43 +147,27 @@ async def stream_multipart_file(
 
     async def body() -> AsyncIterator[bytes]:
         emitted = 0
-        try:
-            for index, (part, interval) in enumerate(spans):
-                lease = (
-                    first
-                    if index == 0
-                    else await PartLease(
-                        pool,
-                        channel_id,
-                        part,
-                        authorize=authorize,
-                        request_id=request_id,
-                        transfer=transfer,
-                    ).open()
-                )
-                iterator = lease.read(interval)
-                try:
-                    async for chunk in iterator:
-                        emitted += len(chunk)
-                        yield chunk
-                        if activity is not None:
-                            tracked_body.delivered(
-                                channel_id=channel_id,
-                                message_id=message_id,
-                                offset=selected.start + emitted - len(chunk),
-                                length=len(chunk),
-                            )
-                finally:
-                    try:
-                        await iterator.aclose()
-                    finally:
-                        await lease.close()
-            if emitted != selected.length:
-                raise OSError(
-                    "Logical Telegram stream ended before its declared length"
-                )
-        finally:
-            await first.close()
+        async with aclosing(
+            read_logical_range(
+                pool,
+                channel_id,
+                spans,
+                authorize=authorize,
+                request_id=request_id,
+                transfer=transfer,
+                first=first,
+            )
+        ) as stream:
+            async for chunk in stream:
+                yield chunk
+                if activity is not None:
+                    tracked_body.delivered(
+                        channel_id=channel_id,
+                        message_id=message_id,
+                        offset=selected.start + emitted,
+                        length=len(chunk),
+                    )
+                emitted += len(chunk)
 
     tracked_body = _ActivityBody(body(), activity)
     return await _prime_response(

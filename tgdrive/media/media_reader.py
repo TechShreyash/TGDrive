@@ -1359,6 +1359,12 @@ class MediaReadCache:
         await self.flush()
 
 
+def pooled_block_identity(pool, message, offset=0):
+    if callable(getattr(pool, "download_capacity", None)):
+        return _block_identity(message, offset)
+    return None
+
+
 async def stream_pooled_media(
     pool: Any,
     client: Any,
@@ -1385,8 +1391,8 @@ async def stream_pooled_media(
         return
     if authorize is not None:
         await authorize()
-    identity = _block_identity(message, offset)
-    if identity is None or not callable(getattr(pool, "download_capacity", None)):
+    identity = pooled_block_identity(pool, message, offset)
+    if identity is None:
         iterator = client.stream_media(message, limit=limit, offset=offset)
         try:
             async for data in iterator:
@@ -1622,14 +1628,16 @@ async def stream_pooled_media(
                 frame.head = True
             refill(index)
             try:
-                data = await frame.task
+                # Frame retirement cancels the transport once and waits for its
+                # cleanup before releasing scratch, even if the reader cancels again.
+                data = await asyncio.shield(frame.task)
             except MediaQueueFull:
                 if not was_ahead or background:
                     raise
                 # An ahead read may have been declined to preserve queue space.
                 # Retry this offset once as the awaited head, in the same frame.
                 frame.task = asyncio.create_task(read(index))
-                data = await frame.task
+                data = await asyncio.shield(frame.task)
             if authorize is not None:
                 await authorize()
             idle_timer = asyncio.get_running_loop().call_later(
