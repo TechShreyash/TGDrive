@@ -43,7 +43,10 @@ TRANSFER_AREAS: dict[str, Area] = {
 }
 _SECRET_NAME = re.compile(
     r"\b(?:bearer\s+\S+|(?:password|secret|token|session(?:id)?)\s*[:=])"
-    r"|\b\d{6,10}:[\w-]{30,}\b|\beyJ[\w-]+\.[\w-]{43}(?:\.[\w-]+)?\b",
+    r"|(?<![0-9])[1-9][0-9]{4,14}:[A-Za-z0-9_-]{20,}"
+    r"|\beyJ[\w-]+\.[\w-]{43}(?:\.[\w-]+)?\b"
+    # An 18-byte session nonce may be embedded after a filename separator.
+    r"|(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{24}(?![A-Za-z0-9_-])",
     re.IGNORECASE,
 )
 
@@ -57,12 +60,10 @@ def _filename(value: object) -> str | None:
     if not clean or _SECRET_NAME.search(clean):
         return None
 
-    # A session nonce has 24 URL-safe characters. A Telethon StringSession
-    # starts with its version and has a padded IPv4 or IPv6 payload.
+    # A Telethon StringSession starts with its version, followed by
+    # a padded IPv4 or IPv6 payload.
     stem = clean.partition(".")[0]
-    if re.fullmatch(r"[A-Za-z0-9_-]{24}", stem) or re.fullmatch(
-        r"1(?:[A-Za-z0-9_-]{351}|[A-Za-z0-9_-]{367})=?", stem
-    ):
+    if re.fullmatch(r"1(?:[A-Za-z0-9_-]{351}|[A-Za-z0-9_-]{367})=?", stem):
         return None
     if re.fullmatch(r"[A-Za-z0-9_-]{32,}", clean) and len(set(clean)) >= 14:
         return None

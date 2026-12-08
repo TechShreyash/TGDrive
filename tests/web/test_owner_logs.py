@@ -59,6 +59,9 @@ def test_logs_show_committed_failure_during_provider_outage(app_client, monkeypa
         "Q7dZ9-kLt2P5g_jN4X1s6TBYvqRywz8U",
         nonce,
         nonce + ".txt",
+        "archive " + nonce + ".pdf",
+        "12345:" + "Z" * 19 + "-",
+        "copy 123456789012345:" + "Z" * 19 + "-.txt",
         "1" + "A" * 351 + "=",
         "1" + "A" * 367 + "=.txt",
     ]
