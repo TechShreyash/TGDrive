@@ -276,7 +276,8 @@ class TransferRecord:
                 self.status is TransferStatus.ERROR
                 and not self.requires_new_upload
                 and (
-                    self.phase == "interrupted" or self.context.get("restart_retryable")
+                    self.phase == "interrupted"
+                    or self.context.get("restart_retryable") is True
                 )
             )
         )
