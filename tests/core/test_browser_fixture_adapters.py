@@ -15,7 +15,7 @@ def test_catalog_and_fixture_services_share_one_persistence_adapter():
 
     assert backend.db.nodes.find_one({"_id": folder["id"]})["name"] == "Shared catalog"
     settings = store.backend.db.settings.find_one({"_id": "telegram"})
-    assert settings["source"] == "fixture"
+    assert settings is not None and settings["source"] == "fixture"
 
 
 def test_fixture_transaction_commits_and_fences_only_its_current_token():
