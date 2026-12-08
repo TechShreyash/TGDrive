@@ -1354,8 +1354,14 @@ class TransferManager:
             raise OSError("Import staging root is a symlink")
         if directory.is_symlink():
             directory.unlink(missing_ok=True)
-        else:
-            with suppress(FileNotFoundError):
+            return
+        with suppress(FileNotFoundError):
+            if directory.parent.name == "torrents":
+                from tgdrive.transfers.torrent import lock_torrent_workspace
+
+                with lock_torrent_workspace(directory):
+                    shutil.rmtree(directory)
+            else:
                 shutil.rmtree(directory)
 
     async def settle_interrupted_imports(self) -> None:

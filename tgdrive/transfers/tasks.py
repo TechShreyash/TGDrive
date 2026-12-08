@@ -624,7 +624,12 @@ class TransferRegistry:
                     and record.status is TransferStatus.ERROR
                     and not record.requires_new_upload
                 )
-            for identity in tuple(self._imports_on_open):
+            # Keep a discoverable cleanup intent if startup stops between rows.
+            ordered = sorted(
+                self._imports_on_open,
+                key=lambda identity: identity not in torrent_parents,
+            )
+            for identity in ordered:
                 record = self.get(identity)
                 if not record.requires_new_upload:
                     context = record.context

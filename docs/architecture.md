@@ -520,9 +520,11 @@ and request identity during the server run. See [torrent limits](api.md#torrent-
 On startup, unfinished URL and torrent imports and their unfinished torrent
 children become Failed. The journal preserves completed rows. Startup removes
 only the failed import's managed local workspace and releases its staging claim
-as cleanup succeeds. Files already saved keep their catalog entries and Telegram
-messages. A new import receives a fresh job identity and uses normal collision
-handling.
+as cleanup succeeds. The torrent downloader holds its workspace lock through
+exit. Startup retains the reservation when cleanup cannot take the lock. Files
+already saved keep their catalog entries. Startup also leaves Telegram documents
+from earlier sends in place, including sends awaiting confirmation or cancellation.
+A new import receives a fresh job identity and uses normal collision handling.
 
 Permanent deletion journals all accepted intents before starting removal. Pending
 roots are hidden from Trash listings; failures return to the listing and retries

@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import fcntl
+import os
 import time
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import AsyncMock
 
 import pytest
+from pymongo.errors import ConnectionFailure
 
 from tests.support.mongo_fixtures import FakeMongoBackend, reopen_store
 from tests.transfers.test_multipart_transfers import (
@@ -18,6 +21,7 @@ from tests.transfers.test_multipart_transfers import (
     registry_for,
 )
 from tests.transfers.test_multipart_transfers import mongo_backend as mongo_backend
+from tgdrive.storage.mongo import DatabaseUnavailable
 from tgdrive.telegram.client_pool import ClientPool
 from tgdrive.transfers.manager import TransferManager
 from tgdrive.transfers.staging import staging_usage
@@ -677,7 +681,9 @@ async def test_restart_fails_active_torrent_and_child_and_keeps_saved_files(
         await dispose(manager)
 
 
-async def test_restart_settles_failed_torrent_parent_with_unfinished_child(tmp_path):
+async def test_restart_settles_failed_torrent_parent_with_unfinished_child(
+    tmp_path, monkeypatch, mongo_backend
+):
     manager, ledger = await manager_for(tmp_path)
     parent = await manager.registry.create(
         "torrent_uploading",
@@ -707,6 +713,24 @@ async def test_restart_settles_failed_torrent_parent_with_unfinished_child(tmp_p
     )
     manager.registry = registry_for(tmp_path)
     try:
+        with monkeypatch.context() as fault:
+            replace = mongo_backend.db.jobs.replace_one
+
+            def interrupt_child_write(query, row, **kwargs):
+                if query["_id"] == child.id:
+                    raise ConnectionFailure("synthetic second-process stop")
+                return replace(query, row, **kwargs)
+
+            fault.setattr(mongo_backend.db.jobs, "replace_one", interrupt_child_write)
+            with pytest.raises(DatabaseUnavailable):
+                await manager.recover()
+        manager.registry = registry_for(tmp_path)
+        assert (
+            manager.registry.get(parent.id).as_dict()["interrupted_upload_recovery"]
+            == "start_again"
+        )
+        assert manager.registry.get(child.id).status is TransferStatus.QUEUED
+        assert stage.exists()
         await manager.recover()
         for identity in (parent.id, child.id):
             failed = manager.registry.get(identity)
@@ -714,6 +738,44 @@ async def test_restart_settles_failed_torrent_parent_with_unfinished_child(tmp_p
             with pytest.raises(ValueError, match="new torrent import"):
                 await manager.retry_job(identity)
         assert not stage.exists()
+        assert ledger.calls == []
+    finally:
+        await dispose(manager)
+
+
+async def test_restart_keeps_torrent_workspace_reserved_until_writer_exits(tmp_path):
+    manager, ledger = await manager_for(tmp_path)
+    record = await manager.registry.create(
+        "downloading",
+        context={
+            "kind": "torrent",
+            "source_kind": "torrent",
+            "source": SOURCE,
+            "destination": "/",
+            "staging_size": 8,
+            "staging_written": 4,
+        },
+    )
+    stage = manager.cache_dir / "torrents" / record.id
+    stage.mkdir(parents=True)
+    partial = stage / "partial.bin"
+    partial.write_bytes(b"part")
+    await manager.registry.update(record.id, status=TransferStatus.RUNNING)
+    manager.registry = registry_for(tmp_path)
+    try:
+        writer = os.open(stage, os.O_RDONLY)
+        try:
+            fcntl.flock(writer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            await manager.recover()
+            failed = manager.registry.get(record.id)
+            assert failed.status is TransferStatus.ERROR and failed.task is None
+            assert partial.read_bytes() == b"part"
+            assert staging_usage(manager) == (8, 0)
+        finally:
+            os.close(writer)
+        await manager.recover()
+        assert not stage.exists()
+        assert staging_usage(manager) == (0, 0)
         assert ledger.calls == []
     finally:
         await dispose(manager)
