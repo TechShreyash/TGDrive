@@ -944,8 +944,11 @@ def test_performance_failed_poll_preserves_context_and_recovers(server, desktop)
     _, page = desktop
     login(page, server.url)
     snapshot = measured_snapshot(page, server)
-    for sample in snapshot["telegram"]["history"]:
-        sample.update(active=0, queued=0)
+    at = snapshot["server"]["at"]
+    snapshot["telegram"]["history"] = [
+        {"at": at - 3, "active": 0, "queued": 0},
+        {"at": at, "active": 0, "queued": 0},
+    ]
     fail = False
 
     def respond(route):
