@@ -690,8 +690,10 @@ async def test_folder_worker_restores_demo_write_policy(tmp_path):
 async def test_lower_staging_cap_preserves_admitted_extraction_only(
     tmp_path, monkeypatch, grow
 ):
+    from tgdrive.transfers import staging
+
     manager, ledger, _ = await manager_for(tmp_path)
-    original_check = archives.check_staging
+    original_check = staging.check_staging
     lowered = False
     admitted = 0
 
@@ -706,7 +708,7 @@ async def test_lower_staging_cap_preserves_admitted_extraction_only(
                 admitted = size
                 settings.staging_budget_bytes = settings.upload_limit = 1
 
-    monkeypatch.setattr(archives, "check_staging", check)
+    monkeypatch.setattr(staging, "check_staging", check)
     try:
         entries = [("first.txt", b"one")]
         if grow:

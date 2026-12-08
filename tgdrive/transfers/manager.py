@@ -12,8 +12,10 @@ import stat
 import time
 from collections.abc import Awaitable, Callable, Iterable
 from contextlib import nullcontext, suppress
+from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, TypeGuard
+from weakref import WeakValueDictionary
 
 import aiofiles
 from fastapi import UploadFile
@@ -42,6 +44,7 @@ from tgdrive.transfers.staging import (
     StorageUnavailable,
     check_staging,
     check_staging_capacity,
+    pending_staging_claim,
     reserve_staging,
     staging_usage,
 )
@@ -191,6 +194,9 @@ class TransferManager:
         self._semaphore = asyncio.Semaphore(settings.max_concurrent_transfers)
         self._torrent_slots = asyncio.Semaphore(settings.max_concurrent_transfers)
         self._pending_staging: dict[str, int] = {}
+        self._bot_receipt_locks: WeakValueDictionary[str, asyncio.Lock] = (
+            WeakValueDictionary()
+        )
         self._archive_cleanup_pending: set[str] = set()
         self._settled_startup_uploads = False
 
@@ -585,17 +591,17 @@ class TransferManager:
                         return written
 
                     retained_written = await asyncio.to_thread(allocated_payload_bytes)
-                    check_staging(
+                    reserve_staging(
                         self.settings,
                         self,
                         chosen_size,
+                        partial(context.__setitem__, "staging_size"),
                         exclude=record.id,
                         written=retained_written,
                     )
                     context.update(
                         name=manifest.name,
                         torrent_manifest=saved,
-                        staging_size=chosen_size,
                         staging_written=retained_written,
                     )
                     await self.registry.update(
@@ -1150,44 +1156,40 @@ class TransferManager:
             await _worker(self._check_upload_allowed)
         binding = await _worker(self.store.upload_destination, destination)
         destination = binding["path"]
-        reserve = transfer_id not in self._pending_staging and all(
-            item.id != transfer_id for item in self.registry.staging_records()
-        )
-        if reserve:
-            limit = await current_upload_limit(self.settings, self.pool)
-            if size > limit:
-                raise TransferTooLarge(f"file exceeds the {limit}-byte upload limit")
-            check_staging(self.settings, self, size)
-            # Reserve before journal creation yields, including concurrent bot imports.
-            self._pending_staging[transfer_id] = size
-        try:
-            record = await self.registry.create(
-                "downloading",
-                total=size,
-                transfer_id=transfer_id,
-                context=dict(
-                    kind="receiving",
-                    source_kind="telegram",
-                    local_path=str(local_path),
-                    destination=destination,
-                    destination_id=binding["id"],
-                    name=file_name,
-                    staging_size=size,
-                    staging_written=0,
-                ),
-            )
-        finally:
-            if reserve:
-                self._pending_staging.pop(transfer_id, None)
-        # A replayed message reuses the existing job instead of downloading again.
-        if record.task is not None or record.terminal:
+        # Two deliveries of the same message must share its admission, even
+        # while resolving the live limit or waiting for the journal to commit.
+        async with self._bot_receipt_locks.setdefault(transfer_id, asyncio.Lock()):
+            try:
+                record = self.registry.get(transfer_id)
+            except KeyError:
+                record = None
+            if record is None:
+                limit = await current_upload_limit(self.settings, self.pool)
+                if size > limit:
+                    raise TransferTooLarge(
+                        f"file exceeds the {limit}-byte upload limit"
+                    )
+                with pending_staging_claim(self, transfer_id, size):
+                    record = await self.registry.create(
+                        "downloading",
+                        total=size,
+                        transfer_id=transfer_id,
+                        context=dict(
+                            kind="receiving",
+                            source_kind="telegram",
+                            local_path=str(local_path),
+                            destination=destination,
+                            destination_id=binding["id"],
+                            name=file_name,
+                            staging_size=size,
+                            staging_written=0,
+                        ),
+                    )
+            if record.task is None and not record.terminal:
+                self.registry.spawn(
+                    record.id, lambda item: self._receive_telegram_file(item, download)
+                )
             return record
-
-        # Spawning synchronously gives concurrent replays one task to await.
-        self.registry.spawn(
-            record.id, lambda item: self._receive_telegram_file(item, download)
-        )
-        return record
 
     async def _receive_telegram_file(self, record, download) -> None:
         local_path = Path(record.context["local_path"])
@@ -1209,6 +1211,7 @@ class TransferManager:
             await self.registry.update(
                 record.id, status=TransferStatus.RUNNING, phase="downloading"
             )
+            await self._check_capacity(local_path.parent)
             await download(local_path, progress)
             if record.cancel_event.is_set():
                 raise TransferCancelled("Transfer cancelled")
