@@ -279,7 +279,7 @@ and reconciliation are in [the transfer pipeline](architecture.md#from-a-browser
 | --- | --- | --- |
 | `POST /api/v1/uploads` | `name`, `parent_id`, `total_size`, optional `folder_upload`: create a receipt | `201`; `413` too large; `507` no staging space |
 | `GET /api/v1/uploads/{upload_id}` | Current receipt with chunk checksums | `410` for an expired or interrupted receipt |
-| `HEAD /api/v1/uploads/{upload_id}` | `Upload-Offset`, `Upload-Length` headers | |
+| `HEAD /api/v1/uploads/{upload_id}` | `Upload-Offset`, `Upload-Length` headers | An interrupted receipt returns `410` with `Upload-Error: UPLOAD_INTERRUPTED` |
 | `PATCH /api/v1/uploads/{upload_id}` | Raw `application/octet-stream` chunk with `Upload-Offset` | `204`; `409 UPLOAD_OFFSET_CHANGED`; `413` chunk above 8 MiB; `415` wrong content type; `422` invalid offset/chunk; empty `499` on a disconnected chunk body |
 | `POST /api/v1/uploads/{upload_id}/complete` | Hand the file to a server job | `202 {id, job}`; repeats return the same job |
 | `POST /api/v1/uploads/{upload_id}/cancel` | Cancel the receipt | |

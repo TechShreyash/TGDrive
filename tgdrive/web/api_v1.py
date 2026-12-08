@@ -209,9 +209,16 @@ def register_routes(
         return manager.uploads
 
     @app.exception_handler(UploadError)
-    async def upload_error(_request: Request, exc: UploadError) -> JSONResponse:
+    async def upload_error(request: Request, exc: UploadError) -> JSONResponse:
+        headers = (
+            {"Upload-Error": exc.code}
+            if request.method == "HEAD" and exc.code == "UPLOAD_INTERRUPTED"
+            else None
+        )
         return JSONResponse(
-            {"detail": str(exc), "code": exc.code}, status_code=exc.status
+            {"detail": str(exc), "code": exc.code},
+            status_code=exc.status,
+            headers=headers,
         )
 
     @app.get("/api/v1/session")

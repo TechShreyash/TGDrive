@@ -176,6 +176,7 @@ export function safeTransferMetadata(transfers: Transfer[]) {
             total,
             uploadId,
             jobId,
+            interruptedUploadRecovery,
             remoteRequestId,
             kind,
             initiatedHere,
@@ -199,6 +200,9 @@ export function safeTransferMetadata(transfers: Transfer[]) {
             total,
             uploadId,
             jobId,
+            ...(interruptedUploadRecovery === "start_again"
+                ? { interruptedUploadRecovery }
+                : {}),
             remoteRequestId,
             kind,
             initiatedHere,
@@ -1486,6 +1490,7 @@ export class TransferManager {
         if (
             !this.reconcileDeviceTransfer(item) ||
             item.jobId ||
+            uploadRestartFailed(item) ||
             ["completed", "cancelled", "cancelling"].includes(item.state)
         ) {
             this.publish(false);
@@ -1526,6 +1531,7 @@ export class TransferManager {
         const pending = batch.filter(
             (item) =>
                 !item.jobId &&
+                !uploadRestartFailed(item) &&
                 (item.state === "awaiting_file" || item.state === "error"),
         );
         const folderBatch = batch.some((item) => Boolean(item.folderUpload));
@@ -2041,6 +2047,23 @@ export class TransferManager {
                 // Its polled job remains authoritative over late device-request errors.
                 this.refreshJobs();
             } else if (
+                item.uploadId &&
+                !["cancelling", "cancelled"].includes(item.state) &&
+                error instanceof ApiError &&
+                error.status === 410 &&
+                error.code === "UPLOAD_INTERRUPTED"
+            ) {
+                this.update(item.key, {
+                    jobId: item.uploadId,
+                    file: undefined,
+                    state: "error",
+                    stage: "interrupted",
+                    phase: "Failed · interrupted by restart",
+                    interruptedUploadRecovery: "start_again",
+                    error: errorMessage(error),
+                });
+                this.refreshJobs();
+            } else if (
                 this.enabled &&
                 !this.admissionPaused &&
                 !item.controller?.signal.aborted &&
@@ -2180,6 +2203,15 @@ export class TransferManager {
             });
             if (!head.ok) {
                 expireSession(head.status);
+                if (
+                    head.status === 410 &&
+                    head.headers.get("Upload-Error") === "UPLOAD_INTERRUPTED"
+                )
+                    throw new ApiError(
+                        "TGDrive stopped before this transfer finished. Start a new upload.",
+                        head.status,
+                        "UPLOAD_INTERRUPTED",
+                    );
                 throw new ApiError(
                     head.status === 404 || head.status === 410
                         ? "This upload is no longer available. Start a new upload."

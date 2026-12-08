@@ -243,7 +243,7 @@ bytes and retry the existing job when needed.
 <details>
 <summary>Why an upload may need its original account</summary>
 
-Failed accounts are excluded from new work. Healthy accounts can serve eligible reads. An upload part can switch accounts only before dispatch. After dispatch, TGDrive keeps its sender, request ID and staged bytes for retries during the same server run. If the sender loses access, restore it in Connections before retrying. If TGDrive restarts, check My Files and start a new upload for any missing file.
+Failed accounts are excluded from new work. Healthy accounts can serve eligible reads. An upload part can switch accounts only before dispatch. After dispatch, TGDrive keeps its sender, request ID and staged bytes for retries during the same server run. If the sender loses access, restore it in Connections before retrying. If TGDrive restarts during a browser upload, check My Files and start a new upload if the file is missing.
 
 The independent backup bot has separate credentials and permissions; check its [backup status](backup-recovery.md) too.
 

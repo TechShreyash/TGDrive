@@ -1015,6 +1015,7 @@ export function CollapsedTransferSummary({
 }
 
 function batchStatus(batch: TransferBatch, deviceStage: boolean) {
+    if (batch.items.every(uploadRestartFailed)) return batch.failed + " failed";
     const counts = [
         deviceStage
             ? batch.device.pending
@@ -1084,6 +1085,7 @@ export function BatchTransfer({
             batch.items.some(
                 (item) =>
                     !item.historyOnly &&
+                    !uploadRestartFailed(item) &&
                     !["remote", "torrent", "delete"].includes(
                         item.kind || "",
                     ) &&
@@ -1669,8 +1671,11 @@ function TransferRow({
                   restore_staging:
                       "Restore the staged file on the server before retrying this upload.",
               }[item.interruptedUploadRecovery]
-            : undefined;
+            : uploadRestartFailed(item) && !item.error
+              ? "Start a new upload."
+              : undefined;
     const needsOriginal =
+        !uploadRestartFailed(item) &&
         !["remote", "torrent"].includes(item.kind || "") &&
         (item.state === "awaiting_file" ||
             (item.state === "error" && !item.jobId && !item.file));

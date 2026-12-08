@@ -305,17 +305,19 @@ async def test_lost_response_replays_same_sender_random_id_skips_confirmed_parts
         await dispose(manager)
 
 
-async def test_process_restart_reconciles_ambiguous_part_and_reuses_plan(tmp_path):
+async def test_process_restart_closes_ambiguous_part_without_telegram_cleanup(tmp_path):
     manager, ledger = await manager_for(tmp_path)
     ledger.hold = True
     source = staged(manager, b"abcdefghij")
     record = await manager.enqueue_upload(source, "/", "ten.bin", 10)
     await asyncio.wait_for(ledger.dispatched.wait(), 2)
-    original = [
-        (p["random_id"], p["sha256"]) for p in record.context["multipart_plan"]["parts"]
+    plan = [
+        (part["random_id"], part["sha256"])
+        for part in record.context["multipart_plan"]["parts"]
     ]
     identity = record.id
     await manager.close()
+    requests, messages = dict(ledger.requests), dict(ledger.messages)
     manager.registry.close()
     manager.store.close()
     await manager.pool.stop()
@@ -335,16 +337,16 @@ async def test_process_restart_reconciles_ambiguous_part_and_reuses_plan(tmp_pat
         row = recovered.registry.get(identity)
         assert row.status == TransferStatus.ERROR
         assert row.task is None
-        row = await recovered.retry_job(identity)
-        assert row.task is not None
-        await row.task
-        assert row.status == TransferStatus.COMPLETED
+        with pytest.raises(ValueError, match="Start a new upload"):
+            await recovered.retry_job(identity)
         assert [
-            (p["random_id"], p["sha256"])
-            for p in row.context["multipart_plan"]["parts"]
-        ] == original
-        assert len(ledger.requests) == len(ledger.messages) == 3
-        assert len(stored(recovered)["parts"]) == 3
+            (part["random_id"], part["sha256"])
+            for part in row.context["multipart_plan"]["parts"]
+        ] == plan
+        assert ledger.requests == requests
+        assert ledger.messages == messages
+        assert recovered.store.list_directory("/") == {}
+        assert not source.exists()
     finally:
         await dispose(recovered)
 
@@ -710,9 +712,13 @@ async def test_restart_restores_flood_cooldown_from_terminal_error_job(tmp_path)
     )
     try:
         await recovered.recover()
-        resumed = recovered.registry.get(failed.id)
-        assert resumed.task is not None
-        assert resumed.context["multipart_plan"]["parts"][0]["retry_at"] > time.time()
+        interrupted = recovered.registry.get(failed.id)
+        assert interrupted.status is TransferStatus.ERROR
+        assert interrupted.task is None
+        assert (
+            interrupted.context["multipart_plan"]["parts"][0]["retry_at"] > time.time()
+        )
+        assert not source.exists()
         before = len(ledger.calls)
         fresh = manager.cache_dir / "new.upload"
         fresh.write_bytes(b"x")
@@ -723,7 +729,7 @@ async def test_restart_restores_flood_cooldown_from_terminal_error_job(tmp_path)
         assert ledger.calls[-1][0] == "bot-two"
         assert all(call[0] != "bot-one" for call in ledger.calls[before:])
         assert time.time() < failed.context["multipart_plan"]["parts"][0]["retry_at"]
-        assert not resumed.task.done()
+        assert interrupted.task is None
     finally:
         await dispose(recovered)
 

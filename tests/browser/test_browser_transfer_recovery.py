@@ -77,10 +77,22 @@ def test_interrupted_uploads_show_the_right_recovery_action(
                 ("ended", "start_again"),
             )
         ]
+        stopped_folder = {
+            "id": "restart-test-folder",
+            "name": "Stopped folder",
+            "root_path": "/restart-test-folder",
+            "created_at": 1,
+        }
+        jobs[-1]["folder_upload"] = stopped_folder
         seed_recovery(
             page,
             [
-                recovery_row("ended.bin", uploadId="ended"),
+                recovery_row(
+                    "ended.bin",
+                    uploadId="ended",
+                    relativePath="Stopped folder/ended.bin",
+                    folderUpload=stopped_folder,
+                ),
                 recovery_row("pending.bin", uploadId="pending"),
             ],
         )
@@ -132,6 +144,10 @@ def test_interrupted_uploads_show_the_right_recovery_action(
         )
         expect(missing.get_by_role("button", name="Retry missing.bin")).to_have_count(0)
         expect(missing.get_by_role("button", name="Cancel missing.bin")).to_be_visible()
+        stopped = page.locator(".transfer-batch").filter(has_text="Stopped folder")
+        expect(stopped.locator(".transfer-batch-status")).to_have_text("1 failed")
+        if stopped.get_by_role("button", name="Show Files", exact=True).count():
+            stopped.get_by_role("button", name="Show Files", exact=True).click()
         expect(ended).to_have_attribute("data-status", "error")
         expect(ended).to_contain_text("Failed · interrupted by restart")
         expect(ended).to_contain_text("Start a new upload")

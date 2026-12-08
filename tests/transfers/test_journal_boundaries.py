@@ -192,7 +192,7 @@ async def test_cancel_flags_wait_for_ack_and_keep_parallel_part_references(
     assert bool(saved.get("cancel_requested")) is (not fail)
 
 
-async def test_complete_receipt_recovers_if_process_stops_before_spawn(
+async def test_complete_receipt_fails_if_process_stops_before_spawn(
     tmp_path, monkeypatch
 ):
     manager, store, _telegram, pool = await make_manager(tmp_path)
@@ -226,12 +226,12 @@ async def test_complete_receipt_recovers_if_process_stops_before_spawn(
         recovered.uploads = ResumableUploads(manager.settings, recovered)
         await recovered.recover()
         job = recovered.registry.get(receipt["id"])
-        assert job.task is not None
-        await job.task
-        assert job.status == TransferStatus.COMPLETED
-        assert store.has_file_operation(job.id)
-        assert len(store.list_directory("/")) == 1
-        assert recovered.uploads.get_unchecked(job.id)["state"] == "finished"
+        assert job.task is None
+        assert job.status == TransferStatus.ERROR
+        assert job.requires_new_upload
+        assert not store.has_file_operation(job.id)
+        assert store.list_directory("/") == {}
+        assert recovered.uploads.get_unchecked(job.id)["state"] == "failed"
         assert not uploads.path(job.id).exists()
     finally:
         if recovered is not None:
