@@ -165,9 +165,8 @@ status cases are in `tests/browser/test_browser_preview_player.py`.
 <details>
 <summary>Full lint, tests, security and build checks</summary>
 
-First start a [disposable MongoDB replica set](#opt-in-mongodb-replica-set-tests)
-and export its two test variables. The coverage command below needs that opt-in;
-never point it at your deployment database.
+The coverage command uses Docker to start and remove a
+[disposable MongoDB replica set](#opt-in-mongodb-replica-set-tests).
 
 On WSL, check the filesystem with `findmnt -T /tmp` before running full suites
 alongside browser tests. If `/tmp` is a RAM filesystem, point `TMPDIR` at a
@@ -183,7 +182,7 @@ npm run build --prefix website
 uv run --frozen --all-groups pyright
 uv run --frozen --all-groups ruff check tgdrive tests scripts
 uv run --frozen --all-groups ruff format --check tgdrive tests scripts
-uv run --frozen --all-groups python -m pytest -W error \
+bash scripts/with-test-mongo.sh uv run --frozen --all-groups python -m pytest -W error \
   --cov=tgdrive --cov-report=term-missing
 uv run --frozen --all-groups bandit -c pyproject.toml -r tgdrive
 uv run --frozen --all-groups pip-audit --strict
@@ -249,30 +248,22 @@ thumbnail rendering tests require FFmpeg and Poppler.
 <details>
 <summary>Opt-in MongoDB replica-set tests</summary>
 
-Use a disposable local replica set or a dedicated test URI:
-The higher open-file limit accommodates the suite's many temporary collections.
+From the repository root, run the tests through the same Docker harness used in CI.
 
 ```bash
-docker run -d --name tgdrive-test-mongo -p 127.0.0.1:27017:27017 \
-  --ulimit nofile=64000:64000 \
-  mongo:8.0 --replSet tgdrive-test --bind_ip_all
-until docker exec -e HOME=/tmp tgdrive-test-mongo mongosh --quiet --eval 'db.adminCommand({ping:1})'; do sleep 1; done
-docker exec -e HOME=/tmp tgdrive-test-mongo mongosh --quiet --eval \
-  'rs.initiate({_id:"tgdrive-test",members:[{_id:0,host:"localhost:27017"}]})'
-until docker exec -e HOME=/tmp tgdrive-test-mongo mongosh --quiet --eval \
-  'if (!db.hello().isWritablePrimary) { quit(1); }'; do sleep 1; done
-export TGDRIVE_MONGO_TESTS=1
-export TGDRIVE_TEST_MONGODB_URI='mongodb://127.0.0.1:27017/?replicaSet=tgdrive-test&directConnection=true'
-uv run --frozen --all-groups python -Werror -m pytest tests/storage/test_mongodb.py -q
+bash scripts/with-test-mongo.sh uv run --frozen --all-groups python -Werror -m pytest \
+  tests/storage/test_mongodb.py -q
 ```
 
-Tests require `TGDRIVE_TEST_MONGODB_URI`, never infer the deployment URI, and
-create/clean only exact random `tgdrive_test_` databases. CI uses its own replica
-set. Never use the application's real database. Remove the disposable server:
+The harness starts a pinned MongoDB image on a dedicated Docker network with a
+64,000 open-file limit and publishes a free loopback port. It waits for a writable
+primary, then passes `TGDRIVE_MONGO_TESTS=1` and `TGDRIVE_TEST_MONGODB_URI` to the
+command. It removes the container, volumes and network on exit. Startup failures
+print the container state and recent MongoDB logs before cleanup.
 
-```bash
-docker rm -f tgdrive-test-mongo
-```
+To use a replica set you manage separately, set both variables for the test
+command. Use a dedicated test URI. Tests use only explicitly configured test
+URIs and create randomly named `tgdrive_test_` databases for cleanup.
 
 </details>
 
@@ -298,15 +289,8 @@ The [CI workflow](../.github/workflows/ci.yml) keeps routine pushes focused:
 
 All Python jobs use **3.14.8**, the sole supported runtime pinned in
 `.python-version` and the Docker image. There is no older-version test matrix.
-The backend job temporarily uses Ubuntu 22.04 for its older kernel. The pinned
-MongoDB 8.0.34 image rejects some newer Ubuntu runner kernels; its
-[Ubuntu kernel-detection fix](https://jira.mongodb.org/browse/SERVER-131779)
-is assigned to 8.0.35. Return this job to 24.04 after verifying a compatible image,
-before [22.04 retires on 17 April 2027](https://github.com/actions/runner-images/issues/14254).
-A startup failure records the container state and logs before stopping;
-application tests require a writable isolated replica set.
-Its shell probes keep their temporary home in `/tmp`, outside the entrypoint's
-data-directory ownership pass, so short-lived shell lock files cannot abort startup.
+The backend job uses Ubuntu 24.04 and the
+[disposable MongoDB harness](#opt-in-mongodb-replica-set-tests).
 
 Pushes confined to Markdown, `docs/` or `LICENSE` skip automatic CI. Every pull
 request runs CI, including documentation-only changes, so required merge checks
