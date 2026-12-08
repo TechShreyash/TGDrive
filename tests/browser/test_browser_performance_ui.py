@@ -1050,6 +1050,9 @@ def test_performance_live_readings_expire_independently_of_chart_history(
         inspect.press("Home")
         expect(reading).to_have_text(before)
         pending.pop().fulfill(status=503, json={"detail": "Snapshot unavailable"})
+        expect(page.locator("#performance").get_by_role("alert")).to_contain_text(
+            "Snapshot unavailable"
+        )
         expect(reading).to_have_text(before)
     finally:
         for route in pending:
@@ -1737,7 +1740,11 @@ def test_upload_headroom_expires_with_refresh_pending(
                 },
             }
             summary["sampled_at"] = snapshot["server"]["at"]
+            last_reading = page.locator(".performance-update span")
+            previous_reading = last_reading.inner_text()
+            snapshot["server"]["sampled_at"] -= 30
             held_requests.pop().fulfill(json=snapshot)
+            expect(last_reading).not_to_have_text(previous_reading)
             media = page.get_by_role("region", name="Disk and caches", exact=True)
             verified = media.get_by_text(
                 "Verified free disk space", exact=True
