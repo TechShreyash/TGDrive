@@ -807,6 +807,28 @@ class ReplicaTransport:
             )
         return digest.hexdigest()
 
+    async def _verify_capsule(self, channel, message_id, size, digest, filename):
+        _, document = await self._get(channel, message_id)
+        if (
+            self._capsule(document, filename) != size
+            or await self._read_to(document, None, size) != digest
+        ):
+            raise ReplicaTransportError(
+                "The remote recovery archive checksum did not match. "
+                "The previous confirmed recovery point has been preserved.",
+                "REPLICA_VERIFY_FAILED",
+            )
+
+    async def verify_capsule(
+        self, channel: int, message_id: int, size: int, digest: str
+    ) -> None:
+        """Recheck the acknowledged encrypted file without staging another copy."""
+        self._ready()
+        channel, message_id = _channel(channel), _message(message_id)
+        async with self._lock, self._guard(180):
+            await self.inspect(channel, writable=False)
+            await self._verify_capsule(channel, message_id, size, digest, BACKUP_NAME)
+
     async def _publish(
         self,
         channel: int,
@@ -816,7 +838,10 @@ class ReplicaTransport:
         caption: str,
         pin: bool,
         filename: str,
-    ) -> int:
+        expected_size: int,
+        expected_sha256: str,
+        can_pin: Callable[[], Awaitable[bool]] | None,
+    ) -> int | None:
         client = self._ready()
         channel, random_id, path = _channel(channel), _random(random_id), Path(path)
         if not isinstance(caption, str) or len(caption) > 1024:
@@ -835,6 +860,11 @@ class ReplicaTransport:
                 digest = await _worker(
                     lambda: hashlib.file_digest(source, "sha256").hexdigest()
                 )
+                if size != expected_size or digest != expected_sha256:
+                    raise ReplicaTransportError(
+                        "The staged recovery archive changed before publication.",
+                        "REPLICA_VERIFY_FAILED",
+                    )
                 source.seek(0)
                 uploaded = await self._request(
                     "upload_recovery_bundle",
@@ -864,26 +894,27 @@ class ReplicaTransport:
                 ),
             )
             identity = await self._sent(channel, result, random_id)
-            _, document = await self._get(channel, identity)
-            if (
-                self._capsule(document, filename) != size
-                or await self._read_to(document, None, size) != digest
-            ):
-                raise ReplicaTransportError(
-                    "The remote recovery archive checksum did not match. "
-                    "The previous confirmed recovery point has been preserved.",
-                    "REPLICA_VERIFY_FAILED",
-                )
+            await self._verify_capsule(
+                channel, identity, expected_size, expected_sha256, filename
+            )
             if pin:
-                await self._request(
-                    "messages.updatePinnedMessage",
-                    self._client,
-                    functions.messages.UpdatePinnedMessageRequest(
-                        peer=peer,
-                        id=identity,
-                        silent=True,
-                    ),
-                )
+
+                async def pin_checkpoint():
+                    if can_pin is not None and not await can_pin():
+                        return False
+                    await client(
+                        functions.messages.UpdatePinnedMessageRequest(
+                            peer=peer,
+                            id=identity,
+                            silent=True,
+                        )
+                    )
+                    return True
+
+                if not await self._request(
+                    "messages.updatePinnedMessage", pin_checkpoint
+                ):
+                    return None
             return identity
 
     async def _download(
@@ -963,8 +994,17 @@ class ReplicaTransport:
         )
 
     async def publish(
-        self, channel: int, path: Path, *, random_id: int, caption: str, pin: bool
-    ) -> int:
+        self,
+        channel: int,
+        path: Path,
+        *,
+        random_id: int,
+        caption: str,
+        pin: bool,
+        expected_size: int,
+        expected_sha256: str,
+        can_pin: Callable[[], Awaitable[bool]] | None = None,
+    ) -> int | None:
         return await self._publish(
             channel,
             path,
@@ -972,4 +1012,7 @@ class ReplicaTransport:
             caption=caption,
             pin=pin,
             filename=BACKUP_NAME,
+            expected_size=expected_size,
+            expected_sha256=expected_sha256,
+            can_pin=can_pin,
         )
