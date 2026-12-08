@@ -136,11 +136,8 @@ async def test_startup_tunes_restored_staging_before_transfer_or_bot_admission(
     job_id = "r" * 24
     area = "torrents" if kind == "torrent" else "archives"
     directory = config.resolved_cache_dir / area / job_id
-    interrupted = kind == "torrent"
-    reserved = 6 * gib if writer_running or not interrupted else 0
-    remaining = 0 if interrupted else 2 * gib
-    allocated = reserved - remaining
-    expected_budget = 3 * gib + allocated
+    reserved = 6 * gib if writer_running else 0
+    expected_budget = 3 * gib + reserved
     directory.mkdir(parents=True)
     mongo_backend.db.jobs = Collection()
     mongo_backend.db.jobs.insert_one(
@@ -197,11 +194,10 @@ async def test_startup_tunes_restored_staging_before_transfer_or_bot_admission(
 
     async def recover(manager):
         assert manager is runtime.transfers
-        assert manager.registry.get(job_id).status == (
-            "error" if interrupted else "queued"
-        )
+        job = manager.registry.get(job_id)
+        assert job.status == "error" and job.phase == "interrupted"
         assert directory.exists() == bool(reserved)
-        assert staging_usage(manager) == (reserved, remaining)
+        assert staging_usage(manager) == (reserved, 0)
         assert config.staging_budget_bytes == config.max_file_size == expected_budget
         assert manager.registry.get("b" * 32).status == "error"
         assert config.min_free_bytes == 5 * gib
@@ -209,7 +205,7 @@ async def test_startup_tunes_restored_staging_before_transfer_or_bot_admission(
         check_staging(config, manager, 0)
         assert (
             runtime.governor.snapshot()["measurements"]["staging_allocated_bytes"]
-            == allocated
+            == reserved
         )
         admissions.append("recover")
 

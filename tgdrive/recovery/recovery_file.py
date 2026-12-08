@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import copy
 import json
 import math
@@ -11,10 +12,11 @@ import zlib
 from functools import partial
 from pathlib import Path
 
-from bson import BSON, json_util
+from bson import BSON, Decimal128, json_util
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from tgdrive.storage.mongo_store import MongoStore, catalog_counters
+from tgdrive.storage.store import SCHEMA_VERSION
 
 MAGIC = b"TGDRIVE-BACKUP-2\n"
 LEGACY_MAGICS = (b"TGDRIVE-MONGO-1\n", b"TGDRIVE-REPLICA-1\n")
@@ -23,6 +25,7 @@ MAX_RECOVERY_BYTES = MAX_EXPANDED_BYTES + 64 * 1024
 MAX_STAGED_RECOVERY_BYTES = 2000 * 1024**2
 MAX_DATABASE_BYTES = MAX_EXPANDED_BYTES // 2
 MAX_DATABASE_RECORDS = 10_000
+_JSON_OPTIONS = json_util.JSONOptions(tz_aware=True)
 _TOKEN = re.compile(r"[1-9][0-9]{4,14}:[A-Za-z0-9_-]{20,}")
 
 
@@ -35,6 +38,22 @@ class LegacyRecoveryFile(ValueError):
             or "This recovery format requires tagged v2.2 tooling. Preserve "
             "the original archive and key; restore into isolated MongoDB, then upgrade."
         )
+
+
+def validate_catalog_record(catalog):
+    """Apply the same catalog metadata and version rules for both V2 readers."""
+    version = catalog.get("schema_version")
+    if version == 4:
+        raise LegacyRecoveryFile(
+            "This is a TGDrive 2.2 recovery file. Preserve it and its original "
+            "key; restore with tagged v2.2 into isolated MongoDB, then upgrade."
+        )
+    if type(version) is not int or version != SCHEMA_VERSION:
+        raise ValueError("Invalid recovery catalog schema")
+    MongoStore._validate_snapshot_metadata(catalog)
+    channel = catalog.get("storage_channel_id")
+    if type(channel) is not int or not -(1 << 63) <= channel < 0:
+        raise ValueError("Invalid recovery source channel")
 
 
 def sanitize_database(records):
@@ -267,18 +286,98 @@ def encode_recovery_file(payload, key):
     return encrypted
 
 
+def decode_recovery_object(value, *, allow_nonfinite=False):
+    """Reject representations PyMongo helpfully coerces or silently discards."""
+    for field, bits in (("$numberInt", 32), ("$numberLong", 64)):
+        if field in value:
+            number = value[field]
+            if (
+                not isinstance(number, str)
+                or len(number) > 20
+                or re.fullmatch(r"-?(0|[1-9][0-9]*)", number) is None
+                or not -(1 << (bits - 1)) <= int(number) < 1 << (bits - 1)
+            ):
+                raise ValueError("Invalid recovery BSON integer")
+    if "$binary" in value:
+        binary = value["$binary"]
+        if "$type" in value:
+            if set(value) != {"$binary", "$type"} or type(value["$type"]) is bool:
+                raise ValueError("Invalid recovery BSON binary")
+            encoded = binary
+        else:
+            if (
+                set(value) != {"$binary"}
+                or not isinstance(binary, dict)
+                or set(binary) != {"base64", "subType"}
+            ):
+                raise ValueError("Invalid recovery BSON binary")
+            encoded = binary["base64"]
+        if not isinstance(encoded, str):
+            raise ValueError("Invalid recovery BSON binary")
+        try:
+            base64.b64decode(encoded.encode("ascii"), validate=True)
+        except ValueError as error:
+            raise ValueError("Invalid recovery BSON binary") from error
+    if "$undefined" in value and (
+        set(value) != {"$undefined"} or value["$undefined"] is not True
+    ):
+        raise ValueError("Invalid recovery BSON undefined value")
+    if "$date" in value and (
+        isinstance(value["$date"], bool) or not isinstance(value["$date"], (str, int))
+    ):
+        raise ValueError("Invalid recovery BSON date")
+    if "$timestamp" in value:
+        timestamp = value["$timestamp"]
+        if (
+            not isinstance(timestamp, dict)
+            or set(timestamp) != {"t", "i"}
+            or any(
+                isinstance(number, bool)
+                or not isinstance(number, int)
+                or not 0 <= number < 2**32
+                for number in timestamp.values()
+            )
+        ):
+            raise ValueError("Invalid recovery BSON timestamp")
+    for field, options_field in (
+        ("$regex", "$options"),
+        ("$regularExpression", "options"),
+    ):
+        if field in value:
+            expression = value if field == "$regex" else value[field]
+            if not isinstance(expression, dict):
+                raise ValueError("Invalid recovery BSON regular expression")
+            options = expression.get(options_field, "")
+            if (
+                not isinstance(options, str)
+                or re.fullmatch(r"[ilmsux]*", options) is None
+            ):
+                raise ValueError("Invalid recovery BSON regular expression options")
+            if field == "$regex" and set(value) - {"$regex", "$options"}:
+                raise ValueError("Invalid recovery BSON regular expression fields")
+    result = json_util.object_hook(value, json_options=_JSON_OPTIONS)
+    if not allow_nonfinite:
+        if isinstance(result, float) and not math.isfinite(result):
+            raise ValueError("Non-finite recovery number")
+        if isinstance(result, Decimal128) and not result.to_decimal().is_finite():
+            raise ValueError("Non-finite recovery decimal")
+    return result
+
+
 def _object(pairs):
     result = {}
     for key, value in pairs:
         if key in result:
             raise ValueError("Duplicate recovery field")
         result[key] = value
-    value = json_util.object_hook(
-        result, json_options=json_util.JSONOptions(tz_aware=True)
-    )
-    if isinstance(value, float) and not math.isfinite(value):
+    return decode_recovery_object(result)
+
+
+def _finite_float(value):
+    number = float(value)
+    if not math.isfinite(number):
         raise ValueError("Non-finite recovery number")
-    return value
+    return number
 
 
 def _constant(_value):
@@ -316,7 +415,10 @@ def decode_recovery_file(content, key):
         ):
             raise ValueError
         value = json_util.loads(
-            raw, object_pairs_hook=_object, parse_constant=_constant
+            raw,
+            object_pairs_hook=_object,
+            parse_constant=_constant,
+            parse_float=_finite_float,
         )
         required = {
             "format",
@@ -339,22 +441,13 @@ def decode_recovery_file(content, key):
             raise ValueError
         _validate_timestamp(value["created_at"])
         database = value["database"]
-        if (
-            isinstance(database, dict)
-            and isinstance(database.get("catalog"), list)
-            and database["catalog"]
-            and database["catalog"][0].get("schema_version") == 4
-        ):
-            raise LegacyRecoveryFile(
-                "This is a TGDrive 2.2 recovery file. Preserve it and its original "
-                "key; restore with tagged v2.2 into isolated MongoDB, then upgrade."
-            )
+        catalogs = database["catalog"]
+        if not isinstance(catalogs, list) or len(catalogs) != 1:
+            raise ValueError("Recovery snapshot requires exactly one catalog")
+        validate_catalog_record(catalogs[0])
         if sanitize_database(database) != database:
             raise ValueError
         original = snapshot_catalog(database)
-        channel = original.get("storage_channel_id")
-        if type(channel) is not int or not -(1 << 63) <= channel < 0:
-            raise ValueError
         _credentials(value["credentials"])
         replica = value["replica"]
         if replica is not None:

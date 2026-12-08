@@ -3205,42 +3205,56 @@ class MongoStore:
             raise ValidationError("Deletion batch has no matching intent")
         return list(headers.values())
 
+    @staticmethod
+    def _portable_node(row):
+        """Derive one catalog node for bounded and disk-backed readers."""
+        from tgdrive.storage.pdf_progress import validate_pdf_state
+        from tgdrive.storage.video_progress import validate_video_state
+
+        validate_video_state(row)
+        validate_pdf_state(row)
+        identity = row["_id"]
+        if row.get("id", identity) != identity or row.get("name_key") != _name_key(
+            row["name"]
+        ):
+            raise CorruptStoreError("Catalog node identity or index is invalid")
+        starred = row.get("starred", False)
+        if type(starred) is not bool:
+            raise ValidationError("starred must be a boolean")
+        value = {
+            "id": identity,
+            "name": row["name"],
+            "type": row["kind"],
+            "upload_date": row["upload_date"],
+            "trashed": row["trashed"],
+            "share_hashes": [],
+        }
+        if starred:
+            value["starred"] = True
+        if row["kind"] == "file":
+            value.update(message_id=row["message_id"], size=row["size"])
+            parts, checksum = row.get("parts"), row.get("sha256")
+            if parts is not None:
+                value["parts"] = parts
+            if checksum is not None:
+                value["sha256"] = checksum
+            if row.get("poster") is not None:
+                value["poster"] = row["poster"]
+        else:
+            value["children"] = {}
+        return value
+
     @classmethod
     def _portable(cls, metadata, nodes, shares, operations, deletions, preparations):
         """Portable schema-5 catalog from raw rows; also validates their shape."""
         try:
             portable, parents = {}, {}
-            from tgdrive.storage.pdf_progress import validate_pdf_state
-            from tgdrive.storage.video_progress import validate_video_state
-
             for row in nodes:
-                validate_video_state(row)
-                validate_pdf_state(row)
-                key = row["_id"]
-                if row.get("id", key) != key or row.get("name_key") != _name_key(
-                    row["name"]
-                ):
-                    raise CorruptStoreError("Catalog node identity or index is invalid")
-                value = {
-                    "id": key,
-                    "name": row["name"],
-                    "type": row["kind"],
-                    "upload_date": row["upload_date"],
-                    "trashed": row["trashed"],
-                    "share_hashes": [],
-                }
-                if row.get("starred"):
-                    value["starred"] = True
-                if row["kind"] == "file":
-                    value.update(message_id=row["message_id"], size=row["size"])
-                    if row.get("parts"):
-                        value["parts"] = copy.deepcopy(row["parts"])
-                    if row.get("sha256"):
-                        value["sha256"] = row["sha256"]
-                    if row.get("poster") is not None:
-                        value["poster"] = copy.deepcopy(row["poster"])
-                else:
-                    value["children"] = {}
+                value = cls._portable_node(row)
+                for field in ("parts", "poster"):
+                    if field in value:
+                        value[field] = copy.deepcopy(value[field])
+                key = value["id"]
                 portable[key] = value
                 parents[key] = row["parent_id"]
             if ROOT_ID not in portable or parents[ROOT_ID] is not None:
@@ -3299,21 +3313,31 @@ class MongoStore:
                 pending.extend(node["children"].values())
         return total
 
+    @staticmethod
+    def _validate_snapshot_metadata(metadata):
+        if (
+            metadata.get("_id") != "catalog"
+            or type(metadata.get("schema_version")) is not int
+            or metadata["schema_version"] != SCHEMA_VERSION
+            or type(metadata.get("generation")) is not int
+            or metadata["generation"] < 0
+            or type(metadata.get("revision")) is not int
+        ):
+            raise ValidationError("Archive catalog metadata is invalid")
+        _validate_id(metadata["drive_id"])
+        _strict_int(metadata["revision"], "revision", 1)
+
     @classmethod
     def validate_snapshot_records(cls, records):
         """Validate archived records and return their portable catalog without I/O."""
         catalogs = records["catalog"]
-        if len(catalogs) != 1 or catalogs[0].get("_id") != "catalog":
+        if len(catalogs) != 1:
             raise CorruptStoreError("Archive catalog metadata is invalid")
         metadata = catalogs[0]
-        if (
-            metadata.get("schema_version") != SCHEMA_VERSION
-            or type(metadata.get("generation")) is not int
-            or metadata["generation"] < 0
-            or type(metadata.get("revision")) is not int
-            or metadata["revision"] < 1
-        ):
-            raise CorruptStoreError("Archive catalog schema or revision is invalid")
+        try:
+            cls._validate_snapshot_metadata(metadata)
+        except ValidationError as error:
+            raise CorruptStoreError("Archive catalog metadata is invalid") from error
         return cls._portable(metadata, *(records[name] for name in _TABLES))
 
     def export(self):

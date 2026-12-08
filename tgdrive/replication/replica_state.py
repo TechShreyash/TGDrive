@@ -9,6 +9,7 @@ import secrets
 import stat
 import threading
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -81,19 +82,20 @@ def private_reader(path):
 
 
 def read_legacy_value(source) -> Any:
-    """Decode arbitrary Extended JSON/BSON values, like json_util.loads."""
+    """Read bounded legacy state while preserving canonical BSON history."""
     import ijson
 
+    from tgdrive.recovery.recovery_file import decode_recovery_object
     from tgdrive.recovery.staged_snapshot import (
         MAX_VALUE_BYTES,
         RecoveryResourceLimit,
         _Parser,
     )
 
-    options = json_util.JSONOptions(tz_aware=True)
+    # Already-persisted history can contain canonical non-finite BSON values.
     parser = _Parser(
         BoundedPrivateReader(source, MAX_VALUE_BYTES),
-        object_hook=lambda value: json_util.object_hook(value, json_options=options),
+        object_hook=partial(decode_recovery_object, allow_nonfinite=True),
     )
     try:
         value = parser.value()
