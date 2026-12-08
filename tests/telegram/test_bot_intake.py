@@ -328,6 +328,41 @@ async def test_restarted_bot_intake_fails_and_a_new_message_imports(tmp_path, st
         await dispose(manager)
 
 
+@pytest.mark.parametrize("evidence", ["send_started", "bot_copy_message_id"])
+async def test_restarted_unencrypted_copy_tells_owner_to_check_my_files(
+    tmp_path, monkeypatch, evidence
+):
+    mode, manager, client = await configured_intake(tmp_path, encrypted=False)
+    source = client.source(1)
+    try:
+        await mode._file(mode.client, source)
+        row = manager.registry.list()[0]
+        saved = manager.store.add_file("/", "saved.bin", 88, 8)
+        row.context[evidence] = True if evidence == "send_started" else 88
+        await manager.registry.update(row.id, status=TransferStatus.RUNNING)
+        await manager.close()
+        manager.registry.close()
+        manager.registry = registry_for(tmp_path)
+        client.get_messages = AsyncMock(wraps=client.get_messages)
+        delete = AsyncMock()
+        monkeypatch.setattr(client, "delete_messages", delete, raising=False)
+        await manager.recover()
+        await mode.start()
+        restored = manager.registry.get(row.id)
+        assert restored.status is TransferStatus.ERROR
+        assert restored.requires_new_upload
+        assert restored.error and "Check My Files" in restored.error
+        assert not restored.bot_intake_review_required
+        assert manager.store.get_file("/" + saved["id"]) == saved
+        client.get_messages.assert_not_awaited()
+        assert client.copies == []
+        delete.assert_not_awaited()
+    finally:
+        await manager.close()
+        await mode.stop()
+        await dispose(manager)
+
+
 async def test_interrupted_bot_staging_cleanup_retries_after_disk_error(
     tmp_path, monkeypatch
 ):

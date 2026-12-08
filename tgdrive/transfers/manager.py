@@ -1360,11 +1360,30 @@ class TransferManager:
     async def reclaim_interrupted_bot_staging(
         self, *, report_failures: bool = False
     ) -> None:
+        from tgdrive.telegram.shared_intake import (
+            SharedIntakeError,
+            purge_legacy_intake_cache,
+        )
         from tgdrive.transfers.multipart_transfer import discard_upload_stage
 
-        async with self._import_cleanup_lock:
+        async with self._workspace_cleanup_lock:
             for record in self.registry.interrupted_bot_staging():
                 context = record.context
+                plan = context.get("bot_intake")
+                cache_pending = False
+                if isinstance(plan, dict) and plan.get("cache_prefix") is not None:
+                    try:
+                        await purge_legacy_intake_cache(self.pool, record, plan)
+                    except OSError, SharedIntakeError:
+                        cache_pending = True
+                        if report_failures:
+                            logger.warning(
+                                "Could not reclaim interrupted bot cache id=%s; "
+                                "TGDrive will retry local cleanup",
+                                record.id,
+                            )
+                    else:
+                        plan.pop("cache_prefix")
                 directory = self.cache_dir / "bot-imports"
                 stored = context.get("local_path")
                 if isinstance(stored, str):
@@ -1395,14 +1414,16 @@ class TransferManager:
                                 record.id,
                             )
                         continue
-                for key in (
-                    "interrupted_bot_cleanup_pending",
-                    "local_path",
-                    "staging_size",
-                    "staging_written",
-                ):
-                    context.pop(key, None)
-                await self.registry.persist(record)
+                changed = False
+                for key in ("local_path", "staging_size", "staging_written"):
+                    if key in context:
+                        context.pop(key)
+                        changed = True
+                if not cache_pending:
+                    context.pop("interrupted_bot_cleanup_pending")
+                    changed = True
+                if changed:
+                    await self.registry.persist(record)
 
     @staticmethod
     def _discard_interrupted_workspace(directory: Path) -> None:

@@ -781,8 +781,9 @@ same import.
 Reprocessing the same incoming message reuses its transfer instead of downloading
 twice. A restart ends queued and active bot imports. They appear under **Failed**
 and TGDrive clears their local staging. Send the attachment as a new Telegram
-message to start another import. Any file already saved in TGDrive stays in
-My Files.
+message to start another import. If an unencrypted import was interrupted
+after sending began, check My Files before resending. Files already saved there
+stay available.
 
 ### Pooled bot imports and temporary copies
 

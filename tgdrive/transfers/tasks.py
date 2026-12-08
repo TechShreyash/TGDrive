@@ -24,6 +24,7 @@ from pymongo.collection import Collection
 from pymongo.errors import PyMongoError
 from telethon.errors import RpcCallFailError, ServerError, TimedOutError
 
+from tgdrive.observability.log_descriptions import BOT_CHECK_MY_FILES
 from tgdrive.observability.owner_logs import TRANSFER_AREAS, Outcome, OwnerLogs
 from tgdrive.storage.mongo import DatabaseUnavailable
 from tgdrive.transfers.task_history_index import TaskHistoryIndex, task_identity
@@ -286,6 +287,15 @@ class TransferRecord:
                 )
             )
         )
+
+    @property
+    def bot_restart_guidance(self) -> str:
+        context = self.context
+        if context.get("bot_copy_message_id") or (
+            context.get("bot_encrypt") is False and context.get("send_started")
+        ):
+            return BOT_CHECK_MY_FILES
+        return BOT_RESTART_GUIDANCE
 
     @property
     def workspace_job_kind(self) -> str | None:
@@ -638,7 +648,9 @@ class TransferRegistry:
         if record.bot_import_interrupted_on_restart or (
             record.bot_import
             and record.status is not TransferStatus.COMPLETED
-            and _bot_cleanup_pending(context)
+            and (
+                _bot_cleanup_pending(context) or self._legacy_bot_cache_pending(record)
+            )
         ):
             self._bot_imports_on_open.add(record.id)
         self._records[item["id"]] = record
@@ -767,6 +779,11 @@ class TransferRegistry:
             if record.workspace_cleanup_pending
         ]
 
+    @staticmethod
+    def _legacy_bot_cache_pending(record: TransferRecord) -> bool:
+        plan = record.context.get("bot_intake")
+        return isinstance(plan, dict) and plan.get("cache_prefix") is not None
+
     @_journalled
     async def fail_interrupted_bot_imports(self) -> None:
         async with self._journal_lock:
@@ -774,6 +791,11 @@ class TransferRegistry:
                 record = self.get(identity)
                 context = record.context
                 interrupted = record.bot_import_interrupted_on_restart
+                cache_pending = (
+                    record.status is not TransferStatus.COMPLETED
+                    and self._legacy_bot_cache_pending(record)
+                    and not context.get("interrupted_bot_cleanup_pending")
+                )
                 plan = context.get("bot_intake")
                 review_copy = (
                     record.status is not TransferStatus.COMPLETED
@@ -788,17 +810,19 @@ class TransferRegistry:
                     record.phase = "interrupted"
                     record.error = (
                         "TGDrive stopped before this bot import finished. "
-                        + BOT_RESTART_GUIDANCE
+                        + record.bot_restart_guidance
                     )
                     record.updated_at = time.time()
                     context["interrupted_upload_recovery"] = "start_again"
                     context.pop("restart_retryable", None)
                     if context.get("local_path"):
                         context["interrupted_bot_cleanup_pending"] = True
+                if cache_pending:
+                    context["interrupted_bot_cleanup_pending"] = True
                 if review_copy:
                     assert isinstance(plan, dict)
                     plan["review_required"] = True
-                if interrupted or review_copy:
+                if interrupted or review_copy or cache_pending:
                     await self._persist(record)
                 self._bot_imports_on_open.remove(identity)
 
@@ -985,7 +1009,13 @@ class TransferRegistry:
                     scope = workspace_kind
                 import_kind = record.remote_import_kind
                 if record.bot_import:
-                    diagnostic = ("IMPORT_INTERRUPTED", BOT_RESTART_GUIDANCE)
+                    guidance = record.bot_restart_guidance
+                    diagnostic = (
+                        "BOT_IMPORT_INTERRUPTED_AFTER_SEND"
+                        if guidance == BOT_CHECK_MY_FILES
+                        else "IMPORT_INTERRUPTED",
+                        guidance,
+                    )
                 elif import_kind is not None:
                     scope = import_kind
                     diagnostic = (

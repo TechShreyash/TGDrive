@@ -188,6 +188,7 @@ class BotIntake:
                     not _idle(row)
                     or not _bot_cleanup_pending(row.committed.context)
                     or row.committed.bot_intake_review_required
+                    or row.committed.context.get("interrupted_bot_cleanup_pending")
                 ):
                     continue
                 plan = row.context["bot_intake"]

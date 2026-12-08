@@ -499,7 +499,9 @@ A replay of the same incoming message reuses its transfer identity; a new forwar
 is a separate import with [keep-both naming](usage.md#upload-through-your-telegram-bot).
 A restart settles queued and active bot imports as Failed before the bot
 worker starts. Their managed local staging and reservations are reclaimed.
-An attachment sent in a new message creates a fresh import. Previously saved
+Legacy plaintext cache blocks are reclaimed by their saved identity, separately
+from any Telegram copy review. An attachment sent in a new message creates a
+fresh import. Previously saved
 catalog files and original private-chat attachments stay intact. Shutdown
 drains registry work before disconnecting the bot.
 

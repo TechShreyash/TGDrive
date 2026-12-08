@@ -294,6 +294,110 @@ async def test_restarted_unsuccessful_import_preserves_confirmed_copy_for_review
         await dispose(manager)
 
 
+@pytest.mark.parametrize("fail_once", [False, True])
+async def test_restart_purges_only_legacy_cache_blocks_even_after_owner_review(
+    tmp_path, monkeypatch, fail_once
+):
+    mode, manager, client, _, source, row, _ = await shared(tmp_path)
+    try:
+        copied = await _copy(mode, row, source)
+        block = _block_identity(copied, 0)
+        assert block is not None
+        row.context["bot_intake"]["cache_prefix"] = list(block[0][:-1])
+        await manager.registry.update(row.id, status=TransferStatus.RUNNING)
+        cache = media_cache_for(manager.pool)
+        assert cache.disk is not None
+        ours = block[0]
+        unrelated = (*ours[:3], ours[3] + 1, *ours[4:])
+        assert cache.disk.write(ours, b"private")
+        assert cache.disk.write(unrelated, b"keep")
+        own_path = cache.disk.directory / (cache.disk._key(ours) + ".block")
+        keep_path = cache.disk.directory / (cache.disk._key(unrelated) + ".block")
+        await manager.close()
+        manager.registry.close()
+        manager.registry = registry_for(tmp_path)
+        client.get_messages = AsyncMock(wraps=client.get_messages)
+        unlink = Path.unlink
+
+        def denied(candidate, *args, **kwargs):
+            if candidate == own_path:
+                raise PermissionError("synthetic unavailable cache deletion")
+            return unlink(candidate, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            if fail_once:
+                patch.setattr(Path, "unlink", denied)
+            await manager.recover()
+            await mode.start()
+            assert own_path.exists() is fail_once
+            assert keep_path.exists()
+            restored = manager.registry.get(row.id)
+            assert restored.bot_intake_review_required
+            await manager.review_bot_intake(row.id)
+            assert not restored.bot_intake_review_required
+            assert own_path.exists() is fail_once
+
+        if fail_once:
+            await manager.registry.clear_history()
+            await manager.registry.prune(now=time.time() + 10**9)
+            await manager.close()
+            manager.registry.close()
+            manager.registry = registry_for(tmp_path)
+        await manager.reclaim_interrupted_bot_staging()
+        assert not own_path.exists() and keep_path.exists()
+        assert (CHANNEL, 77) in client.sources
+        assert client.sources[(1, source.id)] is source
+        client.get_messages.assert_not_awaited()
+        client.delete_messages.assert_not_awaited()
+    finally:
+        await manager.close()
+        await mode.stop()
+        await dispose(manager)
+
+
+@pytest.mark.parametrize("unsafe", ["wrong media", "symlink"])
+async def test_restart_refuses_cleanup_outside_exact_legacy_cache_identity(
+    tmp_path, unsafe
+):
+    mode, manager, client, _, source, row, _ = await shared(tmp_path)
+    linked_root = None
+    outside = tmp_path / "redirected"
+    try:
+        copied = await _copy(mode, row, source)
+        block = _block_identity(copied, 0)
+        assert block is not None
+        candidate = block[0]
+        prefix = list(candidate[:-1])
+        if unsafe == "wrong media":
+            prefix[3] += 1
+            candidate = (*prefix, 0)
+        row.context["bot_intake"]["cache_prefix"] = prefix
+        await manager.registry.update(row.id, status=TransferStatus.RUNNING)
+        cache = media_cache_for(manager.pool)
+        assert cache.disk is not None
+        assert cache.disk.write(candidate, b"keep")
+        block_path = cache.disk.directory / (cache.disk._key(candidate) + ".block")
+        if unsafe == "symlink":
+            linked_root = cache.disk.directory
+            linked_root.rename(outside)
+            linked_root.symlink_to(outside, target_is_directory=True)
+        await manager.close()
+        manager.registry.close()
+        manager.registry = registry_for(tmp_path)
+        await manager.recover()
+        assert block_path.exists()
+        restored = manager.registry.get(row.id)
+        assert restored.bot_intake_review_required
+        assert restored.context["bot_intake"]["cache_prefix"] == prefix
+        client.delete_messages.assert_not_awaited()
+    finally:
+        if linked_root is not None and linked_root.is_symlink():
+            linked_root.unlink()
+            outside.rename(linked_root)
+        await mode.stop()
+        await dispose(manager)
+
+
 async def test_successful_import_keeps_unverifiable_copy_for_owner_review(tmp_path):
     mode, manager, client, _, source, row, _ = await shared(tmp_path)
     try:
