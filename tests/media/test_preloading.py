@@ -594,7 +594,7 @@ async def test_partial_preload_reserves_aligned_blocks_before_admission(tmp_path
 
 @pytest.mark.asyncio
 async def test_multipart_preload_reserves_a_digest_for_each_telegram_part(tmp_path):
-    from tests.media.test_multipart_streaming import build_parts
+    from tests.support.media_fixtures import build_parts
 
     contents = [b"one", b"two"]
     parts = build_parts(contents)

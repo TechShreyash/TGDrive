@@ -10,20 +10,44 @@ from telethon.sessions import MemorySession
 from tests.media.test_cached_http_concurrency import ASGI_SCOPE, receive
 from tests.media.test_pooled_media import account
 from tests.media.test_streaming import make_request
-from tests.media.test_telegram_cache import MIB, Native
+from tests.media.test_telegram_cache import MIB, Native, message
+from tests.support.media_fixtures import build_parts
 from tgdrive.media.streaming import stream_telegram_file
 from tgdrive.telegram.client_pool import ClientPool
-from tgdrive.telegram.clients import Client
+from tgdrive.telegram.clients import Client, TelegramMessage
 from tgdrive.telegram.telethon_client import MediaTelegramClient
 
 
 @pytest.mark.parametrize("download", [True, False], ids=["attachment", "video-range"])
 @pytest.mark.parametrize("stall", ["import_authorization", "get_file"])
+@pytest.mark.parametrize("multipart", [False, True], ids=["legacy", "multipart"])
 async def test_cross_dc_handoff_completes_started_response(
-    monkeypatch, download, stall
+    monkeypatch, download, stall, multipart
 ):
     payload = b"a" * MIB + b"b" * MIB
     bots = [account(name, payload) for name in ("one", "two")]
+    prefix = b"first-part" if multipart else b""
+    parts = build_parts([prefix, payload]) if multipart else None
+    document_id = parts[-1]["document_id"] if parts else 1
+    if parts:
+        for bot in bots:
+            bot.native.payloads = {
+                parts[0]["document_id"]: prefix,
+                document_id: payload,
+            }
+
+            def fetch(_channel, *, message_ids, owner=bot):
+                part = next(part for part in parts if part["message_id"] == message_ids)
+                return TelegramMessage(
+                    owner,
+                    message(
+                        part["document_id"],
+                        part["size"],
+                        message_id=message_ids,
+                    ),
+                )
+
+            bot.get_messages = AsyncMock(side_effect=fetch)
     pool = ClientPool(bots, media_per_bot=1)
     session = MemorySession()
     session.set_dc(1, "127.0.0.1", 443)  # The fixture document lives in DC 2.
@@ -81,10 +105,15 @@ async def test_cross_dc_handoff_completes_started_response(
         response = await stream_telegram_file(
             pool=pool,
             channel_id=-100123,
-            message_id=77,
+            message_id=parts[0]["message_id"] if parts else 77,
             file_name="video.mkv",
-            expected_size=len(payload),
-            request=make_request(None if download else f"bytes=0-{len(payload) - 2}"),
+            expected_size=len(prefix) + len(payload),
+            parts=parts,
+            request=make_request(
+                None
+                if download
+                else f"bytes={max(0, len(prefix) - 1)}-{len(prefix) + len(payload) - 2}"
+            ),
             preview=not download,
             download=download,
         )
@@ -102,11 +131,13 @@ async def test_cross_dc_handoff_completes_started_response(
         assert entered.is_set()
         assert starts == [200 if download else 206]
         expected_tail = payload[MIB:] if download else payload[MIB:-1]
-        assert chunks == [payload[:MIB], expected_tail, b""]
+        expected_prefix = [prefix if download else prefix[-1:]] if parts else []
+        assert chunks == [*expected_prefix, payload[:MIB], expected_tail, b""]
         assert int(response.headers["content-length"]) == sum(map(len, chunks))
         spare = next(bot for bot in bots if bot.native is not stalled)
-        assert spare.native.requests[1, MIB] == 1
+        assert spare.native.requests[document_id, MIB] == 1
         assert all(row.active_leases == 0 for row in await pool.status())
+        assert pool._media_read_cache.activity_snapshot()["scratch"]["bytes"] == 0
         if stall == "import_authorization":
             sender.disconnect.assert_awaited_once()
             assert not native._borrowed_senders

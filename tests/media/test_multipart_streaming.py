@@ -11,6 +11,7 @@ from starlette.requests import ClientDisconnect
 from starlette.responses import StreamingResponse
 
 from tests.media.test_streaming import make_request, response_body
+from tests.support.media_fixtures import build_parts
 from tgdrive.media.streaming import (
     TelegramFileNotFound,
     TelegramVariantNotFound,
@@ -19,24 +20,6 @@ from tgdrive.media.streaming import (
 from tgdrive.telegram.client_pool import ClientPool, NoClientAvailable
 
 CHUNK = 1024**2
-
-
-def build_parts(contents, *, identities=True):
-    result = []
-    offset = 0
-    for index, content in enumerate(contents):
-        part = {
-            "index": index,
-            "offset": offset,
-            "size": len(content),
-            "message_id": index + 101,
-            "sha256": hashlib.sha256(content).hexdigest(),
-        }
-        if identities:
-            part["document_id"] = index + 9001
-        result.append(part)
-        offset += len(content)
-    return result
 
 
 class MultipartClient:
@@ -165,15 +148,17 @@ async def test_logical_ranges_are_byte_exact_across_chunk_and_part_boundaries(
 
 
 @pytest.mark.asyncio
-async def test_boundary_range_reads_only_intersecting_part_and_head_never_streams():
+async def test_range_skips_missing_unrelated_part_and_head_never_streams():
     contents = [b"abc", b"defg", b"hij"]
     client = MultipartClient(contents)
+    client.contents.pop(101)
     pool = ClientPool([client])
     await pool.start()
     try:
-        response = await stream(pool, contents, "bytes=3-6")
-        assert await response_body(response) == b"defg"
-        assert client.fetches == [102] and client.reads == [(102, 0, 1)]
+        response = await stream(pool, contents, "bytes=5-8")
+        assert await response_body(response) == b"fghi"
+        assert client.fetches == [102, 103]
+        assert client.reads == [(102, 0, 1), (103, 0, 1)]
         client.fetches.clear()
         client.reads.clear()
         response = await stream(pool, contents, "bytes=-3", method="HEAD")
@@ -292,6 +277,21 @@ async def test_partial_range_uses_immutable_identity_without_hashing_unread_byte
         assert await response_body(result) == b"xxxx"
         assert client.reads == [(101, 0, 1)]
         assert client.fetches == [101]
+        assert (await pool.health()).active_leases == 0
+    finally:
+        await pool.stop()
+
+
+async def test_partial_range_rejects_a_short_block_even_when_slice_fits():
+    contents = [b"first", b"second"]
+    client = MultipartClient(contents)
+    client.contents[102] = b"sec"
+    pool = ClientPool([client])
+    await pool.start()
+    try:
+        with pytest.raises(OSError, match="declared block length"):
+            await response_body(await stream(pool, contents, "bytes=5-6"))
+        assert client.closed == [102]
         assert (await pool.health()).active_leases == 0
     finally:
         await pool.stop()

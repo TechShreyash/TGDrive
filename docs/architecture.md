@@ -657,14 +657,19 @@ them. The read cache keeps fetched Telegram bytes, including ciphertext. See
 [stored file encryption](reference.md#stored-file-encryption).
 
 Telethon with cryptg uses MTProto, distinct from the hosted HTTP Bot API. Requests
-authenticate before origin/cache access. Logical ranges cross part boundaries;
-complete parts verify checksums, partial reads verify identity/size. Expired
-references refresh from stored messages with bounded retries. Disconnect/failure
-closes iterators and leases; missing media or failures after headers can interrupt
-responses. Successful finite playback ranges retain a logical viewer for up to
-5 seconds to bridge to the next request. Abort or expiry stops owned partial
-background warming; the existing byte and capacity bounds still apply. Every
-new HTTP request reauthorizes and validates metadata before reusing server blocks.
+authenticate before origin/cache access. A logical range reads its intersecting
+parts in order, even when Telegram has lost a part outside the range. Every
+read checks the part's size, stored document identity when available, and aligned
+block lengths. A read that covers a complete part verifies its checksum before
+sending the final block. Expired references refresh from stored messages with
+bounded retries. A stalled read closes its transport and releases its lease
+before another account retries the block. Cancellation drains the read's
+transport before returning its scratch capacity. A failure after headers can
+interrupt the response. Successful finite playback ranges retain a logical
+viewer for up to 5 seconds to bridge to the next request. Abort or expiry stops
+owned partial background warming. The existing byte and capacity bounds still
+apply. Every new HTTP request reauthorizes and validates metadata before
+reusing server blocks.
 
 ## Media and performance
 

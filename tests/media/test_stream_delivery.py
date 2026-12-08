@@ -9,10 +9,11 @@ import pytest
 from fastapi import HTTPException
 from starlette.responses import StreamingResponse
 
-from tests.media.test_multipart_streaming import MultipartClient, build_parts
+from tests.media.test_multipart_streaming import MultipartClient
 from tests.media.test_pooled_media import account
 from tests.media.test_streaming import make_request, response_body
 from tests.media.test_telegram_cache import document, message
+from tests.support.media_fixtures import build_parts
 from tgdrive.media.media_policy import MediaCachePolicy
 from tgdrive.media.media_reader import BLOCK
 from tgdrive.media.preloading import PreloadManager

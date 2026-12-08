@@ -23,7 +23,7 @@ from telethon.errors import FloodWaitError, RPCError
 
 from tgdrive.core.security import safe_name
 from tgdrive.media.media_metadata import get_message
-from tgdrive.media.media_scheduler import MediaPriority, media_priority
+from tgdrive.media.media_scheduler import MediaPriority, MediaTransfer, media_priority
 from tgdrive.media.ranges import (
     RangeNotSatisfiable,
     parse_byte_range,
@@ -236,7 +236,7 @@ def _not_modified(request, etag):
     )
 
 
-def _response_transfer(file_name, mime_type, *, download, preview):
+def _response_transfer(file_name, mime_type, *, download, preview) -> MediaTransfer:
     # The player also handles these containers on systems whose MIME database
     # classifies them as text, a model, or an unknown binary attachment.
     player_container = preview and file_name.lower().endswith(

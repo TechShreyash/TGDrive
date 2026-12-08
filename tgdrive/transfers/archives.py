@@ -12,13 +12,13 @@ import shutil
 import stat
 import struct
 import sys
-from contextlib import suppress
+from contextlib import aclosing, suppress
 from functools import partial
 from pathlib import Path
 from zipfile import ZIP_BZIP2, ZIP_DEFLATED, ZIP_LZMA, ZIP_STORED, BadZipFile, ZipFile
 
 from tgdrive.core.errors import InvalidNameError, NotDirectoryError, ValidationError
-from tgdrive.media.logical_media import PartLease
+from tgdrive.media.logical_media import part_ranges, read_logical_range
 from tgdrive.media.ranges import ByteRange
 from tgdrive.storage.demo_files import write_policy
 from tgdrive.storage.store import _name_key, _normalize_name, _normalize_path
@@ -406,35 +406,24 @@ async def _bytes(manager, record, member):
     file = _source(manager.store, member)
     digest, length = hashlib.sha256(), 0
     parts = file.get("parts") or [
-        {"message_id": file["message_id"], "size": file["size"]}
+        {"message_id": file["message_id"], "size": file["size"], "offset": 0}
     ]
-    for part in parts:
-        if part["size"] == 0:
-            continue
-        lease = await PartLease(
+    selected = ByteRange(0, file["size"] - 1, file["size"], is_partial=False)
+    async with aclosing(
+        read_logical_range(
             manager.pool,
             manager.settings.storage_channel,
-            part,
+            part_ranges(parts, selected),
             background=True,
             authorize=authorize,
-        ).open()
-        stream = lease.read(
-            ByteRange(0, part["size"] - 1, part["size"], is_partial=False)
         )
-        try:
-            async for chunk in stream:
-                if record.cancel_event.is_set():
-                    raise TransferCancelled("Transfer cancelled")
-                digest.update(chunk)
-                length += len(chunk)
-                if length > file["size"]:
-                    raise ArchiveError("An archive source exceeded its declared size.")
-                yield chunk
-        finally:
-            try:
-                await stream.aclose()
-            finally:
-                await lease.close()
+    ) as stream:
+        async for chunk in stream:
+            if record.cancel_event.is_set():
+                raise TransferCancelled("Transfer cancelled")
+            digest.update(chunk)
+            length += len(chunk)
+            yield chunk
     if length != file["size"] or (
         file.get("sha256") and digest.hexdigest() != file["sha256"]
     ):

@@ -5,7 +5,8 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from tests.media.test_multipart_streaming import MultipartClient, build_parts
+from tests.media.test_multipart_streaming import MultipartClient
+from tests.support.media_fixtures import build_parts
 from tests.support.mongo_fixtures import new_store, register_test_backend
 from tgdrive.media.previews import (
     PDF_PREVIEW_BYTES,
