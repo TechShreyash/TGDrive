@@ -126,7 +126,10 @@ export default function ChannelBackup({
 }) {
     const [state, setState] = useState<ReplicaState | null>(null);
     const [loadError, setLoadError] = useState("");
-    const [actionError, setActionError] = useState("");
+    const [actionError, setActionError] = useState<{
+        message: string;
+        previousCandidate?: ReplicaState["recovery_candidate"];
+    } | null>(null);
     const [busy, setBusy] = useState("");
     const [configureOpen, setConfigureOpen] = useState(false);
     const [channel, setChannel] = useState("");
@@ -286,6 +289,19 @@ export default function ChannelBackup({
         target.scrollIntoView({ block: "start" });
     }, [state, busy]);
 
+    const reportActionError = (cause: unknown, inspecting = false) =>
+        setActionError({
+            message: errorMessage(cause),
+            previousCandidate: inspecting
+                ? state?.recovery_candidate
+                : undefined,
+        });
+    const beginInspection = () => {
+        setActionError(null);
+        setConfirmation("");
+        setActivationConfirmation("");
+    };
+
     const mutate = async (
         label: string,
         url: string,
@@ -294,7 +310,7 @@ export default function ChannelBackup({
     ) => {
         if (demoMode) return;
         setBusy(label);
-        setActionError("");
+        setActionError(null);
         try {
             await request(url, payload, {
                 timeoutMs: 120000,
@@ -319,7 +335,7 @@ export default function ChannelBackup({
                 await load();
             }
         } catch (cause) {
-            if (mounted.current) setActionError(errorMessage(cause));
+            if (mounted.current) reportActionError(cause, label === "inspect");
         } finally {
             if (mounted.current) setBusy("");
         }
@@ -331,7 +347,7 @@ export default function ChannelBackup({
     const configure = (event: FormEvent) => {
         event.preventDefault();
         if (demoMode) return;
-        setActionError("");
+        setActionError(null);
         try {
             const channelId = parseChannelId(channel);
             if (channelId === state?.source_channel)
@@ -358,13 +374,14 @@ export default function ChannelBackup({
                 },
             );
         } catch (cause) {
-            setActionError(errorMessage(cause));
+            reportActionError(cause);
         }
     };
     const recover = (event: FormEvent, copy: boolean) => {
         event.preventDefault();
         if (demoMode) return;
-        setActionError("");
+        if (copy) setActionError(null);
+        else beginInspection();
         try {
             const sourceChannel =
                 copy && state?.recovery_candidate
@@ -413,13 +430,13 @@ export default function ChannelBackup({
                 },
             );
         } catch (cause) {
-            setActionError(errorMessage(cause));
+            reportActionError(cause, !copy);
         }
     };
     const inspectFile = async (event: FormEvent) => {
         event.preventDefault();
         if (fileRestoreBlocked || busy || importPending.current) return;
-        setActionError("");
+        beginInspection();
         let headers: Record<string, string>;
         try {
             if (!recoveryFile) throw new Error("Choose your recovery file.");
@@ -435,7 +452,7 @@ export default function ChannelBackup({
                 headers["X-TGDrive-Bot-Token"] =
                     validateBackupToken(sourceToken);
         } catch (cause) {
-            setActionError(errorMessage(cause));
+            reportActionError(cause, true);
             return;
         }
         importPending.current = true;
@@ -456,11 +473,9 @@ export default function ChannelBackup({
             focusResult.current = "candidate";
             setState(result);
             setLoadError("");
-            setConfirmation("");
-            setActivationConfirmation("");
             setSourceToken("");
         } catch (cause) {
-            if (mounted.current) setActionError(errorMessage(cause));
+            if (mounted.current) reportActionError(cause, true);
         } finally {
             importPending.current = false;
             if (mounted.current) setBusy("");
@@ -498,6 +513,14 @@ export default function ChannelBackup({
     const blocked =
         demoMode || Boolean(busy) || active || phase === "restart_required";
     const candidate = state?.recovery_candidate;
+    const previousCandidate = actionError?.previousCandidate;
+    const showsPreviousCandidate =
+        candidate &&
+        previousCandidate &&
+        candidate.revision === previousCandidate.revision &&
+        candidate.channel === previousCandidate.channel &&
+        candidate.created_at === previousCandidate.created_at &&
+        candidate.complete === previousCandidate.complete;
     const pending = !!state && state.revision > state.protected_revision;
     const showProgress =
         !!state &&
@@ -580,7 +603,18 @@ export default function ChannelBackup({
             )}
             {actionError && (
                 <div ref={actionErrorSummary} tabIndex={-1}>
-                    <ErrorNotice message={actionError} />
+                    <ErrorNotice
+                        message={
+                            actionError.message +
+                            (showsPreviousCandidate
+                                ? " Still showing the previously inspected option for revision " +
+                                  candidate.revision +
+                                  " on channel " +
+                                  candidate.channel +
+                                  "."
+                                : "")
+                        }
+                    />
                 </div>
             )}
             {state && (
@@ -749,7 +783,7 @@ export default function ChannelBackup({
                                     disabled={blocked}
                                     onClick={() => {
                                         setConfigureOpen(true);
-                                        setActionError("");
+                                        setActionError(null);
                                     }}
                                 >
                                     Set up backup channel
@@ -1134,7 +1168,7 @@ export default function ChannelBackup({
                                                     event.target.files?.[0] ||
                                                         null,
                                                 );
-                                                setActionError("");
+                                                setActionError(null);
                                             }}
                                         />
                                     </label>
@@ -1302,6 +1336,14 @@ export default function ChannelBackup({
                                 <dt>Backup revision</dt>
                                 <dd>{candidate.revision}</dd>
                             </div>
+                            {!candidate.discovered && candidate.created_at && (
+                                <div>
+                                    <dt>Inspected</dt>
+                                    <dd>
+                                        {formatTimestamp(candidate.created_at)}
+                                    </dd>
+                                </div>
+                            )}
                             <div>
                                 <dt>Completed files</dt>
                                 <dd>

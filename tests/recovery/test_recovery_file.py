@@ -14,7 +14,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from tests.support.mongo_fixtures import FakeMongoBackend
 from tests.support.recovery_fixtures import settings as recovery_settings
-from tgdrive.recovery import recovery_file
+from tgdrive.recovery import recovery_file, staged_snapshot
 from tgdrive.recovery.mongo_backup import COLLECTIONS
 from tgdrive.replication.replica_settings import credentials_from_snapshot
 from tgdrive.replication.replica_state import (
@@ -273,6 +273,71 @@ def test_invalid_unified_files_never_expose_restore_state(source, monkeypatch, d
         content = content[:-1]
     with pytest.raises(ValueError, match="nothing changed"):
         decode_bundle(content, key)
+
+
+@pytest.mark.parametrize("reader", ["bounded", "disk-backed"])
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "schema_number",
+        "starred_string",
+        "parts_object",
+        "nonfinite_number",
+        "noncanonical_bson",
+        "nonfinite_decimal",
+        "deletion_identity",
+        "deletion_path",
+    ],
+)
+def test_catalog_validation_matches_bounded_and_disk_readers(
+    source, tmp_path, damage, reader
+):
+    value = json_util.loads(open_raw(encode_bundle(bundle(source), KEY)))
+    database = value["database"]
+    file = next(row for row in database["nodes"] if row["kind"] == "file")
+    if damage == "schema_number":
+        catalog = database["catalog"][0]
+        catalog["schema_version"] = float(catalog["schema_version"])
+    elif damage == "starred_string":
+        file["starred"] = "false"
+    elif damage == "parts_object":
+        file["parts"] = {}
+    elif damage == "nonfinite_number":
+        database["jobs"][0]["bad"] = "raw nonfinite number"
+    elif damage == "noncanonical_bson":
+        database["jobs"][0]["bad"] = {"$numberInt": "01"}
+    elif damage == "nonfinite_decimal":
+        database["jobs"][0]["bad"] = {"$numberDecimal": "NaN"}
+    else:
+        file["trashed"] = True
+        database["deletions"] = [
+            {
+                "_id": "wrong" if damage == "deletion_identity" else "deletion",
+                "id": "deletion",
+                "root_id": file["_id"],
+                "path": "/" + file["_id"] + ("/" if damage == "deletion_path" else ""),
+                "channel_id": MAIN,
+                "state": "pending",
+                "created_at": value["created_at"],
+                "error": None,
+                "message_ids": [41],
+                "pending_message_ids": [41],
+            }
+        ]
+    raw = json_util.dumps(value).encode()
+    if damage == "nonfinite_number":
+        raw = raw.replace(b'"raw nonfinite number"', b"1e999")
+    if reader == "bounded":
+        with pytest.raises(ValueError, match="nothing changed"):
+            decode_bundle(seal_raw(raw), KEY)
+        return
+
+    plaintext = tmp_path / "snapshot.json"
+    plaintext.write_bytes(raw)
+    index = tmp_path / "snapshot.sqlite"
+    with pytest.raises(ValueError):
+        staged_snapshot.stage_snapshot(plaintext, index)
+    assert not index.exists()
 
 
 def test_capture_uses_one_shared_mongodb_snapshot_session(source, monkeypatch):
