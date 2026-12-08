@@ -32,6 +32,7 @@ class ClearCache(BaseModel):
 
 
 def system_snapshot(settings):
+    sampled_at = time.time()
     capacity = measure_capacity(
         settings.resolved_data_dir,
         probe_directory=getattr(settings, "data_backing_capacity_dir", None),
@@ -82,7 +83,7 @@ def system_snapshot(settings):
         "disk": disk,
         "staging_budget_bytes": settings.staging_budget_bytes,
         "resource_summary": {
-            "sampled_at": time.time(),
+            "sampled_at": sampled_at,
             "memory": measured_memory,
             "cpu": cpu_snapshot(),
             "storage": {
@@ -239,6 +240,7 @@ def register_performance_routes(
         if cache is not None:
             cache.backfill_metadata(store, settings.storage_channel)
         statistics = getattr(store, "statistics", None)
+        drive_sampled_at = time.time()
         drive = await asyncio.to_thread(statistics) if callable(statistics) else {}
         governor = getattr(runtime, "governor", None)
         database = await asyncio.to_thread(database_snapshot, runtime)
@@ -274,12 +276,14 @@ def register_performance_routes(
                 if getattr(runtime, "bandwidth", None) is not None
                 else None,
                 "drive": drive,
+                "drive_sampled_at": drive_sampled_at,
                 "database": database,
                 "traffic": request.app.state.traffic.snapshot(),
                 "diagnosis": request.app.state.traffic.diagnosis.snapshot(),
                 "history_scope": (
                     "Last 5 minutes; sampled every 3 seconds; resets on restart."
                 ),
+                "reported_at": time.time(),
             }
         )
 

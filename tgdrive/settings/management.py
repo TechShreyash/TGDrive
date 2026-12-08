@@ -720,6 +720,7 @@ class ConnectionManager:
 
     def _stats(self, staging: tuple[int, StagingSnapshot]) -> dict[str, Any]:
         staging_budget, claims = staging
+        staging_sampled_at = time.time()
         try:
             staging_reserved, _ = claims.measure()
         except StorageUnavailable:
@@ -752,11 +753,13 @@ class ConnectionManager:
             failed_jobs=counts["error"],
             staging_budget_bytes=staging_budget,
             staging_reserved_bytes=staging_reserved,
+            staging_sampled_at=staging_sampled_at,
             free_disk_bytes=None,
         )
 
         from tgdrive.storage.capacity import measure_capacity
 
+        result["disk_sampled_at"] = time.time()
         capacity = measure_capacity(
             self.settings.resolved_cache_dir,
             probe_directory=getattr(self.settings, "cache_backing_capacity_dir", None),
@@ -767,6 +770,7 @@ class ConnectionManager:
         result["disk_capacity"] = capacity.as_dict(
             reserve_bytes=self.settings.min_free_bytes
         )
+        result["reported_at"] = time.time()
         return result
 
     async def _credential_repair(

@@ -150,7 +150,9 @@ characters. Account errors include `TELEGRAM_CREDENTIALS_REVOKED`,
 `revision` identifies the saved configuration and `applied_revision` identifies
 the configuration the pool exposes in `active_clients`, including accounts
 still connecting. The saved rows report their live health when these revisions
-match. Match connection rows by `id`.
+match. Match connection rows by `id`. For freshness checks, `stats` provides
+`staging_sampled_at` and `disk_sampled_at` separately, with `reported_at` as their
+server-clock reference. These timestamps use Unix seconds.
 
 ## Listing and metadata
 
@@ -231,6 +233,10 @@ All routes are **Owner**. Field meanings and limits are in
 | `POST /api/v1/preloads` | `{"path"}`: preload a file | Rejected if it can't fit RAM or disk cache |
 | `POST /api/v1/preloads/clear` | `{"file_id"}` evicts one file; `{}` clears all cached bytes | Originals stay in Telegram |
 | `POST /api/v1/preloads/{job_id}/cancel` | Cancel a preload | Keeps work other readers still need |
+
+Live samples include Unix-second timestamps. Compare `server.sampled_at`,
+`resource_summary.sampled_at` and `drive_sampled_at` with `reported_at` to
+determine the age of the server counters, system resources and drive inventory.
 
 The optional `diagnosis` describes recent aggregate observations, not a throughput
 controller or a complete bottleneck analysis. It reports `unavailable` when
