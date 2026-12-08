@@ -4,6 +4,7 @@ import { fromJob, type Transfer } from "./transfers";
 import { api, type TransferHistoryContext } from "../../shared/api";
 import {
     botCleanupPending,
+    folderUploadFields,
     isArchiveTransfer,
     uploadRestartFailed,
 } from "./transferTasks";
@@ -84,8 +85,13 @@ export function mergeHistory(
                           ...(historical.location
                               ? { location: historical.location }
                               : {}),
-                          ...(historical.folderUpload && !item.folderUpload
-                              ? { folderUpload: historical.folderUpload }
+                          ...(historical.folderUpload
+                              ? {
+                                    ...folderUploadFields(
+                                        historical.folderUpload,
+                                    ),
+                                    destination: historical.destination,
+                                }
                               : {}),
                       }
                     : item,

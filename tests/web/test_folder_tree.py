@@ -365,6 +365,54 @@ def test_route_detects_changed_tree_and_does_not_create_another_root(client):
     assert store.export() == before
 
 
+def test_tree_replays_current_paths_after_destination_ancestor_moves(client):
+    http, store = client
+    login(http)
+    ancestor = store.create_folder("/", "Original")
+    ancestor_path = "/" + ancestor["id"]
+    destination = store.create_folder(ancestor_path, "Destination")
+    destination_path = ancestor_path + "/" + destination["id"]
+    request = payload(destination="/" + destination["id"])
+    first = http.post("/api/v1/folders/tree", json=request)
+    assert first.status_code == 201
+    initial = first.json()
+    assert initial["root"]["path"] == destination_path
+    restored = store_from_payload(store.export())
+    assert (
+        prepare(
+            restored,
+            request_id=request["client_request_id"],
+            destination=request["destination"],
+            folders=request["folders"],
+        )
+        == initial
+    )
+    restored_member, _ = restored.bind_folder_upload(
+        initial["folders"]["Child"],
+        {
+            "id": request["client_request_id"],
+            "name": initial["root"]["name"],
+            "root_path": initial["folders"][""],
+            "created_at": 0.0,
+        },
+    )
+    assert restored_member["path"] == initial["folders"]["Child"]
+    restored.close()
+
+    outer = store.create_folder("/", "Moved here")
+    outer_path = "/" + outer["id"]
+    store.move(ancestor_path, outer_path)
+    store.rename(outer_path + destination_path, "Renamed destination")
+    revision = store.revision
+    replay = http.post("/api/v1/folders/tree", json=request)
+    assert replay.status_code == 201
+    assert replay.json() == {
+        "root": initial["root"] | {"path": outer_path + destination_path},
+        "folders": {key: outer_path + path for key, path in initial["folders"].items()},
+    }
+    assert store.revision == revision
+
+
 def test_prepared_upload_receipt_survives_trash_and_catalog_outage(
     app_client, monkeypatch
 ):

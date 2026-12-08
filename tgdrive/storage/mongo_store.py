@@ -1460,18 +1460,26 @@ class MongoStore:
                 if not hmac.compare_digest(prior["fingerprint"], fingerprint):
                     raise FolderTreeConflictError("Folder request id was already used")
                 result = prior["result"]
+                mapping = {}
                 try:
                     for relative, path in result["folders"].items():
-                        node, _, chain = self._resolve(path)
+                        identity = path.rsplit("/", 1)[-1]
+                        node, current_path, chain = self._resolve("/" + identity)
                         self._visible(chain)
                         self._mutable(chain)
+                        parent_id = _parent_path(path).rsplit("/", 1)[-1] or ROOT_ID
                         expected = (
                             relative.rsplit("/", 1)[-1]
                             if relative
                             else result["root"]["name"]
                         )
-                        if node["kind"] != "folder" or node["name"] != expected:
+                        if (
+                            node["kind"] != "folder"
+                            or node["name"] != expected
+                            or node["parent_id"] != parent_id
+                        ):
                             raise ValidationError("Prepared folder changed")
+                        mapping[relative] = current_path
                 except (
                     NotFoundError,
                     NotDirectoryError,
@@ -1481,7 +1489,10 @@ class MongoStore:
                     raise FolderTreeConflictError(
                         "The prepared folder tree changed"
                     ) from None
-                return copy.deepcopy(result)
+                return {
+                    "root": result["root"] | {"path": _parent_path(mapping[""])},
+                    "folders": mapping,
+                }
             parent = self.upload_destination(manifest["destination"])
             root_name = self._available(parent["id"], manifest["root_name"], "folder")
             mapping, rows, root = {}, [], None
@@ -1498,6 +1509,7 @@ class MongoStore:
                     parent_id,
                     segments[-1] if segments else root_name,
                     "folder",
+                    folder_preparation_root_id=rows[0]["_id"] if rows else identity,
                 )
                 rows.append(node)
                 mapping["/".join(segments)] = _join_path(parent_path, identity)
@@ -1562,6 +1574,25 @@ class MongoStore:
                 raise FolderUploadDestinationError(
                     "The file is outside its folder upload"
                 )
+            if prepared is not None and parent["id"] != root_id:
+                member = self._one(
+                    "nodes", {"_id": parent["id"]}, {"folder_preparation_root_id": 1}
+                )
+                if (member or {}).get("folder_preparation_root_id") != root_id:
+                    # Older or imported catalog rows can lack the fast membership check.
+                    saved = self._one(
+                        "preparations",
+                        {"_id": metadata["id"]},
+                        {"result.folders": 1},
+                    )
+                    assert saved is not None  # Same snapshot as the preparation above.
+                    if not any(
+                        path.rsplit("/", 1)[-1] == parent["id"]
+                        for path in saved["result"]["folders"].values()
+                    ):
+                        raise FolderUploadDestinationError(
+                            "The file is outside its prepared folder upload"
+                        )
             return parent, metadata | {"root_path": root_path}
 
     def rename(self, path, new_name):
@@ -3585,9 +3616,12 @@ class MongoStore:
         }:
             raise ValidationError("invalid prepared root")
         _validate_id(root["id"])
+        parent = _validate_path(root["path"])
         if (
             _normalize_name(root["name"]) != root["name"]
-            or root["path"] != normalized["destination"]
+            or parent != root["path"]
+            or normalized["destination"]
+            not in {parent, "/" + parent.rsplit("/", 1)[-1]}
             or type(root["size"]) is not int
             or root["size"] != 0
             or root["type"] != "folder"

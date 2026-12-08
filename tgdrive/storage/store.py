@@ -397,6 +397,15 @@ class FolderUploadDestinationError(ValidationError):
     """A file destination does not match its folder upload."""
 
 
+def folder_upload_at_destination(
+    metadata: dict[str, Any], parent_path: str
+) -> dict[str, Any]:
+    """Update the group's root path when it is in the destination's ancestry."""
+    root_segment = "/" + metadata["root_path"].rsplit("/", 1)[-1]
+    prefix, match, _ = (parent_path + "/").partition(root_segment + "/")
+    return metadata | {"root_path": prefix + root_segment} if match else metadata.copy()
+
+
 def _folder_manifest(
     destination: object, root_name: object, folders: object
 ) -> dict[str, Any]:

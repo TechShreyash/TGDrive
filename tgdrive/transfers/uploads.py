@@ -19,7 +19,10 @@ from weakref import WeakValueDictionary
 
 from tgdrive.core.errors import DriveError
 from tgdrive.core.security import safe_name
-from tgdrive.storage.store import FolderUploadDestinationError
+from tgdrive.storage.store import (
+    FolderUploadDestinationError,
+    folder_upload_at_destination,
+)
 from tgdrive.transfers.staging import (
     StorageUnavailable,
     check_staging_capacity,
@@ -240,12 +243,9 @@ class ResumableUploads:
             ) from exc
         item.update(parent_node_id=binding["id"], parent_id=binding["path"])
         if folder_upload := item.get("folder_upload"):
-            # Use the same current ancestry for the destination and its group.
-            # A receipt keeps its own destination even if moved out of the group.
-            root_segment = "/" + folder_upload["root_path"].rsplit("/", 1)[-1]
-            prefix, match, _ = (binding["path"] + "/").partition(root_segment + "/")
-            if match:
-                folder_upload["root_path"] = prefix + root_segment
+            item["folder_upload"] = folder_upload_at_destination(
+                folder_upload, binding["path"]
+            )
         return binding["path"]
 
     def _refresh_chunk(self, upload_id: str) -> dict[str, Any]:
@@ -558,6 +558,8 @@ class ResumableUploads:
                     "parent_id": item["parent_id"],
                     "parent_node_id": item["parent_node_id"],
                 }
+                if "folder_upload" in item:
+                    updated["folder_upload"] = item["folder_upload"]
                 self._uncertain_chunks.add(upload_id)
                 result = self._mongo_backend.write(
                     self._mongo,
@@ -698,12 +700,16 @@ class ResumableUploads:
                 item["name"],
                 item["total_size"],
                 transfer_id=upload_id,
+                destination_id=item["parent_node_id"],
                 **(
                     {"folder_upload": copy.deepcopy(item["folder_upload"])}
                     if item.get("folder_upload") is not None
                     else {}
                 ),
             )
+            item["parent_id"] = record.context["destination"]
+            if "folder_upload" in item:
+                item["folder_upload"] = record.context["folder_upload"]
             item["state"] = "queued"
             await self._owned_worker(self._save, item)
             logger.info(
