@@ -488,11 +488,24 @@ class ConnectionManager:
                                 "Review the saved connection."
                             )
                         pool = getattr(self.runtime, "pool", None)
-                        restore: Callable[[str], Awaitable[None]] | None = getattr(
+                        restore: Callable[..., Awaitable[None]] | None = getattr(
                             pool, "restore_channel_access", None
                         )
-                        if callable(restore) and revision == self._applied_revision:
-                            await restore(verified_name)
+                        if (
+                            callable(restore)
+                            and revision
+                            == self._saved_revision
+                            == self._applied_revision
+                        ):
+                            await restore(
+                                verified_name,
+                                configuration_key=connection_key(
+                                    row.kind,
+                                    api_id,
+                                    api_hash,
+                                    row.credential.get_secret_value(),
+                                ),
+                            )
                         state.update(
                             connection_check="passed",
                             connection_check_error=None,
@@ -930,17 +943,24 @@ class ConnectionManager:
         reconfigure: Callable[..., Awaitable[None]] | None = getattr(
             pool, "reconfigure", None
         )
-        if callable(reconfigure):
-            await reconfigure(*client_entries(self.settings))
-        if pool is None or callable(reconfigure):
-            self.active = [
-                row
-                for kind in ("bot", "user")
-                for row in document.clients
-                if row.kind == kind and row.enabled
-            ]
+        active = [
+            row
+            for kind in ("bot", "user")
+            for row in document.clients
+            if row.kind == kind and row.enabled
+        ]
+
+        def publish_applied() -> None:
+            self.active = active
             self._applied_api = (document.api_id, document.api_hash)
             self._applied_revision = document.revision
+
+        if callable(reconfigure):
+            await reconfigure(
+                *client_entries(self.settings), on_publish=publish_applied
+            )
+        elif pool is None:
+            publish_applied()
         return await self.snapshot()
 
     async def add_authenticated_session(

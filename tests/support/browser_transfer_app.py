@@ -1036,9 +1036,12 @@ class FixturePool(ClientPool):
         self,
         bot_clients: Iterable[ClientEntry] = (),
         user_clients: Iterable[ClientEntry] = (),
+        *,
+        on_publish: Callable[[], None] | None = None,
     ) -> None:
         # Saved fixture accounts are never dialled; they stay "Not connected".
-        return None
+        if on_publish is not None:
+            on_publish()
 
 
 class FixtureRuntime:

@@ -196,8 +196,8 @@ def test_connection_save_cannot_be_overwritten_by_an_older_poll(server, browser)
 
         page.route("**" + path, intercept)
 
-        def is_poll(response):
-            return response.url.endswith(path) and response.request.method == "GET"
+        def is_poll(request):
+            return request.url.endswith(path) and request.method == "GET"
 
         with page.expect_request(is_poll):
             page.clock.fast_forward(11_000)
@@ -208,14 +208,14 @@ def test_connection_save_cannot_be_overwritten_by_an_older_poll(server, browser)
 
         # Release the in-flight read, then simulate a later read arriving with
         # the same older revision. Both must leave the removed row absent.
-        with page.expect_response(is_poll):
+        with page.expect_response(lambda response: is_poll(response.request)):
             held[0].fulfill(json=previous)
         page.evaluate(
             "() => new Promise(resolve => requestAnimationFrame("
             "() => requestAnimationFrame(resolve)))"
         )
         expect(removed).to_have_count(0)
-        with page.expect_response(is_poll):
+        with page.expect_response(lambda response: is_poll(response.request)):
             page.clock.fast_forward(11_000)
         page.evaluate(
             "() => new Promise(resolve => requestAnimationFrame("

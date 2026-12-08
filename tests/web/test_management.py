@@ -209,10 +209,13 @@ async def test_refresh_restores_verified_live_channel_access(managed):
 
     from tests.telegram.test_client_pool import FakeClient
     from tgdrive.telegram.client_pool import ClientPool
+    from tgdrive.telegram.clients import client_entries
 
-    manager, runtime, _, _ = managed
+    manager, runtime, settings, _ = managed
     client = FakeClient("storage-bot-123456")
-    runtime.pool = ClientPool([client])
+    bots, _ = client_entries(settings)
+    key, name, _ = bots[0]
+    runtime.pool = ClientPool([(key, name, client)])
     await runtime.pool.start()
     try:
         await runtime.pool.report_failure(client, ChannelPrivateError(request=None))
@@ -226,6 +229,48 @@ async def test_refresh_restores_verified_live_channel_access(managed):
     finally:
         await manager.close()
         await runtime.pool.stop()
+
+
+@pytest.mark.asyncio
+async def test_delayed_verification_cannot_clear_replacement_channel_error(managed):
+    from telethon.errors import ChannelPrivateError
+
+    from tests.telegram.test_client_pool import FakeClient
+    from tgdrive.telegram.client_pool import ClientPool
+    from tgdrive.telegram.clients import client_entries
+
+    manager, runtime, settings, _ = managed
+    bots, _ = client_entries(settings)
+    key, name, _ = bots[0]
+    original = FakeClient(name)
+    replacement = FakeClient(name)
+    pool = runtime.pool = ClientPool([(key, name, original)])
+    verifying = asyncio.Event()
+    release = asyncio.Event()
+
+    async def verifier(*_args):
+        verifying.set()
+        await release.wait()
+        return name
+
+    manager.verifier = verifier
+    await pool.start()
+    try:
+        await manager.refresh_connections()
+        await asyncio.wait_for(verifying.wait(), 2)
+        checks = tuple(manager._check_tasks)
+        await pool.reconfigure([("replacement-key", name, replacement)])
+        async with asyncio.timeout(2), pool.lease(client_name=name) as live:
+            assert live is replacement
+        await pool.report_failure(replacement, ChannelPrivateError(request=None))
+        release.set()
+        await asyncio.wait_for(asyncio.gather(*checks), 2)
+        observed = (await pool.status())[0]
+        assert observed.error_code == "TELEGRAM_CHANNEL_ACCESS"
+        assert not observed.healthy
+    finally:
+        await manager.close()
+        await pool.stop()
 
 
 @pytest.mark.asyncio
@@ -542,12 +587,13 @@ async def test_held_status_read_uses_the_new_applied_connections(managed, remove
             await resume.wait()
         return observed
 
-    async def reconfigure(bots, _users):
+    async def reconfigure(bots, _users, *, on_publish):
         nonlocal current
         current = tuple(
             SimpleNamespace(**vars(statuses[name]), configuration_key=key)
             for key, name, _ in reversed(bots)
         )
+        on_publish()
 
     runtime.pool = SimpleNamespace(status=status, reconfigure=reconfigure)
     held = asyncio.create_task(manager.snapshot())
@@ -582,6 +628,62 @@ async def test_held_status_read_uses_the_new_applied_connections(managed, remove
             if remove_first
             else [(second["id"], True, 2), (first["id"], False, 1)]
         )
+
+
+@pytest.mark.asyncio
+async def test_status_uses_published_slots_while_new_client_is_connecting(
+    managed, monkeypatch
+):
+    from tests.telegram.test_client_pool import FakeClient
+    from tgdrive.telegram.clients import build_client_pool
+
+    manager, runtime, settings, _ = managed
+    connecting = asyncio.Event()
+    release = asyncio.Event()
+
+    class SlowClient(FakeClient):
+        async def start(self):
+            connecting.set()
+            await release.wait()
+            await super().start()
+
+    def build_client(*, bot_token, **_kwargs):
+        name = "storage-bot-" + bot_token.split(":", 1)[0]
+        return SlowClient(name) if bot_token == SECOND_TOKEN else FakeClient(name)
+
+    monkeypatch.setattr("tgdrive.telegram.clients.Client", build_client)
+    pool = runtime.pool = build_client_pool(settings)
+    await pool.start()
+    first = (await manager.snapshot())["clients"][0]
+    change = SettingsChange.model_validate(
+        {
+            "expected_revision": 0,
+            "clients": [
+                {
+                    "id": first["id"],
+                    "label": "Replacement",
+                    "kind": "bot",
+                    "credential": SECOND_TOKEN,
+                }
+            ],
+        }
+    )
+    save = asyncio.create_task(manager.save(change))
+    try:
+        await asyncio.wait_for(connecting.wait(), 2)
+        pending = await asyncio.wait_for(manager.snapshot(), 2)
+        assert not save.done()
+        assert pending["revision"] == pending["applied_revision"] == 1
+        assert pending["active_clients"][0]["runtime_name"] == "storage-bot-654321"
+        assert pending["active_clients"][0]["label"] == "Replacement"
+        assert not pending["clients"][0]["healthy"]
+    finally:
+        release.set()
+        try:
+            saved = await asyncio.wait_for(save, 2)
+        finally:
+            await pool.stop()
+    assert saved["clients"][0]["healthy"]
 
 
 @pytest.mark.asyncio
@@ -1390,7 +1492,9 @@ async def test_refresh_obeys_existing_transfer_pool_wait_before_network_probe(ma
 @pytest.mark.asyncio
 async def test_save_applies_connections_to_the_running_pool(managed):
     manager, runtime, settings, _ = managed
-    runtime.pool = SimpleNamespace(reconfigure=AsyncMock())
+    runtime.pool = SimpleNamespace(
+        reconfigure=AsyncMock(side_effect=lambda *_args, on_publish: on_publish())
+    )
     row = (await manager.snapshot())["clients"][0]
     result = await manager.save(
         SettingsChange.model_validate(

@@ -148,8 +148,9 @@ characters. Account errors include `TELEGRAM_CREDENTIALS_REVOKED`,
 `TELEGRAM_CHANNEL_ACCESS` and `TELEGRAM_ACCOUNT_REMOVED`.
 
 `revision` identifies the saved configuration and `applied_revision` identifies
-the configuration represented by `active_clients`. The saved rows report their
-live health when these revisions match. Match connection rows by `id`.
+the configuration the pool exposes in `active_clients`, including accounts
+still connecting. The saved rows report their live health when these revisions
+match. Match connection rows by `id`.
 
 ## Listing and metadata
 
