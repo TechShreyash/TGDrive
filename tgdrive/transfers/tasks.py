@@ -24,6 +24,7 @@ from pymongo.collection import Collection
 from pymongo.errors import PyMongoError
 from telethon.errors import RpcCallFailError, ServerError, TimedOutError
 
+from tgdrive.observability.log_descriptions import BOT_CHECK_MY_FILES
 from tgdrive.observability.owner_logs import TRANSFER_AREAS, Outcome, OwnerLogs
 from tgdrive.storage.mongo import DatabaseUnavailable
 from tgdrive.transfers.task_history_index import TaskHistoryIndex, task_identity
@@ -56,6 +57,7 @@ _WORKSPACE_RESTART_GUIDANCE = {
     "pdf_password": _RESTART_PDF_HINT,
 }
 _ARCHIVE_KINDS = ("archive", "extract", "pdf_password")
+BOT_RESTART_GUIDANCE = "Send the attachment again in Telegram."
 BOT_INTAKE_CLEANUP_PENDING = "Temporary plaintext cleanup is pending; review Transfers."
 
 
@@ -65,7 +67,7 @@ def _bot_cleanup_pending(context):
         isinstance(plan, dict)
         and (plan.get("dispatched") or plan.get("message_id"))
         and not plan.get("cleaned")
-        and (plan.get("message_id") or not plan.get("reviewed_at"))
+        and not plan.get("reviewed_at")
     )
 
 
@@ -267,6 +269,35 @@ class TransferRecord:
         return None
 
     @property
+    def bot_import(self) -> bool:
+        return self.context.get("source_kind") == "telegram" or bool(
+            self.context.get("bot_source")
+        )
+
+    @property
+    def bot_import_interrupted_on_restart(self) -> bool:
+        return self.bot_import and (
+            not self.terminal
+            or (
+                self.status is TransferStatus.ERROR
+                and not self.requires_new_upload
+                and (
+                    self.phase == "interrupted"
+                    or self.context.get("restart_retryable") is True
+                )
+            )
+        )
+
+    @property
+    def bot_restart_guidance(self) -> str:
+        context = self.context
+        if context.get("bot_copy_message_id") or (
+            context.get("bot_encrypt") is False and context.get("send_started")
+        ):
+            return BOT_CHECK_MY_FILES
+        return BOT_RESTART_GUIDANCE
+
+    @property
     def workspace_job_kind(self) -> str | None:
         context = self.context
         if context.get("archive_parent_id"):
@@ -308,10 +339,9 @@ class TransferRecord:
     @property
     def bot_intake_copy_uncertain(self) -> bool:
         plan = self.context.get("bot_intake")
-        return (
-            isinstance(plan, dict)
-            and plan.get("dispatched") is True
-            and not plan.get("message_id")
+        return isinstance(plan, dict) and (
+            plan.get("review_required") is True
+            or (plan.get("dispatched") is True and not plan.get("message_id"))
         )
 
     @property
@@ -496,6 +526,7 @@ class TransferRegistry:
         self._interrupted_on_open: set[str] = set()
         self._uploads_on_open: set[str] = set()
         self._workspace_jobs_on_open: set[str] = set()
+        self._bot_imports_on_open: set[str] = set()
         self._tasks: set[asyncio.Task[None]] = set()
         self._finalizers: set[asyncio.Task[None]] = set()
         self._journal_lock = asyncio.Lock()
@@ -566,6 +597,7 @@ class TransferRegistry:
         elif (
             not record.terminal
             and not record.ordinary_upload
+            and not record.bot_import
             and record.workspace_job_kind is None
             and (
                 record.status is TransferStatus.RUNNING
@@ -613,6 +645,15 @@ class TransferRegistry:
             )
         ):
             self._workspace_jobs_on_open.add(record.id)
+        if record.bot_import and (
+            record.bot_import_interrupted_on_restart
+            or self._legacy_bot_cache_pending(record)
+            or (
+                record.status is not TransferStatus.COMPLETED
+                and _bot_cleanup_pending(context)
+            )
+        ):
+            self._bot_imports_on_open.add(record.id)
         self._records[item["id"]] = record
         self._durable[item["id"]] = copy.deepcopy(item)
         self._logged[record.id] = self._log_snapshot(record)
@@ -737,6 +778,58 @@ class TransferRegistry:
             record
             for record in self._records.values()
             if record.workspace_cleanup_pending
+        ]
+
+    @staticmethod
+    def _legacy_bot_cache_pending(record: TransferRecord) -> bool:
+        plan = record.context.get("bot_intake")
+        return isinstance(plan, dict) and plan.get("cache_prefix") is not None
+
+    @_journalled
+    async def fail_interrupted_bot_imports(self) -> None:
+        async with self._journal_lock:
+            for identity in tuple(self._bot_imports_on_open):
+                record = self.get(identity)
+                context = record.context
+                interrupted = record.bot_import_interrupted_on_restart
+                cache_pending = self._legacy_bot_cache_pending(
+                    record
+                ) and not context.get("interrupted_bot_cleanup_pending")
+                plan = context.get("bot_intake")
+                review_copy = (
+                    record.status is not TransferStatus.COMPLETED
+                    and isinstance(plan, dict)
+                    and _bot_cleanup_pending(context)
+                    and bool(plan.get("message_id"))
+                    and not plan.get("deleted")
+                    and not plan.get("review_required")
+                )
+                if interrupted:
+                    record.status = TransferStatus.ERROR
+                    record.phase = "interrupted"
+                    record.error = (
+                        "TGDrive stopped before this bot import finished. "
+                        + record.bot_restart_guidance
+                    )
+                    record.updated_at = time.time()
+                    context["interrupted_upload_recovery"] = "start_again"
+                    context.pop("restart_retryable", None)
+                    if context.get("local_path"):
+                        context["interrupted_bot_cleanup_pending"] = True
+                if cache_pending:
+                    context["interrupted_bot_cleanup_pending"] = True
+                if review_copy:
+                    assert isinstance(plan, dict)
+                    plan["review_required"] = True
+                if interrupted or review_copy or cache_pending:
+                    await self._persist(record)
+                self._bot_imports_on_open.remove(identity)
+
+    def interrupted_bot_staging(self) -> list[TransferRecord]:
+        return [
+            record
+            for record in self._records.values()
+            if record.context.get("interrupted_bot_cleanup_pending")
         ]
 
     @_journalled
@@ -880,7 +973,7 @@ class TransferRegistry:
             retry_at,
             record.requires_new_upload
             and record.phase == "interrupted"
-            and record.workspace_job_kind is not None,
+            and (record.bot_import or record.workspace_job_kind is not None),
         )
 
     def _log_record(
@@ -911,7 +1004,15 @@ class TransferRegistry:
             )
             if outcome == "Failed" and record.requires_new_upload:
                 workspace_kind = record.workspace_job_kind
-                if workspace_kind is not None:
+                if record.bot_import:
+                    guidance = record.bot_restart_guidance
+                    diagnostic = (
+                        "BOT_IMPORT_INTERRUPTED_AFTER_SEND"
+                        if guidance == BOT_CHECK_MY_FILES
+                        else "IMPORT_INTERRUPTED",
+                        guidance,
+                    )
+                elif workspace_kind is not None:
                     scope = workspace_kind
                     diagnostic = (
                         "ARCHIVE_INTERRUPTED"
@@ -998,7 +1099,11 @@ class TransferRegistry:
     def _retained(self, record: TransferRecord) -> bool:
         record = record.committed
         context = record.context
-        if _bot_cleanup_pending(context) or record.workspace_cleanup_pending:
+        if (
+            _bot_cleanup_pending(context)
+            or record.workspace_cleanup_pending
+            or context.get("interrupted_bot_cleanup_pending")
+        ):
             return True
         archive_parent = self._records.get(context.get("archive_parent_id", ""))
         if (
@@ -1508,7 +1613,11 @@ class TransferRegistry:
             if not record.terminal and "marker" not in plan:
                 # Legacy dispatches could leave a job waiting for owner review.
                 record.status = TransferStatus.ERROR
-            if record.terminal and record.status is not TransferStatus.COMPLETED:
+            if (
+                record.terminal
+                and record.status is not TransferStatus.COMPLETED
+                and not record.requires_new_upload
+            ):
                 record.phase = "bot_intake_reviewed"
             record.updated_at = time.time()
             plan["reviewed_at"] = record.updated_at

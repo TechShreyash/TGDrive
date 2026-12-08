@@ -372,6 +372,76 @@ def test_zip_password_and_retry_are_entered_separately(server, desktop, width, h
     assert "right-password" not in stored and "wrong-password" not in stored
 
 
+def test_new_job_state_discards_an_open_archive_retry_password(server, desktop):
+    _, page = desktop
+    page.clock.install()
+    archive = ArchiveRequests(page)
+    at = time.time()
+    job = {
+        "id": "fixture-archive-0",
+        "name": ZIP_NAME,
+        "kind": "extract",
+        "status": "error",
+        "phase": "extracting",
+        "current": 0,
+        "total": 4096,
+        "created_at": at - 10,
+        "started_at": at - 5,
+        "updated_at": at,
+        "finished_at": at,
+        "retained": True,
+        "archive_password_required": True,
+    }
+    archive.jobs.append(job)
+    login(page, server.url + "/?view=activity")
+    row = page.locator(".transfer-page .transfer-item").filter(has_text=ZIP_NAME)
+    retry = row.get_by_role("button", name=f"Retry {ZIP_NAME}", exact=True)
+    retry.click()
+    prompt = page.get_by_role("dialog", name="Retry password-protected ZIP")
+    field = prompt.get_by_label("ZIP password")
+    field.fill("discard-this-password")
+
+    def refresh_job():
+        with (
+            page.expect_response("**/api/v1/jobs") as live,
+            page.expect_response("**/api/v1/transfers/history/tasks") as saved,
+        ):
+            page.clock.fast_forward(61000)
+        assert live.value.json()["jobs"] == [job]
+        assert saved.value.json()["jobs"] == (
+            [] if job["status"] == "running" else [job]
+        )
+
+    # A failure can still be retried when the staged archive no longer needs
+    # a password. Keep the row in Finished to exercise the same open dialog.
+    job.update(
+        updated_at=at + 1,
+        archive_password_required=False,
+        error="Temporary storage is unavailable.",
+    )
+    refresh_job()
+    expect(row).to_contain_text("Temporary storage is unavailable.")
+    expect(prompt).to_have_count(0)
+
+    job.update(status="running", updated_at=at + 2, finished_at=None, error=None)
+    refresh_job()
+    expect(row).to_have_attribute("data-status", "uploading")
+
+    job.update(
+        status="error",
+        updated_at=at + 3,
+        finished_at=at + 3,
+        archive_password_required=True,
+        error="Incorrect ZIP password. Try again.",
+    )
+    refresh_job()
+    expect(row).to_have_attribute("data-status", "error")
+    expect(row).to_contain_text("Incorrect ZIP password. Try again.")
+    expect(prompt).to_have_count(0)
+    retry.click()
+    expect(field).to_have_value("")
+
+
 def test_completed_extraction_opens_its_new_output_folder(server, desktop):
     _, page = desktop
     archive = ArchiveRequests(page)

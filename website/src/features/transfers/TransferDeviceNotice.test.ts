@@ -227,6 +227,36 @@ describe("visible device receipt feedback", () => {
         expect(html).not.toContain('aria-label="Transfer panel progress"');
     });
 
+    it("offers a fresh import and keeps retry for a live failure", () => {
+        const stopped = local({
+            name: "Stopped download",
+            kind: "torrent",
+            jobId: "stopped",
+            state: "error",
+            stage: "interrupted",
+            phase: "Failed · interrupted by restart",
+            interruptedUploadRecovery: "start_again",
+        });
+        const live = local({
+            key: "live",
+            name: "Live download",
+            kind: "torrent",
+            jobId: "live",
+            state: "error",
+            phase: "Torrent import failed",
+        });
+        for (const expandedPage of [true, false]) {
+            const html = render([stopped, live], expandedPage);
+            expect(html).toContain("Start a new torrent import.");
+            expect(html).not.toContain("Retry Stopped download");
+            expect(html).not.toContain("Cancel Stopped download");
+            expect(html).toContain("Retry Live download");
+        }
+
+        const archived = render([{ ...stopped, historyOnly: true }]);
+        expect(archived).toContain("Start a new torrent import.");
+    });
+
     it("keeps dismissible resume feedback inside its originating folder", () => {
         const html = renderExpandedBatches(
             [

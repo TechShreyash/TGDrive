@@ -496,6 +496,37 @@ async def test_interrupted_bot_intake_review_survives_mongodb_reopen(backend):
     assert not restored.bot_intake_review_required
 
 
+async def test_confirmed_copy_review_and_failed_restart_survive_mongodb_reopen(
+    backend,
+):
+    registry = TransferRegistry(mongo=backend.db.jobs, mongo_backend=backend)
+    job = await registry.create(
+        "downloading",
+        context={
+            "source_kind": "telegram",
+            "bot_intake": {"dispatched": True, "message_id": 77},
+        },
+    )
+    await registry.update(job.id, status=TransferStatus.RUNNING)
+    registry.close()
+
+    restarted = TransferRegistry(mongo=backend.db.jobs, mongo_backend=backend)
+    await restarted.fail_interrupted_bot_imports()
+    restarted.close()
+
+    reopened = TransferRegistry(mongo=backend.db.jobs, mongo_backend=backend)
+    restored = reopened.get(job.id)
+    assert restored.status is TransferStatus.ERROR
+    assert restored.phase == "interrupted"
+    assert restored.requires_new_upload
+    assert restored.bot_intake_review_required
+    assert await reopened.clear_history() == 0
+    await reopened.review_bot_intake(job.id)
+    assert restored.phase == "interrupted"
+    assert restored.requires_new_upload
+    assert not restored.bot_intake_review_required
+
+
 async def test_jobs_sessions_names_and_connection_settings_use_mongodb(
     backend, tmp_path
 ):

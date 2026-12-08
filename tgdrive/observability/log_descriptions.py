@@ -101,6 +101,9 @@ SYSTEM_OPERATIONS: dict[str, OperationDetails] = {
     ),
 }
 
+BOT_CHECK_MY_FILES = "Check My Files before sending the attachment again in Telegram."
+
+
 TRANSFER_DIAGNOSTICS = {
     "UPLOAD_INTERRUPTED": (
         "TGDrive stopped before the upload finished.",
@@ -109,6 +112,10 @@ TRANSFER_DIAGNOSTICS = {
     "IMPORT_INTERRUPTED": (
         "TGDrive stopped before this import finished.",
         "Start a new import.",
+    ),
+    "BOT_IMPORT_INTERRUPTED_AFTER_SEND": (
+        "TGDrive stopped after this bot import started sending.",
+        BOT_CHECK_MY_FILES,
     ),
     "ARCHIVE_INTERRUPTED": (
         "TGDrive stopped before the archive job finished.",

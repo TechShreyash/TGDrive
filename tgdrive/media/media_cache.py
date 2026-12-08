@@ -299,6 +299,14 @@ class DiskMediaCache:
             except OSError:
                 pass
 
+    def remove_known_blocks(self, identities):
+        """Remove known entries even when a crash prevented inventory writes."""
+        with self._lock:
+            if self.directory.resolve() != self.directory.absolute():
+                raise OSError("Media cache directory must not use symbolic links")
+            for identity in identities:
+                self._remove(self._key(identity))
+
     def ready(self, identities):
         """Inventory only; actual reads still verify length and checksum."""
         with self._lock:

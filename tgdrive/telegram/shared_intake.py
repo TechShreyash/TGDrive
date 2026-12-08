@@ -88,13 +88,32 @@ def _plan(mode, record):
         )
     ):
         raise SharedIntakeError("The temporary intake identity changed; preserve it.")
+    _cache_prefix(record, plan)
+    return plan
+
+
+def _cache_prefix(record, plan) -> tuple | None:
     prefix = plan.get("cache_prefix")
-    if prefix is not None and not (
+    if prefix is None:
+        return None
+    source = record.context.get("bot_source")
+    channel = plan.get("channel")
+    message_id = plan.get("message_id")
+    if not (
         isinstance(prefix, list)
         and len(prefix) in (5, 6)
-        and prefix[:2] == [channel, plan.get("message_id")]
+        and record.context.get("bot_encrypt") is True
+        and plan.get("dispatched") is True
+        and type(channel) is int
+        and channel < 0
+        and type(message_id) is int
+        and 0 < message_id < 2**63
+        and type(prefix[0]) is int
+        and type(prefix[1]) is int
+        and prefix[:2] == [channel, message_id]
+        and isinstance(source, dict)
         and type(prefix[3]) is int
-        and prefix[3] == record.context["bot_source"]["document_id"]
+        and prefix[3] == source.get("document_id")
         and type(prefix[-1]) is int
         and prefix[-1] == record.total
         and (
@@ -108,7 +127,7 @@ def _plan(mode, record):
         )
     ):
         raise SharedIntakeError("The temporary cache identity changed; preserve it.")
-    return plan
+    return tuple(prefix)
 
 
 async def _channel_guard(mode, plan, *, deleting=False):
@@ -230,19 +249,18 @@ async def _copy(mode, record, source):
     return result
 
 
-def _clear_disk(cache, prefix, size):
-    disk = cache.disk
-    if disk is None or prefix is None:
+async def purge_legacy_intake_cache(pool, record, plan) -> None:
+    """Remove only this legacy copy's disk blocks without consulting Telegram."""
+    prefix = _cache_prefix(record, plan)
+    if prefix is None:
         return
-    if disk.directory.is_symlink():
-        raise OSError("The temporary media cache directory is unsafe")
-    count = (size + BLOCK - 1) // BLOCK
-    disk.clear((*prefix, index) for index in range(count))
-    # Cache eviction is best-effort; privacy cleanup must also detect failures
-    # and remove crash-orphaned blocks whose inventory was never flushed.
-    for index in range(count):
-        key = disk._key((*prefix, index))
-        (disk.directory / (key + ".block")).unlink(missing_ok=True)
+    disk = media_cache_for(pool).disk
+    if disk is None:
+        raise OSError("The temporary media cache location is unavailable")
+    count = (record.total + BLOCK - 1) // BLOCK
+    await _worker(
+        disk.remove_known_blocks, ((*prefix, index) for index in range(count))
+    )
 
 
 @_journalled
@@ -253,10 +271,10 @@ async def cleanup_shared(mode, record):
         plan = _plan(mode, record)
         if plan.get("cleaned") or not plan.get("dispatched"):
             return True
-        if not plan.get("message_id"):
-            return False  # Unknown dispatches must never become guessed deletions.
-        await _channel_guard(mode, plan, deleting=True)
+        if not plan.get("message_id") or plan.get("review_required"):
+            return False
         if not plan.get("deleted"):
+            await _channel_guard(mode, plan, deleting=True)
             async with asyncio.timeout(45):
                 message = await mode.client.get_messages(
                     plan["channel"], message_ids=plan["message_id"]
@@ -272,8 +290,8 @@ async def cleanup_shared(mode, record):
             identity = cache._file_identity(
                 plan["channel"], plan["message_id"], record.total, None
             )
+            await purge_legacy_intake_cache(mode.transfers.pool, record, plan)
             await cache.clear(identity)
-            await _worker(_clear_disk, cache, plan.get("cache_prefix"), record.total)
         plan.update(cleaned=True, retry_at=0)
         await mode.transfers.registry.persist(record)
         if not record.terminal and record.error == CLEANUP_PENDING:
@@ -283,6 +301,11 @@ async def cleanup_shared(mode, record):
                 phase="queued",
             )
         return True
+    except SharedIntakeError:
+        plan["review_required"] = True
+        await mode.transfers.registry.persist(record)
+        logger.warning("Temporary Telegram copy needs owner review id=%s", record.id)
+        return False
     except Exception as error:
         delay = max(30, getattr(error, "seconds", 0))
         record.context["bot_intake"]["retry_at"] = time.time() + delay

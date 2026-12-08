@@ -34,6 +34,73 @@ export function transferBlocksRetry(
     );
 }
 
+export function transferInterruptionHelp(item: Transfer): string | undefined {
+    switch (item.interruptedUploadRecovery) {
+        case "staged":
+            return "Retry uses the file already staged on the server.";
+        case "finish_saving":
+            return "Retry finishes saving the existing upload.";
+        case "original_required":
+            return "The staged file is missing. Cancel this transfer, then upload the original again.";
+        case "restore_staging":
+            return "Restore the staged file on the server before retrying this upload.";
+        case "start_again":
+            if (item.error) return;
+            switch (item.kind) {
+                case "remote":
+                    return "Start a new URL import.";
+                case "torrent":
+                    return "Start a new torrent import.";
+                case "telegram":
+                    return "Send the original attachment to your bot again.";
+                case "archive":
+                    return "Create the ZIP again from My Files.";
+                case "extract":
+                    return "Extract the original archive again from My Files.";
+                case "pdf_password":
+                    return "Start a new PDF password change from My Files.";
+                default:
+                    return "Start a new upload.";
+            }
+    }
+}
+
+export function canRetryTransfer(item: Transfer): boolean {
+    return (
+        item.state === "error" &&
+        !item.historyOnly &&
+        !transferBlocksRetry(item) &&
+        Boolean(item.jobId || item.file || isServerImport(item))
+    );
+}
+
+export function canChooseOriginal(item: Transfer): boolean {
+    return (
+        !item.jobId &&
+        !item.historyOnly &&
+        !uploadRestartFailed(item) &&
+        !isServerImport(item) &&
+        (item.state === "awaiting_file" ||
+            (item.state === "error" && !item.file))
+    );
+}
+
+export function transferStatus(
+    item: Transfer,
+): "completed" | "cancelled" | "error" | "queued" | "running" {
+    if (item.state === "completed" || item.state === "cancelled")
+        return item.state;
+    if (item.state === "error" || item.state === "awaiting_file")
+        return "error";
+    if (
+        item.state === "queued" ||
+        (item.state === "uploading" &&
+            (item.serverStatus === "queued" || item.stage === "queued"))
+    )
+        return "queued";
+    return "running";
+}
+
 export function isServerImport(item: Pick<Transfer, "kind">): boolean {
     return item.kind === "remote" || item.kind === "torrent";
 }
@@ -43,6 +110,20 @@ export function isArchiveTransfer(item: Pick<Transfer, "kind">): boolean {
         item.kind === "archive" ||
         item.kind === "extract" ||
         item.kind === "pdf_password"
+    );
+}
+
+/** Match a browser receipt to its server job without replacing its row key. */
+export function transferRecordId(item: Transfer): string {
+    return item.jobId ?? item.uploadId ?? item.key;
+}
+
+export function olderJobState(
+    incoming: number | undefined,
+    current: number | undefined,
+): boolean {
+    return (
+        incoming !== undefined && current !== undefined && incoming < current
     );
 }
 
