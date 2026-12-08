@@ -55,6 +55,7 @@ def test_marked_next_retry_and_cross_page_bulk_selection(server, desktop, view, 
     next_page = page.get_by_role("button", name="Next Page", exact=True)
     next_page.click()
     expect(pagination).to_contain_text("Loading page")
+    page.evaluate("window.dispatchEvent(new Event('tgdrive:files-changed'))")
     first = page.get_by_label("Select File 1.pdf", exact=True)
     first.check()
     expect(page.get_by_text("1 selected", exact=True)).to_be_visible()
@@ -66,6 +67,7 @@ def test_marked_next_retry_and_cross_page_bulk_selection(server, desktop, view, 
     expect(first).to_be_checked()
     pagination.get_by_role("button", name="Try Again", exact=True).click()
     expect(pagination).to_contain_text("Loading page")
+    page.evaluate("window.dispatchEvent(new Event('tgdrive:files-changed'))")
     held_next[1].fulfill(json={"items": rows[100:], "next_cursor": None})
     expect(pagination).to_contain_text("Showing 101\u2013101 of 101")
     assert page_requests[1] == page_requests[2]
@@ -205,7 +207,7 @@ def test_previous_cancels_next_and_stale_cursor_refreshes_page_one(
     ):
         page.get_by_role("button", name="Try Again", exact=True).click()
     if view == "trash":
-        # A deletion completion can replace the recovery request while it is pending.
+        # A deletion that becomes visible again can replace a pending recovery.
         with page.expect_request(
             lambda req: "sort=date" in req.url and "cursor=" not in req.url
         ):
@@ -325,3 +327,119 @@ def test_starred_move_reports_skips_and_preserves_an_all_skipped_selection(
         page.get_by_text("Skipped existing items: First.pdf.", exact=True)
     ).to_be_visible()
     expect(page.get_by_text("2 selected", exact=True)).to_have_count(0)
+
+
+@pytest.mark.parametrize(
+    ("origin", "destination", "action"),
+    [("starred", "trash", "Trash"), ("trash", "starred", "Restore")],
+)
+def test_late_metadata_action_refreshes_destination_and_keeps_selection(
+    server, desktop, origin, destination, action
+):
+    _, page = desktop
+    login(page, server.url)
+    incoming = {"id": "incoming", "name": "Incoming.pdf", "path": "/", "type": "file"}
+    rows = [
+        {"id": f"row-{i}", "name": f"File {i}.pdf", "path": "/", "type": "file"}
+        for i in range(1, 102)
+    ]
+    held = []
+
+    def listing(route):
+        params = query_params(route)
+        if "counts" in params:
+            result = {"total": len(rows), "type_counts": {"docs": len(rows)}}
+        elif "cursor" in params:
+            result = {"items": rows[100:], "next_cursor": None}
+        else:
+            result = {"items": rows[:100], "next_cursor": "page-two"}
+        route.fulfill(json=result)
+
+    page.route(
+        f"**/api/v1/{origin}?*",
+        lambda route: route.fulfill(
+            json=(
+                {"total": 1, "type_counts": {"docs": 1}}
+                if "counts" in query_params(route)
+                else {"items": [incoming], "next_cursor": None}
+            )
+        ),
+    )
+    page.route(f"**/api/v1/{destination}?*", listing)
+    page.route("**/api/v1/nodes/bulk", lambda route: held.append(route))
+    page.get_by_role("link", name=origin.capitalize(), exact=True).click()
+    page.get_by_role("button", name="Select", exact=True).click()
+    page.get_by_label("Select Incoming.pdf", exact=True).check()
+    with page.expect_request("**/api/v1/nodes/bulk"):
+        page.get_by_role("button", name=action, exact=True).click()
+    page.get_by_role("link", name=destination.capitalize(), exact=True).click()
+    page.get_by_role("button", name="Next Page", exact=True).click()
+    page.get_by_role("button", name="Select", exact=True).click()
+    page.get_by_label("Select File 101.pdf", exact=True).check()
+
+    rows.insert(0, incoming)
+    held[0].fulfill(
+        json={
+            "results": [
+                {
+                    "path": "/incoming",
+                    "status": "trashed" if action == "Trash" else "restored",
+                }
+            ]
+        }
+    )
+    expect(page.get_by_role("button", name="Incoming.pdf", exact=True)).to_be_visible()
+    expect(page.get_by_text("1 selected", exact=True)).to_be_visible()
+    page.get_by_role("button", name="Next Page", exact=True).click()
+    expect(page.get_by_label("Select File 101.pdf", exact=True)).to_be_checked()
+
+
+def test_late_restore_confirmation_keeps_open_delete_dialog(server, desktop):
+    _, page = desktop
+    login(page, server.url)
+    rows = [
+        {"id": "first", "name": "First.pdf", "path": "/", "type": "file"},
+        {"id": "second", "name": "Second.pdf", "path": "/", "type": "file"},
+    ]
+    held = []
+    page.route(
+        "**/api/v1/trash?*",
+        lambda route: route.fulfill(
+            json=(
+                {"total": len(rows), "type_counts": {"docs": len(rows)}}
+                if "counts" in query_params(route)
+                else {"items": rows, "next_cursor": None}
+            )
+        ),
+    )
+    page.route("**/api/v1/nodes/bulk", lambda route: held.append(route))
+    page.get_by_role("link", name="Trash", exact=True).click()
+    page.get_by_role("button", name="Select", exact=True).click()
+    page.get_by_label("Select First.pdf", exact=True).check()
+    restore = page.get_by_role("button", name="Restore", exact=True)
+    with page.expect_request("**/api/v1/nodes/bulk"):
+        restore.click()
+    page.get_by_label("Select First.pdf", exact=True).uncheck()
+    page.get_by_label("Select Second.pdf", exact=True).check()
+    page.get_by_role("button", name="Delete Permanently", exact=True).click()
+    delete_dialog = page.get_by_role("dialog", name="Delete Permanently?")
+    expect(delete_dialog).to_contain_text("Second.pdf")
+    conflict = {
+        "detail": "Restoring here makes content publicly accessible.",
+        "code": "PUBLIC_EXPOSURE_CONFIRMATION_REQUIRED",
+    }
+
+    held[0].fulfill(status=409, json=conflict)
+    expect(delete_dialog).to_be_visible()
+    expect(delete_dialog.get_by_role("alert")).to_contain_text(
+        "Close the open dialog and try Restore again in Trash."
+    )
+    delete_dialog.get_by_role("button", name="Keep in Trash", exact=True).click()
+    page.get_by_label("Select Second.pdf", exact=True).uncheck()
+    page.get_by_label("Select First.pdf", exact=True).check()
+    with page.expect_request("**/api/v1/nodes/bulk"):
+        restore.click()
+    held[1].fulfill(status=409, json=conflict)
+    expect(
+        page.get_by_role("dialog", name="Restore to a Shared Folder?")
+    ).to_be_visible()

@@ -358,6 +358,10 @@ export default function App() {
     const [refresh, setRefresh] = useState(0);
     const [metadataRefresh, setMetadataRefresh] = useState(0);
     const [dialog, setDialog] = useState<ActionDialogState | null>(null);
+    const activeDialog = useRef(dialog);
+    useLayoutEffect(() => {
+        activeDialog.current = dialog;
+    }, [dialog]);
     const [demoFilesReadOnly, setDemoFilesReadOnly] = useState(false);
     const [query, setQuery] = useState("");
     const [scopedSearch, setScopedSearch] = useState({
@@ -1606,8 +1610,8 @@ export default function App() {
             activeMarkedVisit.current === markedVisit;
         const refreshAfterAction = () => {
             if (
-                isMarked &&
-                activeMarkedVisit.current.view !== markedVisit.view
+                type === "delete" &&
+                activeMarkedVisit.current.view === "starred"
             ) {
                 invalidateMetadata();
                 reload();
@@ -1714,8 +1718,20 @@ export default function App() {
                 error instanceof ApiError &&
                 error.code.includes("PUBLIC_EXPOSURE")
             ) {
-                if (!isMarked || updateMarkedSelection())
-                    setDialog({ type: "restore", items: targets });
+                if (!allowPublic) {
+                    if (activeDialog.current)
+                        notify(
+                            "Restore needs confirmation. Close the open dialog and try Restore again in Trash.",
+                            true,
+                        );
+                    else if (!isMarked || updateMarkedSelection())
+                        setDialog({ type: "restore", items: targets });
+                    else
+                        notify(
+                            "Restore needs confirmation. Try Restore again in Trash.",
+                            true,
+                        );
+                }
             } else if (!allowPublic) notify(errorMessage(error), true);
             if (
                 !isMarked ||

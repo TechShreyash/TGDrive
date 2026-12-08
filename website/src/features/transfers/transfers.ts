@@ -558,6 +558,10 @@ const deletionTerminal = new Set([
     "interrupted",
 ]);
 
+function deletionReturnedToTrash(status: string) {
+    return status !== "completed" && deletionTerminal.has(status);
+}
+
 export class TransferManager {
     recoveryWarning = "";
     private items: Transfer[] = [];
@@ -907,6 +911,7 @@ export class TransferManager {
             "/api/v1/jobs/" + encodeURIComponent(id) + "/retry",
             {},
         );
+        const previous = this.deletionJobs.find((old) => old.id === id);
         this.deletionJobs = [
             ...this.deletionJobs.filter((old) => old.id !== id),
             job,
@@ -915,11 +920,16 @@ export class TransferManager {
         this.deletionUpdates.set(id, ++this.deletionVersion);
         this.updateDeletionProgress();
         this.publish(false);
-        window.dispatchEvent(
-            new CustomEvent("tgdrive:files-changed", {
-                detail: { deletion: true },
-            }),
-        );
+        if (
+            previous &&
+            deletionReturnedToTrash(previous.status) !==
+                deletionReturnedToTrash(job.status)
+        )
+            window.dispatchEvent(
+                new CustomEvent("tgdrive:files-changed", {
+                    detail: { deletion: true },
+                }),
+            );
         // A poll started before this retry must be followed by a fresh request.
         this.refreshJobs();
     }
@@ -2451,11 +2461,14 @@ export class TransferManager {
                 if (!deletionTerminal.has(job.status))
                     this.noticedDeletions.add(job.id);
             this.updateDeletionProgress();
-            const deletionChanged = this.deletionJobs.some(
-                (job) =>
-                    deletionTerminal.has(job.status) &&
-                    previousDeletions.get(job.id) !== job.status,
-            );
+            const deletionChanged = this.deletionJobs.some((job) => {
+                const previous = previousDeletions.get(job.id);
+                return (
+                    previous !== undefined &&
+                    deletionReturnedToTrash(previous) !==
+                        deletionReturnedToTrash(job.status)
+                );
+            });
             this.mergeDismissed(this.historyStorageDirty);
             const changed: Transfer[] = [];
             const clearedKeys = new Set<string>();

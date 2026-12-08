@@ -77,6 +77,9 @@ export function useMarkedListing() {
                 displayed.current.key === key &&
                 (displayed.current.pages.length > 1 ||
                     displayed.current.pending === "refresh" ||
+                    (previousSource?.key === key &&
+                        !previousSource.signal.aborted &&
+                        previousSource.forward) ||
                     recovering)
             )
                 return true;

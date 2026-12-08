@@ -155,7 +155,7 @@ characters. Account errors include `TELEGRAM_CREDENTIALS_REVOKED`,
 | `GET /api/v1/nodes` | Owner | `parent_id` (default `/`), `limit` (1–500; default 100), `sort` (`name`, `size`, `type`, `date`; default `name`), `order` (`asc`, `desc`; default `asc`), optional `type` filter, then one of `cursor` (up to 16,384 characters), `offset` or `around` (an item ID, up to 64 characters) | `{items, total, offset, next_cursor}`, plus `folder` on pages that don't continue a cursor and `index` with `around`. `next_cursor` is `null` on the last page. `422` for an invalid cursor or mixed paging parameters; `404` if the `around` item isn't in the folder |
 | `GET /api/v1/shared/nodes` | Share | `auth` (1–512 characters) plus the same parameters as `/api/v1/nodes` | `{items, total, offset, next_cursor, share_home}` plus `folder` and `index` as above, without `starred`; breadcrumbs start at the shared folder; `private, no-store`. `403` invalid share, folder outside it or `around` item not in the folder; `409` during recovery; `422` bad paging |
 | `GET /api/v1/search` | Owner | `q` (1–255), `offset`, `limit` (`25`, `50` or `100`; default 50), `sort` (`name`, `date`, `size`), `order` | Word-start match, excludes Trash; ranks at most 1,000 candidates, not all global matches. `{items, total, capped, has_more, next_offset}`; `422` for other limits |
-| `GET /api/v1/trash` | Owner | Top-level Trash items, optional `q` | Pending deletions are hidden |
+| `GET /api/v1/trash` | Owner | Top-level Trash items, optional `q` | Pending deletions are hidden. See [Starred and Trash pagination](#starred-and-trash-pagination) |
 | `POST /api/createNewFolder` | Owner | `{"path", "name"}` | |
 | `POST /api/renameFileFolder` | Owner | `{"path", "name"}` | |
 | `POST /api/trashFileFolder` | Owner | `{"path", "trash": bool}` | No exposure check; prefer the bulk route |
@@ -401,6 +401,35 @@ Statuses: `all`, `queued`, `running`, `finished`, `completed`, `error`,
 Stars follow moves and renames, hide while in Trash and return on restore. The
 root can't be starred.
 
+### Starred and Trash pagination
+
+Requests without paging, ordering, type, or count parameters return the full
+listing in the existing response shape. Starred and Trash accept an optional
+`limit` from 1 through 500. Paging with `limit` or `cursor` alone keeps the
+usual response shape and adds `next_cursor`, which is null on the last page.
+These pages are ordered by case-folded name and item ID. Pass the opaque
+`next_cursor` as `cursor` with the same search and page size to continue. Restart after a mutation to see the
+current order.
+
+For Starred and Trash, opt into an ordered page with `sort` (`name`, `date`, or
+`size`), `order` (`asc` or `desc`), or a file `type` (`folder`, `media`,
+`docs`, `audio`, or `other`). This returns `{items, next_cursor, revision}`.
+The default is 100 rows, ascending by name. Folders precede files in either
+direction.
+Names use case- and accent-insensitive natural ordering, so `file2` precedes
+`file10` in ascending order. Date and size ties use ascending natural name,
+then ascending item ID. Name ties use ascending item ID. Continue with the
+same endpoint, search, sort, direction, type, and page size. If the catalog
+changed, the continuation returns `409 MARKED_CURSOR_STALE`. Restart from page
+one without a cursor. These cursors are separate from the case-folded name
+cursors described above.
+
+Request `counts=true` separately for `{total, type_counts}`. The total matches
+the search and selected type. The type counts match the search across all
+types. Both use the same visibility rules as the listing. Pass the page's
+`revision` to count against that revision. A catalog change returns
+`409 MARKED_CURSOR_STALE` for that count.
+
 ## Shares, downloads, and ranges
 
 | Method and route | Access | Purpose | Notes and errors |
@@ -423,32 +452,11 @@ cookies, open the link in a new tab and enter the password there. An upgrade
 from an older cookie format prompts viewers to unlock again. Shared URLs
 and passwords stay the same.
 
-Starred, Trash, and Shares accept an optional `limit` from 1 through 500.
-A paged response adds `next_cursor` to the usual response shape, with null on
-the last page. To continue, pass that opaque value as `cursor` with the same
-filters and page size. Starred and Trash pages are ordered by case-folded name
-and item ID. Shares pages are ordered by creation time and share ID. Requests
-without either parameter return the full listing. Restart a listing after a
+Shares accepts a `limit` from 1 through 500 and an opaque `cursor`.
+Paged responses add `next_cursor`, which is null on the last page.
+Continue with the same page size. Pages are ordered by creation time and share
+ID. Requests without either parameter return the full listing. Restart after a
 mutation to see the current order.
-
-For Starred and Trash, opt into an ordered page with `sort` (`name`, `date`, or
-`size`), `order` (`asc` or `desc`), or a file `type` (`folder`, `media`,
-`docs`, `audio`, or `other`). This returns `{items, next_cursor, revision}`.
-The default is 100 rows, ascending by name. Folders precede files in either
-direction.
-Names use case- and accent-insensitive natural ordering, so `file2` precedes
-`file10` in ascending order. Date and size ties use ascending natural name,
-then ascending item ID. Name ties use ascending item ID. Continue with the
-same endpoint, search, sort, direction, type, and page size. If the catalog
-changed, the continuation returns `409 MARKED_CURSOR_STALE`. Restart from page
-one without a cursor. These cursors are separate from the case-folded name
-cursors described above.
-
-Request `counts=true` separately for `{total, type_counts}`. The total matches
-the search and selected type. The type counts match the search across all
-types. Both use the same visibility rules as the listing. Pass the page's
-`revision` to count against that revision. A catalog change returns
-`409 MARKED_CURSOR_STALE` for that count.
 
 URL formats:
 

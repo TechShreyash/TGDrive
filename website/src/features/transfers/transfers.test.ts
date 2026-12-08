@@ -357,7 +357,7 @@ describe("deletion progress", () => {
             await vi.waitFor(() =>
                 expect(manager.deletionSnapshot().completed).toBe(1),
             );
-            expect(changes).toHaveBeenCalledOnce();
+            expect(changes).not.toHaveBeenCalled();
             manager.dismissDeletionResult();
             expect(manager.deletionSnapshot().completed).toBe(0);
             manager.refreshJobs();
@@ -365,6 +365,7 @@ describe("deletion progress", () => {
             expect(manager.deletionSnapshot().completed).toBe(0);
         } finally {
             manager.setEnabled(false);
+            window.removeEventListener("tgdrive:files-changed", changes);
         }
     });
 
@@ -430,6 +431,7 @@ describe("deletion progress", () => {
             );
             expect(polls).toBe(3);
             expect(statuses).not.toContain("error");
+            expect(changed).toHaveBeenCalledOnce();
         } finally {
             manager.setEnabled(false);
             window.removeEventListener("tgdrive:files-changed", changed);
@@ -2376,7 +2378,7 @@ describe("deletion operation tracking", () => {
         }
     });
     it.each(["completed", "error", "failed", "interrupted", "cancelled"])(
-        "refreshes files when a tracked deletion becomes %s",
+        "refreshes files only if a tracked deletion becoming %s changes Trash visibility",
         async (terminalStatus) => {
             let status = "running";
             vi.stubGlobal(
@@ -2408,7 +2410,14 @@ describe("deletion operation tracking", () => {
                 expect(changed).not.toHaveBeenCalled();
                 status = terminalStatus;
                 manager.refreshJobs();
-                await vi.waitFor(() => expect(changed).toHaveBeenCalledOnce());
+                await vi.waitFor(() =>
+                    expect(manager.deletionSnapshot().jobs[0]?.status).toBe(
+                        terminalStatus,
+                    ),
+                );
+                expect(changed).toHaveBeenCalledTimes(
+                    terminalStatus === "completed" ? 0 : 1,
+                );
                 expect(manager.snapshot()).toEqual([]);
             } finally {
                 manager.setEnabled(false);
