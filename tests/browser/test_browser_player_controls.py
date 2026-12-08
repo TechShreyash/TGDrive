@@ -116,6 +116,50 @@ def test_playback_diagnostics_copy_or_select_without_file_identity(
     assert "auth=" not in report and "path=" not in report
 
 
+def test_hidden_video_keeps_playing_audio_without_a_picture_wait(server, desktop):
+    _, page = desktop
+    _serve_media(page, (ROOT / "tests/fixtures/multitrack.mkv").read_bytes())
+    login(page, server.url)
+    page.get_by_role("button", name="Preview samples", exact=True).dblclick()
+    page.get_by_role("button", name="multitrack.mkv", exact=True).dblclick()
+    player = page.locator("movi-player")
+    page.wait_for_function("() => document.querySelector('movi-player')?.duration > 4")
+    player.locator("button.movi-play-pause").click()
+    page.wait_for_function(
+        """() => document.querySelector('movi-player')?.player?.videoRenderer
+            .getLastPresentedTime() > 0.25"""
+    )
+
+    started = page.evaluate("""() => {
+        Object.defineProperty(document, "visibilityState", {
+            configurable: true, get: () => "hidden",
+        });
+        Object.defineProperty(document, "hidden", {
+            configurable: true, get: () => true,
+        });
+        document.dispatchEvent(new Event("visibilitychange"));
+        return document.querySelector("movi-player").currentTime;
+    }""")
+    page.wait_for_function(
+        "start => document.querySelector('movi-player').currentTime > start + 2.5",
+        arg=started,
+    )
+    assert page.locator('.advanced-state[data-phase="buffering"]').count() == 0
+
+    hidden_position = page.evaluate("""() => {
+        const position = document.querySelector("movi-player").currentTime;
+        delete document.visibilityState;
+        delete document.hidden;
+        document.dispatchEvent(new Event("visibilitychange"));
+        return position;
+    }""")
+    page.wait_for_function(
+        """position => document.querySelector('movi-player')?.player?.videoRenderer
+            .getLastPresentedTime() >= position""",
+        arg=hidden_position,
+    )
+
+
 def test_unsupported_original_has_a_report_and_original_download(server, desktop):
     _, page = desktop
     login(page, server.url)

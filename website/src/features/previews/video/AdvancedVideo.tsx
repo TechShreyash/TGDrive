@@ -508,7 +508,10 @@ export default function AdvancedVideo({
         const expectedFrameMs = () =>
             (1000 * videoFramePeriod(player)) / (player?.playbackRate || 1);
         let posterSeekGuarded = false;
+        const isHiddenWithoutPiP = () =>
+            document.hidden && !player?.player?.isPiPActive;
         const expectsPicture = () => {
+            if (isHiddenWithoutPiP()) return false;
             const core = player?.player;
             if (!core?.getMediaInfo()) return true;
             return core.getVideoTracks().some((track) => !track.isAttachedPic);
@@ -795,10 +798,19 @@ export default function AdvancedVideo({
             progressWriter.current?.close();
             playbackHasStarted.current = false;
         };
-        const saveWhenHidden = () => {
-            if (document.hidden) flushPosition();
+        const onVisibilityChange = () => {
+            if (document.hidden) {
+                flushPosition();
+            } else {
+                previousTime = Number.NaN;
+                latestProgressAt = performance.now();
+            }
         };
-        playbackAttempt.listen(document, "visibilitychange", saveWhenHidden);
+        playbackAttempt.listen(
+            document,
+            "visibilitychange",
+            onVisibilityChange,
+        );
         playbackAttempt.listen(window, "pagehide", closeProgress);
         const updateBuffer = () => {
             if (!player || playbackAttempt.disposed || failed) return;
@@ -922,6 +934,8 @@ export default function AdvancedVideo({
                     const now = performance.now();
                     if (
                         player.paused ||
+                        (isHiddenWithoutPiP() &&
+                            player.player?.getState() === "playing") ||
                         now - latestProgressAt <
                             Math.max(500, expectedFrameMs())
                     )
