@@ -80,8 +80,7 @@ Start the **same deployment**, then check **Transfers**, **Connections** and **B
 | Interrupted work | Next step |
 | --- | --- |
 | Completed file | Its MongoDB [catalog](reference.md#terms-used-here) and Telegram documents survive a normal restart. |
-| Browser upload | Resume the existing transfer; reselect the same original if asked. A closed browser cannot send remaining bytes. |
-| Telegram upload | An interrupted running job appears as **Failed** after startup. Preserve both volumes. The transfer row shows whether **Retry** can use the staged file or finish saving existing work. If the staged file is missing and sending never began, cancel the failed transfer and upload the original again. If sending may have begun, restore the staged file on the server before retrying. |
+| Browser upload | After a server restart, look for the **Failed** transfer in Transfers and start a new upload if the file is missing from My Files. TGDrive reclaims its local staging and leaves any saved file in place. If only the browser or network stopped, resume the existing upload while the same server process is running. |
 | URL import | Retry its server job in Transfers. Remote downloading may restart; expired URLs need replacement. |
 | Torrent import | Retry its server job in Transfers. Keep its [staging](reference.md#terms-used-here) directory and job journal; completed files stay saved. See [torrent recovery](api.md#torrent-imports). |
 | Telegram outage | Restore connectivity and observe the displayed retry/cooldown time; restarting does not bypass it. |
@@ -244,7 +243,7 @@ bytes and retry the existing job when needed.
 <details>
 <summary>Why an upload may need its original account</summary>
 
-Failed accounts are excluded from new work; healthy accounts can serve eligible reads. An upload part can switch accounts only before dispatch. Afterwards TGDrive preserves its sender, request ID and staged bytes to prevent duplicate sends after a lost acknowledgement. If that sender is revoked, repair it rather than repeatedly restarting. Keep the staging and journal if the account cannot be restored.
+Failed accounts are excluded from new work. Healthy accounts can serve eligible reads. An upload part can switch accounts only before dispatch. After dispatch, TGDrive keeps its sender, request ID and staged bytes for retries during the same server run. If the sender loses access, restore it in Connections before retrying. If TGDrive restarts during a browser upload, check My Files and start a new upload if the file is missing.
 
 The independent backup bot has separate credentials and permissions; check its [backup status](backup-recovery.md) too.
 
@@ -402,7 +401,7 @@ separate from the surviving-database upgrade.
 | A saved account shows an error | It could not connect. Fix the token, session or channel permissions, then use **Connections → Refresh**. |
 | Backup fails/decryption fails | Original `ENCRYPTION_KEY`, compatible intact archive, posting/pinning access, disk and retry time; old archives need their old key and version |
 | `ACTIVATION_RESOURCE_LIMIT` | Preserve the rejected pending record, database, volumes and keys. Follow the separate-deployment procedure only with an intact compatible archive; [prerequisites and limits](backup-recovery.md#restore-after-losing-mongodb). |
-| Upload cannot resume | Reselect its original in the existing transfer; missing staging may require re-upload. |
+| Upload cannot resume | After a browser or network interruption, reselect the original in the existing transfer. After a server restart, check My Files and start a new upload if needed. |
 | Archive job fails | Read its error in Transfers, free temporary server storage if needed, then retry the existing job. Unsupported, encrypted or damaged archives need a corrected source; non-Docker installations also need libarchive. Earlier committed outputs remain; see [archive workflow and limits](usage.md#create-zips-and-extract-archives). |
 | Video/download slow or fails | Check [performance](performance.md), connections and the Telegram document; unsupported codecs need original download. |
 | Browser slow, server download fast | Check [HTTP delivery](#http-delivery-and-proxy-configuration). |

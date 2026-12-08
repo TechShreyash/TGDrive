@@ -51,6 +51,12 @@ def discard_upload_images(path):
         image.unlink(missing_ok=True)
 
 
+def discard_upload_stage(path: Path, cache_dir: Path) -> None:
+    if path.parent.resolve().is_relative_to(cache_dir.resolve()):
+        discard_upload_images(path)
+        path.unlink(missing_ok=True)
+
+
 def _stage_image(path, content, *, settings=None, outstanding_bytes=0):
     if settings is not None:
         check_staging_capacity(
@@ -738,7 +744,7 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
         cleanup = True
     except asyncio.CancelledError:
         # User cancellation before any message effect may safely release local bytes.
-        # Server shutdown keeps them for the durable QUEUED restart path.
+        # Startup settles interrupted uploads after their writers have stopped.
         if (
             record.cancel_event.is_set() or context.get("cancel_requested")
         ) and not context.get("send_started"):

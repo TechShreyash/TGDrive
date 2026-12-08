@@ -18,6 +18,7 @@ async function deviceUpload() {
     let jobs: Job[] = [];
     let createStatus = 201;
     let headFailure: unknown;
+    let headInterrupted = false;
     let inspectionOffset: number | undefined;
     let completionFailure = false;
     const requests: string[] = [];
@@ -46,6 +47,11 @@ async function deviceUpload() {
                       );
             if (options.method === "HEAD") {
                 if (headFailure) throw headFailure;
+                if (headInterrupted)
+                    return new Response(null, {
+                        status: 410,
+                        headers: { "Upload-Error": "UPLOAD_INTERRUPTED" },
+                    });
                 expect(options.signal).toBeInstanceOf(AbortSignal);
                 return new Response(null, {
                     headers: {
@@ -134,6 +140,9 @@ async function deviceUpload() {
         failHead: (error: unknown) => {
             headFailure = error;
         },
+        interruptHead: () => {
+            headInterrupted = true;
+        },
         commitBeforeInspection: (value: number) => {
             inspectionOffset = value;
         },
@@ -171,6 +180,27 @@ afterEach(async () => {
 });
 
 describe("device receipt retries", () => {
+    it.each(["HEAD", "PATCH"])(
+        "shows a verified %s interruption as Failed without retrying the old receipt",
+        async (method) => {
+            const upload = await deviceUpload();
+            await upload.start();
+            if (method === "HEAD") {
+                await upload.fail(503);
+                upload.interruptHead();
+                await vi.advanceTimersByTimeAsync(2000);
+            } else {
+                await upload.fail(410, 0, "UPLOAD_INTERRUPTED");
+            }
+            expect(upload.manager.snapshot()[0]).toMatchObject({
+                jobId: "receipt",
+                state: "error",
+                phase: "Failed · interrupted by restart",
+                interruptedUploadRecovery: "start_again",
+            });
+            expect(upload.pending).toHaveLength(0);
+        },
+    );
     it.each([0, 408, 500, 502, 503, 504])(
         "reconciles a known receipt after a transient %s failure without recreating it",
         async (status) => {

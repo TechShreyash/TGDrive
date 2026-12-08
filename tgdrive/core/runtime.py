@@ -298,6 +298,7 @@ class Runtime:
                 manager.uploads = ResumableUploads(self.settings, manager)
 
             await _worker(restore_uploads)
+            await manager.settle_interrupted_uploads()
             self.governor = Governor(self.settings, self)
             await self.governor.tick()
             if await _worker(lambda: self.replica.blocked):

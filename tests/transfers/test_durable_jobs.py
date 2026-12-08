@@ -193,11 +193,15 @@ async def test_retry_after_metadata_commit_does_not_duplicate_visible_file(
         await recovered.recover()
         row = recovered.registry.get(job.id)
         assert row.status == TransferStatus.ERROR
-        assert row.as_dict()["interrupted_upload_recovery"] == "finish_saving"
-    retry = await recovered.retry_job(job.id)
-    assert retry.task is not None
-    await retry.task
-    assert retry.status == TransferStatus.COMPLETED
+        assert row.as_dict()["interrupted_upload_recovery"] == "start_again"
+        with pytest.raises(ValueError, match="Start a new upload"):
+            await recovered.retry_job(job.id)
+        assert telegram.delete_calls == 0
+    else:
+        retry = await recovered.retry_job(job.id)
+        assert retry.task is not None
+        await retry.task
+        assert retry.status == TransferStatus.COMPLETED
     assert len(recovered.store.list_directory("/")) == 1
     assert len(telegram.calls) == 1
     assert not source.exists()
@@ -205,10 +209,8 @@ async def test_retry_after_metadata_commit_does_not_duplicate_visible_file(
 
 
 @pytest.mark.parametrize("interruption", ["shutdown", "crash"])
-@pytest.mark.parametrize("keep_staging", [True, False])
-async def test_interrupted_send_waits_for_manual_retry(
-    tmp_path, interruption, keep_staging
-):
+@pytest.mark.parametrize("in_flight", [False, True])
+async def test_restart_settles_unfinished_uploads(tmp_path, interruption, in_flight):
     telegram = Telegram()
     pool = ClientPool([telegram])
     await pool.start()
@@ -219,96 +221,66 @@ async def test_interrupted_send_waits_for_manual_retry(
     assert completed.task is not None
     await completed.task
     completed_snapshot = completed.as_dict()
-    telegram.started.clear()
-    telegram.block = True
-    source = tmp_path / "receipt.part"
-    source.write_bytes(b"bytes")
-    job = await manager.enqueue_upload(source, "/", "one.bin", 5)
-    await telegram.started.wait()
-    expected_calls = list(telegram.calls)
 
-    crashed_registry = (
-        registry_for(tmp_path / "jobs") if interruption == "crash" else None
-    )
+    source = manager.cache_dir / "receipt.part"
+    source.write_bytes(b"bytes")
+    sidecar = source.with_name(source.name + ".thumb.jpg")
+    sidecar.write_bytes(b"staged thumbnail")
+    if in_flight:
+        telegram.started.clear()
+        telegram.block = True
+        job = await manager.enqueue_upload(source, "/", "one.bin", 5)
+        await telegram.started.wait()
+    else:
+        job = await manager.registry.create(
+            "queued",
+            total=5,
+            context=dict(
+                kind="upload",
+                local_path=str(source),
+                name="one.bin",
+                destination="/",
+                size=5,
+            ),
+        )
+    expected_calls = list(telegram.calls)
+    durable = registry_for(tmp_path / "jobs") if interruption == "crash" else None
     await manager.registry.shutdown()
     assert source.exists()
-    assert not job.context.get("cancel_requested")
-    if not keep_staging:
-        source.unlink()
-
     telegram.block = False
-    for registry in (crashed_registry, None):
-        recovered = manager_for(
-            tmp_path,
-            pool,
-            store=reopen_store(tmp_path / "drive"),
-            registry=registry or registry_for(tmp_path / "jobs"),
-        )
-        await recovered.recover()
-        resumed = recovered.registry.get(job.id)
-        assert resumed.status == TransferStatus.ERROR
-        assert resumed.error == "TGDrive stopped while this transfer was running."
-        assert resumed.task is None
-        assert telegram.calls == expected_calls
-        assert recovered.registry.get(completed.id).as_dict() == completed_snapshot
-        guidance = "staged" if keep_staging else "restore_staging"
-        assert resumed.as_dict()["interrupted_upload_recovery"] == guidance
-
-    if not keep_staging:
-        with pytest.raises(ValueError, match="Restore"):
-            await recovered.retry_job(resumed.id)
-        assert resumed.status == TransferStatus.ERROR
-        assert resumed.task is None
-        assert telegram.calls == expected_calls
-        source.write_bytes(b"bytes")
-
-    resumed = await recovered.retry_job(resumed.id)
-    assert resumed.task is not None
-    await resumed.task
-    assert resumed.status == TransferStatus.COMPLETED
-    assert len(telegram.messages) == 2
-    assert len(recovered.store.list_directory("/")) == 2
-    assert telegram.calls == [*expected_calls, expected_calls[-1]]
-    await pool.stop()
-
-
-async def test_interrupted_upload_missing_before_dispatch_requires_original(tmp_path):
-    telegram = Telegram()
-    pool = ClientPool([telegram])
-    await pool.start()
-    manager = manager_for(tmp_path, pool)
-    record = await manager.registry.create(
-        "verifying",
-        total=5,
-        context=dict(
-            kind="upload",
-            local_path=str(tmp_path / "lost.part"),
-            name="lost.bin",
-            destination="/",
-            size=5,
-        ),
-    )
-    await manager.registry.update(record.id, status=TransferStatus.RUNNING)
 
     recovered = manager_for(
         tmp_path,
         pool,
         store=reopen_store(tmp_path / "drive"),
-        registry=registry_for(tmp_path / "jobs"),
+        registry=durable or registry_for(tmp_path / "jobs"),
     )
     await recovered.recover()
-    failed = recovered.registry.get(record.id)
-    assert failed.status == TransferStatus.ERROR
-    assert failed.as_dict()["interrupted_upload_recovery"] == "original_required"
-    with pytest.raises(ValueError, match="upload the original"):
-        await recovered.retry_job(record.id)
-    assert failed.status == TransferStatus.ERROR
+    failed = recovered.registry.get(job.id)
+    assert failed.status is TransferStatus.ERROR
+    assert failed.as_dict()["interrupted_upload_recovery"] == "start_again"
     assert failed.task is None
-    assert not telegram.calls
+    assert not source.exists()
+    assert not sidecar.exists()
+    assert recovered.registry.get(completed.id).as_dict() == completed_snapshot
+    with pytest.raises(ValueError, match="Start a new upload"):
+        await recovered.retry_job(job.id)
+    assert (await recovered.cancel_job(job.id)).status is TransferStatus.ERROR
+    assert telegram.calls == expected_calls
+    assert telegram.delete_calls == 0
+
+    replacement = manager.cache_dir / "new.part"
+    replacement.write_bytes(b"bytes")
+    fresh = await recovered.enqueue_upload(replacement, "/", "one.bin", 5)
+    assert fresh.id != job.id
+    assert fresh.task is not None
+    await fresh.task
+    assert fresh.status is TransferStatus.COMPLETED
+    assert len(recovered.store.list_directory("/")) == 2
     await pool.stop()
 
 
-async def test_cancelled_ambiguous_send_stays_recoverable_until_remote_cleanup(
+async def test_restart_keeps_ambiguous_cancel_local(
     tmp_path,
 ):
     telegram = Telegram()
@@ -317,7 +289,7 @@ async def test_cancelled_ambiguous_send_stays_recoverable_until_remote_cleanup(
     await pool.start()
     registry = registry_for(tmp_path / "jobs", cancel_grace_seconds=0.001)
     manager = manager_for(tmp_path, pool, registry=registry)
-    source = tmp_path / "receipt.part"
+    source = manager.cache_dir / "receipt.part"
     source.write_bytes(b"bytes")
     job = await manager.enqueue_upload(source, "/", "one.bin", 5)
     await telegram.started.wait()
@@ -337,11 +309,11 @@ async def test_cancelled_ambiguous_send_stays_recoverable_until_remote_cleanup(
     )
     assert recovered.registry.get(job.id).cancel_event.is_set()
     await recovered.recover()
-    resumed = recovered.registry.get(job.id)
-    assert resumed.task is not None
-    await resumed.task
-    assert resumed.status == TransferStatus.CANCELLED
-    assert not telegram.messages and not source.exists()
+    failed = recovered.registry.get(job.id)
+    assert failed.task is None
+    assert failed.status == TransferStatus.ERROR
+    assert telegram.messages and telegram.deleted == []
+    assert not source.exists()
     assert recovered.store.list_directory("/") == {}
     await pool.stop()
 
@@ -688,12 +660,12 @@ async def test_abandoned_registry_leaves_shared_mongo_connection_and_records_ava
     restored.close()
 
 
-async def test_restart_retries_lost_network_response_without_duplicate_upload(tmp_path):
+async def test_restart_does_not_replay_an_unanswered_telegram_send(tmp_path):
     telegram = Telegram()
     pool = ClientPool([telegram])
     await pool.start()
     manager = manager_for(tmp_path, pool)
-    source = tmp_path / "receipt.part"
+    source = manager.cache_dir / "receipt.part"
     source.write_bytes(b"immutable payload")
     telegram.lose_response = True
     job = await manager.enqueue_upload(source, "/", "one.bin", source.stat().st_size)
@@ -702,7 +674,7 @@ async def test_restart_retries_lost_network_response_without_duplicate_upload(tm
     assert job.status is TransferStatus.ERROR
     assert job.context["restart_retryable"] is True
     assert job.error is not None
-    assert "restart TGDrive" in job.error
+    assert "retry this transfer" in job.error
     random_id = job.context["random_id"]
     await manager.close()
     manager.registry.close()
@@ -710,13 +682,13 @@ async def test_restart_retries_lost_network_response_without_duplicate_upload(tm
     recovered = manager_for(tmp_path, pool, store=reopen_store(tmp_path / "drive"))
     try:
         await recovered.recover()
-        resumed = recovered.registry.get(job.id)
-        assert resumed.task is not None
-        await resumed.task
-        assert resumed.status is TransferStatus.COMPLETED
-        assert telegram.calls == [random_id, random_id]
+        failed = recovered.registry.get(job.id)
+        assert failed.task is None
+        assert failed.status == TransferStatus.ERROR
+        assert telegram.calls == [random_id]
         assert len(telegram.messages) == 1
-        assert len(recovered.store.list_directory("/")) == 1
+        assert telegram.deleted == []
+        assert recovered.store.list_directory("/") == {}
         assert not source.exists()
     finally:
         await recovered.close()

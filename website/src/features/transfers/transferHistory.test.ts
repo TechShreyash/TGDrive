@@ -166,6 +166,26 @@ describe("history merged with live browser work", () => {
             mergeHistory([job({ status: "error" })], [current], "error"),
         ).toEqual([]);
     });
+    it("keeps an interrupted server receipt above a stale local transfer", () => {
+        const rows = mergeHistory(
+            [
+                job({
+                    status: "error",
+                    phase: "interrupted",
+                    interrupted_upload_recovery: "start_again",
+                }),
+            ],
+            [local({ uploadId: "server", state: "receiving" })],
+            "error",
+        );
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({
+            jobId: "server",
+            state: "error",
+            phase: "Failed · interrupted by restart",
+            historyOnly: true,
+        });
+    });
     it("distinguishes browser/server queue, active work, failures and cancellations", () => {
         expect(historyStatus(local())).toBe("queued");
         expect(historyStatus(local({ state: "receiving" }))).toBe("running");

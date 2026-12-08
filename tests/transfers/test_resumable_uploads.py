@@ -78,24 +78,45 @@ def make(tmp_path: Path, *, manager=None, **overrides):
     return ResumableUploads(SimpleNamespace(**config), manager), manager
 
 
-async def test_restart_resumes_exact_committed_offset_and_checksums(tmp_path):
-    uploads, manager = make(tmp_path)
-    data, tail = b"a" * CHUNK_SIZE, b"last"
-    item = uploads.create("example.bin", "/", len(data) + len(tail))
-    await uploads.append(item["id"], 0, data)
-    # Simulate bytes written before a process died before committing its offset.
+async def test_restart_fails_incomplete_receipt_and_reclaims_its_reservation(tmp_path):
+    uploads, manager = make(tmp_path, staging_budget_bytes=CHUNK_SIZE + 4)
+    item = uploads.create("example.bin", "/", CHUNK_SIZE + 4)
+    await uploads.append(item["id"], 0, b"a" * CHUNK_SIZE)
+    # The process can stop after writing bytes but before acknowledging them.
     with uploads.path(item["id"]).open("ab") as handle:
         handle.write(b"uncommitted tail")
     uploads.close()
-    resumed, _ = make(tmp_path, manager=manager)
-    assert resumed.get(item["id"])["offset"] == CHUNK_SIZE
-    await resumed.append(item["id"], CHUNK_SIZE, tail)
-    assert resumed.path(item["id"]).read_bytes() == data + tail
-    state = resumed.get(item["id"])
-    assert state["checksums"][0]["sha256"] == hashlib.sha256(data).hexdigest()
-    job = await resumed.complete(item["id"])
-    assert job.id == item["id"]
-    assert manager.enqueued == 1
+    active = await manager.registry.create("queued", context={"kind": "remote"})
+    manager.registry.close()
+    backend = for_directory(tmp_path / "data")
+    assert backend is not None
+    restarted, manager = make(tmp_path, staging_budget_bytes=CHUNK_SIZE + 4)
+    manager.registry.close()
+    manager.registry = TransferRegistry(
+        max_entries=1, mongo=backend.db.jobs, mongo_backend=backend
+    )
+    with pytest.raises(RuntimeError, match="too many active transfers"):
+        await manager.registry.create("queued")
+
+    await restarted.settle_interrupted()
+    assert manager.registry.get(active.id).status is TransferStatus.QUEUED
+    failed = manager.registry.get(item["id"])
+    assert failed.status is TransferStatus.ERROR
+    assert failed.current == CHUNK_SIZE
+    assert failed.context["name"] == "example.bin"
+    assert restarted.get_unchecked(item["id"])["state"] == "failed"
+    assert not restarted.path(item["id"]).exists()
+    assert restarted.reservations() == []
+
+    with pytest.raises(UploadError, match="Start a new upload") as problem:
+        await restarted.append(item["id"], CHUNK_SIZE, b"last")
+    assert problem.value.status == 410
+    with pytest.raises(UploadError, match="Start a new upload"):
+        await restarted.complete(item["id"])
+    replacement = await restarted.create_async("example.bin", "/", CHUNK_SIZE + 4)
+    assert replacement["id"] != item["id"]
+    assert replacement["offset"] == 0
+    assert manager.enqueued == 0
 
 
 async def test_complete_is_idempotent_after_worker_removed_staging(tmp_path):
@@ -645,7 +666,7 @@ def test_abandoned_upload_service_retains_shared_mongodb_receipts(
     assert reference() is None
     assert mongo_backend.db.receipts.find_one({"_id": item["id"]}) is not None
     restored, _ = make(tmp_path, manager=manager)
-    assert restored.get(item["id"])["offset"] == 0
+    assert restored.get_unchecked(item["id"])["offset"] == 0
     restored.close()
     restored.close()
 
@@ -832,7 +853,7 @@ async def test_cloud_creation_reconciles_jobs_on_loop_and_saves_on_worker(
         manager.store.close()
 
 
-async def test_explicit_folder_metadata_survives_receipt_restart_and_job_handoff(
+async def test_explicit_folder_metadata_survives_receipt_and_job_handoff(
     tmp_path,
 ):
     uploads, manager = make(tmp_path)
@@ -851,8 +872,6 @@ async def test_explicit_folder_metadata_survives_receipt_restart_and_job_handoff
         )
         metadata["name"] = "Caller mutation"
         assert item["folder_upload"] == original
-        uploads.close()
-        uploads, _ = make(tmp_path, manager=manager)
         assert uploads.get_unchecked(item["id"])["folder_upload"] == original
         await uploads.append(item["id"], 0, b"one")
         job = await uploads.complete(item["id"])

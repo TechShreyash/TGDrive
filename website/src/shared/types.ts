@@ -75,7 +75,11 @@ export interface Job {
     bot_intake_cleanup_pending?: boolean;
     bot_intake_review_required?: boolean;
     interrupted_upload_recovery?:
-        "staged" | "finish_saving" | "original_required" | "restore_staging";
+        | "staged"
+        | "finish_saving"
+        | "original_required"
+        | "restore_staging"
+        | "start_again";
     archive_password_required?: boolean;
     pdf_password_operation?: PdfPasswordOperation;
     folder_upload?: FolderUploadMetadata;

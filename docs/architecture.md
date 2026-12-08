@@ -338,8 +338,11 @@ A lost response resumes at the acknowledged offset; reselected files must match
 saved checksums, not just names and sizes. Fully received files finish verification
 and enqueue after a completion-request disconnect; polling recovers their job ID.
 The job's first durable record includes its staged path, destination, name and
-upload identity. A restart between job creation and receipt handoff can therefore
-resume the existing job while the staged bytes survive.
+upload identity. During the same server run a repeated completion request can
+return that job. After a server restart an unfinished browser upload keeps a
+**Failed** transfer row under its original identity and requires a fresh upload.
+Startup reclaims the upload's local staging once the old process has stopped.
+It leaves Telegram messages and any catalogued file alone.
 
 Receipt inspection takes the same per-upload lock as chunk writes, completion
 and cancellation. Resolving a moved destination updates the inspected copy;
@@ -434,8 +437,8 @@ See [deviceUploadConcurrency.ts](../website/src/features/transfers/deviceUploadC
   a committed file whose job-journal update was interrupted.
 - Bounded 512 KiB upload RPCs share request/rate admission with downloads and
   metadata. Provider waits are respected, never bypassed by rotating identities.
-- Confirmed documents survive restart. Partial-document RPC acknowledgements can
-  survive in-process retry; unfinished payload uploads restart after process exit.
+- Confirmed documents survive restart. In-process retries use the saved
+  acknowledgements. A server restart ends unfinished browser uploads.
 - File finalization does not wait for an encrypted snapshot. Completed catalog
   entries cannot be cancelled as unsent media.
 

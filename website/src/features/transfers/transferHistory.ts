@@ -2,7 +2,11 @@ import { summarizeBatches, batchCategory } from "./transferBatches";
 import type { Job } from "../../shared/types";
 import { fromJob, type Transfer } from "./transfers";
 import { api, type TransferHistoryContext } from "../../shared/api";
-import { botCleanupPending, isArchiveTransfer } from "./transferTasks";
+import {
+    botCleanupPending,
+    isArchiveTransfer,
+    uploadRestartFailed,
+} from "./transferTasks";
 import type { TransferTaskHistoryPage } from "../../shared/types";
 
 export const TRANSFER_TASK_PAGE_SIZE = 20;
@@ -64,6 +68,7 @@ export function mergeHistory(
         if (item.kind !== "delete") {
             const key = item.jobId || item.uploadId || item.key;
             const historical = records.get(key);
+            if (historical && uploadRestartFailed(historical)) continue;
             if (
                 includeLocalFinished !== "selected" &&
                 (!includeLocalFinished || item.jobId) &&

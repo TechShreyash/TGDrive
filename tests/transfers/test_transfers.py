@@ -220,10 +220,11 @@ async def test_complete_byte_count_enters_finalizing_phase(tmp_path: Path) -> No
 
 
 @pytest.mark.asyncio
-async def test_interrupted_browser_request_cancels_and_cleans_partial_file(
-    tmp_path: Path,
+@pytest.mark.parametrize("client_disconnected", [False, True])
+async def test_interrupted_browser_request_settles_and_cleans_partial_file(
+    tmp_path: Path, client_disconnected: bool
 ) -> None:
-    manager, store, _, pool = await make_manager(tmp_path)
+    manager, store, client, pool = await make_manager(tmp_path)
     read_started = asyncio.Event()
     never_finish = asyncio.Event()
 
@@ -242,9 +243,14 @@ async def test_interrupted_browser_request_cancels_and_cleans_partial_file(
         async def close(self) -> None:
             self.closed = True
 
+    async def disconnected() -> bool:
+        return client_disconnected
+
     upload = InterruptedUpload()
     request_task = asyncio.create_task(
-        manager.receive_browser_upload(cast(UploadFile, upload), "/")
+        manager.receive_browser_upload(
+            cast(UploadFile, upload), "/", is_disconnected=disconnected
+        )
     )
     await read_started.wait()
     record = next(iter(manager.registry._records.values()))
@@ -254,8 +260,12 @@ async def test_interrupted_browser_request_cancels_and_cleans_partial_file(
         await request_task
 
     assert upload.closed
-    assert record.status is TransferStatus.CANCELLED
-    assert record.cancel_event.is_set()
+    assert record.status is (
+        TransferStatus.CANCELLED if client_disconnected else TransferStatus.ERROR
+    )
+    assert record.cancel_event.is_set() is client_disconnected
+    assert record.requires_new_upload is not client_disconnected
+    assert not client.started_upload.is_set()
     assert store.list_directory("/") == {}
     assert not (manager.cache_dir / "uploads" / f"{record.id}.upload").exists()
     await manager.close()

@@ -244,7 +244,9 @@ async def test_cancellation_deletes_original_poster_and_owned_image_sources(
         await multipart_tests.dispose(manager)
 
 
-async def test_restart_replays_ambiguous_poster_from_owned_staging(tmp_path, images):
+async def test_restart_discards_local_poster_staging_without_telegram_calls(
+    tmp_path, images
+):
     manager, ledger = await manager_for(tmp_path)
     ledger.hold_poster = True
     source = multipart_tests.staged(manager, PAYLOAD)
@@ -254,6 +256,7 @@ async def test_restart_replays_ambiguous_poster_from_owned_staging(tmp_path, ima
     identity = poster["sender"], poster["random_id"], poster["sha256"]
     record_id = record.id
     await manager.close()
+    requests, messages = dict(ledger.requests), dict(ledger.messages)
     manager.registry.close()
     manager.store.close()
     await manager.pool.stop()
@@ -277,13 +280,13 @@ async def test_restart_replays_ambiguous_poster_from_owned_staging(tmp_path, ima
         record = recovered.registry.get(record_id)
         assert record.status == TransferStatus.ERROR
         assert record.task is None
-        record = await recovered.retry_job(record_id)
-        assert record.task is not None
-        await record.task
-        assert record.status is TransferStatus.COMPLETED
+        with pytest.raises(ValueError, match="Start a new upload"):
+            await recovered.retry_job(record_id)
         poster = record.context["multipart_plan"]["poster"]
         assert (poster["sender"], poster["random_id"], poster["sha256"]) == identity
-        assert len(ledger.messages) == len(ledger.requests) == 2
+        assert ledger.messages == messages
+        assert ledger.requests == requests
+        assert recovered.store.list_directory("/") == {}
         assert images.await_count == 1
         assert not source.exists()
         assert not any(

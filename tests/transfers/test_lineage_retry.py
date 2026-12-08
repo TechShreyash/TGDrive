@@ -5,6 +5,8 @@ import time
 from typing import cast
 from unittest.mock import AsyncMock
 
+import pytest
+
 from tests.recovery.test_upload_backup_barrier import (
     MediaClient,
     manager_for,
@@ -144,14 +146,12 @@ async def test_append_admission_uses_local_guard_but_still_waits_for_checkpoint(
         await close(manager, pool)
 
 
-async def test_restart_preserves_guard_deadline_and_sends_only_once(
-    tmp_path, monkeypatch
-):
+async def test_restart_fails_upload_that_was_waiting_on_a_guard(tmp_path, monkeypatch):
     manager, pool, client = await ready_manager(tmp_path)
     manager._ensure_lineage = AsyncMock(
         side_effect=BackupError("Provider cooldown", retry_after=0.3)
     )
-    source = staged_file(tmp_path)
+    source = staged_file(manager.cache_dir)
     record = await manager.enqueue_upload(source, "/", "one.bin", source.stat().st_size)
     await wait_phase(record, "retry_wait")
     deadline = record.context["lineage_retry_at"]
@@ -174,12 +174,10 @@ async def test_restart_preserves_guard_deadline_and_sends_only_once(
         assert recovered.context["lineage_retry_at"] == deadline
         assert recovered.status == TransferStatus.ERROR
         assert recovered.task is None
-        await resumed.retry_job(record.id)
-        await asyncio.sleep(0.01)
+        with pytest.raises(ValueError, match="Start a new upload"):
+            await resumed.retry_job(record.id)
+        resumed._ensure_lineage.assert_not_awaited()
         assert not client.sent
-        assert recovered.task is not None
-        await asyncio.wait_for(recovered.task, 2)
-        assert recovered.status == TransferStatus.COMPLETED
-        assert len(client.sent) == 1
+        assert not source.exists()
     finally:
         await close(resumed, pool)

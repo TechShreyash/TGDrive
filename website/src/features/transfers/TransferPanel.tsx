@@ -39,6 +39,7 @@ import { historyStatus } from "./transferHistory";
 import {
     botCleanupPending,
     transferBlocksRetry,
+    uploadRestartFailed,
     isArchiveTransfer,
     isServerImport,
 } from "./transferTasks";
@@ -1014,6 +1015,7 @@ export function CollapsedTransferSummary({
 }
 
 function batchStatus(batch: TransferBatch, deviceStage: boolean) {
+    if (batch.items.every(uploadRestartFailed)) return batch.failed + " failed";
     const counts = [
         deviceStage
             ? batch.device.pending
@@ -1083,6 +1085,7 @@ export function BatchTransfer({
             batch.items.some(
                 (item) =>
                     !item.historyOnly &&
+                    !uploadRestartFailed(item) &&
                     !["remote", "torrent", "delete"].includes(
                         item.kind || "",
                     ) &&
@@ -1175,7 +1178,9 @@ export function BatchTransfer({
     const displayRate = receiptComplete ? undefined : batch.displayRate;
     const displayEta = receiptComplete ? undefined : batch.displayEta;
     const received = (item: Transfer) =>
-        !needsDeviceUpload(item) && item.state !== "cancelled";
+        !needsDeviceUpload(item) &&
+        item.state !== "cancelled" &&
+        !uploadRestartFailed(item);
     const activeFile = (item: Transfer) =>
         isTransferActive(item) &&
         item.state !== "awaiting_file" &&
@@ -1623,7 +1628,10 @@ function TransferRow({
     const status = historyStatus(item);
     const finished = status === "completed" || status === "cancelled";
     const received =
-        deviceStage && !needsDeviceUpload(item) && item.state !== "cancelled";
+        deviceStage &&
+        !needsDeviceUpload(item) &&
+        item.state !== "cancelled" &&
+        !uploadRestartFailed(item);
     const checkingSource =
         ["remote", "torrent"].includes(item.kind || "") &&
         ["checking_source", "source_retry_wait", "torrent_metadata"].includes(
@@ -1652,17 +1660,22 @@ function TransferRow({
         !(item.state === "error" && item.stage === "interrupted") &&
         !waiting &&
         meter.fraction !== undefined;
-    const interruptionHelp = item.interruptedUploadRecovery
-        ? {
-              staged: "Retry uses the file already staged on the server.",
-              finish_saving: "Retry finishes saving the existing upload.",
-              original_required:
-                  "The staged file is missing. Cancel this transfer, then upload the original again.",
-              restore_staging:
-                  "Restore the staged file on the server before retrying this upload.",
-          }[item.interruptedUploadRecovery]
-        : undefined;
+    const interruptionHelp =
+        item.interruptedUploadRecovery &&
+        item.interruptedUploadRecovery !== "start_again"
+            ? {
+                  staged: "Retry uses the file already staged on the server.",
+                  finish_saving: "Retry finishes saving the existing upload.",
+                  original_required:
+                      "The staged file is missing. Cancel this transfer, then upload the original again.",
+                  restore_staging:
+                      "Restore the staged file on the server before retrying this upload.",
+              }[item.interruptedUploadRecovery]
+            : uploadRestartFailed(item) && !item.error
+              ? "Start a new upload."
+              : undefined;
     const needsOriginal =
+        !uploadRestartFailed(item) &&
         !["remote", "torrent"].includes(item.kind || "") &&
         (item.state === "awaiting_file" ||
             (item.state === "error" && !item.jobId && !item.file));

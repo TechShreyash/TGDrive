@@ -64,14 +64,38 @@ def test_interrupted_uploads_show_the_right_recovery_action(
                 "phase": "interrupted",
                 "current": 4,
                 "total": 4,
-                "error": "TGDrive stopped while this transfer was running.",
+                "error": (
+                    "TGDrive stopped before this transfer finished. Start a new upload."
+                    if guidance == "start_again"
+                    else "TGDrive stopped while this transfer was running."
+                ),
                 "interrupted_upload_recovery": guidance,
             }
             for name, guidance in (
                 ("staged", "staged"),
                 ("missing", "original_required"),
+                ("ended", "start_again"),
             )
         ]
+        stopped_folder = {
+            "id": "restart-test-folder",
+            "name": "Stopped folder",
+            "root_path": "/restart-test-folder",
+            "created_at": 1,
+        }
+        jobs[-1]["folder_upload"] = stopped_folder
+        seed_recovery(
+            page,
+            [
+                recovery_row(
+                    "ended.bin",
+                    uploadId="ended",
+                    relativePath="Stopped folder/ended.bin",
+                    folderUpload=stopped_folder,
+                ),
+                recovery_row("pending.bin", uploadId="pending"),
+            ],
+        )
         held = []
 
         def list_jobs(route):
@@ -119,6 +143,19 @@ def test_interrupted_uploads_show_the_right_recovery_action(
         )
         expect(missing.get_by_role("button", name="Retry missing.bin")).to_have_count(0)
         expect(missing.get_by_role("button", name="Cancel missing.bin")).to_be_visible()
+        stopped = page.locator(".transfer-batch").filter(has_text="Stopped folder")
+        expect(stopped.locator(".transfer-batch-status")).to_have_text("1 failed")
+        if stopped.get_by_role("button", name="Show Files", exact=True).count():
+            stopped.get_by_role("button", name="Show Files", exact=True).click()
+        ended = stopped.get_by_role("listitem").filter(has_text="ended.bin")
+        expect(ended).to_have_attribute("data-status", "error")
+        expect(ended).to_contain_text("Failed · interrupted by restart")
+        expect(ended).to_contain_text("Start a new upload")
+        expect(ended).not_to_contain_text("Received")
+        pending = page.get_by_role("listitem").filter(has_text="pending.bin")
+        expect(pending).to_contain_text("Choose the original file")
+        expect(ended.get_by_role("button", name="Retry ended.bin")).to_have_count(0)
+        expect(ended.get_by_role("button", name="Cancel ended.bin")).to_have_count(0)
         expect(staged).to_contain_text("TGDrive stopped")
         expect(staged).not_to_contain_text("99%")
         page.screenshot(

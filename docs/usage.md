@@ -71,8 +71,11 @@ status button.
 
 To resume, choose **Choose files / Choose folder / Choose file** in the existing
 batch and select the same originals. TGDrive checks confirmed bytes and sends
-what is missing. Reselecting a folder skips files already received, active,
-completed or cancelled; different names/sizes and unrelated files are unmatched.
+what is missing while the same server process is running. Reselecting a folder
+skips files already received, active, completed or cancelled. Different names,
+sizes and unrelated files are unmatched. If TGDrive itself stops or restarts,
+check **Transfers** for the failed row and **My Files** for any file that was
+already saved. Start a new upload for any missing file.
 
 Temporary connection/server errors retry automatically after an upload session
 is confirmed. Keep the tab and originals available. If retries stop, use **Retry**

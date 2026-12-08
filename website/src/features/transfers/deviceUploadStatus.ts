@@ -1,5 +1,9 @@
 import type { Transfer } from "./transfers";
-import { isArchiveTransfer, isServerImport } from "./transferTasks";
+import {
+    isArchiveTransfer,
+    isServerImport,
+    uploadRestartFailed,
+} from "./transferTasks";
 
 function isDeviceTransfer(item: Transfer): boolean {
     return (
@@ -7,6 +11,7 @@ function isDeviceTransfer(item: Transfer): boolean {
         !isArchiveTransfer(item) &&
         item.kind !== "delete" &&
         !item.historyOnly &&
+        !uploadRestartFailed(item) &&
         item.initiatedHere === true
     );
 }

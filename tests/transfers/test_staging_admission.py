@@ -141,31 +141,21 @@ def test_large_declared_upload_can_exceed_16_gib_without_allocating_file(
     assert seen == [uploads.settings.resolved_cache_dir, uploads.root]
 
 
-async def test_restart_keeps_future_bytes_reserved_and_does_not_double_count_job(
-    tmp_path, monkeypatch
-):
+async def test_receipt_handoff_preserves_one_staging_reservation(tmp_path, monkeypatch):
     uploads, manager = make(
         tmp_path, staging_budget_bytes=200, upload_limit=100, min_free_bytes=10
     )
+    manager.uploads = uploads
     item = uploads.create("a", "/", 80)
-    uploads.close()
-    resumed, _ = make(
-        tmp_path,
-        manager=manager,
-        staging_budget_bytes=200,
-        upload_limit=100,
-        min_free_bytes=10,
-    )
-    manager.uploads = resumed
     assert staging_usage(manager) == (80, 80)
     monkeypatch.setattr(
         "tgdrive.storage.capacity.shutil.disk_usage",
         lambda path: SimpleNamespace(total=1024**5, used=0, free=150),
     )
     with pytest.raises(UploadError):
-        resumed.create("b", "/", 80)
-    await resumed.append(item["id"], 0, b"x" * 80)
-    await resumed.complete(item["id"])
+        uploads.create("b", "/", 80)
+    await uploads.append(item["id"], 0, b"x" * 80)
+    await uploads.complete(item["id"])
     assert staging_usage(manager) == (80, 0)
 
 

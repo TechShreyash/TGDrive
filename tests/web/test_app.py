@@ -1101,7 +1101,9 @@ def test_legacy_same_origin_referrer_and_headerless_api_clients_are_allowed(app_
 def test_v1_chunk_receipt_requires_owner_and_durable_offsets(app_client):
     import hashlib
 
-    client, _, _, _ = app_client
+    from tgdrive.transfers.uploads import ResumableUploads
+
+    client, _, runtime, settings = app_client
     assert (
         client.post(
             "/api/v1/uploads",
@@ -1157,6 +1159,10 @@ def test_v1_chunk_receipt_requires_owner_and_durable_offsets(app_client):
     )
     assert conflict.status_code == 409
     assert conflict.json()["code"] == "UPLOAD_OFFSET_CHANGED"
+    runtime.transfers.uploads = ResumableUploads(settings, runtime.transfers)
+    interrupted = client.head(address)
+    assert interrupted.status_code == 410
+    assert interrupted.headers["Upload-Error"] == "UPLOAD_INTERRUPTED"
 
 
 def test_v1_move_to_shared_folder_requires_confirmed_exposure(app_client):
