@@ -345,18 +345,19 @@ file or share responses.
 | --- | --- | --- |
 | `GET /api/v1/files/{file_id}/video-progress` | — | `progress` is null or contains `position_seconds`, `duration_seconds` and `updated_at` |
 | `GET /api/v1/files/{file_id}/video-progress/session` | — | `generation` is opaque or null |
-| `POST /api/v1/files/{file_id}/video-progress/session` | `expected_generation` (including null) | Starts a writer and returns `session_id`, current `progress` and `save_interval_seconds` |
+| `POST /api/v1/files/{file_id}/video-progress/session` | `expected_generation` (including null) | Starts a writer and returns `session_id`, `generation`, current `progress` and `save_interval_seconds` |
 | `PUT /api/v1/files/{file_id}/video-progress` | `session_id`, increasing `sequence`, `position_seconds`, `duration_seconds`, optional `final` | Saves progress; a final save closes the writer |
 | `GET /api/v1/files/{file_id}/pdf-progress` | — | `progress` is null or contains `page_number`, `page_count`, `updated_at` |
 | `GET /api/v1/files/{file_id}/pdf-progress/session` | — | `generation` is opaque or null |
-| `POST /api/v1/files/{file_id}/pdf-progress/session` | `expected_generation` (including null) | Starts a writer; returns `session_id`, `progress`, `save_interval_seconds` |
+| `POST /api/v1/files/{file_id}/pdf-progress/session` | `expected_generation` (including null) | Starts a writer; returns `session_id`, `generation`, `progress`, `save_interval_seconds` |
 | `PUT /api/v1/files/{file_id}/pdf-progress` | `session_id`, increasing `sequence`, `page_number`, `page_count`, optional `final` | Saves the page; final closes the writer |
 | `POST /api/v1/video-progress/summaries` | `{"file_ids": [...]}` (0–128 entries before deduplication) | `progress` maps eligible file IDs to saved position/duration/timestamp; unsaved, missing, trashed or nonvideo items are omitted |
 
-Read the writer generation before starting a session. A successful start
+Read the writer generation before starting playback or navigating a PDF. A successful start
 supersedes the previous writer and keeps the saved bookmark until the new writer
 saves. If the generation changed between the read and start, the start returns
-`409`. Identical save retries are read-only. Stale sequences and superseded or
+`409`. Older clients that omit the generation get `409` with a notice to reopen
+the file. Identical save retries are read-only. Stale sequences and superseded or
 closed writers return `409`, including on a final save. Regular saves are paced at five seconds. A rate rejection returns
 `429` with `Retry-After`. Positions must be finite and within a positive
 duration. The final save is not subject to the regular save interval. Owner

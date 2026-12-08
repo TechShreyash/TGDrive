@@ -1,5 +1,9 @@
 import { request } from "../../../shared/api";
 import {
+    createLocalProgressWriter,
+    readLocalFinalProgress,
+} from "../localProgressWriter";
+import {
     createOrderedProgressWriter,
     waitForProgressSave,
 } from "../orderedProgressWriter";
@@ -42,14 +46,33 @@ export function savedVideoResumeTime(time: number, duration: number): number {
         : 0;
 }
 
+export function createLocalVideoWriter(fileId: string, scope: LocalScope) {
+    return createLocalProgressWriter(
+        "video",
+        scope,
+        fileId,
+        position,
+        (id, value) => {
+            saveVideoPosition(
+                id,
+                value.position_seconds,
+                scope,
+                value.duration_seconds,
+            );
+        },
+    );
+}
+
 export function readVideoPosition(
     fileId: string,
     scope: LocalScope,
 ): number | null {
     try {
         // Legacy reads stay local; owner server history never imports this key.
+        const final = readLocalFinalProgress("video", scope, fileId, position);
         const time = Number(
-            localStorage.getItem(localKey(fileId, scope)) ??
+            final?.position_seconds ??
+                localStorage.getItem(localKey(fileId, scope)) ??
                 localStorage.getItem(positionPrefix + fileId),
         );
         return Number.isFinite(time) && time > 0 ? time : null;
@@ -190,7 +213,9 @@ export function readLocalVideoPositions(
         const summaries = localSummaries(scope);
         return Object.fromEntries(
             fileIds.flatMap((id) => {
-                const row = Object.hasOwn(summaries, id) ? summaries[id] : null;
+                const row =
+                    readLocalFinalProgress("video", scope, id, position) ??
+                    (Object.hasOwn(summaries, id) ? summaries[id] : null);
                 return row &&
                     row.position_seconds === readVideoPosition(id, scope)
                     ? [[id, row]]
@@ -247,6 +272,7 @@ export async function loadServerVideoPosition(
 export function createVideoProgressWriter(
     fileId: string,
     onProblem: (message: string) => void,
+    observedGeneration?: string | null,
 ) {
     const writer = createOrderedProgressWriter(
         endpoint(fileId),
@@ -254,8 +280,12 @@ export function createVideoProgressWriter(
         "video",
         onProblem,
         (saved) => notifyVideoPosition(fileId, "server", saved),
+        observedGeneration,
     );
     return {
+        get generation() {
+            return writer.generation;
+        },
         get closed() {
             return writer.closed;
         },

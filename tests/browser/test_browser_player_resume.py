@@ -487,17 +487,17 @@ def test_delayed_final_save_cannot_replace_a_new_device_writer(
         context.close()
 
 
+@pytest.mark.parametrize("held_method", ["GET", "POST"])
 def test_delayed_activation_cannot_take_over_after_the_new_viewer_saves(
-    server, browser, desktop
+    server, browser, desktop, held_method
 ):
     _, old = desktop
     _samples(old, server)
-    old_dialog, old_player, identity = _open_video(old)
     pending = []
-    writes = []
+    old_writes = []
 
     def intercept(route):
-        if route.request.method == "POST":
+        if route.request.method == held_method:
             pending.append(route)
         else:
             route.continue_()
@@ -506,37 +506,85 @@ def test_delayed_activation_cannot_take_over_after_the_new_viewer_saves(
     old.on(
         "request",
         lambda request: (
-            writes.append(request)
-            if request.method == "PUT" and request.url.endswith("/video-progress")
+            old_writes.append(request.method)
+            if "/video-progress" in request.url and request.method in {"POST", "PUT"}
             else None
         ),
     )
-    with old.expect_request(
-        lambda request: (
-            request.method == "POST" and request.url.endswith("/video-progress/session")
+
+    def matches(request):
+        return request.method == held_method and request.url.endswith(
+            "/video-progress/session"
         )
-    ):
+
+    if held_method == "GET":
+        with old.expect_request(matches):
+            old_dialog, old_player, identity = _open_video(old)
         old_player.evaluate("el=>el.play()")
+        expect(
+            old_dialog.get_by_text("Video progress could not be saved", exact=False)
+        ).to_be_visible()
+    else:
+        with old.expect_response(
+            lambda response: (
+                response.request.method == "GET"
+                and response.url.endswith("/video-progress/session")
+            )
+        ):
+            old_dialog, old_player, identity = _open_video(old)
+        with old.expect_request(matches):
+            old_player.evaluate("el=>el.play()")
     context = browser.new_context(viewport={"width": 1440, "height": 960})
     try:
         newer = context.new_page()
         _samples(newer, server)
-        _, new_player, _ = _open_video(newer)
-        _save_seek(newer, new_player, identity, 2.5)
-        expected = _position(newer, server, identity)
-        old_dialog.get_by_role("button", name="Close Preview", exact=True).click()
-        assert len(pending) == 1
-        assert pending[0].request.post_data_json == {"expected_generation": None}
-        with old.expect_response(
+        newer.bring_to_front()
+        with newer.expect_response(
             lambda response: (
-                response.request.method == "POST"
+                response.request.method == "GET"
                 and response.url.endswith("/video-progress/session")
             )
-        ) as rejected:
+        ):
+            new_dialog, new_player, _ = _open_video(newer)
+        with newer.expect_response(
+            lambda response: (
+                response.request.method == "PUT"
+                and response.url.endswith("/video-progress")
+            )
+        ) as saved:
+            new_player.evaluate("el=>el.play()")
+        assert saved.value.ok
+        with newer.expect_response(
+            lambda response: (
+                response.request.method == "PUT"
+                and response.url.endswith("/video-progress")
+                and response.request.post_data_json["final"]
+            )
+        ) as final:
+            new_dialog.get_by_role("button", name="Close Preview", exact=True).click()
+        assert final.value.ok
+        expected = final.value.json()["progress"]
+        assert len(pending) == 1
+        with old.expect_response(
+            lambda response: matches(response.request)
+        ) as released:
             pending.pop().continue_()
-        assert rejected.value.status == 409
-        assert rejected.value.json()["code"] == "VIDEO_PROGRESS_SESSION_CHANGED"
-        assert writes == []
+        if held_method == "POST":
+            assert released.value.status == 409
+            assert released.value.json()["code"] == "VIDEO_PROGRESS_SESSION_CHANGED"
+        else:
+            assert released.value.ok
+            assert released.value.json()["generation"]
+        expect(
+            old_dialog.get_by_text(
+                "Another playback session"
+                if held_method == "POST"
+                else "Video progress could not be saved",
+                exact=False,
+            )
+        ).to_be_visible()
+        old_dialog.get_by_role("button", name="Close Preview", exact=True).click()
+        assert old_writes == (["POST"] if held_method == "POST" else [])
         assert _position(newer, server, identity) == expected
     finally:
         context.close()

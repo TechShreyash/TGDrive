@@ -82,6 +82,10 @@ def test_pdf_stale_activation_cannot_replace_a_new_writer(pdf):
     first = client.get(url)
     assert first.status_code == 200
     assert first.json() == {"generation": None}
+    outdated = client.post(url, json={}, headers=ORIGIN)
+    assert outdated.status_code == 409
+    assert outdated.json()["code"] == "PDF_PROGRESS_REOPEN_REQUIRED"
+    assert client.get(url).json() == {"generation": None}
     request = {"expected_generation": first.json()["generation"]}
     assert client.post(url, json=request, headers=ORIGIN).status_code == 200
     rejected = client.post(url, json=request, headers=ORIGIN)

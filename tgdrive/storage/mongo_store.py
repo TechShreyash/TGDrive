@@ -2070,6 +2070,7 @@ class MongoStore:
                 )
             return {
                 "session_id": writer["id"],
+                "generation": self._writer_generation(writer),
                 "progress": copy.deepcopy(node.get(field)),
             }
 

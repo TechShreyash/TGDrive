@@ -22,7 +22,7 @@ _worker = _journalled(asyncio.to_thread)
 
 class BeginPdfProgress(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    expected_generation: Generation | None
+    expected_generation: Generation | None = None
 
 
 class SavePdfProgress(BaseModel):
@@ -78,6 +78,11 @@ def register_pdf_progress_routes(app, *, require_admin, get_store):
 
     @app.post("/api/v1/files/{file_id}/pdf-progress/session", dependencies=admin)
     async def begin(file_id: FileId, payload: BeginPdfProgress, request: Request):
+        if "expected_generation" not in payload.model_fields_set:
+            raise PdfProgressError(
+                "Reopen this file to check for newer progress.",
+                code="PDF_PROGRESS_REOPEN_REQUIRED",
+            )
         value = await _worker(
             get_store(request).begin_pdf_progress, file_id, payload.expected_generation
         )

@@ -2,6 +2,10 @@ import { ApiError, request } from "../../shared/api";
 
 const closingSaves = new Map<string, Promise<void>>();
 
+function validGeneration(value: unknown): value is string {
+    return typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
+}
+
 export async function waitForProgressSave(url: string, signal: AbortSignal) {
     await closingSaves.get(url);
     signal.throwIfAborted();
@@ -14,6 +18,7 @@ export function createOrderedProgressWriter<Snapshot extends object>(
     kind: "video" | "pdf",
     onProblem: (message: string) => void,
     onSaved?: (value: unknown) => void,
+    observedGeneration?: string | null,
 ) {
     const generationRead = new AbortController();
     const prefix = kind.toUpperCase() + "_PROGRESS_";
@@ -22,6 +27,8 @@ export function createOrderedProgressWriter<Snapshot extends object>(
     const activity = kind === "video" ? "Playback" : "Reading";
     let session: { session_id: string; save_interval_seconds: number } | null =
         null;
+    let generation = observedGeneration;
+    let generationProblem: unknown;
     let beginning: Promise<void> | null = null;
     let writing: Promise<void> | null = null;
     let latest: Snapshot | null = null;
@@ -105,9 +112,8 @@ export function createOrderedProgressWriter<Snapshot extends object>(
                 schedule();
             });
     };
-    const begin = () => {
-        if (beginning || closed || stopped) return;
-        beginning = request<{ generation: string | null }>(
+    if (generation === undefined)
+        void request<{ generation: string | null }>(
             url + "/session",
             undefined,
             {
@@ -116,33 +122,43 @@ export function createOrderedProgressWriter<Snapshot extends object>(
                 notifySessionExpiry: false,
             },
         )
-            .then(({ generation }) => {
-                if (closed) return;
-                if (
-                    generation !== null &&
-                    (typeof generation !== "string" ||
-                        !/^[0-9a-f]{64}$/.test(generation))
-                )
-                    throw new Error(
-                        "The progress generation could not be verified.",
-                    );
-                return request<{
-                    session_id: string;
-                    progress: unknown;
-                    save_interval_seconds: number;
-                }>(
-                    url + "/session",
-                    { expected_generation: generation },
-                    {
-                        method: "POST",
-                        keepalive: true,
-                        notifySessionExpiry: false,
-                    },
-                );
-            })
             .then((result) => {
-                if (!result) return;
+                if (!closed && !stopped) {
+                    if (
+                        result.generation !== null &&
+                        !validGeneration(result.generation)
+                    )
+                        throw new Error(
+                            "The progress generation could not be verified.",
+                        );
+                    generation = result.generation;
+                }
+            })
+            .catch((cause) => {
+                generationProblem = cause;
+            });
+
+    const begin = () => {
+        if (beginning || closed || stopped) return;
+        // A delayed preflight must not authorize an earlier playback or navigation.
+        if (generation === undefined) {
+            stopped = true;
+            problem(generationProblem);
+            return;
+        }
+        beginning = request<{
+            session_id: string;
+            generation: string;
+            progress: unknown;
+            save_interval_seconds: number;
+        }>(
+            url + "/session",
+            { expected_generation: generation },
+            { method: "POST", keepalive: true, notifySessionExpiry: false },
+        )
+            .then((result) => {
                 if (
+                    !validGeneration(result.generation) ||
                     !/^[A-Za-z0-9_-]{32}$/.test(result.session_id) ||
                     !Number.isFinite(result.save_interval_seconds) ||
                     result.save_interval_seconds <= 0
@@ -152,11 +168,15 @@ export function createOrderedProgressWriter<Snapshot extends object>(
                     );
                 validate(result.progress);
                 session = result;
+                generation = result.generation;
                 schedule();
             })
             .catch(problem);
     };
     return {
+        get generation() {
+            return generation;
+        },
         get closed() {
             return closed;
         },

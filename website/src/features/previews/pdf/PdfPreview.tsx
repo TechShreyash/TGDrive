@@ -13,7 +13,6 @@ import {
     useState,
     type FormEvent,
 } from "react";
-import { createLocalProgressWriter } from "../localProgressWriter";
 import {
     Check,
     ChevronDown,
@@ -53,7 +52,7 @@ import {
     loadServerPdfPosition,
     pdfResumePage,
     readLocalPdfPosition,
-    saveLocalPdfPosition,
+    createLocalPdfWriter,
     type PdfPosition,
 } from "./pdfProgress";
 import "./PdfPreview.css";
@@ -380,9 +379,9 @@ export default function PdfPreview({
     const progressWriter = useRef<ReturnType<
         typeof createPdfProgressWriter
     > | null>(null);
-    const localWriter = useRef<ReturnType<
-        typeof createLocalProgressWriter
-    > | null>(null);
+    const localWriter = useRef<ReturnType<typeof createLocalPdfWriter> | null>(
+        null,
+    );
     const scrollIntent = useRef<{ top: number; page: number } | null>(null);
     const previousProgressMode = useRef(progressMode);
     const navigated = useRef(false);
@@ -414,7 +413,7 @@ export default function PdfPreview({
         progressWriter.current = writer;
         const deviceWriter =
             progressMode === "share" || progressMode === "demo"
-                ? createLocalProgressWriter("pdf", progressMode, fileId)
+                ? createLocalPdfWriter(fileId, progressMode)
                 : null;
         localWriter.current = deviceWriter;
         if (progressMode === "server" && navigated.current) {
@@ -468,20 +467,16 @@ export default function PdfPreview({
                 currentPage.current = page;
                 if (currentWriter) {
                     currentWriter.save(page, count);
-                } else if (
-                    progressMode === "share" ||
-                    progressMode === "demo"
-                ) {
-                    void deviceWriter
-                        ?.save(() => {
-                            saveLocalPdfPosition(
-                                fileId,
-                                progressMode,
-                                page,
-                                count,
-                            );
-                        })
-                        .catch(() => {});
+                } else if (deviceWriter) {
+                    try {
+                        deviceWriter.close({
+                            page_number: page,
+                            page_count: count,
+                            updated_at: Date.now() / 1000,
+                        });
+                    } catch {
+                        // Closing must still release PDF.js when storage is blocked.
+                    }
                 }
             }
             currentWriter?.close();
@@ -809,6 +804,7 @@ export default function PdfPreview({
                 progressWriter.current = createPdfProgressWriter(
                     fileId,
                     setProgressNotice,
+                    progressWriter.current.generation,
                 );
             progressWriter.current?.start();
             progressWriter.current?.save(page, document.numPages);
@@ -816,18 +812,11 @@ export default function PdfPreview({
             const deviceWriter = localWriter.current;
             if (!deviceWriter) return;
             void deviceWriter
-                .start()
-                .then(() =>
-                    deviceWriter.save(() => {
-                        saveLocalPdfPosition(
-                            fileId,
-                            progressMode,
-                            page,
-                            document.numPages,
-                        );
-                        setProgressNotice("");
-                    }),
-                )
+                .save({
+                    page_number: page,
+                    page_count: document.numPages,
+                    updated_at: Date.now() / 1000,
+                })
                 .catch(() => {
                     setProgressNotice(
                         "Browser storage is unavailable. Your PDF page cannot be saved on this device.",

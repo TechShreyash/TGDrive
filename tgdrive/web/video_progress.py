@@ -30,7 +30,7 @@ Generation = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
 class BeginVideoProgress(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    expected_generation: Generation | None
+    expected_generation: Generation | None = None
 
 
 class VideoProgressSummaries(BaseModel):
@@ -100,6 +100,11 @@ def register_video_progress_routes(app, *, require_admin, get_store):
 
     @app.post("/api/v1/files/{file_id}/video-progress/session", dependencies=admin)
     async def begin(file_id: FileId, payload: BeginVideoProgress, request: Request):
+        if "expected_generation" not in payload.model_fields_set:
+            raise VideoProgressError(
+                "Reopen this file to check for newer progress.",
+                code="VIDEO_PROGRESS_REOPEN_REQUIRED",
+            )
         value = await _worker(
             get_store(request).begin_video_progress,
             file_id,

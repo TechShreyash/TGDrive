@@ -151,37 +151,63 @@ def test_pdf_pointer_and_boundary_scroll_do_not_claim_progress(server, desktop):
 def test_anonymous_pdf_tabs_keep_newer_local_position(server, browser, desktop):
     _, owner = desktop
     login(owner, server.url)
-    owner.get_by_role("button", name="Preview samples", exact=True).press("Enter")
+    folder = owner.get_by_role("button", name="Preview samples", exact=True)
+    folder_id = folder.locator("xpath=ancestor::*[@data-item-id][1]").get_attribute(
+        "data-item-id"
+    )
+    assert folder_id
+    folder.press("Enter")
     _, identity = _open_pdf(owner)
     share = owner.request.post(
-        server.url + "/api/v1/shares", data={"path": "/" + identity}
+        server.url + "/api/v1/shares", data={"path": "/" + folder_id}
     ).json()
-    url = server.url + "/embed?path=/" + identity + "&auth=" + share["auth"]
+    url = server.url + "/?path=/share_" + folder_id + "&auth=" + share["auth"]
     context = browser.new_context()
     key = "tgdrive.pdf.positions.v1:share"
     try:
         older = context.new_page()
         older.goto(url)
-        _page(preview_dialog(older), 4)
+        old_dialog, _ = _open_pdf(older)
+        _page(old_dialog, 4)
         older.wait_for_function(
             "([key,id])=>JSON.parse(localStorage.getItem(key))?.[id]?.page_number===4",
             arg=[key, identity],
         )
         newer = context.new_page()
         newer.goto(url)
-        expect(preview_dialog(newer).get_by_label("Page", exact=True)).to_have_value(
-            "4"
-        )
-        _page(preview_dialog(newer), 8)
+        new_dialog, _ = _open_pdf(newer)
+        expect(new_dialog.get_by_label("Page", exact=True)).to_have_value("4")
+        _page(new_dialog, 8)
         newer.wait_for_function(
             "([key,id])=>JSON.parse(localStorage.getItem(key))?.[id]?.page_number===8",
             arg=[key, identity],
         )
-        older.goto("about:blank")
-        newer.reload()
-        expect(preview_dialog(newer).get_by_label("Page", exact=True)).to_have_value(
-            "8"
-        )
+        old_dialog.get_by_role("button", name="Close Preview", exact=True).click()
+        # Drain an ownership transaction in the live page after the dialog closes.
+        older.evaluate("""() => new Promise((resolve, reject) => {
+          const open = indexedDB.open('tgdrive.reader-ownership', 1);
+          open.onerror = () => reject(open.error);
+          open.onsuccess = () => {
+            const db = open.result;
+            const tx = db.transaction('owners', 'readwrite');
+            tx.objectStore('owners').get('pdf:share');
+            tx.oncomplete = () => { db.close(); resolve(); };
+            tx.onabort = () => { db.close(); reject(tx.error); };
+          };
+        })""")
+        old_dialog, _ = _open_pdf(older)
+        expect(old_dialog.get_by_label("Page", exact=True)).to_have_value("8")
+
+        # Scroll and reload in one JS task, before a regular save can see the new page.
+        next_page = new_dialog.locator('[data-page-number="9"]')
+        expect(next_page).to_have_count(1)
+        with newer.expect_navigation(wait_until="domcontentloaded"):
+            next_page.evaluate("""node => {
+              node.closest('.pdf-scroll').scrollTop = parseFloat(node.style.top);
+              location.reload();
+            }""")
+        new_dialog = preview_dialog(newer)
+        expect(new_dialog.get_by_label("Page", exact=True)).to_have_value("9")
         assert owner.request.get(
             server.url + f"/api/v1/files/{identity}/pdf-progress"
         ).json() == {"progress": None}

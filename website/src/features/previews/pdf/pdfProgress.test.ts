@@ -127,6 +127,7 @@ describe("owner PDF progress", () => {
             if (options.method === "POST")
                 return Response.json({
                     session_id: "a".repeat(32),
+                    generation: "b".repeat(64),
                     save_interval_seconds: 5,
                     progress: null,
                 });
@@ -142,6 +143,7 @@ describe("owner PDF progress", () => {
         });
         vi.stubGlobal("fetch", fetcher);
         const writer = createPdfProgressWriter("file", vi.fn());
+        await vi.advanceTimersByTimeAsync(0);
         writer.start();
         writer.save(2, 10);
         await vi.advanceTimersByTimeAsync(0);
