@@ -540,10 +540,15 @@ from earlier sends in place, including sends awaiting confirmation or cancellati
 A new import receives a fresh job identity and uses normal collision handling.
 
 Permanent deletion journals all accepted intents before starting removal. Pending
-roots are hidden from Trash listings; failures return to the listing and retries
-hide them again. A bulk request shares one independent-backup check before any
-of its newly started jobs remove catalog rows. Each subtree is processed
-independently, and retries and restart recovery perform fresh backup checks.
+roots are hidden from Trash listings. Before cleanup starts, backup failures
+return the affected items with the reason and wait for an owner retry.
+Interruptions after cleanup starts keep the intent pending and hidden. A bulk
+request shares one
+independent-backup check before any of its newly started jobs remove catalog
+rows. Each subtree is processed independently. Unfinished accepted intents
+resume on restart and perform fresh backup checks. Recovery rebuilds missing
+transfer rows from the catalog intents and acknowledges cleanup that already
+committed.
 Completed intents drop their message references. **Original Telegram messages
 remain** for every file age and retry. Reconciliation and lineage checks still
 apply. See [deletion progress and retries](usage.md#trash-and-permanent-deletion).

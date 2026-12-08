@@ -386,57 +386,68 @@ describe("deletion progress", () => {
         }
     });
 
-    it("rechecks a retry after an older poll and ignores its stale failure", async () => {
-        let polls = 0;
-        let resolveOld!: (response: Response) => void;
-        const oldPoll = new Promise<Response>((resolve) => {
-            resolveOld = resolve;
-        });
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async (url: string) => {
-                if (url.endsWith("/retry"))
-                    return Response.json(deletion("queued"));
-                polls++;
-                if (polls === 2) return oldPoll;
-                return Response.json({
-                    jobs: [deletion(polls === 1 ? "error" : "completed")],
-                });
-            }),
-        );
-        const manager = managerForTest();
-        const statuses: string[] = [];
-        const changed = vi.fn();
-        window.addEventListener("tgdrive:files-changed", changed);
-        manager.subscribe(() =>
-            statuses.push(manager.deletionSnapshot().jobs[0]?.status),
-        );
-        try {
-            manager.setEnabled(true);
-            await vi.waitFor(() =>
-                expect(manager.deletionSnapshot().jobs[0]?.status).toBe(
-                    "error",
-                ),
+    it.each([
+        ["checking_backup", 1],
+        ["deletion_retry_pending", 0],
+    ])(
+        "retries %s without replaying a stale failure",
+        async (phase, refreshes) => {
+            let polls = 0;
+            const failed = { ...deletion("error"), phase };
+            let resolveOld!: (response: Response) => void;
+            const oldPoll = new Promise<Response>((resolve) => {
+                resolveOld = resolve;
+            });
+            vi.stubGlobal(
+                "fetch",
+                vi.fn(async (url: string) => {
+                    if (url.endsWith("/retry"))
+                        return Response.json(deletion("queued"));
+                    polls++;
+                    if (polls === 2) return oldPoll;
+                    return Response.json({
+                        jobs: [polls === 1 ? failed : deletion("completed")],
+                    });
+                }),
             );
-            manager.refreshJobs();
-            await vi.waitFor(() => expect(polls).toBe(2));
-            changed.mockClear();
-            await manager.retryDeletion("deletion");
-            expect(manager.deletionSnapshot().jobs[0].status).toBe("queued");
-            expect(changed).toHaveBeenCalledOnce();
-            statuses.length = 0;
-            resolveOld(Response.json({ jobs: [deletion("error")] }));
-            await vi.waitFor(() =>
-                expect(manager.deletionSnapshot().completed).toBe(1),
+            const manager = managerForTest();
+            const statuses: string[] = [];
+            const changed = vi.fn();
+            window.addEventListener("tgdrive:files-changed", changed);
+            manager.subscribe(() =>
+                statuses.push(manager.deletionSnapshot().jobs[0]?.status),
             );
-            expect(polls).toBe(3);
-            expect(statuses).not.toContain("error");
-            expect(changed).toHaveBeenCalledOnce();
-        } finally {
-            manager.setEnabled(false);
-            window.removeEventListener("tgdrive:files-changed", changed);
-        }
-    });
+            try {
+                manager.trackDeletions([{ id: "deletion", name: "Old file" }]);
+                manager.setEnabled(true);
+                await vi.waitFor(() =>
+                    expect(manager.deletionSnapshot().jobs[0]?.status).toBe(
+                        "error",
+                    ),
+                );
+                expect(changed).toHaveBeenCalledTimes(refreshes);
+                manager.refreshJobs();
+                await vi.waitFor(() => expect(polls).toBe(2));
+                changed.mockClear();
+                await manager.retryDeletion("deletion");
+                expect(manager.deletionSnapshot().jobs[0].status).toBe(
+                    "queued",
+                );
+                expect(changed).toHaveBeenCalledTimes(refreshes);
+                statuses.length = 0;
+                resolveOld(Response.json({ jobs: [failed] }));
+                await vi.waitFor(() =>
+                    expect(manager.deletionSnapshot().completed).toBe(1),
+                );
+                expect(polls).toBe(3);
+                expect(statuses).not.toContain("error");
+                expect(changed).toHaveBeenCalledTimes(refreshes);
+            } finally {
+                manager.setEnabled(false);
+                window.removeEventListener("tgdrive:files-changed", changed);
+            }
+        },
+    );
 
     it("keeps active deletion visible with a connection warning until polling recovers", async () => {
         const fetcher = vi

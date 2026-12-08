@@ -583,14 +583,15 @@ const deletionTerminal = new Set([
     "interrupted",
 ]);
 
-function deletionReturnedToTrash(status: string) {
-    return status !== "completed" && deletionTerminal.has(status);
+function deletionReturnedToTrash({ status, phase }: Job) {
+    return (
+        status !== "completed" &&
+        phase !== "deletion_retry_pending" &&
+        deletionTerminal.has(status)
+    );
 }
 
-function deletionChangedTrashVisibility(
-    before: string | undefined,
-    after: string,
-) {
+function deletionChangedTrashVisibility(before: Job | undefined, after: Job) {
     return (
         before !== undefined &&
         deletionReturnedToTrash(before) !== deletionReturnedToTrash(after)
@@ -955,7 +956,7 @@ export class TransferManager {
         this.deletionUpdates.set(id, ++this.deletionVersion);
         this.updateDeletionProgress();
         this.publish(false);
-        if (deletionChangedTrashVisibility(previous?.status, job.status))
+        if (deletionChangedTrashVisibility(previous, job))
             window.dispatchEvent(
                 new CustomEvent("tgdrive:files-changed", {
                     detail: { deletion: true },
@@ -2552,9 +2553,6 @@ export class TransferManager {
             const payload = await api.jobs(controller.signal);
             if (generation !== this.pollGeneration) return;
             let filesChanged = false;
-            const previousDeletions = new Map(
-                this.deletionJobs.map((job) => [job.id, job.status]),
-            );
             const latestDeletions = new Map(
                 this.deletionJobs.map((job) => [job.id, job]),
             );
@@ -2582,8 +2580,8 @@ export class TransferManager {
             this.updateDeletionProgress();
             const deletionChanged = this.deletionJobs.some((job) =>
                 deletionChangedTrashVisibility(
-                    previousDeletions.get(job.id),
-                    job.status,
+                    latestDeletions.get(job.id),
+                    job,
                 ),
             );
             this.mergeDismissed(this.historyStorageDirty);

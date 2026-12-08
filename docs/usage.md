@@ -614,7 +614,11 @@ Trash shows **Deleted from: My Files / …** to identify each item's source.
 You can keep browsing as soon as you confirm a deletion. Trash shows progress
 after the server accepts it. Accepted deletions continue after you close the tab
 or restart TGDrive.
-Failed items reappear; use **Retry Failed deletions** in the Trash notice.
+If TGDrive cannot confirm the required backup, the affected items return to
+Trash if cleanup has yet to begin. Open **View Failed Items** to see the reason.
+After resolving the problem, use **Retry Failed deletions** or confirm deletion
+again from Trash. If catalog cleanup pauses after it starts, the affected items
+stay hidden. You can retry from the notice or let TGDrive resume after a restart.
 
 ### Why permanent deletion keeps the Telegram files
 

@@ -1502,6 +1502,127 @@ def test_staged_deletion_recovers_with_connected_tree_and_shared_references(
         reopened.close()
 
 
+@pytest.mark.parametrize("larger_subtree", [False, True])
+async def test_protected_deletion_resumes_after_committed_catalog_cleanup(
+    store, backend, tmp_path, monkeypatch, larger_subtree
+):
+    from unittest.mock import AsyncMock
+
+    from tests.support.transfer_fixtures import Telegram, manager_for
+    from tgdrive.settings.managed_settings import SettingsProblem
+    from tgdrive.storage import mongo_store
+    from tgdrive.telegram.client_pool import ClientPool
+
+    telegram = Telegram()
+    pool = ClientPool([telegram])
+    message_ids = [77, 78, 79, 80, 81] if larger_subtree else [77]
+    for message_id in message_ids:
+        telegram.messages[message_id] = SimpleNamespace(id=message_id)
+    if larger_subtree:
+        monkeypatch.setattr(mongo_store, "_BATCH", 2)
+        target = path(store.create_folder("/", "Selected subtree"))
+        nested = path(store.create_folder(target, "Nested"))
+        for message_id in message_ids:
+            store.add_file(nested, f"{message_id}.bin", message_id, 1)
+    else:
+        target = path(store.add_file("/", "Selected file", 77, 1))
+    untouched = path(store.add_file("/", "Outside the selection", 999, 1))
+    store.set_trashed(target, True)
+    deletion_store = MongoStore(backend)
+
+    def open_manager(catalog):
+        return manager_for(
+            tmp_path,
+            pool,
+            store=catalog,
+            registry=TransferRegistry(mongo=backend.db.jobs, mongo_backend=backend),
+        )
+
+    manager = open_manager(deletion_store)
+    backup_reason = "The backup channel is unavailable. Check Channel Backup and retry."
+    manager._ensure_replica = AsyncMock(side_effect=SettingsProblem(backup_reason))
+    completed_batches = 0
+    try:
+        job = await manager.start_deletion(target)
+        assert job.task is not None
+        await job.task
+        assert job.status is TransferStatus.ERROR
+        assert job.error == backup_reason
+        assert job.context["name"] == (
+            "Selected subtree" if larger_subtree else "Selected file"
+        )
+        assert store.message_ids(target, include_trashed=True) == message_ids
+        assert set(store.list_trash()) == {target.rsplit("/", 1)[-1]}
+        assert not telegram.deleted
+
+        manager._ensure_replica = protection = AsyncMock()
+        remove_nodes = deletion_store._remove_nodes
+        finish_deletion = deletion_store.finish_deletion
+
+        def stop_after_batch(identities, deadline):
+            nonlocal completed_batches
+            if completed_batches:
+                raise ConnectionError("connection lost between cleanup batches")
+            count = remove_nodes(identities, deadline)
+            completed_batches += 1
+            return count
+
+        def lose_completion_acknowledgement(intent_id, **kwargs):
+            finish_deletion(intent_id, **kwargs)
+            raise ConnectionError("catalog completion acknowledgement lost")
+
+        with monkeypatch.context() as interrupted:
+            if larger_subtree:
+                interrupted.setattr(deletion_store, "_remove_nodes", stop_after_batch)
+            else:
+                interrupted.setattr(
+                    deletion_store, "finish_deletion", lose_completion_acknowledgement
+                )
+            retry = await manager.retry_job(job.id)
+            assert retry.task is not None
+            await retry.task
+        assert retry.status is TransferStatus.ERROR
+        assert retry.phase == "deletion_retry_pending"
+        protection.assert_awaited_once()
+        assert store.list_trash() == {}
+        assert store.statistics()["trashed_files"] == (3 if larger_subtree else 0)
+        if larger_subtree:
+            assert completed_batches == 1
+            assert store.pending_deletions()[0]["state"] == "pending"
+            with pytest.raises(ValidationError, match="pending permanent deletion"):
+                store.set_trashed(target, False)
+        with pytest.raises(ValueError, match="cannot be cancelled"):
+            await manager.cancel_job(job.id)
+    finally:
+        await manager.close()
+        manager.registry.close()
+        deletion_store.close()
+
+    reopened = MongoStore(backend)
+    recovered = open_manager(reopened)
+    recovered._ensure_replica = protection_after_restart = AsyncMock()
+    try:
+        await recovered.recover()
+        completed = recovered.registry.get(job.id)
+        if larger_subtree:
+            assert completed.task is not None
+            await completed.task
+        else:
+            assert completed.task is None
+        assert completed.status is TransferStatus.COMPLETED
+        assert completed.current == completed.total == len(message_ids)
+        assert protection_after_restart.await_count == (1 if larger_subtree else 0)
+        assert reopened.pending_deletions() == []
+        assert reopened.statistics()["trashed_files"] == 0
+        assert reopened.message_ids(untouched) == [999]
+        assert set(telegram.messages) == set(message_ids)
+        assert telegram.delete_calls == 0
+    finally:
+        await recovered.close()
+        recovered.registry.close()
+        reopened.close()
+
+
 @pytest.mark.parametrize("outside_links", [1, 5])
 def test_trash_revokes_links_across_large_subtree_batches(
     store, monkeypatch, outside_links

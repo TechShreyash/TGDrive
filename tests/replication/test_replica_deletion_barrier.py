@@ -12,8 +12,8 @@ from pymongo.errors import ConnectionFailure
 
 from tests.replication.test_replica import BACKUP, remote_bundle, setup
 from tests.replication.test_replica import replica_backend as replica_backend
-from tests.transfers.test_durable_jobs import Telegram, manager_for
-from tests.transfers.test_durable_jobs import mongo_backend as mongo_backend
+from tests.support.transfer_fixtures import Telegram, manager_for
+from tests.support.transfer_fixtures import mongo_backend as mongo_backend
 from tgdrive.replication.replica_state import files_in, parts_in
 from tgdrive.settings.managed_settings import SettingsProblem
 from tgdrive.telegram.client_pool import ClientPool
