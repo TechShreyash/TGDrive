@@ -6,7 +6,6 @@ Callers must authenticate the complete encrypted file before passing plaintext.
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import math
 import os
@@ -18,16 +17,20 @@ from itertools import islice
 from pathlib import Path
 
 import ijson
-from bson import BSON, Decimal128, json_util
+from bson import BSON
 from bson.codec_options import CodecOptions
 from bson.errors import InvalidDocument
 
+from tgdrive.core.errors import CorruptStoreError
+from tgdrive.recovery.recovery_file import (
+    decode_recovery_object,
+    validate_catalog_record,
+)
 from tgdrive.storage.capacity import measure_capacity, require_headroom
 from tgdrive.storage.deletion_batches import batched_count, validate_batch
 from tgdrive.storage.mongo_store import MongoStore
 from tgdrive.storage.store import (
     ROOT_ID,
-    SCHEMA_VERSION,
     _FileNode,
     _name_key,
     _parse_one,
@@ -45,7 +48,6 @@ MAX_TOKEN_BYTES = MAX_VALUE_BYTES
 MAX_VALUE_ITEMS = 65_536
 MAX_NESTING = 128
 READ_BYTES = 64 * 1024
-_JSON_OPTIONS = json_util.JSONOptions(tz_aware=True)
 _BSON_OPTIONS = CodecOptions(tz_aware=True)
 _REQUIRED = {
     "format",
@@ -102,80 +104,6 @@ def _pack(value):
 
 def _unpack(raw):
     return BSON(raw).decode(codec_options=_BSON_OPTIONS)
-
-
-def _object(value):
-    """Reject representations PyMongo helpfully coerces or silently discards."""
-    for field, bits in (("$numberInt", 32), ("$numberLong", 64)):
-        if field in value:
-            number = value[field]
-            if (
-                not isinstance(number, str)
-                or len(number) > 20
-                or re.fullmatch(r"-?(0|[1-9][0-9]*)", number) is None
-                or not -(1 << (bits - 1)) <= int(number) < 1 << (bits - 1)
-            ):
-                raise ValueError("Invalid recovery BSON integer")
-    if "$binary" in value:
-        binary = value["$binary"]
-        if "$type" in value:
-            if set(value) != {"$binary", "$type"} or type(value["$type"]) is bool:
-                raise ValueError("Invalid recovery BSON binary")
-            encoded = binary
-        else:
-            if (
-                set(value) != {"$binary"}
-                or not isinstance(binary, dict)
-                or set(binary) != {"base64", "subType"}
-            ):
-                raise ValueError("Invalid recovery BSON binary")
-            encoded = binary["base64"]
-        if not isinstance(encoded, str):
-            raise ValueError("Invalid recovery BSON binary")
-        base64.b64decode(encoded.encode("ascii"), validate=True)
-    if "$undefined" in value and (
-        set(value) != {"$undefined"} or value["$undefined"] is not True
-    ):
-        raise ValueError("Invalid recovery BSON undefined value")
-    if "$date" in value and (
-        isinstance(value["$date"], bool) or not isinstance(value["$date"], (str, int))
-    ):
-        raise ValueError("Invalid recovery BSON date")
-    if "$timestamp" in value:
-        timestamp = value["$timestamp"]
-        if (
-            not isinstance(timestamp, dict)
-            or set(timestamp) != {"t", "i"}
-            or any(
-                isinstance(number, bool)
-                or not isinstance(number, int)
-                or not 0 <= number < 2**32
-                for number in timestamp.values()
-            )
-        ):
-            raise ValueError("Invalid recovery BSON timestamp")
-    for field, options_field in (
-        ("$regex", "$options"),
-        ("$regularExpression", "options"),
-    ):
-        if field in value:
-            expression = value if field == "$regex" else value[field]
-            if not isinstance(expression, dict):
-                raise ValueError("Invalid recovery BSON regular expression")
-            options = expression.get(options_field, "")
-            if (
-                not isinstance(options, str)
-                or re.fullmatch(r"[ilmsux]*", options) is None
-            ):
-                raise ValueError("Invalid recovery BSON regular expression options")
-            if field == "$regex" and set(value) - {"$regex", "$options"}:
-                raise ValueError("Invalid recovery BSON regular expression fields")
-    result = json_util.object_hook(value, json_options=_JSON_OPTIONS)
-    if isinstance(result, float) and not math.isfinite(result):
-        raise ValueError("Non-finite recovery number")
-    if isinstance(result, Decimal128) and not result.to_decimal().is_finite():
-        raise ValueError("Non-finite recovery decimal")
-    return result
 
 
 class _DiskBudget:
@@ -240,7 +168,7 @@ class _Reader:
 
 
 class _Parser:
-    def __init__(self, source, *, object_hook=_object):
+    def __init__(self, source, *, object_hook=decode_recovery_object):
         self.object_hook = object_hook
         self.reader = _Reader(source)
         self.events = iter(
@@ -323,61 +251,9 @@ def _portable_row(row):
     return {key: value for key, value in row.items() if key not in {"_id", "expire_at"}}
 
 
-def _catalog_metadata(catalog):
-    if catalog.get("schema_version") == 4:
-        from tgdrive.recovery.recovery_file import LegacyRecoveryFile
-
-        raise LegacyRecoveryFile(
-            "This is a TGDrive 2.2 recovery file. Preserve it and its original "
-            "key; restore with tagged v2.2 into isolated MongoDB, then upgrade."
-        )
-    if (
-        catalog.get("_id") != "catalog"
-        or type(catalog.get("schema_version")) is not int
-        or catalog["schema_version"] != SCHEMA_VERSION
-        or type(catalog.get("generation")) is not int
-        or catalog["generation"] < 0
-        or type(catalog.get("revision")) is not int
-    ):
-        raise ValueError("Invalid recovery catalog metadata")
-    _validate_id(catalog["drive_id"])
-    _strict_int(catalog["revision"], "revision", 1)
-    channel = catalog.get("storage_channel_id")
-    if type(channel) is not int or not -(1 << 63) <= channel < 0:
-        raise ValueError("Invalid recovery source channel")
-
-
 def _node(db, row, budget):
-    from tgdrive.storage.pdf_progress import validate_pdf_state
-    from tgdrive.storage.video_progress import validate_video_state
-
-    validate_video_state(row)
-    validate_pdf_state(row)
-    identity = row["_id"]
-    if row.get("id", identity) != identity or row.get("name_key") != _name_key(
-        row["name"]
-    ):
-        raise ValueError("Invalid catalog node identity or name index")
-    value = {
-        "id": identity,
-        "name": row["name"],
-        "type": row["kind"],
-        "upload_date": row["upload_date"],
-        "trashed": row["trashed"],
-        "share_hashes": [],
-    }
-    if row.get("starred"):
-        value["starred"] = True
-    if row["kind"] == "file":
-        value.update(message_id=row["message_id"], size=row["size"])
-        for key in ("parts", "sha256"):
-            if row.get(key):
-                value[key] = row[key]
-        if row.get("poster") is not None:
-            value["poster"] = row["poster"]
-    else:
-        value["children"] = {}
-    parsed, _ = _parse_one(value)
+    parsed, _ = _parse_one(MongoStore._portable_node(row))
+    identity = parsed.id
     parent = row["parent_id"]
     if identity == ROOT_ID:
         if parent is not None or row["kind"] != "folder" or row["trashed"]:
@@ -426,7 +302,7 @@ def _record(db, collection, row, budget):
         if sanitize_database({"settings": [row], "sessions": []})["settings"] != [row]:
             raise ValueError("Recovery snapshots must not contain user sessions")
     elif collection == "catalog":
-        _catalog_metadata(row)
+        validate_catalog_record(row)
     elif collection == "nodes":
         _node(db, row, budget)
     elif collection == "shares":
@@ -454,6 +330,8 @@ def _record(db, collection, row, budget):
                 "INSERT INTO deletion_batches VALUES(?,?)", (intent_id, batch["bucket"])
             )
         else:
+            if row["_id"] != row["id"]:
+                raise ValueError("Invalid deletion identity")
             intent = _portable_row(row)
             count = batched_count(intent)
             intent.pop("message_count", None)
@@ -622,7 +500,7 @@ def _validate_deletions(db, budget):
             raise ValueError("Invalid active recovery deletion root")
         # Compare the recorded path backwards, avoiding a catalog-depth list.
         path = intent["path"]
-        end = len(path) - int(path.endswith("/"))
+        end = len(path)
         identity = intent["root_id"]
         first = True
         while identity != ROOT_ID:
@@ -893,6 +771,7 @@ def stage_snapshot(
         TypeError,
         ArithmeticError,
         sqlite3.IntegrityError,
+        CorruptStoreError,
         InvalidDocument,
         ijson.JSONError,
     ) as error:

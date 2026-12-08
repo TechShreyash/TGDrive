@@ -262,6 +262,18 @@ def test_legacy_reader_enforces_exact_serialized_utf8_limit_including_whitespace
         assert source.position == MAX_VALUE_BYTES
 
 
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b'{"$numberLong":"01"}',
+        b'{"$binary":{"base64":"dHlw ZWQ=","subType":"80"}}',
+    ],
+)
+def test_legacy_reader_rejects_extended_bson_that_would_be_silently_coerced(raw):
+    with pytest.raises(ValueError, match="Invalid recovery BSON"):
+        read_legacy_value(io.BytesIO(raw))
+
+
 def test_journal_resource_rejection_is_memoized_until_a_replacement_write(
     tmp_path, monkeypatch
 ):
