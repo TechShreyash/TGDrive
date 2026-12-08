@@ -200,7 +200,7 @@ validation checks syntax, not placeholder credential validity.
 The CI `pip-audit` command checks the installed Python environment on Linux.
 It covers runtime packages and all dependency groups (`assets`, `dev` and
 `e2e`), including transitive packages. The container installs runtime
-dependencies with `uv sync --frozen --no-dev`.
+dependencies with `uv sync --frozen --no-dev --no-install-project`.
 
 To audit the container's locked Python dependencies separately, export that
 scope and give its pinned, hashed requirements to the locked audit tool.
