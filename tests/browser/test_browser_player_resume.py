@@ -682,9 +682,21 @@ def test_anonymous_video_tabs_keep_newer_local_position(server, browser, desktop
     url = server.url + "/embed?path=/" + identity + "&auth=" + share["auth"]
     key = "tgdrive.video.position.v2:share:" + identity
     context = browser.new_context(viewport={"width": 1024, "height": 768})
+    progress_requests = []
+    context.on(
+        "request",
+        lambda request: (
+            progress_requests.append(request.url)
+            if "/video-progress" in request.url
+            else None
+        ),
+    )
     try:
         older = context.new_page()
         older.goto(url)
+        # The player mounts before Movi accepts seeks on the shared media.
+        older.wait_for_function("""()=>{const el=document.querySelector('movi-player');
+          return el&&el.readyState>=3&&el.paused&&el.duration>4.25}""")
         _seek(older, older.locator("movi-player"), 2.25)
         older.wait_for_function(
             "key=>Math.abs(Number(localStorage.getItem(key))-2.25)<0.1", arg=key
@@ -700,6 +712,7 @@ def test_anonymous_video_tabs_keep_newer_local_position(server, browser, desktop
         older.goto("about:blank")
         newer.reload()
         _resumed_paused(newer, newer.locator("movi-player"), 2.5)
+        assert progress_requests == []
         assert _position(owner, server, identity) is None
     finally:
         context.close()
