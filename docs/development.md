@@ -288,32 +288,12 @@ URIs and create randomly named `tgdrive_test_` databases for cleanup.
 
 ### Cold owner startup
 
-For [issue #75](https://github.com/TechShreyash/TGDrive/issues/75), production
-builds were compared with baseline `688e0cb` on the same synthetic TGDrive server
-on one Azure VM. Each build and workload used seven fresh, signed-in Chromium
-contexts at 1536 × 695 with cache disabled and service workers blocked. The
-controlled profile capped traffic at 6 Mbps in each direction with 35 ms latency.
-Initial JavaScript counts are decoded response body bytes through the visible
-fixture folder in My Files. First Settings time runs from the Settings click to
-the **Cache and preloading** heading. First video time runs from opening the clip
-to the player reporting its duration.
-
-| Comparison and network | Initial JS bytes, before → after | DOMContentLoaded median (ms) | My Files visible median (ms) | First open median (ms) |
-| --- | ---: | ---: | ---: | --- |
-| Deferred video wrapper, loopback | 1,029,694 → 972,535 | — | 390.5 → 418.1 | Video 1,000.2 → 1,184.2 |
-| Settings with Suspense fallback, loopback | 1,029,694 → 982,628 | 170.7 → 167.8 | 386.6 → 387.1 | Settings 116.7 → 409.0 |
-| Settings with Suspense fallback, controlled | 1,029,694 → 982,628 | 2,334.7 → 2,295.2 | 2,901.2 → 2,948.0 | Settings 70.3 → 440.6 |
-| Settings with link intent and direct loading state, loopback | 1,029,694 → 982,853 | 175.3 → 172.3 | 392.3 → 389.8 | Settings 119.1 → 148.3 |
-| Settings with link intent and direct loading state, controlled | 1,029,694 → 982,853 | 2,334.1 → 2,272.7 | 2,900.6 → 2,932.4 | Settings 80.3 → 274.1 |
-
-The video wrapper added a request before the player could load and delayed first
-video open. The first Settings split delayed first open by about 300 ms or more.
-The revised Settings split removes 46,841 raw bytes (4.55%) at startup and brought
-DOMContentLoaded forward 61.4 ms under the controlled profile. The visible My
-Files medians were close, with a 31.8 ms increase under that profile. First
-Settings took 29.2 ms longer on loopback and 193.8 ms longer under the controlled
-profile. This comparison supports deferring Settings with the revised loading
-state and keeping the video wrapper in the initial bundle.
+Compare production builds on the same server with the same fixture, browser
+settings and workload. Start each run in a fresh signed-in context with browser
+cache disabled. Record decoded JavaScript response bytes and elapsed time through
+the first visible My Files listing. Measure first open and verify direct entry
+for each affected viewer or settings view. Record the network profile and report
+the median across repeated runs.
 
 ### Live Telegram testing
 
