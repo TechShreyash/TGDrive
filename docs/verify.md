@@ -4,6 +4,7 @@
 
 Run checks for the behavior your change affects, then record the results in
 the pull request. Use a disposable drive or test fixture for product checks.
+For hosted checks and merged batches, see the [agent testing guide](agent/testing.md).
 
 ## Choose the checks
 

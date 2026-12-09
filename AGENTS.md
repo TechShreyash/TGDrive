@@ -31,6 +31,8 @@ lives in `tgdrive/` and the React, Mantine and Vite frontend lives in `website/`
 - For setup, check commands, code conventions, and the code and test map, see the
   [development guide](docs/development.md). On Windows, use WSL Ubuntu with the
   checkout in the Linux filesystem.
+- For choosing tests, hosted checks, and merged-batch verification, see the
+  [agent testing guide](docs/agent/testing.md).
 - Before UI work, read the [product brief](PRODUCT.md). Before changing transfer
   or recovery behavior, review the [architecture guide](docs/architecture.md).
 - For commits and pull requests, follow the [contribution guide](CONTRIBUTING.md).
