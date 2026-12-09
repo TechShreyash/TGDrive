@@ -40,7 +40,7 @@ from its tag. [Published v2.2.0 docs](https://github.com/TechShreyash/TGDrive/tr
 ## Contribute
 
 - [Contributing guide](../CONTRIBUTING.md) · [Development guide](development.md) ·
-  [Choose which checks to run](development.md#validation-commands)
+  [Verify a change](verify.md)
 - [Release verification](release.md) · [Media capture guide](assets/README.md) ·
   [Roadmap](roadmap.md) · [Agent instructions](../AGENTS.md)
 
