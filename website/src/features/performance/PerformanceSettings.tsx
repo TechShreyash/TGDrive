@@ -4,7 +4,6 @@ import {
     useRef,
     useState,
     type FormEvent,
-    type ReactNode,
 } from "react";
 import {
     ExternalLink,
@@ -46,6 +45,7 @@ import "./Performance.css";
 import DemoModeNotice from "../../shared/DemoModeNotice";
 import ThumbnailSettings from "./ThumbnailSettings";
 import SettingHelp from "../../shared/SettingHelp";
+import BotModeSettings from "../settings/BotModeSettings";
 
 const RETENTION_UNITS = { minutes: 60, hours: 3600, days: 86400 } as const;
 
@@ -53,13 +53,11 @@ export default function PerformanceSettings({
     onSaved,
     onNotice,
     category = "cache",
-    uploadPreferences,
     demoMode = false,
 }: {
     onSaved?: (value: PerformancePreferences) => void;
     onNotice?: (message: string, error?: boolean) => void;
     category?: "cache" | "transfers" | "regional";
-    uploadPreferences?: ReactNode;
     demoMode?: boolean;
 } = {}) {
     const [saved, setSaved] = useState<PerformancePreferences | null>(null);
@@ -498,7 +496,7 @@ export default function PerformanceSettings({
                 className="settings-card-grid"
                 hidden={category !== "transfers"}
             >
-                {uploadPreferences}
+                <BotModeSettings demoMode={demoMode} onNotice={onNotice} />
             </div>
             {loading ? (
                 <p className="performance-loading" role="status">

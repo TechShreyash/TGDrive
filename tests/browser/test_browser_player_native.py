@@ -19,6 +19,7 @@ browser, server, desktop = fixtures.browser, fixtures.server, fixtures.desktop
 pytestmark = pytest.mark.e2e
 
 
+@pytest.mark.browser_fast
 def test_local_subtitle_picker_renders_and_releases_its_file_on_close(
     server: Server, desktop: tuple[Any, Any]
 ) -> None:

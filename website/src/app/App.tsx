@@ -92,7 +92,6 @@ import {
 } from "../shared/components";
 import Login from "./Login";
 import SharesView from "../features/shares/SharesView";
-import PerformanceSettings from "../features/performance/PerformanceSettings";
 import Preloads from "../features/performance/Preloads";
 import FileBrowser, {
     filterGroup,
@@ -118,7 +117,6 @@ import TransferHistory from "../features/transfers/TransferHistory";
 import FolderUpload from "../features/transfers/FolderUpload";
 import DeletionNotice from "../features/transfers/DeletionNotice";
 import SidebarLogout from "./SidebarLogout";
-import BotModeSettings from "../features/settings/BotModeSettings";
 import { useManualRefresh } from "../shared/useManualRefresh";
 import { startStatusPolling } from "./statusPolling";
 function OwnerPageUnavailable() {
@@ -606,6 +604,21 @@ export default function App() {
         isPublic && Boolean(lockedShare) && lockedShare === location.auth;
     const isSearch = currentPath.startsWith("/search_");
     const view = location.view;
+    const [LoadedSettingsPage, setSettingsPage] = useState<
+        | typeof import("../features/performance/PerformanceSettings").default
+        | null
+    >(null);
+    const loadSettingsPage = useCallback(() => {
+        if (LoadedSettingsPage) return;
+        void import("../features/performance/PerformanceSettings")
+            .catch(ownerPageUnavailable)
+            .then(({ default: Page }) => setSettingsPage(() => Page));
+    }, [LoadedSettingsPage]);
+    useEffect(() => {
+        if (authenticated && !isPublic && view === "settings")
+            loadSettingsPage();
+    }, [authenticated, isPublic, view, loadSettingsPage]);
+    const SettingsPage = LoadedSettingsPage ?? OwnerPageLoading;
     const activeTool = TOOLS_NAVIGATION.links.find(
         (tool) => tool.view === view,
     );
@@ -2041,11 +2054,17 @@ export default function App() {
         const current =
             view === item.view &&
             (!item.section || location.settingsSection === item.section);
+        const onSettingsIntent =
+            item.view === "settings" && !item.section
+                ? loadSettingsPage
+                : undefined;
         return (
             <a
                 key={item.label}
                 href={"/" + (params.size ? "?" + params.toString() : "")}
                 aria-current={current ? "page" : undefined}
+                onPointerEnter={onSettingsIntent}
+                onFocus={onSettingsIntent}
                 onClick={(event) => {
                     if (!handleLocalLink(event)) return;
                     navigate(
@@ -3104,7 +3123,7 @@ export default function App() {
                                                 onNotice={notify}
                                             />
                                         ) : view === "settings" ? (
-                                            <PerformanceSettings
+                                            <SettingsPage
                                                 demoMode={demoReadOnly}
                                                 onNotice={notify}
                                                 category={
@@ -3115,12 +3134,6 @@ export default function App() {
                                                             "regional"
                                                           ? "regional"
                                                           : "cache"
-                                                }
-                                                uploadPreferences={
-                                                    <BotModeSettings
-                                                        demoMode={demoReadOnly}
-                                                        onNotice={notify}
-                                                    />
                                                 }
                                                 onSaved={(value) => {
                                                     setTimezone(value.timezone);

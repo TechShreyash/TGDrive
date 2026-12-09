@@ -289,6 +289,7 @@ def assert_pdf_canvas_budget(dialog: Any, *, max_canvases: int | None = 5) -> No
     assert sum(sizes) <= 10_000_000
 
 
+@pytest.mark.browser_fast
 def test_resumable_multiple_files_navigation_and_mobile_layout(
     server: Server, desktop: tuple[Any, Any]
 ) -> None:
@@ -456,6 +457,7 @@ def test_cancellation_waits_for_server_confirmation(
     )
 
 
+@pytest.mark.browser_fast
 def test_public_share_stays_readonly_across_move_and_revocation(
     server: Server, desktop: tuple[Any, Any], browser: Any
 ) -> None:
@@ -514,6 +516,7 @@ def test_public_share_stays_readonly_across_move_and_revocation(
         public_context.close()
 
 
+@pytest.mark.browser_fast
 def test_unicode_names_are_text_and_bulk_trash_can_be_restored(
     server: Server, desktop: tuple[Any, Any]
 ) -> None:
@@ -785,6 +788,7 @@ def test_move_folder_navigation_clears_failed_listing_and_recovers(
 
 
 @pytest.mark.parametrize("width,height", [(390, 844), (740, 360)])
+@pytest.mark.browser_fast
 def test_login_failure_returns_to_password_for_correction(
     server, desktop, width, height
 ):
@@ -895,6 +899,7 @@ def test_svg_preview_renders_as_image_and_downloads_original(
     dialog.get_by_role("button", name="Close Preview", exact=True).click()
 
 
+@pytest.mark.browser_fast
 def test_safe_document_previews_download_and_pdf_canvas(
     server: Server, desktop: tuple[Any, Any]
 ) -> None:

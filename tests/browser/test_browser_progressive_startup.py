@@ -96,6 +96,8 @@ def test_encrypted_original_can_play_and_seek_across_parts(server, desktop):
         ("connections", "SettingsManagement", "Storage Clients"),
         ("storage", "StorageView", "MongoDB catalog"),
         ("performance", "PerformancePanel", "TGDrive library"),
+        ("settings&section=cache", "PerformanceSettings", "Cache and preloading"),
+        ("settings&section=regional", "PerformanceSettings", "Regional settings"),
     ],
 )
 def test_owner_tools_load_only_when_opened(server, desktop, route, chunk, heading):
@@ -108,6 +110,7 @@ def test_owner_tools_load_only_when_opened(server, desktop, route, chunk, headin
         "SettingsManagement-",
         "StorageView-",
         "PerformancePanel-",
+        "PerformanceSettings-",
         "ChannelBackup-",
     )
     assert not any(any(name in url for name in owner_chunks) for url in requested)
@@ -122,15 +125,46 @@ def test_owner_tools_load_only_when_opened(server, desktop, route, chunk, headin
     expect(page.get_by_role("heading", name=heading, exact=True)).to_be_visible()
 
 
-def test_owner_tool_chunk_failure_offers_reload_without_losing_route(server, desktop):
+def test_first_settings_open_loads_bot_uploads(server, desktop):
     _, page = desktop
-    page.route("**/assets/SettingsManagement-*.js", lambda route: route.abort("failed"))
-    login(page, server.url + "/?view=connections")
+    login(page, server.url)
+    tools = page.locator(".sidebar").get_by_role(
+        "button", name="Tools and settings", exact=True
+    )
+    expect(tools).to_be_visible()
+    if tools.get_attribute("aria-expanded") == "false":
+        tools.click()
+    with page.expect_request("**/assets/PerformanceSettings-*.js"):
+        page.get_by_role("link", name="Settings", exact=True).click()
+    settings = page.get_by_role("navigation", name="Settings sections")
+    settings.get_by_role("link", name="Transfer limits", exact=True).click()
+    expect(
+        page.get_by_role("heading", name="Uploads and Telegram", exact=True)
+    ).to_be_visible()
+    expect(page.get_by_role("heading", name="Bot uploads", exact=True)).to_be_visible()
+
+
+@pytest.mark.parametrize(
+    "route,chunk,heading",
+    [
+        ("connections", "SettingsManagement", "Storage Clients"),
+        ("settings&section=regional", "PerformanceSettings", "Regional settings"),
+    ],
+    ids=["connections", "regional-settings"],
+)
+def test_owner_tool_chunk_failure_offers_reload_without_losing_route(
+    server, desktop, route, chunk, heading
+):
+    _, page = desktop
+    chunk_url = f"**/assets/{chunk}-*.js"
+    url = server.url + "/?view=" + route
+    page.route(chunk_url, lambda route: route.abort("failed"))
+    login(page, url)
     expect(page.get_by_text("This page could not load.", exact=False)).to_be_visible()
-    page.unroute("**/assets/SettingsManagement-*.js")
+    assert page.url == url
+
+    page.unroute(chunk_url)
     with page.expect_navigation():
         page.get_by_role("button", name="Reload Page", exact=True).click()
-    expect(
-        page.get_by_role("heading", name="Storage Clients", exact=True)
-    ).to_be_visible()
-    assert page.url.endswith("?view=connections")
+    expect(page.get_by_role("heading", name=heading, exact=True)).to_be_visible()
+    assert page.url == url

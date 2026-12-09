@@ -606,6 +606,54 @@ describe("reviewed Movi build transform", () => {
         },
     );
 
+    it("does not mistake a metadata read cursor at EOF for a fully retained file", () => {
+        const start = patched.indexOf("  getBufferedTime() {");
+        const end = patched.indexOf("  isHttpSource()", start);
+        const sourceStart = patched.indexOf("  getRetainedEnd() {");
+        const sourceEnd = patched.indexOf("  getBufferedEnd() {", sourceStart);
+        const Source = new Function(
+            `return class { ${patched.slice(sourceStart, sourceEnd)} }`,
+        )();
+        const makeCore = new Function(
+            "HttpSource",
+            "FileSource",
+            "SegmentStreamSource",
+            `return class { ${patched.slice(start, end)} }`,
+        );
+        const Core = makeCore(Source, class {}, class {});
+        const core = new Core();
+        const source = new Source();
+        Object.assign(source, {
+            position: 1000,
+            bufferEnd: 40,
+            headFilled: 0,
+            getPosition: () => source.position,
+            getBufferedEnd: () => Math.max(source.position, source.bufferEnd),
+            getBufferedStart: () => 0,
+            isFullyCached: () => false,
+        });
+        Object.assign(core, {
+            source,
+            mediaInfo: { duration: 100 },
+            fileSize: 1000,
+            lastBufferedTime: 6,
+            _bufferedLatchBytes: 40,
+            getCurrentTime: () => 2,
+        });
+
+        expect(core.getBufferedTime()).toBe(6);
+        source.position = 20;
+        expect(core.getBufferedTime()).toBe(6);
+
+        source.bufferEnd = 1000;
+        source.position = 60;
+        expect(core.getBufferedTime()).toBe(100);
+
+        source.position = 20;
+        source.bufferEnd = 40;
+        expect(core.getBufferedTime()).toBe(4);
+    });
+
     it("bounds decoded desktop WebCodecs pictures on memory-constrained clients", () => {
         const start = patched.indexOf("  videoQueueCapFrames(A2, I2, g2) {");
         const end = patched.indexOf("  hasPictureToCarryARewind(", start);

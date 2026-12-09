@@ -224,6 +224,12 @@ scope and give its pinned, hashed requirements to the locked audit tool.
 
 ```bash
 uv run --frozen --group e2e playwright install --with-deps chromium
+
+# Fast Chromium profile used on every pull request
+TGDRIVE_E2E=1 uv run --frozen --group e2e python -m pytest \
+  -m 'e2e and browser_fast' tests/browser/
+
+# Full Chromium profile required for release verification
 TGDRIVE_E2E=1 uv run --frozen --group e2e python -m pytest \
   -m e2e tests/browser/
 
@@ -235,6 +241,13 @@ TGDRIVE_E2E=1 uv run --frozen --group e2e python -m pytest \
 TGDRIVE_E2E=1 uv run --frozen --group e2e python -m pytest \
   tests/browser/test_browser_player_resume.py
 ```
+
+Add `--collect-only -q` to either profile command to list its tests. The fast
+profile covers sign-in, uploads and browsing on mobile, Starred and Trash, public
+shares, PDF and video previews, Channel Backup, storage recovery and owner Logs.
+The full profile collects every `e2e` test under `tests/browser/`. Install
+FFmpeg for generated video fixtures. For a focused run, pass a test file or pytest
+node ID as in the examples above.
 
 On Windows, install Chromium and its libraries inside WSL. Evidence stays in ignored `cache/browser-e2e`
 and feature folders. These render real UI against a test backend, without proving
@@ -292,6 +305,15 @@ URIs and create randomly named `tgdrive_test_` databases for cleanup.
 
 </details>
 
+### Cold owner startup
+
+Compare production builds on the same server with the same fixture, browser
+settings and workload. Start each run in a fresh signed-in context with browser
+cache disabled. Record decoded JavaScript response bytes and elapsed time through
+the first visible My Files listing. Measure first open and verify direct entry
+for each affected viewer or settings view. Record the network profile and report
+the median across repeated runs.
+
 ### Live Telegram testing
 
 Use disposable channels/test credentials and owner-authorized message mutations.
@@ -307,10 +329,10 @@ The [CI workflow](../.github/workflows/ci.yml) keeps routine pushes focused:
 | Trigger | Checks |
 | --- | --- |
 | Push to `main` or `dev` | Quality/security, frontend and backend tests with isolated MongoDB and coverage |
-| Pull request | Core checks and production-frontend Chromium tests; Docker/runtime dependency changes also build and smoke-check the AMD64 container |
+| Pull request | Core checks, fast Chromium, and focused Chromium for matched source changes or changed browser tests. Container-related changes also build and smoke-check the AMD64 container. |
 | Manual CI run | Core checks, plus the selected additional suite |
 | Manual Build deployment image on dev | Native AMD64 and ARM64 test images, with optional Coolify redeploy |
-| Successful application version tag CI | Verified release image publication |
+| Application version tag push | Core checks, full Chromium and GitHub source archive verification before release image publication |
 
 All Python jobs use **3.14.8**, the sole supported runtime pinned in
 `.python-version` and the Docker image. There is no older-version test matrix.
@@ -326,22 +348,29 @@ Release pull requests should pass `Quality and security`, `Frontend behavior`,
 Repository branch protection is currently disabled; maintainers follow this
 release process without GitHub enforcing a merge gate.
 PRs that change `Dockerfile`, `.dockerignore`, `.python-version`, Python or
-frontend manifests/locks, `website/vendor/` or the CI workflow also need a passing
-`Container build`. This checks the locked install and bundled assets in the
-AMD64 image; source-only changes do not trigger it. The full AMD64 and ARM64
-container build runs in the manual `container`, `release` and `all` suites.
-Application tag pushes verify the GitHub source archive and build the local
-Compose image from that extraction.
+frontend manifests/locks, `website/vendor/`, `tgdrive/server.py`, the container
+smoke scripts, or the CI and container image workflows also need a passing
+`Container build (amd64)`.
+The manual `container`, `release` and `all` suites run the same check on native
+AMD64 and ARM64 runners. Application tag pushes verify the GitHub source
+archive, then build and smoke-check the local AMD64 Compose image from that
+extraction.
 
 In **Actions → CI → Run workflow**, select the branch and additional suite:
 
 | Suite | Additional work |
 | --- | --- |
 | `core` (default) | None |
-| `browser` | Chromium workflows against the synthetic backend |
+| `browser` | Full Chromium against the synthetic backend |
 | `container` | AMD64/ARM64 image builds and local container smoke checks |
-| `release` | Container checks, then build and test the extracted GitHub source archive |
-| `all` | Browser, container and source-release checks |
+| `release` | Full Chromium, container checks and extracted GitHub source archive verification |
+| `all` | Same checks as `release` |
+
+The [focused selection](../scripts/browser-workflow-tests.sh) maps changes in
+Files, Shares, previews, Transfers, Settings, Backup, Logs and Performance to
+relevant Chromium modules. PRs also run changed browser test modules. For changes
+in shared code, run the relevant modules explicitly or select `browser` for the
+full profile.
 
 In a manual run, container checks wait for core checks and archive verification
 waits for the container. Every selected check must pass before release. Use the
@@ -673,15 +702,19 @@ tag.
 
 ```bash
 docker buildx build --platform linux/amd64 --load -t tgdrive:release-candidate .
-docker run --rm --network none --entrypoint python tgdrive:release-candidate \
-  -c 'import tgdrive.web.app, telethon, cryptg, argon2; print("runtime imports passed")'
+bash scripts/smoke-container.sh tgdrive:release-candidate linux/amd64
 docker buildx build --platform linux/arm64 --load -t tgdrive:release-candidate-arm64 .
+bash scripts/smoke-container.sh tgdrive:release-candidate-arm64 linux/arm64
 ```
 
-ARM execution needs hardware or QEMU/binfmt. Check assets, nonroot/writable
-permissions, disposable initialization, shutdown and restart. Imports do not prove
-login. Distinguish unit, synthetic browser, live Telegram, container and emulated
-execution; small files and receipt crashes do not establish near-limit/send recovery.
+ARM64 execution needs compatible hardware or QEMU/binfmt. The smoke check runs
+the image's default command with synthetic configuration and a fake service
+runtime in a container with networking disabled. It checks Docker health,
+requests the bundled app and player assets over loopback, imports runtime
+dependencies, and runs the required executables. CI also verifies that the
+same check rejects an image with an empty frontend entry point. Test full
+startup with MongoDB and Telegram using the
+[fresh-install smoke checks](release.md#fresh-install-smoke-checks).
 
 </details>
 

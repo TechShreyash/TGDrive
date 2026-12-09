@@ -65,15 +65,18 @@ User-facing GitHub documentation links point to `main`; release download links
 pin the corresponding tag. Reserve `dev` links for contributor instructions.
 
 Pushing the tag starts release CI. **Publish image** accepts successful
-same-repository tag-push CI when the annotated application tag identifies the
-tested SHA in main history and matches the application version.
+same-repository tag-push CI, including the full Chromium profile, when the
+annotated application tag identifies the tested SHA in main history and
+matches the application version.
 
-The publisher builds on native AMD64 and ARM64 runners, smoke-checks both
-images by digest and publishes `ghcr.io/techshreyash/tgdrive:X.Y.Z`. It advances
+The publisher builds on native AMD64 and ARM64 runners, runs the
+[candidate smoke check](development.md#source-releases) on both images by
+digest and publishes `ghcr.io/techshreyash/tgdrive:X.Y.Z`. It advances
 eligible `:latest` and minor-version tags after both checks pass. The first
 release needs the `tgdrive` registry package set to **Public**. Confirm an
 anonymous manifest read and both architectures before announcing installation.
-Re-running a completed publish reuses the verified exact image.
+Re-running a completed publish reuses the exact image and rechecks both
+architectures by digest before advancing aliases.
 
 Normal dev pushes run CI. Use **Build deployment image** on dev when a test
 checkpoint is needed. It updates `tgdrive-deployment:dev` and supports optional
@@ -98,7 +101,7 @@ release that requires it.
 - [ ] Synchronize the release version using the policy above. Review the user
   guides against the implemented settings and defaults.
 - [ ] In **Actions → CI → Run workflow**, select the release branch and suite
-  **`all`**. Review quality/security, Python, frontend, Chromium, container
+  **`all`**. Review quality/security, Python, frontend, full Chromium, container
   and GitHub source archive results for the exact candidate commit.
 - [ ] Perform the [fresh-install smoke checks](#fresh-install-smoke-checks)
   from a clean clone of the candidate commit or its GitHub source archive.
@@ -117,7 +120,8 @@ git tag -a v2.3.0 -m "Release TGDrive 2.3.0"
   Tag-push CI downloads GitHub's archive for that commit, extracts it into a
   clean directory, checks the tag against the version metadata, installs locked
   dependencies, builds the frontend and the Compose image, and runs the tests.
-  A successful run is required before image publication.
+  Tag-push CI also runs the full Chromium profile. The CI run must pass before
+  image publication.
 - [ ] After verifying the tagged image, publish the GitHub release for that
   tag. Describe changes, upgrade requirements and known limitations. Coolify
   users building from source select the same tag.
