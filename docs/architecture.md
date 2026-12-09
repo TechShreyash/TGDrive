@@ -463,6 +463,7 @@ See [deviceUploadConcurrency.ts](../website/src/features/transfers/deviceUploadC
 | Destination moved | Follow stable folder ID |
 | Receiving destination trashed | Retain acknowledged bytes; restore or cancel |
 | Destination gone before commit | Cancel/reconcile unpublished remote work |
+| Ordinary upload ended by restart | Keep its failed history. Permanent deletion of its destination can proceed. |
 | Database persistence fails | Retain staged bytes and remote identities for retry |
 | URL retrieval interrupted | May fetch again from byte zero; live byte progress is advisory, while reservations and lifecycle changes are journaled |
 | Bot-mode ingestion | Journaled source metadata, adaptive stage admission and independently tracked copy cleanup |
