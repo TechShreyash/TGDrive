@@ -292,8 +292,9 @@ test tag that you can reuse across builds.
 2. In **My Files**, choose **New → Upload Files** and select a small, disposable
    file. In **Transfers**, wait for **Completed**. The file should appear in
    **My Files**.
-3. Open the file's **Actions** menu and choose **Download**. Save the copy to a
-   different directory so you can compare it with the original.
+3. Open the sample from **My Files** and choose **Download Original** in the
+   preview toolbar. Save the copy to a different directory so you can compare
+   it with the original.
 4. Compare the SHA-256 hashes. In the examples, replace the paths with the original
    and downloaded file paths. Both hashes should match.
 
