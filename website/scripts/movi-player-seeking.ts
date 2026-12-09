@@ -3,6 +3,28 @@ export function patchMoviSeeking(source: string): string {
     const lowMemoryDesktop =
         "!MoviPlayer._isMobileDevice && typeof navigator !== 'undefined' && navigator.deviceMemory > 0 && navigator.deviceMemory <= 4";
     const edits = [
+        // A metadata probe's cursor is not a byte retained by the source.
+        [
+            "  getBufferedEnd() {\n    if (this.fullyBuffered && this.size > 0)",
+            `  getRetainedEnd() {
+    return Math.min(this.getBufferedEnd(), Math.max(this.bufferEnd, this.headFilled));
+  }
+  getBufferedEnd() {
+    if (this.fullyBuffered && this.size > 0)`,
+        ],
+        [
+            "      const I2 = this.source.getBufferedEnd();",
+            "      const I2 = this.source.getRetainedEnd();",
+        ],
+        [
+            "      if (this.source.isFullyCached()) return this.lastBufferedTime = A2, A2;",
+            "      if (this.source.isFullyCached()) return this._bufferedLatchBytes = this.fileSize, this.lastBufferedTime = A2, A2;",
+        ],
+        [
+            "        if (I2 >= this.fileSize && C2 <= B2) return this.lastBufferedTime = A2, A2;",
+            "        if (I2 >= this.fileSize && C2 <= B2) return this._bufferedLatchBytes = I2, this.lastBufferedTime = A2, A2;",
+        ],
+
         // Same-origin interruptions use the bounded delivery retry path.
         // The cross-origin probe cannot diagnose these requests.
         [
