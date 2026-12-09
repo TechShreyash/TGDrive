@@ -55,7 +55,8 @@ jobs:
                   if git diff --quiet HEAD^1 HEAD -- \
                     Dockerfile .dockerignore .python-version pyproject.toml uv.lock tgdrive/server.py \
                     website/package.json website/package-lock.json website/vendor \
-                    .github/workflows/ci.yml scripts/container_smoke.py scripts/smoke-container.sh; then
+                    .github/workflows/ci.yml .github/workflows/container-image.yml \
+                    scripts/container_smoke.py scripts/smoke-container.sh; then
                     echo "required=false" >> "$GITHUB_OUTPUT"
                   else
                     echo "required=true" >> "$GITHUB_OUTPUT"

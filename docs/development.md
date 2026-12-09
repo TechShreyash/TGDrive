@@ -323,7 +323,8 @@ Repository branch protection is currently disabled; maintainers follow this
 release process without GitHub enforcing a merge gate.
 PRs that change `Dockerfile`, `.dockerignore`, `.python-version`, Python or
 frontend manifests/locks, `website/vendor/`, `tgdrive/server.py`, the container
-smoke scripts or the CI workflow also need a passing `Container build (amd64)`.
+smoke scripts, or the CI and container image workflows also need a passing
+`Container build (amd64)`.
 The manual `container`, `release` and `all` suites run the same check on native
 AMD64 and ARM64 runners. Application tag pushes verify the GitHub source
 archive, then build and smoke-check the local AMD64 Compose image from that
