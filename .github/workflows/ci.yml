@@ -53,7 +53,7 @@ jobs:
               if: github.event_name == 'pull_request'
               run: |
                   if git diff --quiet HEAD^1 HEAD -- \
-                    Dockerfile .dockerignore .python-version pyproject.toml uv.lock \
+                    Dockerfile .dockerignore .python-version pyproject.toml uv.lock tgdrive/server.py \
                     website/package.json website/package-lock.json website/vendor \
                     .github/workflows/ci.yml scripts/container_smoke.py scripts/smoke-container.sh; then
                     echo "required=false" >> "$GITHUB_OUTPUT"

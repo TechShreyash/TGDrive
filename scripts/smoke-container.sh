@@ -33,11 +33,11 @@ test "$(docker image inspect --format '{{json .Config.Cmd}}' "$image")" = \
     '["/app/.venv/bin/python","-m","tgdrive.server"]'
 docker image inspect --format '{{json .Config.Healthcheck.Test}}' "$image" | grep -q /healthz
 
-probe=/tmp/tgdrive_container_smoke.py
+probe=/tmp/tgdrive-smoke/sitecustomize.py
 container=$(docker create --pull never --platform "$platform" --network none \
     --health-interval 1s --health-start-period 0s \
     --mount "type=bind,source=$script,target=$probe,readonly" \
-    --env PYTHONPATH=/app --entrypoint /app/.venv/bin/python "$image" "$probe" serve)
+    --env PYTHONPATH=/app:/tmp/tgdrive-smoke "$image")
 docker start "$container" >/dev/null
 
 deadline=$((SECONDS + 90))
@@ -45,7 +45,7 @@ while (( SECONDS < deadline )); do
     state=$(docker inspect --format '{{.State.Running}} {{.State.Health.Status}}' "$container")
     case "$state" in
         'true healthy')
-            docker exec "$container" /app/.venv/bin/python "$probe" verify
+            docker exec "$container" /app/.venv/bin/python "$probe"
             exit
             ;;
         'false '*) break ;;

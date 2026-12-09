@@ -671,13 +671,14 @@ docker buildx build --platform linux/arm64 --load -t tgdrive:release-candidate-a
 bash scripts/smoke-container.sh tgdrive:release-candidate-arm64 linux/arm64
 ```
 
-ARM64 execution needs compatible hardware or QEMU/binfmt. The smoke check
-starts the app factory and lifespan with a synthetic runtime in a container
-with networking disabled. It checks Docker health, requests the bundled app
-and player assets over loopback, imports runtime dependencies, and runs the
-required executables. CI also verifies that the same check rejects an image
-with an empty frontend entry point. Test full startup with MongoDB and Telegram
-using the [fresh-install smoke checks](release.md#fresh-install-smoke-checks).
+ARM64 execution needs compatible hardware or QEMU/binfmt. The smoke check runs
+the image's default command with synthetic configuration and a fake service
+runtime in a container with networking disabled. It checks Docker health,
+requests the bundled app and player assets over loopback, imports runtime
+dependencies, and runs the required executables. CI also verifies that the
+same check rejects an image with an empty frontend entry point. Test full
+startup with MongoDB and Telegram using the
+[fresh-install smoke checks](release.md#fresh-install-smoke-checks).
 
 </details>
 

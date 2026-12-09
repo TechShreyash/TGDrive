@@ -10,11 +10,6 @@ import sys
 from pathlib import Path
 from urllib.request import ProxyHandler, build_opener
 
-import uvicorn
-
-from tgdrive.core.config import Settings
-from tgdrive.web.app import create_app
-
 
 class OfflineRuntime:
     pool = None
@@ -27,7 +22,13 @@ class OfflineRuntime:
         self.ready = False
 
 
-def create_offline_app():
+def install_offline_runtime() -> None:
+    from functools import partial
+    from unittest.mock import patch
+
+    from tgdrive.core.config import Settings
+    from tgdrive.web.app import create_app
+
     settings = Settings(
         _env_file=None,
         API_ID=12345,
@@ -40,7 +41,10 @@ def create_offline_app():
         ENCRYPTION_KEY="e" * 64,
         SESSION_SECRET="s" * 48,
     )
-    return create_app(settings, runtime=OfflineRuntime())
+    patch(
+        "tgdrive.web.app.create_app",
+        partial(create_app, settings, runtime=OfflineRuntime()),
+    ).start()
 
 
 def verify() -> None:
@@ -91,8 +95,8 @@ def verify() -> None:
     print("Offline container smoke check passed")
 
 
-if __name__ == "__main__":
-    if sys.argv[1] == "serve":
-        uvicorn.run(create_offline_app, factory=True, host="127.0.0.1", port=8000)
-    else:
-        verify()
+# The mounted sitecustomize hook only supplies the launcher with offline dependencies.
+if __name__ == "sitecustomize" and sys.orig_argv[1:3] == ["-m", "tgdrive.server"]:
+    install_offline_runtime()
+elif __name__ == "__main__":
+    verify()
