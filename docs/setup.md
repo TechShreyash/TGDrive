@@ -2,15 +2,17 @@
 
 [Docs home](README.md) · [New-user essentials](new-user-guide.md) · Next: [Using TGDrive](usage.md)
 
-Choose [where to install](#choose-your-installation), then follow its path below.
-For self-hosting or setup help, ask in the [support group](https://t.me/TechZBots_Support).
+Follow this quick start to build **v2.3 from `dev`** with Docker Compose,
+sign in, and verify your first upload and download.
 
-Docker Compose downloads a prebuilt TGDrive image with Python, the website
-and preview and import tools. Published release images support Linux AMD64
-and ARM64, including Docker Desktop running Linux containers. For a **new v2 drive**, use an empty
-MongoDB database and a new private Telegram channel; v1 catalogs are not imported.
-**Already running 2.0–2.2?** Don't start over: add `ENCRYPTION_KEY` and follow
-[upgrade from 2.0–2.2](operations.md#upgrade-from-22-or-earlier).
+| Your goal | Start here |
+| --- | --- |
+| Try v2.3 on your computer | Start with [Before you start](#before-you-start). Use an empty MongoDB database and a new private Telegram channel. |
+| Install the published v2.2.0 release | Follow the [tagged v2.2.0 setup guide](https://github.com/TechShreyash/TGDrive/blob/v2.2.0/docs/setup.md) and use the Compose files from that release. |
+| Upgrade an existing drive to v2.3 | Follow [upgrade and rollback](operations.md#upgrade-and-rollback) before starting v2.3 against your existing database. |
+| Deploy v2.3 on a server | Choose [Coolify](#coolify) or [server Compose](#docker-compose-on-a-server). |
+
+For setup help, ask in the [support group](https://t.me/TechZBots_Support).
 
 <details>
 <summary>Contents</summary>
@@ -78,34 +80,18 @@ the project in Ubuntu's filesystem; use the same terminal/folder consistently.
 
 ### Get the Compose files
 
-This guide describes **2.3**. Choose a published version from
-[GitHub Releases](https://github.com/TechShreyash/TGDrive/releases) and use the
-Compose files and setup guide from that tag. The
-[v2.2.0 setup guide](https://github.com/TechShreyash/TGDrive/blob/v2.2.0/docs/setup.md)
-covers its older backup-key model.
-
-Download **Source code (zip)** or **Source code (tar.gz)** from the release
-and extract it. With Git, clone the tag instead. Replace `vX.Y.Z` with the
-tag you selected.
+With Git installed, clone the development branch from PowerShell, WSL, Linux,
+or macOS:
 
 ~~~bash
-git clone --branch vX.Y.Z --depth 1 https://github.com/TechShreyash/TGDrive.git
+git clone --branch dev --depth 1 https://github.com/TechShreyash/TGDrive.git
 cd TGDrive
 ~~~
 
-Run the remaining commands from that checkout or the extracted TGDrive directory.
-The default Compose configuration pulls the stable prebuilt image.
-
-<details>
-<summary>Pin an installation to a fixed release</summary>
-
-Choose a published application version from the
-[release list](https://github.com/TechShreyash/TGDrive/releases). In your private
-`.env`, set `TGDRIVE_IMAGE=ghcr.io/techshreyash/tgdrive:X.Y.Z` using the published
-image version. A registry digest pins the exact image bytes. Review the guide
-for the chosen version before downgrading an existing drive.
-
-</details>
+You can also [download the dev source ZIP](https://github.com/TechShreyash/TGDrive/archive/refs/heads/dev.zip).
+Extract it and open a terminal in the directory containing `compose.yaml`.
+Run the rest of this guide from that directory. Keep a separate development
+drive when testing alongside an existing installation.
 
 ## 1. Prepare MongoDB
 
@@ -121,8 +107,8 @@ standalone container. TGDrive's Compose files do not include MongoDB.
 > traffic and operation quotas before they fill. TGDrive's database-size reading
 > is not Atlas's quota meter; see [Atlas limits and monitoring](https://www.mongodb.com/docs/atlas/reference/free-shared-limitations/).
 
-1. Create an Atlas cluster in the **same cloud region as your TGDrive server**,
-   and a **database user** with read/write access.
+1. Create an Atlas cluster near the machine running TGDrive and a
+   **database user** with read/write access.
 2. In **Network Access**, allow your TGDrive machine's public IP.
 3. Open **Connect → Drivers**, copy the URI and replace its password placeholder.
    [Encode reserved password characters](https://www.mongodb.com/docs/manual/reference/connection-string/).
@@ -175,22 +161,38 @@ Open `.env` in a text editor and fill in:
 | `TELEGRAM_ADMIN_IDS` | Your numeric Telegram user ID, not `@username`; comma-separate multiple users. [Find your ID](#find-your-telegram-user-id) |
 | `STORAGE_CHANNEL` | Your channel's negative numeric ID |
 | `ADMIN_PASSWORD` | A unique web password: 12 characters minimum, 15+ recommended |
-| `ENCRYPTION_KEY` | 64 hex characters from `openssl rand -hex 32`. [Save a copy off the server](#save-your-encryption-key) |
-
-Keep `.env` private. Remove placeholder angle brackets, single-quote values
-containing `$`, and do not shell-source the file. Leave `SESSION_SECRET` unset
-for a new installation: TGDrive generates and preserves it. **Never replace an
-existing drive's keys.**
-[Optional settings and hashed passwords](reference.md#configuration).
+| `ENCRYPTION_KEY` | Generate the 64-character key below. [Save a copy off the server](#save-your-encryption-key). |
 
 <a name="save-your-encryption-key"></a>
 
+For a new drive, generate the key once and paste the result into `.env`.
+
+**Windows PowerShell:**
+
+~~~powershell
+$keyBytes = New-Object byte[] 32
+$rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+$rng.GetBytes($keyBytes)
+$rng.Dispose()
+-join ($keyBytes | ForEach-Object { $_.ToString('x2') })
+~~~
+
+**Linux, WSL, or macOS with OpenSSL:**
+
+~~~bash
+openssl rand -hex 32
+~~~
+
 > [!IMPORTANT]
-> `ENCRYPTION_KEY` protects new encrypted uploads and current backups. Store it
-> in a password manager outside the server. Losing it prevents opening the drive,
-> its encrypted files and current backups. Never change it for an existing drive.
+> Save the original `ENCRYPTION_KEY` in a password manager outside the server.
+> Keep the same key whenever you reopen the drive.
 > [Encryption coverage](reference.md#stored-file-encryption) ·
 > [Off-host recovery material](backup-recovery.md#save-off-host-recovery-material)
+
+Keep `.env` private. Remove placeholder angle brackets, single-quote values
+containing `$`, and open the file in an editor to make changes. Leave
+`SESSION_SECRET` unset for a new installation so TGDrive can generate and retain
+it. [Optional settings and hashed passwords](reference.md#configuration).
 
 <a name="find-your-telegram-user-id"></a>
 
@@ -214,63 +216,45 @@ Only listed users can send files to this bot.
 
 ## 4. Start locally
 
-Run **one active installation and one worker per drive**. From the configured
-project folder, on any supported system:
-
-~~~bash
-docker compose up -d
-~~~
-
-Compose checks the registry and downloads missing image layers. The first pull
-needs internet access. The default image is `ghcr.io/techshreyash/tgdrive:latest`.
-
-TGDrive initializes a new empty database or reopens an existing drive. Database
-connection/authentication failures stop startup; correct access and try again.
-Existing or incomplete state is preserved for explicit recovery.
-
-Closing the terminal keeps TGDrive running, but Docker must stay on. Local
-containers do not restart automatically by default.
-
-| Later action | Command |
-| --- | --- |
-| Start the existing container | `docker compose start app` |
-| Pull and apply an update | `docker compose up -d` |
-| Stop | `docker compose stop` |
-| Restart | `docker compose restart app` |
-| Apply edited `.env` | `docker compose up -d app` |
-
-Let Stop finish its graceful shutdown (up to 60 seconds). For automatic restart
-after Docker starts, set `TGDRIVE_RESTART_POLICY=unless-stopped` and recreate.
-
-> [!WARNING]
-> Keep `.env`, both named volumes and the same Compose project name. Never use
-> `docker compose down -v` or volume prune as a repair: they remove keys,
-> unfinished uploads and recovery journals. Data lives in Docker volumes,
-> not host `data/` and `cache/` folders.
-
-### Build from the repository, dev or local edits
-
-To build a tagged release, a development checkout or your local changes,
-start Docker and run these commands from the extracted source or checkout with your
-[configured .env](#3-configure-your-drive). The source override builds the
-current working tree, including saved edits, into `tgdrive:local`. Docker
-Buildx uses the repository's Dockerfile to package the backend and website.
+Build and start the current checkout. Run both commands from the folder
+containing `compose.yaml` and your `.env`.
 
 ~~~bash
 docker compose -f compose.yaml -f compose.override.yaml -f compose.source.yaml up -d --build
 docker compose -f compose.yaml -f compose.override.yaml -f compose.source.yaml ps
 ~~~
 
-Repeat the build command after editing the code. Docker reuses eligible cached
-layers and Compose recreates the `app` container when the image changes. If
-startup fails, use the same files with `logs --tail=100 app`. Open the drive
-and check the behavior you changed.
+The first build downloads Docker layers and locked dependencies. Wait for
+`app` to be running and healthy. The local override binds to `127.0.0.1:8000`
+by default. Docker must stay on to serve the drive. If startup stops,
+[check the logs and prerequisites](#if-setup-stops).
 
-For a checkout on a server behind your own HTTPS proxy, use
-`compose.server.yaml` in place of `compose.override.yaml` in both commands.
-When updating an existing drive, keep its Compose project name, volumes, database,
-Telegram channel and original `ENCRYPTION_KEY`. If you run a second instance
-for testing, give it a separate project, port, database and Telegram channel.
+| Later action | Command |
+| --- | --- |
+| Stop | `docker compose stop app` |
+| Start the existing container | `docker compose start app` |
+| Restart | `docker compose restart app` |
+| Rebuild after updating the source or apply an edited `.env` | Repeat the build-and-start command above. |
+
+The first three commands operate on the existing local container in the same
+Compose project. Let **Stop** finish its graceful shutdown. For automatic
+restart when Docker starts, set `TGDRIVE_RESTART_POLICY=unless-stopped` and
+repeat the build-and-start command.
+
+> [!WARNING]
+> Keep `.env`, both named volumes, and the Compose project name. Removing the
+> volumes with `docker compose down -v` deletes local keys and recovery state.
+
+### Build from the repository, dev or local edits
+
+For local edits, follow [Start locally](#4-start-locally). The source override
+builds the current working tree into `tgdrive:local`. For a released tag, open
+its version of this guide before building. Use the same three Compose files
+from the local start command for `logs --tail=100 app`.
+
+For a checkout on a server behind your own HTTPS proxy, see
+[Docker Compose on a server](#docker-compose-on-a-server). For a test drive,
+use a separate project, port, database, and Telegram channel.
 
 #### Deploy your custom image to another machine
 
@@ -303,38 +287,60 @@ test tag that you can reuse across builds.
 
 ## 5. Open your drive
 
-1. Open [http://127.0.0.1:8000](http://127.0.0.1:8000) and sign in with your web password.
-2. Open **Connections → Refresh** and check your bot.
-3. Upload and download a small sample; stop/start TGDrive and confirm it still opens.
-4. Under **Backups**, choose **Back Up Now**.
-   Check **Last Confirmed Telegram Backup** and verify that the newest recovery file is actually
-   pinned in Telegram. Fix pin permissions before relying on automatic discovery.
-   Choose **Download backup** and keep the file outside Telegram with the
-   [off-host recovery material](backup-recovery.md#save-off-host-recovery-material).
-   [Recovery guide](backup-recovery.md#how-backups-work).
+1. Open [http://127.0.0.1:8000](http://127.0.0.1:8000) for a local install or your
+   configured HTTPS URL on a server. Sign in with `ADMIN_PASSWORD`.
+2. In **My Files**, choose **New → Upload Files** and select a small, disposable
+   file. In **Transfers**, wait for **Completed**. The file should appear in
+   **My Files**.
+3. Open the sample from **My Files** and choose **Download Original** in the
+   preview toolbar. Save the copy to a different directory so you can compare
+   it with the original.
+4. Compare the SHA-256 hashes. In the examples, replace the paths with the original
+   and downloaded file paths. Both hashes should match.
 
-You're ready to [upload files](usage.md#upload-files-or-folders). Keep originals
-until **Completed**; interrupted browser uploads may need them again.
-Before large imports, review [upload and disk budgets](configuration.md#transfer-limits).
-Review resource ceilings before heavy use on a shared host. Auto caps media-payload
-disk cache at 10 GiB, retained RAM cache at 256 MiB and temporary staging at 16 GiB;
-choose lower ceilings if needed. VM/WSL free-space readings can exceed physical
-backing-disk headroom, so also check host free space. Optional
-[backing probes](reference.md#deployment-variables-outside-application-settings)
-add measured write guards; these are not atomic quotas. Ceilings do not cap
-whole-process memory or all disk writes. [Resource scope](configuration.md#cap-tgdrive-with-docker-limits).
+   For the commands below, the terminal is open in the original file’s folder
+   and the browser saved the copy in Downloads.
+
+   **Windows PowerShell:**
+
+   ~~~powershell
+   Get-FileHash -Algorithm SHA256 -LiteralPath './tgdrive-check.txt', "$HOME/Downloads/tgdrive-check.txt"
+   ~~~
+
+   **Linux or WSL:**
+
+   ~~~bash
+   sha256sum ./tgdrive-check.txt "$HOME/Downloads/tgdrive-check.txt"
+   ~~~
+
+   **macOS:**
+
+   ~~~bash
+   shasum -a 256 ./tgdrive-check.txt "$HOME/Downloads/tgdrive-check.txt"
+   ~~~
+
+5. [Create and confirm a backup](backup-recovery.md#how-backups-work), then
+   [save the off-host recovery material](backup-recovery.md#save-off-host-recovery-material).
+
+You're ready to [use TGDrive](usage.md). For larger transfers, review
+[upload and disk budgets](configuration.md#transfer-limits).
 
 ## Apply updates to an existing drive
 
 Review the [upgrade and rollback steps](operations.md#upgrade-and-rollback).
-Use `docker compose up -d` from the configured folder, or **Redeploy** in
-Coolify. The same image tag picks up the latest published version. Keep the
-database, Telegram channel, original `ENCRYPTION_KEY`, project and volumes.
-For a local source build, [repeat the build command with the source override](#build-from-the-repository-dev-or-local-edits).
-When moving from the old source-building setup, update the Compose file once.
-Versions 2.0–2.2 also need the [backup-key upgrade](operations.md#upgrade-from-22-or-earlier).
+Keep your database, Telegram channel, keys, project name and volumes.
+For a local development build, update the checkout and
+[repeat the build command](#4-start-locally). For a hosted image build, redeploy
+the image after verifying its version. Versions 2.0–2.2 also need the
+[backup-key upgrade](operations.md#upgrade-from-22-or-earlier).
 
 ## If setup stops
+
+For a local development build, read the latest application logs:
+
+~~~bash
+docker compose -f compose.yaml -f compose.override.yaml -f compose.source.yaml logs --tail=100 app
+~~~
 
 | Problem | First check |
 | --- | --- |
@@ -378,11 +384,12 @@ preparation above. For deployment choices, see [Self-hosting](hosting.md).
 ### Coolify
 
 1. Create a public Git application from `https://github.com/TechShreyash/TGDrive`
-   on **main**. Under **General → Build pipeline**, choose **Docker Compose**,
+   on **dev** for v2.3 testing. Under **General → Build pipeline**, choose **Docker Compose**,
    **Base Directory** `/` and **Docker Compose Location** `/compose.yaml`.
 2. Enter the [required variables](#3-configure-your-drive) in **Environment Variables**.
-   Choose **Literal** for values containing `$`. Set `TGDRIVE_IMAGE` only to
-   override the stable image.
+   Choose **Literal** for values containing `$`. Set `TGDRIVE_IMAGE` to a
+   v2.3 test image you published or can pull. See
+   [build a deployment image](#coolify-with-a-manually-built-image).
 3. Under **Domains**, add an HTTPS domain for **app**, including its internal
    port, such as `https://drive.example.com:8000`. Point DNS at the server.
 4. Choose **Deploy**, confirm the container is healthy, then complete
@@ -424,11 +431,15 @@ after it accepts the request.
 
 ### Docker Compose on a server
 
-Prepare `.env` as above. Name **both files explicitly** to avoid the laptop override:
+Prepare `.env` as above. For a v2.3 source build, use the server overlay:
 
 ~~~bash
-docker compose -f compose.yaml -f compose.server.yaml up -d
+docker compose -f compose.yaml -f compose.server.yaml -f compose.source.yaml up -d --build
 ~~~
+
+When deploying a prebuilt v2.3 image, set `TGDRIVE_IMAGE` and use only
+`compose.yaml` and `compose.server.yaml`. Keep the same file arguments for
+subsequent Compose commands.
 
 1. Forward HTTPS to host `127.0.0.1:8000`, preserving Host and forwarding the
    scheme/client headers. A containerized proxy needs a shared private network
