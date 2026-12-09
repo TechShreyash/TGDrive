@@ -301,7 +301,7 @@ The [CI workflow](../.github/workflows/ci.yml) keeps routine pushes focused:
 | Trigger | Checks |
 | --- | --- |
 | Push to `main` or `dev` | Quality/security, frontend and backend tests with isolated MongoDB and coverage |
-| Pull request | Core checks and production-frontend Chromium tests; Docker/runtime dependency changes also build and smoke-check the AMD64 container |
+| Pull request | Core checks and production-frontend Chromium tests. Container-related changes also build and smoke-check the AMD64 container. |
 | Manual CI run | Core checks, plus the selected additional suite |
 | Manual Build deployment image on dev | Native AMD64 and ARM64 test images, with optional Coolify redeploy |
 | Successful application version tag CI | Verified release image publication |
@@ -320,11 +320,12 @@ Release pull requests should pass `Quality and security`, `Frontend behavior`,
 Repository branch protection is currently disabled; maintainers follow this
 release process without GitHub enforcing a merge gate.
 PRs that change `Dockerfile`, `.dockerignore`, `.python-version`, Python or
-frontend manifests/locks, `website/vendor/`, the container smoke scripts or the
-CI workflow also need a passing `Container build (amd64)`. The manual
-`container`, `release` and `all` suites run the same check on native AMD64 and
-ARM64 runners. Application tag pushes verify the GitHub source archive, then
-build and smoke-check the local AMD64 Compose image from that extraction.
+frontend manifests/locks, `website/vendor/`, `tgdrive/server.py`, the container
+smoke scripts or the CI workflow also need a passing `Container build (amd64)`.
+The manual `container`, `release` and `all` suites run the same check on native
+AMD64 and ARM64 runners. Application tag pushes verify the GitHub source
+archive, then build and smoke-check the local AMD64 Compose image from that
+extraction.
 
 In **Actions → CI → Run workflow**, select the branch and additional suite:
 

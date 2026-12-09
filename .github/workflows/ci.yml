@@ -259,13 +259,30 @@ jobs:
             - name: Confirm the smoke check rejects a broken image
               if: matrix.arch == 'amd64'
               run: |
+                  empty=''
+                  broken=''
+                  broken_image=''
+                  cleanup() {
+                      local status=$?
+                      if [[ -n "$broken" ]]; then
+                          docker rm -v "$broken" >/dev/null || status=1
+                      fi
+                      if [[ -n "$broken_image" ]]; then
+                          docker image rm "$broken_image" >/dev/null || status=1
+                      fi
+                      if [[ -n "$empty" ]]; then
+                          rm -f "$empty" || status=1
+                      fi
+                      exit "$status"
+                  }
+                  trap cleanup EXIT
+
                   empty=$(mktemp)
                   chmod 644 "$empty"
                   broken=$(docker create --network none tgdrive:ci)
-                  trap 'docker rm -v "$broken"; docker image rm tgdrive:ci-broken; rm -f "$empty"' EXIT
                   docker cp "$empty" "$broken:/app/website/dist/index.html"
-                  docker commit "$broken" tgdrive:ci-broken >/dev/null
-                  if output=$(bash scripts/smoke-container.sh tgdrive:ci-broken linux/amd64 2>&1); then
+                  broken_image=$(docker commit "$broken")
+                  if output=$(bash scripts/smoke-container.sh "$broken_image" linux/amd64 2>&1); then
                       echo "The smoke check accepted a broken image." >&2
                       exit 1
                   fi

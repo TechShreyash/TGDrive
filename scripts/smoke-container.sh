@@ -29,6 +29,7 @@ trap 'exit 143' TERM
 # The caller has loaded the candidate or pulled the requested digest and platform.
 test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = "$platform"
 test "$(docker image inspect --format '{{.Config.User}}' "$image")" = '10001:10001'
+test "$(docker image inspect --format '{{.Config.WorkingDir}}' "$image")" = '/app'
 test "$(docker image inspect --format '{{json .Config.Cmd}}' "$image")" = \
     '["/app/.venv/bin/python","-m","tgdrive.server"]'
 docker image inspect --format '{{json .Config.Healthcheck.Test}}' "$image" | grep -q /healthz
@@ -45,7 +46,7 @@ while (( SECONDS < deadline )); do
     state=$(docker inspect --format '{{.State.Running}} {{.State.Health.Status}}' "$container")
     case "$state" in
         'true healthy')
-            docker exec "$container" /app/.venv/bin/python "$probe"
+            docker exec "$container" /app/.venv/bin/python -E "$probe"
             exit
             ;;
         'false '*) break ;;
