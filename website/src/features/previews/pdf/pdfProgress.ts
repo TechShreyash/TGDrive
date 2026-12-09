@@ -1,5 +1,9 @@
 import { request } from "../../../shared/api";
 import {
+    createLocalProgressWriter,
+    readLocalFinalProgress,
+} from "../localProgressWriter";
+import {
     createOrderedProgressWriter,
     waitForProgressSave,
 } from "../orderedProgressWriter";
@@ -54,17 +58,24 @@ export async function loadServerPdfPosition(
 export function createPdfProgressWriter(
     fileId: string,
     onProblem: (message: string) => void,
+    observedGeneration?: string | null,
 ) {
     const writer = createOrderedProgressWriter(
         endpoint(fileId),
         position,
         "pdf",
         onProblem,
+        undefined,
+        observedGeneration,
     );
     return {
+        get generation() {
+            return writer.generation;
+        },
         get closed() {
             return writer.closed;
         },
+        observeActivation: writer.observeActivation,
         start: writer.start,
         save(page: number, count: number) {
             position({ page_number: page, page_count: count, updated_at: 0 });
@@ -102,7 +113,10 @@ function localPositions(scope: LocalScope): Record<string, PdfPosition> {
 
 export function readLocalPdfPosition(fileId: string, scope: LocalScope) {
     const rows = localPositions(scope);
-    return Object.hasOwn(rows, fileId) ? rows[fileId] : null;
+    return (
+        readLocalFinalProgress("pdf", scope, fileId, position) ??
+        (Object.hasOwn(rows, fileId) ? rows[fileId] : null)
+    );
 }
 
 export function saveLocalPdfPosition(
@@ -126,6 +140,23 @@ export function saveLocalPdfPosition(
             ),
             [fileId]: latest,
         }),
+    );
+}
+
+export function createLocalPdfWriter(fileId: string, scope: LocalScope) {
+    return createLocalProgressWriter(
+        "pdf",
+        scope,
+        fileId,
+        position,
+        (id, value) => {
+            saveLocalPdfPosition(
+                id,
+                scope,
+                value.page_number,
+                value.page_count,
+            );
+        },
     );
 }
 
