@@ -73,6 +73,42 @@ def path(row):
     return row["path"].rstrip("/") + "/" + row["id"]
 
 
+@pytest.mark.parametrize(
+    "kind,filename,older,newer",
+    [
+        ("video", "movie.mp4", (10, 200), (80, 200)),
+        ("pdf", "reading.pdf", (2, 12), (8, 12)),
+    ],
+)
+def test_progress_handoff_rejects_delayed_activation_and_final_save(
+    store, kind, filename, older, newer
+):
+    from tgdrive.storage.video_progress import VideoProgressError
+
+    identity = store.add_file("/", filename, 7, 3)["id"]
+    read_progress = getattr(store, f"{kind}_progress")
+    read_generation = getattr(store, f"{kind}_progress_generation")
+    begin = getattr(store, f"begin_{kind}_progress")
+    save = getattr(store, f"save_{kind}_progress")
+    old_writer = begin(identity, read_generation(identity))["session_id"]
+    save(identity, old_writer, 1, *older)
+    delayed_generation = read_generation(identity)
+    writer = begin(identity, delayed_generation)["session_id"]
+    latest = save(identity, writer, 1, *newer)
+
+    with pytest.raises(VideoProgressError) as stale_begin:
+        begin(identity, delayed_generation)
+    with pytest.raises(VideoProgressError) as stale_close:
+        save(identity, old_writer, 2, *older, final=True)
+
+    assert (
+        stale_begin.value.code
+        == stale_close.value.code
+        == (f"{kind.upper()}_PROGRESS_SESSION_CHANGED")
+    )
+    assert read_progress(identity) == latest
+
+
 async def test_pristine_startup_builds_catalog_indexes_once(
     backend, tmp_path, monkeypatch
 ):

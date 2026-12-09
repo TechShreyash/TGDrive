@@ -30,7 +30,14 @@ def _seed_position(
     page: Any, server: Server, item_id: str, position_seconds: float = 1.5
 ) -> str:
     url = server.url + f"/api/v1/files/{item_id}/video-progress"
-    begin = page.request.post(url + "/session", data={})
+    begin = page.request.post(
+        url + "/session",
+        data={
+            "expected_generation": page.request.get(url + "/session").json()[
+                "generation"
+            ]
+        },
+    )
     assert begin.ok, begin.text()
     saved = page.request.put(
         url,
