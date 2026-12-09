@@ -4,7 +4,6 @@ import {
     watchFileRequestStatus,
     type FileRequestStatus,
 } from "./fileRequestStatus";
-import AdvancedVideo from "./video/AdvancedVideo";
 import type { VideoProgressMode } from "./video/videoWatchProgress";
 import { videoPosterUrl } from "./video/videoPoster";
 import "./Preview.css";
@@ -94,6 +93,12 @@ function ViewerUnavailable() {
         </PreviewFeedback>
     );
 }
+const AdvancedVideo = lazy(() =>
+    import("./video/AdvancedVideo").catch(() => ({
+        default: ViewerUnavailable,
+    })),
+);
+
 const PdfPreview = lazy(() =>
     import("./pdf/PdfPreview").catch(() => ({ default: ViewerUnavailable })),
 );
@@ -982,27 +987,40 @@ export default function Preview({
                                     onError={mediaFailed}
                                 />
                             ) : kind === "video" ? (
-                                <AdvancedVideo
-                                    key={item.id + ":" + attempt}
-                                    fileId={item.id}
-                                    progressMode={
-                                        videoProgressMode ??
-                                        resolvedProgressMode
+                                <Suspense
+                                    fallback={
+                                        <div
+                                            className="preview-loading"
+                                            role="status"
+                                        >
+                                            <Spinner /> Loading video viewer…
+                                        </div>
                                     }
-                                    src={src}
-                                    posterUrl={videoPosterUrl(path, auth)}
-                                    size={item.size ?? 0}
-                                    name={item.name}
-                                    playback={playback}
-                                    onPlaybackFailure={
-                                        auth ? checkVideoShareAccess : undefined
-                                    }
-                                    onPlaybackReady={
-                                        auth
-                                            ? confirmVideoShareAccess
-                                            : undefined
-                                    }
-                                />
+                                >
+                                    <AdvancedVideo
+                                        key={item.id + ":" + attempt}
+                                        fileId={item.id}
+                                        progressMode={
+                                            videoProgressMode ??
+                                            resolvedProgressMode
+                                        }
+                                        src={src}
+                                        posterUrl={videoPosterUrl(path, auth)}
+                                        size={item.size ?? 0}
+                                        name={item.name}
+                                        playback={playback}
+                                        onPlaybackFailure={
+                                            auth
+                                                ? checkVideoShareAccess
+                                                : undefined
+                                        }
+                                        onPlaybackReady={
+                                            auth
+                                                ? confirmVideoShareAccess
+                                                : undefined
+                                        }
+                                    />
+                                </Suspense>
                             ) : kind === "audio" ? (
                                 <div className="audio-card">
                                     <FileIcon name={item.name} />
