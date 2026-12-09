@@ -395,6 +395,7 @@ class Runtime:
             if await _worker(database_is_empty, self.mongo):
                 if await self._offer_backup_restore(recovery_evidence):
                     return False
+                await _worker(self.replica.clear_startup_discovery_failure)
                 created = await _worker(initialize_if_empty, self.settings, self.mongo)
             logger.info(
                 "Created a new MongoDB drive from deployment configuration"
@@ -693,7 +694,7 @@ class Runtime:
                 if (task := asyncio.current_task()) is not None and task.cancelling():
                     raise
                 logger.warning("The Telegram backup check was inconclusive")
-                await _worker(replica._record_failure, error)
+                await _worker(replica._record_failure, error, startup_discovery=True)
                 self.backup_discovery_unconfirmed = True
                 found = True
         if found:

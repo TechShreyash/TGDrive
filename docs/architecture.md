@@ -180,8 +180,9 @@ drive with its backup channel configuration and copy progress.
 Nothing on the local volume decides whether a drive exists. When MongoDB is
 empty, startup checks the backup pin in the storage channel. It opens
 **Restore drive** while a backup exists or the pin cannot be checked. It
-creates a new drive after confirming there is no backup pin. An existing
-catalog remains available for metadata operations during a Telegram outage.
+creates a new drive after confirming there is no backup pin. This clears the
+earlier discovery error from current status and retains it in backup activity.
+An existing catalog remains available for metadata operations during a Telegram outage.
 To start over on purpose, use **Start new drive** (see
 [backup and recovery](backup-recovery.md#start-a-new-drive)).
 

@@ -109,14 +109,19 @@ def test_discovery_retries_after_owner_signs_in_to_empty_drive(
     settings = make_settings(tmp_path)
     backend.release()
     monkeypatch.setattr("tgdrive.storage.mongo.for_settings", lambda _: backend)
-    outcomes = iter(("unavailable", "clean"))
-
-    async def discover(self):
-        if next(outcomes) == "unavailable":
-            raise ReplicaTransportError("Channel access was lost.", "REPLICA_ACCESS")
-        return False
-
-    monkeypatch.setattr(ChannelReplica, "discover_backup", discover)
+    transport = SimpleNamespace(
+        start=AsyncMock(),
+        pinned_message=AsyncMock(
+            side_effect=[
+                ReplicaTransportError("Channel access was lost.", "REPLICA_ACCESS"),
+                None,
+            ]
+        ),
+        close=AsyncMock(),
+    )
+    monkeypatch.setattr(
+        ChannelReplica, "_recovery_transport", lambda self, token: transport
+    )
     for first_start in (True, False):
         runtime = Runtime(settings)
         monkeypatch.setattr(
@@ -132,11 +137,23 @@ def test_discovery_retries_after_owner_signs_in_to_empty_drive(
                 login(client)
                 status = client.get("/api/v1/replica").json()
                 assert status["backup_discovery_unconfirmed"] is True
-                assert backend.db.sessions.count_documents({}) == 1
+                assert status["error"]["code"] == "REPLICA_ACCESS"
+                assert (
+                    backend.db.sessions.count_documents({"recovery_shell": True}) == 1
+                )
                 assert backend.db.catalog.count_documents({}) == 0
             else:
                 assert runtime.ready
                 assert backend.db.catalog.count_documents({"_id": "catalog"}) == 1
+                login(client)
+                status = client.get("/api/v1/replica").json()
+                assert status["phase"] == "disabled"
+                assert status["error"] is None
+                assert any(
+                    entry["message"] == "Channel access was lost."
+                    for entry in status["report"]
+                )
+    assert transport.pinned_message.await_count == 2
 
 
 def test_empty_catalog_keeps_a_saved_candidate_for_recovery(

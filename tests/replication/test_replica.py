@@ -2888,6 +2888,27 @@ async def test_discovery_keeps_observed_pin_when_another_bot_reports_no_pin(tmp_
 
 
 @pytest.mark.asyncio
+async def test_clean_startup_only_clears_errors_from_discovery(tmp_path):
+    _, store, _, replica, _ = setup(tmp_path)
+    failure = ReplicaTransportError("Channel access was lost.", "REPLICA_ACCESS")
+    try:
+        replica._record_failure(failure, startup_discovery=True)
+        replica.clear_startup_discovery_failure()
+
+        status = replica.status()
+        assert status["phase"] == "disabled"
+        assert status["error"] is None
+        assert status["report"][-1]["message"] == "Channel access was lost."
+
+        replica._record_failure(failure)
+        current = replica.status()["error"]
+        replica.clear_startup_discovery_failure()
+        assert replica.status()["error"] == current
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
 async def test_discovery_without_a_pin_starts_a_new_drive(tmp_path):
     _, store, remote, replica, _ = setup(tmp_path)
     replica.factory = lambda settings, token: DiscoveryTransport(

@@ -639,7 +639,7 @@ class ChannelReplica:
             if not self._resource_error():
                 raise
 
-    def _record_failure(self, error):
+    def _record_failure(self, error, *, startup_discovery: bool = False):
         if (
             self._resource_error()
             or getattr(error, "code", None) == "REPLICA_RETRY_PENDING"
@@ -744,10 +744,17 @@ class ChannelReplica:
                     "detail": detail[:400],
                     "action": action,
                     "retry_at": time.time() + delay if retryable else 0,
+                    **({"startup_discovery": True} if startup_discovery else {}),
                 },
             )
         self.report("error", detail[:400])
         return error
+
+    def clear_startup_discovery_failure(self) -> None:
+        with self.journal.lock:
+            error = self.journal.get("status", {}).get("error")
+            if error and error.get("startup_discovery"):
+                self.update(phase="disabled", error=None)
 
     def _credentials(self):
         from tgdrive.replication.replica_settings import collect_credentials
@@ -1945,7 +1952,7 @@ class ChannelReplica:
                 return await self._save_discovery(bundle, channel, token, key)
             except ReplicaTransportError as error:
                 if error.retry_after:
-                    await _worker(self._record_failure, error)
+                    await _worker(self._record_failure, error, startup_discovery=True)
                     await _worker(self._check_recovery_wait)
                     raise
                 if pinned is not None:
@@ -1961,7 +1968,7 @@ class ChannelReplica:
                 "No storage bot is configured to verify the Telegram backup pin.",
                 "REPLICA_ACCESS",
             )
-        raise (await _worker(self._record_failure, last))
+        raise (await _worker(self._record_failure, last, startup_discovery=True))
 
     async def _save_discovery(self, bundle, channel, token, key):
         catalog = next(
