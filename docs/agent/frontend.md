@@ -1,8 +1,9 @@
 # Frontend workflow for agents
 
-1. Read the product brief and route UI work through the project's UI Skills
-   router. The CLI entry point is `npx ui-skills start`.
-   [Product brief](../../PRODUCT.md) · [UI Skills router](../../.agents/skills/ui-skills-root/SKILL.md)
+1. Read the product brief and use UI Skill Pro to select design and interaction
+   guidance for the task. The existing UI Skills CLI entry point is
+   `npx ui-skills start`.
+   [Product brief](../../PRODUCT.md) · [UI Skill Pro](../../.agents/skills/ui-skill-pro/SKILL.md) · [UI Skills router](../../.agents/skills/ui-skills-root/SKILL.md)
 2. Use the frontend-design skill for new screens or substantial visual changes.
    Use ui-taste to review and polish existing screens. Ground typography, color,
    spacing, and motion in TGDrive's existing design and the workflow at hand.

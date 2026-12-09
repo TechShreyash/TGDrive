@@ -1,0 +1,3 @@
+interface:
+  display_name: "Code Review Pro"
+  short_description: "Review standards, spec, maintainability, and slop"

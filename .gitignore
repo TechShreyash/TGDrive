@@ -50,6 +50,14 @@ testfiles/
 # Agent skills are tracked; local design state and downloaded binaries are not
 !.agents/skills/*/scripts/data/
 .impeccable/
+!/.impeccable/
+/.impeccable/*
+!/.impeccable/config.json
+!/website/.impeccable/
+/website/.impeccable/*
+!/website/.impeccable/live/
+/website/.impeccable/live/*
+!/website/.impeccable/live/config.json
 
 # Private local planning and request tracking
 /.spec/

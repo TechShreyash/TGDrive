@@ -1,0 +1,3 @@
+interface:
+  display_name: "Architecture Review Pro"
+  short_description: "Review module design and maintainability"
