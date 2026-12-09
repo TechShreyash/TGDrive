@@ -341,6 +341,13 @@ empty database or the untouched catalog created by automatic first setup.
 
 ### File capacity, staging, and work limits
 
+The **free-space reserve** is the minimum free space TGDrive aims to preserve
+for a storage workload on its drive. **Headroom after reserve** is the measured
+free space above that reserve, before outstanding upload reservations. New or
+growing reservations must fit in the remaining staging budget and the measured
+headroom available to them. See [diagnose a wait](performance-tuning.md#diagnose-an-upload-space-wait)
+or [change the limits](configuration.md#transfer-limits).
+
 <details>
 <summary>Exact sizes, staging reservations and concurrency</summary>
 
@@ -353,7 +360,7 @@ empty database or the untouched catalog created by automatic first setup.
 New documents use at most **2000 MiB (2,097,152,000 bytes)** for every account,
 including Premium. `UPLOAD_SPLIT_MIB=0` uses that cap. Larger logical files use
 ordered parts and appear as one item with original downloads and range seeking.
-The `/api/config` logical limit follows the governor's total staging budget;
+The `/api/config` logical limit is capped by the governor's effective staging budget;
 new work still needs room after existing reservations and the disk reserve.
 TGDrive has no stored-byte quota or configured catalog
 item-count quota; MongoDB capacity, request/metadata bounds and recovery resources

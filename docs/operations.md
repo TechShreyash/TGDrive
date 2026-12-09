@@ -2,6 +2,9 @@
 
 [Docs home](README.md) · [Backup & recovery](backup-recovery.md) · [Configuration](configuration.md)
 
+Use this guide to run, move, or upgrade a v2.3 deployment. For v2.2, use the
+[tagged operations guide](https://github.com/TechShreyash/TGDrive/blob/v2.2.0/docs/operations.md).
+
 > [!IMPORTANT]
 > Keep **one app instance and one worker per drive**. Preserve the database, secrets and persistent volumes across restarts and updates.
 
@@ -12,7 +15,8 @@
 | Move or reinstall | [Move to another host](#move-to-another-host) · [Reopen the drive](#reopen-after-losing-the-local-installation) |
 | Fix lost access | [Connections](#connection-changes) · [Password reset](#forgotten-login-password) |
 | Update the app | [Upgrade and rollback](#upgrade-and-rollback) |
-| Diagnose an error | [Troubleshooting](#troubleshooting) · [Backup & recovery](backup-recovery.md) |
+| Diagnose an error | [Troubleshooting](#troubleshooting) · [Capacity and waits](performance-tuning.md#diagnose-an-upload-space-wait) |
+| Choose a recovery route | [What you need after a loss](backup-recovery.md#what-you-need-after-a-loss) |
 
 ## Run and monitor
 
@@ -21,14 +25,16 @@ Run these from the installation folder.
 | Action | Local Docker command |
 | --- | --- |
 | Start the existing container | `docker compose start app` |
-| Pull and apply an update | `docker compose up -d` |
 | Stop safely | `docker compose stop` |
 | Restart | `docker compose restart app` |
 | Recent logs | `docker compose logs --tail=100 app` |
 
-Server deployments add `-f compose.yaml -f compose.server.yaml` after
-`docker compose` in every command. In Coolify, use Stop, Restart, Logs and Redeploy.
-Keep Docker running while TGDrive is in use.
+Use the same Compose files and project name as your install. For a local
+source build, add `-f compose.yaml -f compose.override.yaml -f compose.source.yaml`
+after `docker compose`. See [source builds](setup.md#build-from-the-repository-dev-or-local-edits). A server behind its own proxy uses the
+[server override](setup.md#docker-compose-on-a-server). In Coolify, use Stop,
+Restart, Logs, and Redeploy. Keep Docker running while TGDrive is in use.
+Follow [Upgrade and rollback](#upgrade-and-rollback) before changing versions.
 
 Check **Connections** for Telegram access, **Backups** for database,
 disk and backups, and **Performance** for queues, caches and cooldowns.
@@ -141,10 +147,9 @@ preserve its private configuration so you can reconnect safely.
 
 ### Save these somewhere separate
 
-Keep the [off-host recovery material](backup-recovery.md#save-off-host-recovery-material),
-including the original `ENCRYPTION_KEY` and a confirmed downloaded backup.
-Back up both volumes if unfinished work must survive losing the machine.
-The recovery file contains database data and channel locations, not original media.
+Keep the [off-host recovery material](backup-recovery.md#save-off-host-recovery-material)
+and preserve the volumes for local configuration and recovery state. Use the
+[restart guidance](#after-a-shutdown-crash-or-network-loss) for unfinished transfers.
 
 ## Move to another host
 
@@ -162,17 +167,18 @@ Telegram documents remain accessible.
    [reopen the existing drive](#reopen-after-losing-the-local-installation).
    **Do not initialize a new catalog over it.**
 
-Sharing and background work stop until the app is reachable again. Unfinished
-uploads need staged bytes or originals; caches can be rebuilt. Moving hosts
-alone cannot repair missing Telegram files, a lost catalog or missing keys.
+Sharing and background work stop until the app is reachable again. Check
+[interrupted work](#after-a-shutdown-crash-or-network-loss) once the app starts.
+If the catalog, channel, or key is missing, first
+[choose the matching recovery route](backup-recovery.md#what-you-need-after-a-loss).
 
 See [Keep control of your drive](hosting.md#keep-control-of-your-drive) for access
 and recovery essentials.
 
 ## Reopen after losing the local installation
 
-If MongoDB survives, reconnect to the existing database. Missing staged upload
-bytes still need their originals.
+If MongoDB and the storage channel survive, reconnect to the same drive using
+the original deployment key.
 
 1. Stop the old instance. Use the same version or source commit where possible and
    [copy the configuration template](setup.md#3-configure-your-drive) using the
@@ -182,17 +188,22 @@ bytes still need their originals.
    `STORAGE_CHANNEL`. Keep the original `MAIN_BOT_TOKEN` and `TELEGRAM_ADMIN_IDS`
    if configured. Older `BOT_TOKENS` configurations remain supported; do not
    replace an existing list just to reinstall. Saved Connections are reused.
-3. Remove the example password: set `ADMIN_PASSWORD=` and leave `ADMIN_PASSWORD_HASH` and `SESSION_SECRET` blank/omitted to reuse saved bootstrap credentials. Keep the original `ENCRYPTION_KEY`; do not generate a replacement.
+3. Keep the original `ENCRYPTION_KEY` and any explicitly configured
+   `SESSION_SECRET`. To reuse the saved owner password, set `ADMIN_PASSWORD=`
+   and omit `ADMIN_PASSWORD_HASH` from the copied template.
    This applies only while the original MongoDB survives. Empty-database recovery
    needs an explicit owner password/hash; see the [recovery checklist](backup-recovery.md#save-off-host-recovery-material).
-4. Set `COOKIE_SECURE=false` for local HTTP, `true` for HTTPS. Start normally:
+4. Set `COOKIE_SECURE=false` for local HTTP or `true` for HTTPS. Reuse the
+   Compose files for your installation. For a local v2.3 source build, run:
 
    ```bash
-   docker compose config --quiet
-   docker compose up -d
+   docker compose -f compose.yaml -f compose.override.yaml -f compose.source.yaml config --quiet
+   docker compose -f compose.yaml -f compose.override.yaml -f compose.source.yaml up -d --build
    ```
 
-5. Sign in with the existing password. Check Connections, files, a representative download and unfinished transfers.
+5. Sign in with the existing password. Confirm that your folders and
+   **Connections** appear and that a representative original downloads correctly.
+   Review any [interrupted work](#after-a-shutdown-crash-or-network-loss).
 
 For hosting, use [Coolify](setup.md#coolify) or [server Compose](setup.md#docker-compose-on-a-server). Retain surviving persistent volumes. If Atlas paused the cluster, [resume it](https://www.mongodb.com/docs/atlas/pause-terminate-cluster/) first.
 
@@ -334,38 +345,47 @@ Login password resets do not change `ENCRYPTION_KEY` or affect backups.
 
 ## Upgrade and rollback
 
-Stable installs follow `ghcr.io/techshreyash/tgdrive:latest` by default.
-Choose a version tag or digest in `TGDRIVE_IMAGE` for a pinned installation.
+1. Finish active work. Keep a confirmed backup and the matching key off-host.
+   Record the running source revision or image digest, the Compose project
+   name, and your private deployment settings.
+2. Choose the target revision. For a v2.3 development build, follow
+   [Build from the repository](setup.md#build-from-the-repository-dev-or-local-edits).
+   For an already published image version, pin that version or digest with
+   `TGDRIVE_IMAGE` and use its matching Compose files.
+3. Stop the current application. Keep its MongoDB database, storage channel,
+   project name, and volumes. If you are upgrading a v2.0–v2.2 database, follow
+   the [in-place upgrade](#upgrade-from-22-or-earlier) before starting v2.3.
+4. Start the target revision with its usual Compose arguments or redeploy it
+   through Coolify. Sign in, check **Connections**, and download a known
+   original. [Confirm a new backup](backup-recovery.md#how-backups-work).
 
-1. Finish active work and save a confirmed backup off-host. Record the currently
-   deployed image digest and review the new version's requirements.
-2. For a 2.0–2.2 installation, add `ENCRYPTION_KEY` before its first 2.3 start.
-   Keep the same MongoDB, Telegram channel and volumes. See
-   [what the 2.2 upgrade changes](#upgrade-from-22-or-earlier).
-3. If the current Compose file builds from source, replace it with the release
-   Compose file and carry over local overrides. Keep the same project name,
-   `.env`, keys and volumes.
-4. Run `docker compose up -d` with the usual Compose file arguments, or use
-   **Redeploy** in Coolify. Check database status, Connections and a
-   representative file.
+For a rollback within a compatible database format, stop the current app and
+redeploy the recorded image digest or source revision using its own Compose
+files. Check that you can sign in, open the expected files, and download a
+representative original.
 
-To roll back a compatible app update, set `TGDRIVE_IMAGE` to the earlier version
-or recorded digest and repeat step 4. If the database format changed, restore a
-compatible backup into a separate empty database for the rollback.
+To return to v2.2 after the schema upgrade, stop v2.3 and restore the pre-upgrade
+archive with its original recovery key in a separate empty database using
+[tagged v2.2.0](https://github.com/TechShreyash/TGDrive/blob/v2.2.0/docs/backup-recovery.md).
+Keep the upgraded database available for inspection. Use the
+[legacy recovery route](backup-recovery.md#upgrade-or-restore-an-older-drive)
+for the detailed sequence.
 
 ### Upgrade from 2.2 or earlier
 
-1. Save a confirmed 2.2 backup, its matching old recovery key and original
-   configuration off the server, then stop 2.2. Retain the old independent copy
+1. Save a confirmed [v2.2 backup and its matching recovery key](https://github.com/TechShreyash/TGDrive/blob/v2.2.0/docs/backup-recovery.md#save-your-recovery-file-and-key)
+   and the original configuration off the host. Stop v2.2. Retain the old independent copy
    until a new restore point is verified.
-2. Generate a key with `openssl rand -hex 32`, add it as `ENCRYPTION_KEY` in
-   `.env` and [save a copy off the server](setup.md#save-your-encryption-key).
-3. Start 2.3 with the same `.env`, MongoDB, channel and Compose project name.
+2. [Generate and save the v2.3 key](setup.md#save-your-encryption-key).
+   Add it as `ENCRYPTION_KEY` to your existing configuration.
+3. Start v2.3 with the same MongoDB, channel, volumes, and project name.
    The log shows `Upgrading the TGDrive 2.2 catalog` and then
    `TGDrive 2.2 catalog upgrade finished`.
-4. Check a few files, folders, shares and **Connections**.
-5. If 2.2 had an independent backup channel, set it up again in
-   [Backups](backup-recovery.md#add-a-backup-channel).
+4. Check representative files, folders, shares, original downloads, and
+   **Connections**. If v2.2 had an independent backup channel, set it up again
+   in [Backups](backup-recovery.md#add-a-backup-channel).
+5. [Confirm a new backup](backup-recovery.md#how-backups-work) before retiring
+   old resources. Keep the v2.2 archive and matching key for rollback.
 
 | What happens | Detail |
 | --- | --- |
@@ -382,12 +402,9 @@ database and volumes. Recover the original file at its recorded path with
 owner-only permissions before restarting. Do not replace it with a dump taken
 after a partial migration or remove the recorded copy name to bypass the error.
 
-Do not run 2.2 against the upgraded database. For rollback, keep the original
-2.2 archive and matching key for a separate version-compatible restore. An
-isolated old-archive restore uses tagged v2.2 and its original key before
-upgrading the restored database. Rehearse with the actual deployment versions;
-[archive recovery](backup-recovery.md#upgrade-or-restore-an-older-drive) is
-separate from the surviving-database upgrade.
+Use the [rollback procedure](#upgrade-and-rollback) to run v2.2 again after
+upgrading. To recover from an archive instead of migrating a surviving
+database, [match the archive to its restore version](backup-recovery.md#upgrade-or-restore-an-older-drive).
 
 ## Troubleshooting
 
@@ -399,7 +416,8 @@ separate from the surviving-database upgrade.
 | Catalog missing | Verify database name and use [recovery](backup-recovery.md); preserve the database, volumes, secrets and unfinished bytes. Do not clear a volume to bypass recovery. |
 | Old transfer stuck after a fresh install | It is saved in this browser only. Cancel marks it cancelled when the server no longer knows it. |
 | A saved account shows an error | It could not connect. Fix the token, session or channel permissions, then use **Connections → Refresh**. |
-| Backup fails/decryption fails | Original `ENCRYPTION_KEY`, compatible intact archive, posting/pinning access, disk and retry time; old archives need their old key and version |
+| Backup fails or the recovery file cannot open | [Confirm pin and backup status](backup-recovery.md#how-backups-work). [Choose the version and key for the archive](backup-recovery.md#upgrade-or-restore-an-older-drive). |
+| Upload waits for server space | [Read the staging budget, reservations, and available space](performance-tuning.md#diagnose-an-upload-space-wait). |
 | `ACTIVATION_RESOURCE_LIMIT` | Preserve the rejected pending record, database, volumes and keys. Follow the separate-deployment procedure only with an intact compatible archive; [prerequisites and limits](backup-recovery.md#restore-after-losing-mongodb). |
 | Upload cannot resume | After a browser or network interruption, reselect the original in the existing transfer. After a server restart, check My Files and start a new upload if needed. |
 | Archive job fails | Read its error in Transfers, free temporary server storage if needed, then retry the existing job. Unsupported, encrypted or damaged archives need a corrected source; non-Docker installations also need libarchive. Earlier committed outputs remain; see [archive workflow and limits](usage.md#create-zips-and-extract-archives). |
