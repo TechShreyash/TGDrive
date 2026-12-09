@@ -92,7 +92,6 @@ import {
 } from "../shared/components";
 import Login from "./Login";
 import SharesView from "../features/shares/SharesView";
-import PerformanceSettings from "../features/performance/PerformanceSettings";
 import Preloads from "../features/performance/Preloads";
 import FileBrowser, {
     filterGroup,
@@ -118,7 +117,6 @@ import TransferHistory from "../features/transfers/TransferHistory";
 import FolderUpload from "../features/transfers/FolderUpload";
 import DeletionNotice from "../features/transfers/DeletionNotice";
 import SidebarLogout from "./SidebarLogout";
-import BotModeSettings from "../features/settings/BotModeSettings";
 import { useManualRefresh } from "../shared/useManualRefresh";
 import { startStatusPolling } from "./statusPolling";
 function OwnerPageUnavailable() {
@@ -145,6 +143,11 @@ function OwnerPageLoading() {
 }
 
 const ownerPageUnavailable = () => ({ default: OwnerPageUnavailable });
+const PerformanceSettings = lazy(() =>
+    import("../features/performance/PerformanceSettings").catch(
+        ownerPageUnavailable,
+    ),
+);
 const StorageView = lazy(() =>
     import("../features/settings/StorageView").catch(ownerPageUnavailable),
 );
@@ -3115,12 +3118,6 @@ export default function App() {
                                                             "regional"
                                                           ? "regional"
                                                           : "cache"
-                                                }
-                                                uploadPreferences={
-                                                    <BotModeSettings
-                                                        demoMode={demoReadOnly}
-                                                        onNotice={notify}
-                                                    />
                                                 }
                                                 onSaved={(value) => {
                                                     setTimezone(value.timezone);

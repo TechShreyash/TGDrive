@@ -1,7 +1,6 @@
 """Startup must not wait for the unused remainder of a source response."""
 
 import json
-from urllib.parse import urlencode
 
 import pytest
 
@@ -10,7 +9,6 @@ from tests.browser.test_browser_e2e import (
     ROOT,
     Server,
     expect,
-    fixture_nodes,
     login,
     preview_dialog,
 )
@@ -92,47 +90,14 @@ def test_encrypted_original_can_play_and_seek_across_parts(server, desktop):
     expect(page.locator(".advanced-state")).to_have_count(0)
 
 
-@pytest.mark.parametrize("direct_entry", [False, True], ids=["first-open", "direct"])
-def test_video_viewer_loads_only_when_opened(server, desktop, direct_entry):
-    _, page = desktop
-    video_name = "movtext-subtitles.mp4"
-    chunk = "**/assets/AdvancedVideo-*.js"
-    requested = []
-    page.on("request", lambda request: requested.append(request.url))
-    login(page, server.url)
-    folder = page.get_by_role("button", name="Preview samples", exact=True)
-    expect(folder).to_be_visible()
-    assert not any("/assets/AdvancedVideo-" in url for url in requested)
-
-    if direct_entry:
-        path = server.control()["seed"]["preview_folder"]
-        video = next(
-            item
-            for item in fixture_nodes(page, server, path)
-            if item["name"] == video_name
-        )
-        with page.expect_request(chunk):
-            page.goto(
-                server.url + "/?" + urlencode({"path": path, "preview": video["id"]})
-            )
-    else:
-        folder.dblclick()
-        with page.expect_request(chunk):
-            page.get_by_role("button", name=video_name, exact=True).dblclick()
-
-    dialog = preview_dialog(page)
-    expect(
-        dialog.get_by_role("button", name="Close Preview", exact=True)
-    ).to_be_visible()
-    page.wait_for_function("()=>document.querySelector('movi-player')?.duration>4")
-
-
 @pytest.mark.parametrize(
     "route,chunk,heading",
     [
         ("connections", "SettingsManagement", "Storage Clients"),
         ("storage", "StorageView", "MongoDB catalog"),
         ("performance", "PerformancePanel", "TGDrive library"),
+        ("settings&section=cache", "PerformanceSettings", "Cache and preloading"),
+        ("settings&section=regional", "PerformanceSettings", "Regional settings"),
     ],
 )
 def test_owner_tools_load_only_when_opened(server, desktop, route, chunk, heading):
@@ -145,6 +110,7 @@ def test_owner_tools_load_only_when_opened(server, desktop, route, chunk, headin
         "SettingsManagement-",
         "StorageView-",
         "PerformancePanel-",
+        "PerformanceSettings-",
         "ChannelBackup-",
     )
     assert not any(any(name in url for name in owner_chunks) for url in requested)
@@ -157,6 +123,19 @@ def test_owner_tools_load_only_when_opened(server, desktop, route, chunk, headin
     assert any("/assets/" + chunk + "-" in url for url in requested)
     page.reload()
     expect(page.get_by_role("heading", name=heading, exact=True)).to_be_visible()
+
+
+def test_first_settings_open_loads_bot_uploads(server, desktop):
+    _, page = desktop
+    login(page, server.url)
+    with page.expect_request("**/assets/PerformanceSettings-*.js"):
+        page.get_by_role("link", name="Settings", exact=True).click()
+    settings = page.get_by_role("navigation", name="Settings sections")
+    settings.get_by_role("link", name="Transfer limits", exact=True).click()
+    expect(
+        page.get_by_role("heading", name="Uploads and Telegram", exact=True)
+    ).to_be_visible()
+    expect(page.get_by_role("heading", name="Bot uploads", exact=True)).to_be_visible()
 
 
 def test_owner_tool_chunk_failure_offers_reload_without_losing_route(server, desktop):

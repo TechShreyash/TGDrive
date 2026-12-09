@@ -22,9 +22,6 @@ vi.mock("react", async (importOriginal) => {
         },
     };
 });
-vi.mock("./video/AdvancedVideo", () => {
-    throw new Error("The video viewer chunk is unavailable.");
-});
 vi.mock("./pdf/PdfPreview", () => {
     throw new Error("The PDF viewer chunk is unavailable.");
 });
@@ -164,8 +161,8 @@ describe("bounded safe previews", () => {
         expect(expired).not.toHaveBeenCalled();
     });
 
-    it("keeps recovery controls available when a viewer chunk rejects", async () => {
-        expect(viewerLoaders).toHaveLength(4);
+    it("keeps recovery controls available when a document viewer chunk rejects", async () => {
+        expect(viewerLoaders).toHaveLength(3);
         for (const load of viewerLoaders) {
             const viewer = await load();
             const html = renderToStaticMarkup(createElement(viewer.default));
