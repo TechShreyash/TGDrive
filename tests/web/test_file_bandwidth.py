@@ -6,6 +6,7 @@ import pytest
 from starlette.responses import Response
 
 from tgdrive.media.streaming import _LeasedStreamingResponse
+from tgdrive.observability.traffic import TrafficCounters, TrafficMiddleware
 from tgdrive.transfers.bandwidth import FileBandwidth
 from tgdrive.web.file_bandwidth import (
     DELIVERY_RECHECK_SECONDS,
@@ -25,6 +26,32 @@ def scope(path="/file", *, method="GET", spec="2.4"):
         "query_string": b"",
         "extensions": {"http.response.pathsend": {}},
     }
+
+
+@pytest.mark.asyncio
+async def test_classified_playback_leaves_no_active_workload_after_paced_delivery():
+    bandwidth = FileBandwidth()
+    counters = TrafficCounters()
+    incoming = asyncio.Queue()
+    await incoming.put({"type": "http.request", "body": b"", "more_body": False})
+    payload = b"partial video"
+
+    async def video(request_scope, receive, send):
+        counters.classify(request_scope, "playback_requests")
+        assert counters.workload["playback_requests"] == 1
+        await Response(payload, status_code=206)(request_scope, receive, send)
+
+    async def send(_message):
+        pass
+
+    app = TrafficMiddleware(
+        FileBandwidthMiddleware(video, bandwidth=bandwidth), counters
+    )
+    await app(scope(), incoming.get, send)
+    assert counters.workload["playback_requests"] == 0
+    assert counters.workload["unknown_file_requests"] == 0
+    assert counters.active == 0
+    assert counters.download_bytes == len(payload)
 
 
 @pytest.mark.asyncio

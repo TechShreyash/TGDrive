@@ -4,6 +4,7 @@ import asyncio
 import logging
 import time
 from collections import deque
+from dataclasses import dataclass
 from typing import TypedDict
 from urllib.parse import parse_qs
 
@@ -35,6 +36,12 @@ class TrafficSnapshot(TrafficSample):
     history_window_seconds: int
 
 
+@dataclass
+class _RequestWorkload:
+    # Inner middleware can copy the ASGI scope before the route classifies it.
+    kind: str
+
+
 class TrafficCounters:
     def __init__(self):
         from tgdrive.observability.performance_diagnosis import (
@@ -58,12 +65,12 @@ class TrafficCounters:
     def classify(self, scope, kind):
         if kind not in self.workload:
             raise ValueError("Unknown aggregate workload kind")
-        previous = scope.get("tgdrive.workload")
-        if previous is None or previous == kind:
+        workload = scope.get("tgdrive.workload")
+        if workload is None or workload.kind == kind:
             return
-        self.workload[previous] -= 1
+        self.workload[workload.kind] -= 1
         self.workload[kind] += 1
-        scope["tgdrive.workload"] = kind
+        workload.kind = kind
 
     def snapshot(self) -> TrafficSnapshot:
         now = time.time()
@@ -253,7 +260,7 @@ class TrafficMiddleware:
             return await self.app(scope, receive, send)
         path = scope.get("path", "")
         kind = "unknown_file_requests" if path == "/file" else "upload_requests"
-        scope["tgdrive.workload"] = kind
+        workload = scope["tgdrive.workload"] = _RequestWorkload(kind)
         self.counters.workload[kind] += 1
         self.counters.active += 1
         self.counters.requests += 1
@@ -279,6 +286,7 @@ class TrafficMiddleware:
             failed = True
             raise
         finally:
-            self.counters.workload[scope.pop("tgdrive.workload")] -= 1
+            scope.pop("tgdrive.workload")
+            self.counters.workload[workload.kind] -= 1
             self.counters.active -= 1
             self.counters.errors += int(failed)
