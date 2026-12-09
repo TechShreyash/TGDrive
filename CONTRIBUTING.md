@@ -13,9 +13,8 @@ Thanks for helping. This page covers how to propose changes; the
 ## Pull requests
 
 - Keep each PR to one change. Follow the [code conventions](docs/development.md#code-conventions).
-- Add or update tests for behavior changes, run the relevant
-  [development checks](docs/development.md#validation-commands), and say in the PR
-  which checks you ran. Agents follow the [owner rules for each push](AGENTS.md#owner-approval-rules).
+- Add or update tests for behavior changes. Follow [Verify a change](docs/verify.md)
+  and report the checks you ran in the PR. Agents follow the [owner rules for each push](AGENTS.md#owner-approval-rules).
 - Update documentation in the same PR when behavior, settings, defaults or limits change.
 - Use a specific, imperative commit title, such as `Adapt device upload concurrency
   to measured throughput`. The description explains the problem, the change,
@@ -24,32 +23,15 @@ Thanks for helping. This page covers how to propose changes; the
 
 ## Documentation
 
-Docs describe how TGDrive works now. Write for readers who don't know Telegram
-or earlier TGDrive versions.
-
-| Information | Home |
-| --- | --- |
-| Product overview and screenshots | `README.md`, `docs/showcase.md` |
-| Installation | `docs/setup.md`, `docs/hosting.md` |
-| Using the website | `docs/usage.md`, `docs/reading.md`, `docs/thumbnails.md` |
-| Settings and deployment variables | `docs/configuration.md`, `docs/reference.md` |
-| Restart, upgrade, backup and recovery | `docs/operations.md`, `docs/backup-recovery.md` |
-| Speed and capacity | `docs/performance-tuning.md` (operators), `docs/performance.md` (internals) |
-| HTTP API | `docs/api.md` |
-| Components, data flow and durability | `docs/architecture.md` |
-| Development, CI and releases | `docs/development.md`, `docs/release.md` |
-
-- Give each topic one canonical page and link to it from elsewhere; don't copy details.
-- Lead with the steps or facts the reader needs. Keep the root README a showcase;
-  installation commands belong in `docs/setup.md`.
-- Use tables, task lists and fenced code blocks where they help. Put optional
-  detail in `<details>` blocks, never essential steps or warnings.
-- Check every claim against the code: settings, limits, API contracts and
-  recovery guarantees. Don't claim tests, deployments or device performance that
-  weren't checked. Keep credentials and private evidence out of the docs.
-- Test results belong in PR descriptions and CI, not in the guides.
-- Link each new guide from `docs/README.md`. Screenshot instructions live in
-  [docs/assets/README.md](docs/assets/README.md).
-- Don't rename `docs/configuration.md`, `docs/backup-recovery.md` or the
-  `docs/usage.md#preload-a-file-for-smoother-playback-and-downloads` anchor; the
-  app links to them.
+- Write for readers new to TGDrive. Start with the task, use the interface's
+  exact labels, and show the expected result. Keep essential steps and warnings visible.
+- Give each fact one authoritative home. Use Learn for concepts, guides for
+  procedures, and Reference for settings, limits, and API behavior. Link new guides
+  from the [docs index](docs/README.md).
+- Name the version each command or claim applies to. Check it against the code,
+  Compose files, or interface at that revision. Preserve public URLs and anchors
+  with forwarding pages or heading aliases when moving content.
+- Update the affected guides, reference entries, examples, and screenshots in
+  the same change as the behavior. Follow the [media capture guide](docs/assets/README.md).
+- Run the [docs checks](docs/verify.md#check-docs-and-media) and record the results
+  in the pull request.
