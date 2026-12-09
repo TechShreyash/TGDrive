@@ -24,15 +24,11 @@ keep the database or a usable backup too.
 
 ## Before your first important upload
 
-1. Upload a non-private sample, wait for **Completed**, then download and open it.
-2. Try a share link in a signed-out browser, then revoke it. Share selected files
-   instead of giving someone your owner password.
-3. [Save the off-host recovery material](backup-recovery.md#save-off-host-recovery-material),
-   including a confirmed backup outside Telegram and the original `ENCRYPTION_KEY`
-   kept separately.
+[Verify an upload and original download](setup.md#5-open-your-drive), then
+[save the off-host recovery material](backup-recovery.md#save-off-host-recovery-material).
 
-In the [public demo](usage.md#try-the-public-demo), use disposable files only:
-other visitors can change unprotected content.
+To test sharing, open a share link in a signed-out browser and revoke it when
+you finish. [Share and revoke](usage.md#share-and-revoke)
 
 ## Keep these essentials in mind
 
@@ -44,8 +40,8 @@ other visitors can change unprotected content.
   edit storage messages, clear channel history, alter recovery pins or add
   cleanup bots. [Telegram setup](setup.md#2-prepare-telegram).
 - **Keep another copy of valuable files.** TGDrive has no total storage cap,
-  but file-size, database, disk and provider limits apply. Permanent access is
-  not guaranteed. A second Telegram channel still depends on the same provider.
+  and runs within your host, database, and provider capacity.
+  [Storage and upload limits](reference.md#file-capacity-staging-and-work-limits).
 - **Keep recovery material usable.** Retain the original `ENCRYPTION_KEY` and an
   up-to-date backup outside the server. [Recovery checklist](backup-recovery.md#save-off-host-recovery-material).
 - **Protect access.** The owner password grants full shared access. Anyone
@@ -53,8 +49,8 @@ other visitors can change unprotected content.
   password and HTTPS for remote access; keep credentials and keys private.
 - **Preserve existing state when fixing problems.** Run one active installation
   per drive. Do not replace its database with an empty one, prune its volumes
-  or delete unfinished uploads to clear an error. Use the existing **Retry** or
-  resume action and reselect originals when asked. [Recovery and troubleshooting](operations.md).
+  or delete unfinished uploads to clear an error. Use the action shown in
+  Transfers for the [type of interruption](operations.md#after-a-shutdown-crash-or-network-loss). [Recovery and troubleshooting](operations.md).
 
 ## Common questions
 
