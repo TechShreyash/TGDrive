@@ -167,9 +167,10 @@ state requires recovery. TGDrive can create an empty catalog after it verifies
 that a writable storage channel has no pin and MongoDB has no saved drive state.
 Older unpinned archives remain in Telegram. If an expected checkpoint is
 missing, pin a known TGDrive recovery message and restart, or inspect the
-saved archive. If TGDrive opens an empty drive, preserve the original resources
-and use the archive to restore. An existing catalog with a mismatched key
-stops startup before serving files.
+saved archive. If TGDrive opens an empty drive, preserve the original resources,
+then open **Backups → Restore backup**. Select the saved archive, choose
+**Inspect backup**, and follow step 3. An existing catalog with a mismatched
+key stops startup before serving files.
 
 You can still browse and download from a healthy main drive when a Channel
 Backup operation pauses writes. If the main drive itself needs recovery,

@@ -8,8 +8,8 @@ specific zoom level. On phones, the magnifier opens these controls. Use arrow
 keys while the page controls have focus, or **Enter Fullscreen** for more space.
 
 Password-protected PDFs ask for their password in the viewer. The browser
-keeps it in memory until the preview closes. **Download Original** retrieves
-the unchanged file.
+keeps it in memory until the preview closes. Choose **Download** in the preview
+toolbar to retrieve the unchanged file.
 
 [PDF screenshot](showcase.md#read-and-preview)
 

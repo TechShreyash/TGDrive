@@ -229,7 +229,9 @@ available.
 1. Open search in **My Files**, or press **/**. On a phone, tap the search icon.
 2. Enter the start of a word in the filename, then open a match. If results
    are capped, add another word to narrow the search.
-3. Choose **Back to folder** to return to your starting folder.
+3. To return to your starting folder, choose **Clear Search** beside the search
+   field or press Escape while the field has focus. If there are no matches,
+   you can also choose **Back to folder**.
 
 Search finds names, not document contents. It matches the **start of words**,
 ignoring case and accents: `frie` finds *Frieren*. Names split at spaces,
@@ -247,9 +249,10 @@ outside a text field. Switching pages clears the query. On phones, use the searc
 
 1. In **My Files** or a shared folder, open the file. Use Escape or browser
    Back to return to the listing.
-2. Choose **Download Original** in the preview toolbar, or use **Download**
-   from the file's action menu. A file without a browser preview shows
-   **Download File** in its details.
+2. Choose **Download** in the preview toolbar or in the file's action menu.
+   The toolbar control is labeled **Download Original** for assistive
+   technology. A file without a browser preview shows **Download File** in its
+   details.
 3. If opening the file fails, choose **Try Preview Again** or **Reload Viewer**
    when offered. See [supported file previews](formats.md#file-previews)
    to check which viewer is available.
@@ -307,8 +310,8 @@ bytes. A wait can come from Telegram, the network, or decoding on your device.
 1. Open **Playback Diagnostics** in the player or in **Settings**. Check the
    current status and playback readings.
 2. If the connection is slow or Telegram is busy, try [preloading the file](#preload-a-file-for-smoother-playback-and-downloads)
-   where available. If decoding is the problem, use **Download Original** and
-   open the file in a player that supports it.
+   where available. If decoding is the problem, use **Download** in the preview
+   toolbar and open the file in a player that supports it.
 3. If the failure persists, choose **Copy Report** or take a screenshot of
    the report dialog. Select **Report Playback Issue** to share it with TGDrive
    maintainers. Include what you were doing when playback stalled.
@@ -339,7 +342,8 @@ Telegram may not create alternatives.
 
 Hover the seek bar for frame previews. Playback buffers ahead and can start
 before the whole file arrives. **Software decoding on this device** can limit
-playback even with a fast connection; use **Download Original** for another player.
+playback even with a fast connection. Use **Download** to open the original in
+another player.
 [Buffering and chapter preview details](performance.md#video-controls-and-startup).
 
 </details>
@@ -713,15 +717,10 @@ settings service is admitted.
 
 ### Storage and backup
 
-**Backups → Saved to MongoDB** confirms the catalog is saved, not that
-unfinished uploads are complete. **Temporary storage** holds unfinished work on
-server disk, not your total Telegram storage.
-
-**Back Up Now** creates one encrypted recovery file. Automatic copies normally
-run daily without an independent channel, including unchanged catalogs;
-independent protection batches changes.
-Each backup is pinned in your channel and opens only with your encryption key.
-[Backup setup and restore](backup-recovery.md).
+**Backups → Saved to MongoDB** describes catalog persistence. Use **Back Up Now**
+to request a Telegram backup, then [check its confirmation status](backup-recovery.md#how-backups-work).
+**Temporary storage** holds unfinished work on server disk. See the
+[staging limits](reference.md#file-capacity-staging-and-work-limits).
 
 ## Upload through your Telegram bot
 

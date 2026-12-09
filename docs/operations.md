@@ -323,9 +323,14 @@ can reset access if you control the deployment's private environment or `.env`:
    value is sufficient. Keep the replacement explicitly configured; missing owner
    credentials can reuse the original hash saved during setup.
 2. Recreate the app container with `docker compose up -d --force-recreate app`,
-   or update the private variables and **Redeploy** in Coolify. Use your existing
-   Compose project, volumes and any server `-f` arguments. Do not initialize or
-   delete the database or volumes.
+   passing the same Compose files and project name you use to start TGDrive.
+   Keep the existing database and volumes. For the local build from `dev`, run:
+
+   ~~~bash
+   docker compose -f compose.yaml -f compose.override.yaml -f compose.source.yaml up -d --force-recreate app
+   ~~~
+
+   In Coolify, update the private variables and choose **Redeploy**.
 3. Confirm the new password works in a private browser window and the old
    password/session fails. Changing the effective credential invalidates that
    password's existing browser sessions after restart. Shared links are separate.

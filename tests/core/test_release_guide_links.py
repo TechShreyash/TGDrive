@@ -22,6 +22,13 @@ _GUIDES = sorted(
 )
 # The app, issue templates, and published guides link to these destinations.
 _RETAINED_LINKS = (
+    "README.md#see-it-in-action",
+    "README.md#features",
+    "README.md#try-the-public-demo",
+    "README.md#make-it-yours",
+    "README.md#find-your-guide",
+    "README.md#updates-and-support",
+    "README.md#contribute",
     "docs/README.md",
     "docs/backup-recovery.md",
     "docs/configuration.md",
