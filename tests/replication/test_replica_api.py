@@ -343,6 +343,14 @@ def test_channel_backup_recovery_pauses_writes_keeps_healthy_owner_reads(
 
     assert client.get("/api/v1/nodes").status_code == 200
     assert client.post("/api/getDirectory", json={"path": "/"}).status_code == 200
+    history_path = "/api/v1/transfers/history/tasks"
+    location_path = "/api/v1/transfers/location"
+    location_request = {"destination": f"/{folder['id']}"}
+    history = client.post(history_path, json={})
+    assert history.status_code == 200 and history.json()["jobs"] == []
+    location = client.post(location_path, json=location_request)
+    assert location.status_code == 200
+    assert location.json()["folder_path"] == location_request["destination"]
     download = {"path": f"/{file['id']}", "download": "1"}
     assert client.get("/file", params=download).content == b"notes"
     assert (
@@ -354,9 +362,13 @@ def test_channel_backup_recovery_pauses_writes_keeps_healthy_owner_reads(
 
     runtime.backup = SimpleNamespace(recovery_required=True)
     assert client.get("/file", params=download).status_code == 409
+    assert client.post(history_path, json={}).status_code == 409
+    assert client.post(location_path, json=location_request).status_code == 409
     runtime.recovery_only = True
     assert client.get("/api/v1/nodes").status_code == 503
     assert client.post("/api/getDirectory", json={"path": "/"}).status_code == 409
+    assert client.post(history_path, json={}).status_code == 409
+    assert client.post(location_path, json=location_request).status_code == 409
 
 
 def test_mongo_ownership_unavailable_rejects_startup_without_local_fallback(

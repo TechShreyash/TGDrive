@@ -265,11 +265,13 @@ async def test_cancel_flags_wait_for_ack_and_keep_parallel_part_references(
 async def test_complete_receipt_fails_if_process_stops_before_spawn(
     tmp_path, monkeypatch
 ):
-    manager, store, _telegram, pool = await make_manager(tmp_path)
+    manager, store, telegram, pool = await make_manager(tmp_path)
     backend = register_test_backend(monkeypatch, manager.settings)
     manager.registry = TransferRegistry(mongo=backend.db.jobs, mongo_backend=backend)
     uploads = manager.uploads = ResumableUploads(manager.settings, manager)
-    receipt = uploads.create("crash.bin", "/", 3)
+    folder = store.create_folder("/", "Destination")
+    destination = f"/{folder['id']}"
+    receipt = uploads.create("crash.bin", destination, 3)
     await uploads.append(receipt["id"], 0, b"one")
 
     def interrupted(*_args):
@@ -300,9 +302,19 @@ async def test_complete_receipt_fails_if_process_stops_before_spawn(
         assert job.status == TransferStatus.ERROR
         assert job.requires_new_upload
         assert not store.has_file_operation(job.id)
-        assert store.list_directory("/") == {}
+        assert store.list_directory(destination) == {}
         assert recovered.uploads.get_unchecked(job.id)["state"] == "failed"
         assert not uploads.path(job.id).exists()
+
+        store.set_trashed(destination, True)
+        deletion = await recovered.start_deletion(destination)
+        assert deletion.task is not None
+        await deletion.task
+        assert deletion.status is TransferStatus.COMPLETED
+        assert store.list_trash() == {}
+        assert not telegram.started_upload.is_set() and not telegram.deleted
+        history = await recovered.registry.history(status="error")
+        assert [row["id"] for row in history["jobs"]] == [job.id]
     finally:
         if recovered is not None:
             await recovered.close()

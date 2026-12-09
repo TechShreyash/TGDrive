@@ -1984,9 +1984,13 @@ class TransferManager:
                     destination == prefix or destination.startswith(prefix + "/")
                 ):
                     continue
-                if (
-                    other.status is TransferStatus.COMPLETED
-                    or other.status is TransferStatus.CANCELLED
+                if other.status in {
+                    TransferStatus.COMPLETED,
+                    TransferStatus.CANCELLED,
+                } or (
+                    other.status is TransferStatus.ERROR
+                    and other.ordinary_upload
+                    and other.requires_new_upload
                 ):
                     continue
                 await self.cancel_job(other.id)

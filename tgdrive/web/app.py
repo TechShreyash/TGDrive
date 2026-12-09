@@ -210,7 +210,11 @@ async def require_admin(request: Request) -> None:
             status=409,
         )
     replica = getattr(runtime, "replica", None)
-    legacy_directory_read = request.method == "POST" and path == "/api/getDirectory"
+    read_only_post = request.method == "POST" and path in {
+        "/api/getDirectory",
+        "/api/v1/transfers/history/tasks",
+        "/api/v1/transfers/location",
+    }
     if (
         request.method not in {"GET", "HEAD", "OPTIONS"}
         and not request.url.path.startswith("/api/v1/replica")
@@ -224,7 +228,7 @@ async def require_admin(request: Request) -> None:
     ) and (
         getattr(runtime, "recovery_only", False)
         or (
-            not legacy_directory_read
+            not read_only_post
             and replica is not None
             and await asyncio.to_thread(lambda: replica.blocked)
         )
