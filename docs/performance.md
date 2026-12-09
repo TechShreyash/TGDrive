@@ -711,6 +711,8 @@ variable bitrate, required reads and in-flight responses can extend coverage.
 The grey timeline shows approximate loaded coverage; hovering shows an image
 and time without adding a second filled range that could resemble a buffer.
 Neither the grey range nor a preview image guarantees decoded readiness.
+In TGDrive v2.3, reading an index at the end of a video leaves the timeline
+estimate based on the bytes retained in the browser's source window.
 
 ## Delivery edge cases
 

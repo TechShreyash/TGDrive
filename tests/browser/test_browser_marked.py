@@ -16,6 +16,7 @@ browser, desktop, server = browser_fixture, desktop_fixture, server_fixture
 @pytest.mark.parametrize(
     ("view", "action"), [("starred", "Trash"), ("trash", "Restore")]
 )
+@pytest.mark.browser_fast
 def test_marked_next_retry_and_cross_page_bulk_selection(server, desktop, view, action):
     _, page = desktop
     login(page, server.url)

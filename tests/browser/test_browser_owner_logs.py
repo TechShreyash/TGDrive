@@ -202,6 +202,7 @@ def test_owner_filters_recent_transfer_logs(server, browser, width, theme):
         page.close()
 
 
+@pytest.mark.browser_fast
 def test_signed_in_owner_can_open_logs_in_the_recovery_shell(server, desktop):
     _, page = desktop
 

@@ -15,7 +15,7 @@ on:
     workflow_dispatch:
         inputs:
             suite:
-                description: Additional checks (core checks always run)
+                description: Additional checks (browser, release and all run full Chromium)
                 type: choice
                 default: core
                 options:
@@ -172,12 +172,20 @@ jobs:
 
     browser:
         name: Chromium end-to-end
-        if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && (inputs.suite == 'browser' || inputs.suite == 'all'))
+        if: >-
+            github.event_name == 'pull_request' ||
+            (github.event_name == 'push' && github.ref_type == 'tag') ||
+            (github.event_name == 'workflow_dispatch' &&
+            (inputs.suite == 'browser' || inputs.suite == 'release' || inputs.suite == 'all'))
         runs-on: ubuntu-24.04
-        timeout-minutes: 20
+        timeout-minutes: 45
+        env:
+            TGDRIVE_E2E: "1"
         steps:
             - name: Check out repository
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  fetch-depth: 2
 
             - name: Set up Python
               uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
@@ -201,17 +209,30 @@ jobs:
               run: |
                   uv sync --frozen --group e2e
                   uv run --frozen --group e2e playwright install --with-deps chromium
+                  command -v ffmpeg || sudo apt-get install -y ffmpeg
 
-            - name: Test production frontend in Chromium
-              env:
-                  TGDRIVE_E2E: "1"
+            - name: Run fast Chromium profile
+              if: github.event_name == 'pull_request'
               run: >-
                   uv run --frozen --group e2e python -m pytest
-                  -m e2e tests/browser/test_browser_e2e.py
-                  tests/browser/test_browser_player_native.py
-                  tests/browser/test_browser_pdf_features.py
-                  tests/browser/test_browser_pdf_ranges.py
-                  tests/browser/test_browser_channel_backup.py::test_slow_backup_poll_updates_progress_before_starting_the_next_request
+                  -m "e2e and browser_fast" tests/browser/
+
+            - name: Run focused Chromium tests for PR changes
+              if: github.event_name == 'pull_request'
+              shell: bash
+              env:
+                  TGDRIVE_E2E_ARTIFACTS: cache/browser-e2e/focused
+              run: |
+                  git diff --name-only --no-renames -z HEAD^1 HEAD |
+                    bash scripts/browser-workflow-tests.sh | sort -zu > "$RUNNER_TEMP/changed-browser-tests"
+                  mapfile -d '' -t targets < "$RUNNER_TEMP/changed-browser-tests"
+                  if (( ${#targets[@]} )); then
+                      uv run --frozen --group e2e python -m pytest -m e2e "${targets[@]}"
+                  fi
+
+            - name: Run full Chromium profile
+              if: github.event_name != 'pull_request'
+              run: uv run --frozen --group e2e python -m pytest -m e2e tests/browser/
 
             - name: Upload browser screenshots and traces
               if: always()
