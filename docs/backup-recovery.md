@@ -148,10 +148,11 @@ resource requirements.
    `ADMIN_PASSWORD` or `ADMIN_PASSWORD_HASH`.
 2. Start TGDrive and sign in. In **Storage recovery**, choose the backup source.
 
-   | Source | Action |
+   | Source or status | Action |
    | --- | --- |
    | **Backup found** | Check the date and file count, then choose **Restore drive**. TGDrive verifies the recorded Telegram parts before restoring the catalog. |
    | Downloaded archive | Open **Restore backup**, select the `.tgdb` and choose **Inspect backup**. If the saved bot token was revoked, supply a working token under **Channel access changed?**. |
+   | **Telegram backup not confirmed** | Read the reason shown on the recovery screen. Check the bot's channel permissions and the original key, then restart TGDrive or inspect a saved recovery file. If Telegram has paused requests, restart after the time shown. |
 
 3. After inspecting a downloaded archive, check the revision and source channel
    under **Recovery copy found**. Select **Restore the database only on this
@@ -160,11 +161,19 @@ resource requirements.
    choose **Activate recovered drive** after typing the channel ID again.
 4. Restart TGDrive when prompted. [Verify the recovered drive](#verify-the-recovered-drive).
 
-If **Telegram backup not confirmed** appears, file changes stay paused. Check
-the bot's channel access and the original key, then restart TGDrive to retry
-discovery or inspect your saved file. Discovery uses the recovery pin.
-If the expected backup is missing and the drive opens empty, preserve the
-original resources and use your saved recovery file.
+Startup checks the current storage channel pin. It opens **Storage recovery**
+when the pin identifies a backup, the check is inconclusive, or saved drive
+state requires recovery. TGDrive can create an empty catalog after it verifies
+that a writable storage channel has no pin and MongoDB has no saved drive state.
+Older unpinned archives remain in Telegram. If an expected checkpoint is
+missing, pin a known TGDrive recovery message and restart, or inspect the
+saved archive. If TGDrive opens an empty drive, preserve the original resources
+and use the archive to restore. An existing catalog with a mismatched key
+stops startup before serving files.
+
+You can still browse and download from a healthy main drive when a Channel
+Backup operation pauses writes. If the main drive itself needs recovery,
+its recovery restrictions apply.
 
 <details>
 <summary>Troubleshoot recovery file inspection</summary>
@@ -308,16 +317,13 @@ For an intentional fresh start, use this order:
    channel still needs an empty database: an existing catalog bound to channel A
    conflicts with channel B rather than becoming a fresh drive. Use fresh data
    and cache directories, preserving the old volumes.
-4. A reused channel without a discoverable TGDrive recovery pin can initialize
-   an empty catalog. Its old ordinary messages remain in the channel: they are
-   neither imported nor erased. An empty database with an existing TGDrive
-   recovery pin instead offers recovery; clearing the catalog alone is not a
-   clean fresh start. To reuse that channel for a fresh catalog, preserve and
-   verify your archive first, then remove only the old TGDrive recovery pin
-   if you intentionally give up automatic discovery there. Never unpin
-   unrelated messages or purge a shared channel;
-   prefer a new channel whenever the old one cannot safely be made dedicated
-   and empty.
+4. A reused channel can initialize an empty catalog when TGDrive verifies
+   the channel is accessible for writes and has no pin. Existing channel
+   messages stay available in Telegram. A TGDrive recovery pin opens recovery
+   even when the database is empty. To reuse that channel for a fresh catalog,
+   preserve and verify your archive first. Remove only the old TGDrive recovery
+   pin if you intentionally give up automatic discovery there. Prefer a new
+   channel whenever the old one cannot safely be made dedicated and empty.
 5. Start only the new deployment, verify its empty catalog and configuration,
    and create and verify its own backup before relying on it. Preserve the old
    recovery materials until you have verified the outcome.

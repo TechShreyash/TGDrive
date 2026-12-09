@@ -177,11 +177,12 @@ indexes. Those initial connections are active in the same process.
 All drive state, including the independent backup journal, lives in MongoDB.
 The same environment and `MONGODB_URI` on another server reopens the same
 drive with its backup channel configuration and copy progress.
-Nothing on the local volume decides whether a drive exists. When MongoDB is
-empty, startup checks the backup pin in the storage channel. It opens
-**Restore drive** while a backup exists or the pin cannot be checked. It
-creates a new drive after confirming there is no backup pin. An existing
-catalog remains available for metadata operations during a Telegram outage.
+MongoDB holds the drive identity. When MongoDB lacks a catalog, startup
+[checks the backup pin](#database-safety-copies-and-security) to route to
+recovery or initialize a new drive. Successful initialization clears the
+earlier discovery error from current status and retains it in backup activity.
+An existing catalog remains available for metadata operations during a Telegram
+outage.
 To start over on purpose, use **Start new drive** (see
 [backup and recovery](backup-recovery.md#start-a-new-drive)).
 
@@ -848,11 +849,12 @@ message after restart with surviving MongoDB. Provider retry deadlines survive
 restart and delay both first-send and already-sent pin retries. Scheduled standalone backups run
 at the configured interval even when the catalog is unchanged.
 
-On startup with an empty MongoDB, TGDrive reads the storage channel's pin with the
-env bot tokens. A readable backup opens the recovery screen for one-click
-restore. Missing/unrecognized pins can lead to initialization; a recognized
-backup that cannot be opened leaves the app in owner recovery mode. Discovery
-does not search the full channel history. Keep a downloaded copy and the
+On startup, an existing MongoDB drive follows normal catalog validation.
+With an empty MongoDB, TGDrive checks the storage channel's pin with the
+deployment bot tokens. An authenticated backup for that channel opens one-click
+restore. A writable channel with a confirmed absence of a pin allows new
+catalog initialization. An inconclusive check opens owner recovery and
+preserves existing data. Keep a downloaded copy and the
 [off-host recovery material](backup-recovery.md#save-off-host-recovery-material).
 Schema-4 databases upgrade before the encryption-key check; a missing check
 record after that is an error, not an instruction to erase the database.

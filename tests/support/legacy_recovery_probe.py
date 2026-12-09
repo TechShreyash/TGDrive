@@ -211,7 +211,7 @@ async def refusal_checks(settings, database, legacy_v2):
         async def inspect(self, *_args, **_kwargs):
             return {}
 
-        async def pinned_message(self, _channel):
+        async def pinned_message(self, _channel, **_kwargs):
             return 17
 
         async def download(self, *_args):

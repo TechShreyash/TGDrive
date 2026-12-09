@@ -152,8 +152,9 @@ def _runtime(request: Request) -> Any:
 
 
 def _store(request: Request) -> MongoStore:
-    store = getattr(_runtime(request), "store", None)
-    if store is None:
+    runtime = _runtime(request)
+    store = getattr(runtime, "store", None)
+    if store is None or getattr(runtime, "recovery_only", False):
         raise HTTPException(status_code=503, detail="TGDrive is not ready")
     return cast(MongoStore, store)
 
@@ -209,6 +210,7 @@ async def require_admin(request: Request) -> None:
             status=409,
         )
     replica = getattr(runtime, "replica", None)
+    legacy_directory_read = request.method == "POST" and path == "/api/getDirectory"
     if (
         request.method not in {"GET", "HEAD", "OPTIONS"}
         and not request.url.path.startswith("/api/v1/replica")
@@ -221,7 +223,11 @@ async def require_admin(request: Request) -> None:
         and not request.url.path.endswith("/cancel")
     ) and (
         getattr(runtime, "recovery_only", False)
-        or (replica is not None and await asyncio.to_thread(lambda: replica.blocked))
+        or (
+            not legacy_directory_read
+            and replica is not None
+            and await asyncio.to_thread(lambda: replica.blocked)
+        )
     ):
         raise HTTPException(
             409, "Channel recovery has paused file changes. Open Storage & Backups."
@@ -712,7 +718,11 @@ def create_app(
         response = JSONResponse({"status": "ok"})
         response.set_cookie(
             SESSION_COOKIE,
-            await asyncio.to_thread(sessions.create, demo_admin=demo_admin),
+            await asyncio.to_thread(
+                sessions.create,
+                demo_admin=demo_admin,
+                recovery_shell=getattr(_runtime(request), "recovery_only", False),
+            ),
             max_age=settings.session_ttl_seconds,
             httponly=True,
             secure=settings.cookie_secure,
