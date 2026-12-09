@@ -351,10 +351,10 @@ In **Actions → CI → Run workflow**, select the branch and additional suite:
 | `all` | Same checks as `release` |
 
 The [focused selection](../scripts/browser-workflow-tests.sh) maps changes in
-Files, Shares, previews, Transfers, Backup, Logs and Performance to relevant
-Chromium modules. PRs also run changed browser test modules. For changes in shared
-code, run the relevant modules explicitly or select `browser` for the full
-profile.
+Files, Shares, previews, Transfers, Settings, Backup, Logs and Performance to
+relevant Chromium modules. PRs also run changed browser test modules. For changes
+in shared code, run the relevant modules explicitly or select `browser` for the
+full profile.
 
 In a manual run, container checks wait for core checks and archive verification
 waits for the container. Every selected check must pass before release. Use the
