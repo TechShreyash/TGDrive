@@ -690,6 +690,63 @@ describe("reviewed Movi build transform", () => {
         expect(cap(4, 1, 24, true)).toBe(16);
     });
 
+    it("keeps the paused playhead when a pending picture resync receives its bytes", async () => {
+        const start = patched.indexOf("  async resyncVideoToAudio(");
+        const end = patched.indexOf("  ensureBackgroundPump()", start);
+        const makeCore = new Function(
+            "g",
+            "Je",
+            "MoviPlayer",
+            `return class { ${patched.slice(start, end)} }`,
+        );
+        const Core = makeCore({ debug() {}, error() {} }, "", {
+            RESYNC_HOLD_MS: 2500,
+        });
+        const entered = Promise.withResolvers<void>();
+        const bytesDelivered = Promise.withResolvers<void>();
+        const seekClock = vi.fn();
+        const present = vi.fn();
+        const process = vi.fn();
+        let state = "playing";
+        const core = Object.assign(new Core(), {
+            animationFrameId: null,
+            seekSessionId: 0,
+            seekTargetTime: -1,
+            startTime: 0,
+            stateManager: { is: (phase: string) => state === phase },
+            audioRenderer: {
+                getAudioClock: () => 2.971,
+                getMaxScheduledMediaTime: () => 2.971,
+            },
+            videoRenderer: { clearQueue() {}, startPresentationLoop: present },
+            clock: { seek: seekClock },
+            demuxer: {
+                seek: () => {
+                    entered.resolve();
+                    return bytesDelivered.promise;
+                },
+            },
+            processLoop: process,
+        });
+
+        const recovery = core.resyncVideoToAudio("Picture fell behind");
+        await entered.promise;
+        state = "paused";
+        bytesDelivered.resolve();
+        await recovery;
+
+        expect(seekClock).not.toHaveBeenCalled();
+        expect(present).not.toHaveBeenCalled();
+        expect(process).not.toHaveBeenCalled();
+        expect(core.seekTargetTime).toBe(-1);
+        expect(core._demuxerAheadOfClock).toBe(true);
+
+        state = "playing";
+        await core.resyncVideoToAudio("Picture fell behind");
+        expect(seekClock).toHaveBeenCalledExactlyOnceWith(2.971);
+        expect(present).toHaveBeenCalledOnce();
+    });
+
     it.each(["complete", "fail"])(
         "protects the newer playback clock when a superseded demux seek ends with %s",
         async (outcome) => {

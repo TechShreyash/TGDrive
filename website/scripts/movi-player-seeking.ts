@@ -333,6 +333,17 @@ export function patchMoviSeeking(source: string): string {
             "throw this.seekingToKeyframe = false, this.seekSessionId === Q2 &&",
             "if (this.seekSessionId !== Q2) return this.abandonSupersededSeek(Q2);\n      throw this.seekingToKeyframe = false,",
         ],
+        // A viewer can pause while the picture-only recovery seek waits for bytes.
+        // Leave the clock frozen and let the next play realign the moved demuxer.
+        [
+            "clearTimeout(t2), this.seekSessionId !== E2) return;\n      this.clock.seek(B2 + this.startTime)",
+            `clearTimeout(t2), this.seekSessionId !== E2) return;
+      if (this.stateManager.is("paused")) {
+        this._demuxerAheadOfClock = true;
+        return;
+      }
+      this.clock.seek(B2 + this.startTime)`,
+        ],
         // Picture completion clears seekTargetTime independently of the audio
         // demux cursor. Keep its own lower bound until muxed audio catches up.
         [
