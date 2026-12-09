@@ -383,7 +383,7 @@ password requires a new unlock.
 
 | Method and route | Purpose | Notes and errors |
 | --- | --- | --- |
-| `GET /api/v1/preview` | `kind`: `text`, `pdf`, `video`, `archive` or `unsupported` | Text is at most 256 KiB |
+| `GET /api/v1/preview` | `kind`: `text`, `pdf`, `video`, `archive` or `unsupported` | [Text preview limits](formats.md#file-previews) |
 | `GET /api/v1/books` | ZIP contents | ZIP returns `kind: archive` and entries with `name`, `directory`, uncompressed `size` and `encrypted`. [Preview limits](architecture.md#pdf-and-zip-preview-internals) |
 | `GET /api/v1/media` | Original metadata and stored image variants | `/file?quality=<id>` selects an image variant. Unsupported IDs return `404` |
 | `GET /api/v1/thumbnail` | Cover JPEG up to 128 KiB | `204` none; `304` unchanged; `503 THUMBNAIL_BUSY` with `Retry-After: 5` |

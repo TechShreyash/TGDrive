@@ -44,9 +44,11 @@ you finish. [Share and revoke](usage.md#share-and-revoke)
   [Storage and upload limits](reference.md#file-capacity-staging-and-work-limits).
 - **Keep recovery material usable.** Retain the original `ENCRYPTION_KEY` and an
   up-to-date backup outside the server. [Recovery checklist](backup-recovery.md#save-off-host-recovery-material).
-- **Protect access.** The owner password grants full shared access. Anyone
-  holding a valid share link can read its selected content. Use a unique
-  password and HTTPS for remote access; keep credentials and keys private.
+- **Protect access.** The owner password grants full shared access. A share link
+  grants read access to selected content while it is valid and the recipient
+  meets its access requirements, including a password if configured.
+  Use a unique owner password and HTTPS for remote access. Keep credentials
+  and keys private. [Share and revoke](usage.md#share-and-revoke).
 - **Preserve existing state when fixing problems.** Run one active installation
   per drive. Do not replace its database with an empty one, prune its volumes
   or delete unfinished uploads to clear an error. Use the action shown in
@@ -70,13 +72,13 @@ Premium is optional; [large files split automatically](usage.md#files-above-2-gb
 
 **Does uploading a folder keep it synchronized?**  
 No. It copies the selected files once. Later local edits do not sync; selecting
-that folder again can create another copy. Resume the existing upload when
-recovering an interruption. [Upload guide](usage.md#upload-files-or-folders).
+that folder again can create another copy. Follow the
+[interrupted upload guide](usage.md#recover-an-interrupted-upload) to recover.
 
 **Will previews or downloads change the original?**  
-Web uploads preserve the original bytes. Choose **Download Original** to retrieve
-them; preview support depends on the format and browser. Send photos to the upload
-bot **as files** to preserve quality. [Preview and download options](usage.md#open-preview-and-download).
+Web uploads preserve the original bytes. The download action retrieves the
+original. Send photos to the upload bot **as files** to preserve quality.
+[Preview and download options](usage.md#open-preview-and-download).
 
 **Where do I go next?**  
 [Install TGDrive](setup.md), [learn everyday tasks](usage.md), or

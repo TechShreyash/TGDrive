@@ -16,7 +16,7 @@ inspect supported files before downloading.
 | PDF | Page, zoom and fit controls. Up to 256 MiB and 10,000 pages. |
 | Video or audio | Original playback with track and subtitle choices where available. Support depends on the container, codecs and browser. |
 | Markdown | Rendered headings, lists, emphasis and code, with a source view. Image captions and link text appear without loading external resources. |
-| Other supported text and code | Read-only preview of the first 256 KiB. |
+| Other supported text and code | Read-only preview of the first 256 KiB. Examples include plain text, CSV, JSON, YAML, HTML, JavaScript, Python, and shell scripts. See the [extension map](../tgdrive/media/previews.py). |
 | ZIP and ZIP64 | Browse the directory without extracting it. Single-volume archives only, with up to 10,000 entries and a 2 MiB directory. An encrypted file can appear in the listing when its directory is readable. |
 | Office, OpenDocument, ebooks and comics | Original download. |
 

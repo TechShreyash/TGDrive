@@ -39,7 +39,7 @@ through the [gallery](../showcase.md).
 | --- | --- |
 | `drive-overview`, `drive-list`, `new-menu`, `file-actions`, `mobile-drive` | Browsing, upload/import entry points, actions and emulated phone layout |
 | `torrent-import`, `create-zip`, `extract-archive`, `archive-result`, `url-import` | Import/archive dialogs and the completed Notes.zip |
-| `media-preview`, `video-continue`, `video-settings`, `image-preview`, `audio-preview` | Current player, Continue, built-in settings, images and audio |
+| `media-preview`, `video-continue`, `video-settings`, `image-preview`, `audio-preview` | Player at capture time, Continue, built-in settings, images and audio |
 | `pdf-reader` | PDF reader |
 | `preloads`, `performance-overview`, `performance-resources` | Local demo cache coverage and illustrative resource/traffic readings |
 | `cache-settings`, `transfer-settings`, `thumbnail-rebuild` | Local demo configuration and rebuild confirmation |

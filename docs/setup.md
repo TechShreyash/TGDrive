@@ -289,12 +289,12 @@ test tag that you can reuse across builds.
 
 1. Open [http://127.0.0.1:8000](http://127.0.0.1:8000) for a local install or your
    configured HTTPS URL on a server. Sign in with `ADMIN_PASSWORD`.
-2. In **My Files**, choose **New → Upload Files** and select a small, disposable
-   file. In **Transfers**, wait for **Completed**. The file should appear in
-   **My Files**.
-3. Open the sample from **My Files** and choose **Download Original** in the
-   preview toolbar. Save the copy to a different directory so you can compare
-   it with the original.
+2. Create a plain-text file named `tgdrive-check.txt` with a short line of text.
+   In **My Files**, choose **New → Upload Files** and select that file.
+   In **Transfers**, wait for **Completed**. The file should appear in **My Files**.
+3. Open the sample from **My Files** and choose **Download** in the preview
+   toolbar. Save the copy to a different directory so you can compare it with
+   the original.
 4. Compare the SHA-256 hashes. In the examples, replace the paths with the original
    and downloaded file paths. Both hashes should match.
 
