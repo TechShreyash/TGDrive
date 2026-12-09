@@ -15,6 +15,7 @@ raising limits just to fill a meter can add contention and speculative reads.
 
 - [Start with the website stats](#start-with-the-website-stats)
 - [Read the Performance page](#read-the-performance-page)
+- [Diagnose an upload space wait](#diagnose-an-upload-space-wait)
 - [How cache helps](#how-cache-helps)
   - [Cache capacity and preloading](#cache-capacity-and-preloading)
 - [Find the bottleneck](#find-the-bottleneck)
@@ -33,9 +34,8 @@ raising limits just to fill a meter can add contention and speculative reads.
 3. Open the same file again. A slow first access followed by a fast cached repeat
    points toward Telegram or cache coverage. If both are slow, also inspect
    server-to-viewer delivery and the viewer's device.
-4. Open **Preloads** to inspect actual retained coverage. For upload space
-   problems, check **Performance → Server resources → Temporary upload storage**. Keep
-   unfinished upload files; they are not disposable cache.
+4. Open **Preloads** to inspect actual retained coverage. If Transfers
+   reports a space wait, [inspect temporary upload storage](#diagnose-an-upload-space-wait).
 5. Change one thing and repeat the same workload. Keep it only if results improve.
    Respect Telegram cooldowns before trying more concurrent work.
 
@@ -148,6 +148,22 @@ A quiet window cannot establish the speed available to a later busy workload.
   container, host-available and cache memory are different measurements.
 
 </details>
+
+## Diagnose an upload space wait
+
+1. In **Transfers**, identify the job waiting for server space.
+2. Open **Performance → Server resources → Temporary upload storage**.
+   Compare the staging budget, current reservations, and **Available after reserve**.
+   [What each limit measures](reference.md#file-capacity-staging-and-work-limits)
+3. If other transfers hold reservations, let them finish or cancel them in
+   **Transfers**. If the disk lacks headroom, free unrelated space or increase
+   capacity on the upload disk. A low staging ceiling with adequate disk
+   headroom can be changed in [Transfer limits](configuration.md#transfer-limits).
+4. If a capacity reading shows **Unavailable**, check the mount and any
+   [configured backing check](reference.md#deployment-variables-outside-application-settings).
+   Keep staged files and journals while diagnosing the wait.
+5. Watch **Transfers** for the job to leave the wait state. If it has already
+   failed, follow the retry action shown there.
 
 ## How cache helps
 

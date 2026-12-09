@@ -65,5 +65,19 @@ describe("playback wait evidence", () => {
         expect(
             playbackWaitMessage({ ...wait, position: 4, offline: true }),
         ).toContain("offline");
+        expect(
+            playbackWaitMessage({
+                ...wait,
+                position: 4,
+                delivery: "telegram-queue",
+            }),
+        ).toBe("Waiting for a Telegram download slot.");
+        expect(
+            playbackWaitMessage({
+                ...wait,
+                position: 4,
+                buffer: { ...buffer, httpFailure: 503 },
+            }),
+        ).toBe("The server returned an error while delivering video data.");
     });
 });

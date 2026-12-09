@@ -3,7 +3,8 @@
 [Docs home](../README.md) · [Gallery and video chapters](../showcase.md) · [Project README](../../README.md)
 
 The media was captured on **28 October 2026** from the interface at that revision.
-The collection contains **25 JPEG screenshots** and one **62-second silent tour**.
+The historical collection contains **23 JPEG screenshots** and one
+**62-second silent tour**.
 It illustrates features, not throughput, physical-device compatibility or
 successful recovery. Some sample files show an earlier **Added** date; that is
 not the screenshot date.
@@ -23,9 +24,14 @@ not the screenshot date.
 
 ## README lead image
 
-The README uses [drive-overview.jpg](drive-overview.jpg), a real file-browser
-capture. Keep its lead image current and free of private information. If its
-filename changes, update the README and gallery together.
+The README uses [my-files-dev.jpg](my-files-dev.jpg), a Chromium capture of My
+Files on v2.3 development revision `688e0cb`. It shows synthetic samples in the
+local demo at 1440 × 820. It is separate from the historical gallery below.
+
+Recheck the lead image with the final release interface. Keep public captures
+free of credentials and private files. When replacing it, update the README
+caption and link together. Older links to the historical image remain available
+through the [gallery](../showcase.md).
 
 ## What is included
 
@@ -33,7 +39,7 @@ filename changes, update the README and gallery together.
 | --- | --- |
 | `drive-overview`, `drive-list`, `new-menu`, `file-actions`, `mobile-drive` | Browsing, upload/import entry points, actions and emulated phone layout |
 | `torrent-import`, `create-zip`, `extract-archive`, `archive-result`, `url-import` | Import/archive dialogs and the completed Notes.zip |
-| `media-preview`, `video-continue`, `video-settings`, `image-preview`, `audio-preview` | Current player, Continue, built-in settings, images and audio |
+| `media-preview`, `video-continue`, `video-settings`, `image-preview`, `audio-preview` | Player at capture time, Continue, built-in settings, images and audio |
 | `pdf-reader` | PDF reader |
 | `preloads`, `performance-overview`, `performance-resources` | Local demo cache coverage and illustrative resource/traffic readings |
 | `cache-settings`, `transfer-settings`, `thumbnail-rebuild` | Local demo configuration and rebuild confirmation |

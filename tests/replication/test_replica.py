@@ -148,9 +148,10 @@ class Transport:
             )
         return result
 
-    async def pinned_message(self, channel):
-        await self.inspect(channel, writable=False)
-        return self.remote.pins.get(channel)
+    async def pinned_message(self, channel, *, writable_if_unpinned=False):
+        pinned = self.remote.pins.get(channel)
+        await self.inspect(channel, writable=writable_if_unpinned and pinned is None)
+        return pinned
 
     async def verify(self, channel, message_id, expected_size):
         await self.inspect(channel)
@@ -2855,6 +2856,59 @@ async def test_discovery_flood_wait_stops_other_bots_and_keeps_retry_time(tmp_pa
 
 
 @pytest.mark.asyncio
+async def test_discovery_keeps_observed_pin_when_another_bot_reports_no_pin(tmp_path):
+    from pydantic import SecretStr
+
+    configured, store, remote, replica, _ = setup(tmp_path)
+    primary = configured.bot_tokens[0]
+    spare = "345678:" + "z" * 30
+    replica.settings = configured.model_copy(
+        update={"bot_tokens_csv": SecretStr(f"{primary},{spare}")}
+    )
+
+    class ContradictoryProbe(DiscoveryTransport):
+        async def pinned_message(self, channel, **kwargs):
+            return 901 if self.token == primary else None
+
+        async def download(self, *args, **kwargs):
+            raise ReplicaTransportError(
+                "The observed pin is unavailable.", "REPLICA_MESSAGE_MISSING"
+            )
+
+    replica.factory = lambda settings, token: ContradictoryProbe(
+        remote, settings, token
+    )
+    try:
+        with pytest.raises(ReplicaTransportError) as caught:
+            await replica.discover_backup()
+        assert caught.value.code == "REPLICA_MESSAGE_MISSING"
+        assert replica.journal.get("candidate") is None
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_clean_startup_only_clears_errors_from_discovery(tmp_path):
+    _, store, _, replica, _ = setup(tmp_path)
+    failure = ReplicaTransportError("Channel access was lost.", "REPLICA_ACCESS")
+    try:
+        replica._record_failure(failure, startup_discovery=True)
+        replica.clear_startup_discovery_failure()
+
+        status = replica.status()
+        assert status["phase"] == "disabled"
+        assert status["error"] is None
+        assert status["report"][-1]["message"] == "Channel access was lost."
+
+        replica._record_failure(failure)
+        current = replica.status()["error"]
+        replica.clear_startup_discovery_failure()
+        assert replica.status()["error"] == current
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
 async def test_discovery_without_a_pin_starts_a_new_drive(tmp_path):
     _, store, remote, replica, _ = setup(tmp_path)
     replica.factory = lambda settings, token: DiscoveryTransport(
@@ -2863,6 +2917,78 @@ async def test_discovery_without_a_pin_starts_a_new_drive(tmp_path):
     try:
         assert await replica.discover_backup() is False
         assert replica.journal.get("candidate") is None
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_discovery_without_a_pin_requires_write_permissions(tmp_path):
+    _, store, remote, replica, _ = setup(tmp_path)
+
+    class ReadOnlyChannel(DiscoveryTransport):
+        async def inspect(self, channel, *, writable=True):
+            if writable:
+                raise ReplicaTransportError(
+                    "The bot cannot write to the storage channel.",
+                    "REPLICA_PERMISSIONS",
+                )
+            return await super().inspect(channel, writable=False)
+
+    replica.factory = lambda settings, token: ReadOnlyChannel(remote, settings, token)
+    try:
+        with pytest.raises(ReplicaTransportError) as caught:
+            await replica.discover_backup()
+        assert caught.value.code == "REPLICA_PERMISSIONS"
+        assert replica.journal.get("candidate") is None
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_discovery_refuses_an_authenticated_backup_for_another_channel(tmp_path):
+    from tgdrive.settings.managed_settings import SettingsProblem
+
+    configured, store, remote, replica, config = setup(tmp_path)
+    try:
+        await replica._sync(config)
+        source = configured.storage_channel
+        unrelated = -1009999999999
+        archive = remote.messages[source, remote.pins[source]]
+        remote.pins[unrelated] = remote.new_message(unrelated, archive)
+        replica.settings = configured.model_copy(update={"storage_channel": unrelated})
+        replica.factory = lambda settings, token: DiscoveryTransport(
+            remote, settings, token
+        )
+
+        with pytest.raises(SettingsProblem) as caught:
+            await replica.discover_backup()
+        assert caught.value.code == "REPLICA_SOURCE_MISMATCH"
+        assert replica.journal.get("candidate") is None
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_discovery_refuses_to_initialize_with_an_unrecognized_pin(tmp_path):
+    configured, store, remote, replica, _ = setup(tmp_path)
+    channel = configured.storage_channel
+    remote.pins[channel] = remote.new_message(channel, b"ordinary pinned document")
+
+    class UnrecognizedPin(DiscoveryTransport):
+        async def download(self, channel, message_id, destination, **kwargs):
+            raise ReplicaTransportError(
+                "The pinned message is not a TGDrive recovery checkpoint.",
+                "REPLICA_DOCUMENT_TYPE",
+            )
+
+    replica.factory = lambda settings, token: UnrecognizedPin(remote, settings, token)
+    before = dict(remote.messages)
+    try:
+        with pytest.raises(ReplicaTransportError) as caught:
+            await replica.discover_backup()
+        assert caught.value.code == "REPLICA_DOCUMENT_TYPE"
+        assert replica.journal.get("candidate") is None
+        assert remote.messages == before
     finally:
         await dispose(replica, store)
 

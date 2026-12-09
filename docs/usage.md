@@ -2,22 +2,22 @@
 
 [Docs home](README.md) · [Setup](setup.md) · [First-use essentials](new-user-guide.md) · [Troubleshooting](operations.md#troubleshooting)
 
-Start in **My Files**: upload a small file, open it, then try sharing it.
-[Watch the walkthroughs](showcase.md) if you prefer a visual introduction.
-If login fails, focus returns to the password field so you can correct it.
+Use these guides after [setting up your drive](setup.md). The steps follow
+v2.3. For v2.2.0, use the [tagged user guide](https://github.com/TechShreyash/TGDrive/blob/v2.2.0/docs/usage.md).
 
-| Task | Jump to |
+| I want to | Start here |
 | --- | --- |
-| Add files | [Upload](#upload-files-or-folders) · [Resume an upload](#can-i-close-the-tab) |
-| Find or use files | [Browse](#browse-and-organize) · [Preview and download](#open-preview-and-download) |
-| Give someone access | [Share links](#share-and-revoke) · [Embed](#embed-a-file-or-folder-in-a-website) |
-| Other ways to import | [URL](#import-from-a-url) · [Torrent](#import-a-torrent-or-magnet-link) · [Telegram bot](#upload-through-your-telegram-bot) |
-| Manage work | [Transfers](#transfer-history) · [Logs](#read-logs) · [Preloads](#preload-a-file-for-smoother-playback-and-downloads) · [Settings](#settings-and-connections) |
+| Add files | [Upload files or folders](#upload-files-or-folders) · [Recover an interrupted upload](#recover-an-interrupted-upload) |
+| Find files | [Browse](#browse-and-organize) · [Search](#search) · [Open Recent](#recent) |
+| Use my files | [Preview or download](#open-preview-and-download) · [Create or extract an archive](#create-zips-and-extract-archives) · [Supported formats](formats.md) |
+| Give someone access | [Share and revoke](#share-and-revoke) · [Embed a file or folder](#embed-a-file-or-folder-in-a-website) |
+| Import files | [From a URL](#import-from-a-url) · [From a torrent](#import-a-torrent-or-magnet-link) · [From a Telegram bot](#upload-through-your-telegram-bot) |
+| Check what happened | [Transfers](#transfer-history) · [Logs](#read-logs) · [Troubleshoot playback](#video-wont-start-or-keeps-buffering) |
 
 ## Upload files or folders
 
 1. Open the destination folder in **My Files**.
-2. Choose **New → Upload files** or **New → Upload folder**, or drag files into the file area.
+2. Choose **New → Upload Files** or **New → Upload Folder**, or drag files into the file area.
 3. For a folder, review and confirm the upload summary.
 4. Follow **Transfers**. Keep the tab open until **You can close this tab**;
    keep your originals until **Completed**.
@@ -69,13 +69,25 @@ status button.
 | **You can close this tab** | Close it if you like; TGDrive must keep running to finish |
 | **Completed** | This upload no longer needs its source file |
 
-To resume, choose **Choose files / Choose folder / Choose file** in the existing
-batch and select the same originals. TGDrive checks confirmed bytes and sends
-what is missing while the same server process is running. Reselecting a folder
-skips files already received, active, completed or cancelled. Different names,
-sizes and unrelated files are unmatched. If TGDrive itself stops or restarts,
-check **Transfers** for the failed row and **My Files** for any file that was
-already saved. Start a new upload for any missing file.
+### Recover an interrupted upload
+
+For v2.3, choose the path that matches the interruption.
+
+- **The tab closed or the network dropped while TGDrive kept running.** Open
+  the existing upload in **Transfers**. Use **Retry** if the original is
+  still available in the browser. When asked, choose **Choose Files**,
+  **Choose Folder**, or **Choose File** and reselect the same originals.
+  TGDrive checks the confirmed bytes before continuing.
+- **TGDrive stopped or restarted.** Check the task in **Transfers**, then look
+  in **My Files** for files already saved. Unfinished uploads become
+  **Failed**. Start a new upload for each missing file.
+
+After selecting a folder for an existing upload, check the match results.
+Files already received, active, completed, or cancelled are skipped.
+Different names, sizes, and unrelated files show as unmatched. Keep your
+originals until the upload is **Completed**.
+
+On v2.2.0, follow the [version-specific shutdown and restart guidance](https://github.com/TechShreyash/TGDrive/blob/v2.2.0/docs/operations.md#after-a-shutdown-crash-or-network-loss).
 
 Temporary connection/server errors retry automatically after an upload session
 is confirmed. Keep the tab and originals available. If retries stop, use **Retry**
@@ -129,13 +141,17 @@ to configure the two directions independently.
 
 ## Browse and organize
 
+Open **My Files** to see your folders and files. Choose **List** to compare
+names, dates, or sizes, or **Grid** to browse covers. Your browser remembers
+the view you select.
+
 | Action | How |
 | --- | --- |
 | Open | Double-click with a mouse, press Enter on a focused name, or tap on touch |
 | Return to a listing | Use browser Back and Forward after opening a folder or preview. TGDrive restores the page and focuses the item when it is still available. |
 | Select an item | Click with a mouse or touch and hold. On a public link, a mouse click focuses the name. |
 | Select several items | Click an item, then Shift-click another to select the range on the current page. Ctrl-click (Command-click on Mac) adds or removes an item. You can also choose **Select** or touch and hold an item, then use the rows or checkboxes. **Done** or Escape clears selection. |
-| Create a folder | **New → New folder** |
+| Create a folder | **New → New Folder** |
 | Rename, move or trash | Item menu or selection actions |
 | Sort/change view | Name, Date Added or File Size; List/Grid; **View and sort** on phones |
 | Filter by type | Chips above the list or **All types** when the file area is narrow. The control shows the active filter. |
@@ -146,10 +162,8 @@ folders load 200 items first and more as you page. Sort and type filters apply
 to the whole folder and return to page 1. Until a folder is fully loaded, every
 type chip stays visible; a filter with no matches shows **Choose All to see
 everything in this folder**. Open **Recent** to find files you recently added
-or opened. A new browser opens in List view and remembers your choice when you
-switch views. Grid shows the file name, preview, and actions. It fits
-up to five cards per row and uses fewer columns as the available space narrows.
-Use List to compare file sizes and added dates. Name conflicts offer
+or opened. Grid fits up to five cards per row and uses fewer columns as the
+available space narrows. Name conflicts offer
 **keep both** or **skip**.
 
 If a search has no results, **Back to folder** returns to the folder where
@@ -212,6 +226,13 @@ available.
 
 ### Search
 
+1. Open search in **My Files**, or press **/**. On a phone, tap the search icon.
+2. Enter the start of a word in the filename, then open a match. If results
+   are capped, add another word to narrow the search.
+3. To return to your starting folder, choose **Clear Search** beside the search
+   field or press Escape while the field has focus. If there are no matches,
+   you can also choose **Back to folder**.
+
 Search finds names, not document contents. It matches the **start of words**,
 ignoring case and accents: `frie` finds *Frieren*. Names split at spaces,
 punctuation, camelCase and letter/digit changes, so `s04e03`, `1080` and `x265`
@@ -226,30 +247,17 @@ outside a text field. Switching pages clears the query. On phones, use the searc
 
 ## Open, preview, and download
 
-Open a file to preview; **Download** gets the original. Escape or browser Back
-closes the preview. When a format has no browser preview, the file details put
-**Download File** above the metadata. In a very short window, the download
-action comes before the file details. If a preview fails, **Try Preview Again**
-or **Reload Viewer** appears above the error details. Use fullscreen where supported.
+1. In **My Files** or a shared folder, open the file. Use Escape or browser
+   Back to return to the listing.
+2. Choose **Download** in the preview toolbar or in the file's action menu.
+   The toolbar control is labeled **Download Original** for assistive
+   technology. A file without a browser preview shows **Download File** in its
+   details.
+3. If opening the file fails, choose **Try Preview Again** or **Reload Viewer**
+   when offered. See [supported file previews](formats.md#file-previews)
+   to check which viewer is available.
 
-Video playback uses the original upload at its stored resolution. If the player
-cannot decode a file on your device, download it to watch in a video app. If a
-wait persists or playback fails, open **Playback Diagnostics** from the player
-or its Settings menu. Copy the report or take a screenshot of the report dialog
-and use **Report Playback Issue** to share it with TGDrive maintainers.
-
-| File | Preview |
-| --- | --- |
-| Images, including SVG | Image viewer |
-| PDF up to 256 MiB | Page box, zoom menu with Fit width and Fit page |
-| Video/audio | Player with available track and subtitle controls |
-| Supported text/code | Read-only text, first 256 KiB |
-| ZIP | Browse files and nested folders without extracting; file sizes and password-protected entries are shown |
-| Word, Excel, PowerPoint, OpenDocument, ebooks, comics, and other unsupported formats | Original download |
-
-Markdown previews render headings, lists, emphasis and code. Use Show source
-to read the original markup. The preview displays external image captions and
-link text without loading external resources.
+For Markdown files, **Show source** switches from rendered text to markup.
 
 To add, change, or remove a PDF password, choose **PDF password** from the
 file's actions. Enter the current password when changing or removing it.
@@ -257,12 +265,6 @@ TGDrive saves a protected or unlocked copy in the same folder and keeps
 the original. If the current password is incorrect, open **Transfers** and
 choose **Retry** to enter the passwords again. If TGDrive restarted, choose
 **PDF password** from the original again. PDFs up to 256 MiB are supported.
-
-ZIP previews read directory metadata rather than file contents. They support
-single-volume ZIP/ZIP64 archives with up to 10,000 entries and a 2 MiB directory.
-Encrypted file contents can still be listed when their directory is readable;
-the preview does not unlock or extract them. Download the original if its
-directory is damaged, encrypted or exceeds these preview limits.
 
 Videos open paused; opening a file never starts playback. Once a saved position
 is known, **Play** resumes there. Use the timeline to return to the beginning. A
@@ -275,9 +277,13 @@ read offers retry without replacing the old bookmark.
 
 Signed-in owners and demo administrators save video and PDF positions in MongoDB
 for continuation on another device, including independently authenticated shared
-or embedded viewers. Share tokens alone grant no access to owner progress.
-Anonymous shares and public-demo sessions keep separate browser-local progress;
-existing local positions are not imported into owner history.
+or embedded viewers. Starting playback or navigating a PDF in a new viewer
+hands off saving progress to that tab or device. Closing the previous viewer
+leaves the new bookmark intact.
+
+Anonymous shares and public-demo sessions keep separate browser-local progress.
+Each scope hands off saving between tabs in the same browser profile and origin.
+Share tokens alone grant no access to owner progress.
 
 A thin bar along a video thumbnail's bottom shows its saved position relative to
 its duration, **not which sections were watched**. Old local time-only bookmarks
@@ -296,22 +302,22 @@ can show a frame from the midpoint. Larger videos show the opening frame so
 playback can use the same bytes.
 [Poster storage, fallback and limits](thumbnails.md#video-posters).
 
-Loading/buffering can reflect Telegram waits, network speed or device decoding.
-Image/audio previews retry a full Telegram queue at most twice while open; then
-use **Try Preview Again**. Other failures need manual retry. Downloads use the
-browser's controls and need it connected; they have no saved server queue position
-after restart. [Playback and delivery policy](performance.md#video-controls-and-startup).
+### Video won't start or keeps buffering
 
-Some MKVs with ASS/SSA subtitles and embedded fonts need additional reads and
-initialization before playback. File layout, seek cues and selected tracks
-matter; there is no fixed startup-byte requirement ([Matroska ordering](https://www.matroska.org/technical/ordering.html)
-and [font attachments](https://www.matroska.org/technical/attachments.html)).
-[Preload file](#preload-a-file-for-smoother-playback-and-downloads) can help when
-Telegram retrieval is the bottleneck. Server delivery and browser decoding still
-take time; a fully cached file does not guarantee instant playback.
+TGDrive plays the uploaded video at its stored resolution using the uploaded
+bytes. A wait can come from Telegram, the network, or decoding on your device.
 
-PDFs request sections as needed rather than automatically
-preloading the whole file. [Reader controls and limits](reading.md).
+1. Open **Playback Diagnostics** in the player or in **Settings**. Check the
+   current status and playback readings.
+2. If the connection is slow or Telegram is busy, try [preloading the file](#preload-a-file-for-smoother-playback-and-downloads)
+   where available. If decoding is the problem, use **Download** in the preview
+   toolbar and open the file in a player that supports it.
+3. If the failure persists, choose **Copy Report** or take a screenshot of
+   the report dialog. Select **Report Playback Issue** to share it with TGDrive
+   maintainers. Include what you were doing when playback stalled.
+
+[Playback and delivery policy](performance.md#video-controls-and-startup) ·
+[Supported previews](formats.md#file-previews) · [PDF reader](reading.md)
 
 <details>
 <summary>Video and keyboard controls</summary>
@@ -336,7 +342,8 @@ Telegram may not create alternatives.
 
 Hover the seek bar for frame previews. Playback buffers ahead and can start
 before the whole file arrives. **Software decoding on this device** can limit
-playback even with a fast connection; use **Download Original** for another player.
+playback even with a fast connection. Use **Download** to open the original in
+another player.
 [Buffering and chapter preview details](performance.md#video-controls-and-startup).
 
 </details>
@@ -355,7 +362,8 @@ loading.
 
 1. Use the item's share action and optionally add a label.
 2. Choose an expiry: one, seven or 30 days, no expiry, or a custom date/time.
-3. Copy the link. Review, edit, copy or revoke it later in **Shared Links**.
+3. Copy the link. Open it in a private browser window to see what the recipient
+   can access. Review, edit, copy or revoke it later in **Shared Links**.
 
 Custom expiry uses the installation timezone shown beside the date/time field,
 including when editing a link. If a clock change skips that time or makes it
@@ -459,8 +467,8 @@ Telegram outage while TGDrive is reachable.
 
 ## Transfer history
 
-Running and queued transfers use compact rows above the history filters. While
-uploads are active, the Transfers page shows one tab notice for the queue.
+Open **Transfers** to see what's running, what finished, and which items need
+attention. Select a finished task to find the saved file or see how to retry.
 
 **Transfers** lists **Running** and **Queued**, then history once a task finishes.
 On narrow screens, use the chevron beside a long filename to read its full name.
@@ -528,23 +536,12 @@ TGDrive uses the password for that attempt. If the password is wrong, TGDrive
 removes the partial extraction and keeps the downloaded ZIP for retry.
 Open **Transfers** and choose **Retry** to enter the password again.
 
-| Extract | Extensions |
-| --- | --- |
-| ZIP, 7-Zip, RAR | `.zip`, `.7z`, `.rar` |
-| TAR | `.tar` |
-| Compressed TAR | `.tar.gz` / `.tgz`, `.tar.bz2` / `.tbz` / `.tbz2`, `.tar.xz` / `.txz`, `.tar.zst` / `.tzst` |
-| Single compressed file | `.gz`, `.bz2`, `.xz`, `.zst` |
+See [supported extraction formats](formats.md#archive-extraction).
 
 Follow, retry or cancel in **Transfers**. Accepted jobs continue with the tab
 closed while TGDrive runs. Work downloads source bytes and uploads outputs,
 using temporary server disk and Telegram bandwidth. Outputs in a shared folder
 inherit its access; review the warning.
-
-Split archives, encrypted formats other than ZIP, unsafe or duplicate paths,
-links and empty regular files are rejected. Some RAR features and large
-dictionaries are unsupported.
-ZIP creation uses no compression. Docker includes the archive reader; other
-installations need libarchive.
 
 Files already saved stay in My Files after a failure or cancellation. While TGDrive
 keeps running, you can retry a failed job from Transfers. If TGDrive restarts before
@@ -648,12 +645,12 @@ My Files for a saved copy and use **New → Upload from URL** to start again.
 
 ## Import a torrent or magnet link
 
-Choose **New → Import torrent** in the destination folder. Paste a magnet or
-public HTTP(S) `.torrent` URL. For a torrent with several files, TGDrive reads
-its file list first and asks in **Transfers** which files to import: all are
-selected; untick the ones you don't want, then choose **Import N files**. Only
-the chosen files are downloaded, reserve temporary space and are saved, keeping
-their nested folders; a folder torrent creates its own root.
+1. In the destination folder, choose **New → Import torrent** and paste a
+   [supported magnet link or public torrent URL](formats.md#torrents-and-magnet-links).
+2. For a torrent with several files, open **Transfers** after TGDrive reads
+   the file list. Keep the files you want selected and choose **Import N files**.
+3. Follow the import in **Transfers**. Saved files appear in **My Files** with
+   their nested folders. A folder torrent creates its own root.
 
 Transfers shows metadata discovery, downloading, then Telegram uploading.
 You can close the tab while TGDrive runs. The chosen files need temporary
@@ -720,15 +717,10 @@ settings service is admitted.
 
 ### Storage and backup
 
-**Backups → Saved to MongoDB** confirms the catalog is saved, not that
-unfinished uploads are complete. **Temporary storage** holds unfinished work on
-server disk, not your total Telegram storage.
-
-**Back Up Now** creates one encrypted recovery file. Automatic copies normally
-run daily without an independent channel, including unchanged catalogs;
-independent protection batches changes.
-Each backup is pinned in your channel and opens only with your encryption key.
-[Backup setup and restore](backup-recovery.md).
+**Backups → Saved to MongoDB** describes catalog persistence. Use **Back Up Now**
+to request a Telegram backup, then [check its confirmation status](backup-recovery.md#how-backups-work).
+**Temporary storage** holds unfinished work on server disk. See the
+[staging limits](reference.md#file-capacity-staging-and-work-limits).
 
 ## Upload through your Telegram bot
 

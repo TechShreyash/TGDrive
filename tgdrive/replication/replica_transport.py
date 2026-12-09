@@ -416,6 +416,10 @@ class ReplicaTransport:
         return self._client
 
     async def inspect(self, channel: int, *, writable: bool = True) -> dict:
+        chat, _ = await self._inspect_channel(channel, writable=writable)
+        return {"id": channel, "title": str(chat.title)[:256], "private": True}
+
+    async def _inspect_channel(self, channel: int, *, writable: bool):
         self._ready()
         channel = _channel(channel)
         async with self._guard(25):
@@ -475,39 +479,45 @@ class ReplicaTransport:
                     "again as an administrator before resuming.",
                     "REPLICA_ACCESS",
                 )
-            rights = getattr(chat, "admin_rights", None)
-            creator = getattr(chat, "creator", False)
-            required = ("post_messages", "edit_messages", "delete_messages")
-            if not creator and (
-                rights is None
-                or (
-                    writable
-                    and not all(getattr(rights, key, False) for key in required)
-                )
+            self._require_channel_permissions(chat, writable=writable)
+            return chat, result.full_chat
+
+    @staticmethod
+    def _require_channel_permissions(chat, *, writable: bool) -> None:
+        rights = getattr(chat, "admin_rights", None)
+        creator = getattr(chat, "creator", False)
+        required = ("post_messages", "edit_messages", "delete_messages")
+        if not creator and (
+            rights is None
+            or (writable and not all(getattr(rights, key, False) for key in required))
+        ):
+            raise ReplicaTransportError(
+                "Add the backup bot as an administrator in both private "
+                "channels with post, edit and delete permissions.",
+                "REPLICA_PERMISSIONS",
+            )
+
+    async def pinned_message(
+        self, channel: int, *, writable_if_unpinned: bool = False
+    ) -> int | None:
+        """Read the current pin and validate the channel from the same response."""
+        async with self._lock, self._guard(25):
+            chat, full = await self._inspect_channel(channel, writable=False)
+            if (
+                type(getattr(full, "id", None)) is not int
+                or full.id != utils.resolve_id(channel)[0]
+                or not hasattr(full, "pinned_msg_id")
             ):
                 raise ReplicaTransportError(
-                    "Add the backup bot as an administrator in both private "
-                    "channels with post, edit and delete permissions.",
-                    "REPLICA_PERMISSIONS",
+                    "Telegram returned incomplete or mismatched channel details.",
+                    "REPLICA_CHANNEL_UNVERIFIED",
                 )
-            return {"id": channel, "title": str(chat.title)[:256], "private": True}
-
-    async def pinned_message(self, channel: int) -> int | None:
-        """Read only the current channel pin, never history or a search result."""
-        self._ready()
-        channel = _channel(channel)
-        async with self._lock, self._guard(25):
-            await self.inspect(channel, writable=False)
-            peer = await self._peer(channel)
-            input_channel = utils.get_input_channel(peer)
-            assert input_channel is not None
-            result = await self._request(
-                "channels.getFullChannel",
-                self._client,
-                functions.channels.GetFullChannelRequest(input_channel),
-            )
-            identity = getattr(result.full_chat, "pinned_msg_id", None)
-            return None if identity is None else _message(identity)
+            identity = full.pinned_msg_id
+            if identity is not None:
+                return _message(identity)
+            if writable_if_unpinned:
+                self._require_channel_permissions(chat, writable=True)
+            return None
 
     @staticmethod
     def _document(channel: int, message_id: int, message):

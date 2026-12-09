@@ -1,49 +1,54 @@
-<h1><img src="../website/public/static/brand/tgdrive-icon.svg" alt="" width="36" height="36"> TGDrive documentation</h1>
+# TGDrive documentation
 
-New to TGDrive? [Learn the essentials](new-user-guide.md) or
-[try the demo](usage.md#try-the-public-demo).
+These docs describe **v2.3 on `dev`**. For an existing release, use the docs
+from its tag. [Published v2.2.0 docs](https://github.com/TechShreyash/TGDrive/tree/v2.2.0/docs)
 
-These guides cover TGDrive 2.3 with MongoDB. Use the guides and Compose files
-bundled with your selected release; do not mix older source with 2.3 instructions.
-Stable `main` follows published releases; `dev` may be unstable.
+## Install
 
-For your own installation:
+- [Build v2.3 on your computer](setup.md) and verify your first upload and download.
+- Deploy with [Coolify](setup.md#coolify) or
+  [Docker Compose behind your own HTTPS proxy](setup.md#docker-compose-on-a-server).
+- [Compare hosting options](hosting.md#local-computer-or-server).
 
-1. **Install:** choose local, Coolify or server Compose in [Setup](setup.md).
-2. **Verify:** sign in, test upload/download and confirm persistence and a backup
-   using [first-login checks](setup.md#5-open-your-drive).
-3. **Use:** [upload, browse, preview and share](usage.md).
-4. **Protect:** save the [off-host recovery material](backup-recovery.md#save-off-host-recovery-material)
-   and follow [backup and recovery](backup-recovery.md).
+## Use TGDrive
 
-For other tasks:
+- [Try the public demo](usage.md#try-the-public-demo) or
+  [see screenshots and walkthroughs](showcase.md).
+- [Upload files or folders](usage.md#upload-files-or-folders),
+  [browse and organize](usage.md#browse-and-organize), and
+  [follow transfers](usage.md#transfer-history).
+- Import from a [URL](usage.md#import-from-a-url),
+  [torrent or magnet link](usage.md#import-a-torrent-or-magnet-link), or
+  [Telegram bot](usage.md#upload-through-your-telegram-bot).
+- [Preview and download](usage.md#open-preview-and-download),
+  [read PDFs](reading.md), or
+  [create ZIPs and extract archives](usage.md#create-zips-and-extract-archives).
+- [Share or revoke a link](usage.md#share-and-revoke),
+  [embed a viewer](usage.md#embed-a-file-or-folder-in-a-website), or
+  [list files from your own software](api.md#list-files-from-your-own-software).
 
-| I want to… | Read |
-| --- | --- |
-| See the app first | [Screenshots and walkthroughs](showcase.md) |
-| Restart, update, move or fix the app | [Operations](operations.md) |
-| Adjust limits or investigate slowness | [Configuration](configuration.md) · [Capacity guide](performance-tuning.md) |
+## Run and recover
 
-For specific tasks: [PDF reader](reading.md), [thumbnails and video posters](thumbnails.md),
-[archives](usage.md#create-zips-and-extract-archives),
-[torrents](usage.md#import-a-torrent-or-magnet-link),
-[embeds](usage.md#embed-a-file-or-folder-in-a-website),
-[public demo settings](configuration.md#public-demo-mode).
+- [Monitor, restart, or move TGDrive](operations.md) and
+  [troubleshoot problems](operations.md#troubleshooting).
+- [Back up or recover a drive](backup-recovery.md) and
+  [upgrade or roll back](operations.md#upgrade-and-rollback).
+- [Change settings](configuration.md),
+  [diagnose load and choose capacity](performance-tuning.md), or
+  [manage video posters and thumbnails](thumbnails.md).
 
-<details>
-<summary>Contributor and technical documentation</summary>
+## Contribute
 
-| Topic | Guide |
-| --- | --- |
-| Components, data flow and durability | [Architecture](architecture.md) |
-| Environment variables and security | [Configuration reference](reference.md) |
-| HTTP endpoints for API clients | [API reference](api.md) |
-| Cache, scheduling and bottlenecks | [Performance policies](performance.md) |
-| Source layout, frontend contracts, builds and validation | [Development](development.md) |
-| Source artifacts and release checks | [Release verification](release.md) |
-| Implemented features and remaining gaps | [Roadmap](roadmap.md) |
-| Record or replace screenshots and videos | [Media capture guide](assets/README.md) |
+- [Contributing guide](../CONTRIBUTING.md) · [Development guide](development.md) ·
+  [Verify a change](verify.md)
+- [Release verification](release.md) · [Media capture guide](assets/README.md) ·
+  [Roadmap](roadmap.md) · [Agent instructions](../AGENTS.md)
 
-Start with the [contributing guide](../CONTRIBUTING.md). AI coding agents also follow [AGENTS.md](../AGENTS.md).
+## Learn
 
-</details>
+Start with [how TGDrive works](new-user-guide.md). For implementation details,
+see [architecture](architecture.md) and [performance policies](performance.md).
+
+## Reference
+
+[Settings, limits, and security](reference.md) · [Supported formats](formats.md) · [HTTP API](api.md)

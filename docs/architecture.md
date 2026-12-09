@@ -177,11 +177,12 @@ indexes. Those initial connections are active in the same process.
 All drive state, including the independent backup journal, lives in MongoDB.
 The same environment and `MONGODB_URI` on another server reopens the same
 drive with its backup channel configuration and copy progress.
-Nothing on the local volume decides whether a drive exists. When MongoDB is
-empty, startup checks the backup pin in the storage channel. It opens
-**Restore drive** while a backup exists or the pin cannot be checked. It
-creates a new drive after confirming there is no backup pin. An existing
-catalog remains available for metadata operations during a Telegram outage.
+MongoDB holds the drive identity. When MongoDB lacks a catalog, startup
+[checks the backup pin](#database-safety-copies-and-security) to route to
+recovery or initialize a new drive. Successful initialization clears the
+earlier discovery error from current status and retains it in backup activity.
+An existing catalog remains available for metadata operations during a Telegram
+outage.
 To start over on purpose, use **Start new drive** (see
 [backup and recovery](backup-recovery.md#start-a-new-drive)).
 
@@ -693,10 +694,10 @@ reusing server blocks.
 
 ## Media and performance
 
-Uploads retain original document bytes. Text previews read at most 256 KiB;
-local PDF.js uses bounded lazy ranges up to 256 MiB; SVG uses a passive image;
-video uses the local Movi/WASM player. Unsupported files retain original downloads.
-Quality choices exist only for representations actually present in Telegram.
+Uploads retain original document bytes. Text previews read a bounded prefix,
+local PDF.js reads lazy ranges, SVG uses a passive image, and video uses the
+local Movi/WASM player. Quality choices reflect representations stored in
+Telegram. See [supported previews and limits](formats.md#file-previews).
 
 Staged video uploads produce a small thumbnail and a larger poster from one
 selected picture. The poster is a separate ordinary Telegram document, tracked
@@ -720,15 +721,23 @@ guarantee codec/device playback speed.
 
 The enhanced preview stores owner and independently authenticated demo-admin
 watch positions on the file's MongoDB node. A share token alone cannot access
-that progress. Writes use an ordered session; a newer writer supersedes earlier
-writers. Regular saves coalesce at the server's
-interval, with a best-effort closing save. Positions follow stable catalog IDs
-across renames, moves and quality changes. V2 recovery snapshots include saved
+that progress. Starting a writer requires the opaque generation observed before
+activation. A passive preview refreshes the observed generation on foreground.
+Play captures that observation immediately, including while the saved position
+is still loading. A later response cannot confer ownership on that earlier
+action. The transaction rejects a stale generation and a successful handoff
+blocks all later saves from the old writer, including close. Regular saves
+coalesce at the server's interval. Positions follow stable catalog IDs across
+renames, moves and quality changes. V2 recovery snapshots include saved
 progress, but can predate the latest position; activation invalidates writers.
 
-Anonymous share and public-demo progress stays in separate browser-local scopes,
-under `tgdrive.video.position.v2:<scope>:<file-id>`. Legacy browser keys are read
-only for local history and never imported into owner progress. Completion saves
+Anonymous share and public-demo progress stays in separate browser-local scopes.
+An IndexedDB transaction serializes ownership and bookmark writes across tabs
+for each file, reader type, and scope. Bookmarks still use local storage. An
+active reader also stages its final bookmark synchronously in its own slot so
+a page unload can preserve it. A cached page keeps its writer, and its next
+accepted save clears the checkpoint. The next handoff folds any remaining
+checkpoint into the same browser-local history. Legacy browser keys are read only for local history. Completion saves
 zero. Opening a preview does not autoplay or overwrite its bookmark. Known
 positions prepare a paused seek; an early Play never jumps when a late read
 arrives, instead offering an explicit choice. Progress failures do not block
@@ -736,14 +745,15 @@ playback or create a local fallback for owner history. See the
 [watch-position behavior and storage limits](usage.md#open-preview-and-download).
 
 PDF progress uses the same ordered owner-save boundaries with page/count metadata;
-restoration waits for document readiness and yields to user navigation. Neither
-progress kind advances catalog revision or independently triggers a backup.
+restoration waits for document readiness and yields to user navigation. An
+explicit page jump or scrolling to a different reading page claims the bookmark.
+Neither progress kind advances catalog revision or independently triggers a backup.
 Owner thumbnail summaries batch at most 128 visible IDs without media reads;
 public thumbnail views use scoped local progress, even with owner cookies.
 
 ## PDF and ZIP preview internals
 
-PDF.js retains a source buffer up to the **256 MiB** file limit. HTTP requests use
+PDF.js retains a source buffer up to the [PDF file limit](formats.md#file-previews). HTTP requests use
 at most **1 MiB** ranges with **two** reader requests active. Combined active
 response buffers normally stay within **64 MiB**; a larger metadata request runs
 alone, bounded by source size. Queued requests hold descriptors, not response
@@ -753,8 +763,8 @@ guarantee a complex PDF will fit every device's memory.
 
 ZIP previews list directory entries without extracting payloads. The worker reads
 up to **32 MiB** through aligned **1 MiB** blocks and keeps four blocks in memory.
-It validates the central directory before allocating entries, with limits of
-**10,000 entries** and **2 MiB** for the directory. There are two parser slots and
+It enforces the [ZIP listing limits](formats.md#file-previews) while validating
+the central directory before allocating entries. There are two parser slots and
 16 pending requests. The parser has a **45-second** timeout within a **55-second**
 route deadline. On systems that support resource limits, the subprocess has
 **384 MiB** of address space and **10 seconds** of CPU time.
@@ -839,11 +849,12 @@ message after restart with surviving MongoDB. Provider retry deadlines survive
 restart and delay both first-send and already-sent pin retries. Scheduled standalone backups run
 at the configured interval even when the catalog is unchanged.
 
-On startup with an empty MongoDB, TGDrive reads the storage channel's pin with the
-env bot tokens. A readable backup opens the recovery screen for one-click
-restore. Missing/unrecognized pins can lead to initialization; a recognized
-backup that cannot be opened leaves the app in owner recovery mode. Discovery
-does not search the full channel history. Keep a downloaded copy and the
+On startup, an existing MongoDB drive follows normal catalog validation.
+With an empty MongoDB, TGDrive checks the storage channel's pin with the
+deployment bot tokens. An authenticated backup for that channel opens one-click
+restore. A writable channel with a confirmed absence of a pin allows new
+catalog initialization. An inconclusive check opens owner recovery and
+preserves existing data. Keep a downloaded copy and the
 [off-host recovery material](backup-recovery.md#save-off-host-recovery-material).
 Schema-4 databases upgrade before the encryption-key check; a missing check
 record after that is an error, not an instruction to erase the database.

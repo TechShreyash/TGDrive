@@ -17,6 +17,12 @@ from tgdrive.web.video_progress import _worker
 ORIGIN = {"Origin": "https://testserver"}
 
 
+def begin_session(client, url):
+    observed = client.get(url)
+    generation = observed.json().get("generation") if observed.is_success else None
+    return client.post(url, json={"expected_generation": generation}, headers=ORIGIN)
+
+
 def path(identity):
     return "/api/v1/files/" + identity + "/video-progress"
 
@@ -43,20 +49,19 @@ def video(app_client, monkeypatch):
 
 
 def test_two_authenticated_contexts_resume_but_old_writer_cannot_overwrite(video):
-    client, _store, identity, clock = video
+    client, _store, identity, _clock = video
     url = path(identity)
     login(client)
     with TestClient(client.app, base_url="https://testserver") as second:
         login(second)
         assert client.get(url).json() == {"progress": None}
-        first = client.post(url + "/session", json={}, headers=ORIGIN).json()
+        first = begin_session(client, url + "/session").json()
         assert first["save_interval_seconds"] == 5 and first["progress"] is None
         response = client.put(url, json=body(first["session_id"]), headers=ORIGIN)
         assert response.status_code == 200, response.text
         assert response.headers["cache-control"] == "no-store"
         assert second.get(url).json()["progress"]["position_seconds"] == 20
-        clock[0] += 1
-        writer = second.post(url + "/session", json={}, headers=ORIGIN).json()
+        writer = begin_session(second, url + "/session").json()
         assert writer["progress"]["position_seconds"] == 20
         stale = client.put(
             url, json=body(first["session_id"], 100, 10, final=True), headers=ORIGIN
@@ -91,10 +96,7 @@ def test_pacing_errors_do_not_consume_sequence_and_final_retry_is_idempotent(vid
     client, _store, identity, _clock = video
     login(client)
     url = path(identity)
-    writer = client.post(url + "/session", json={}, headers=ORIGIN).json()["session_id"]
-    limited = client.post(url + "/session", json={}, headers=ORIGIN)
-    assert limited.status_code == 429 and limited.headers["retry-after"] == "1"
-    assert limited.json()["code"] == "VIDEO_PROGRESS_RATE_LIMITED"
+    writer = begin_session(client, url + "/session").json()["session_id"]
     assert client.put(url, json=body(writer), headers=ORIGIN).status_code == 200
     limited = client.put(url, json=body(writer, 2, 30), headers=ORIGIN)
     assert limited.status_code == 429 and limited.headers["retry-after"] == "5"
@@ -104,6 +106,24 @@ def test_pacing_errors_do_not_consume_sequence_and_final_retry_is_idempotent(vid
     duplicate = client.put(url, json=body(writer, 2, 30, final=True), headers=ORIGIN)
     assert duplicate.json() == final.json()
     assert client.put(url, json=body(writer, 3, 40), headers=ORIGIN).status_code == 409
+
+
+def test_video_stale_activation_cannot_replace_a_new_writer(video):
+    client, _store, identity, _clock = video
+    login(client)
+    url = path(identity) + "/session"
+    first = client.get(url)
+    assert first.status_code == 200
+    assert first.json() == {"generation": None}
+    outdated = client.post(url, json={}, headers=ORIGIN)
+    assert outdated.status_code == 409
+    assert outdated.json()["code"] == "VIDEO_PROGRESS_REOPEN_REQUIRED"
+    assert client.get(url).json() == {"generation": None}
+    request = {"expected_generation": first.json()["generation"]}
+    assert client.post(url, json=request, headers=ORIGIN).status_code == 200
+    rejected = client.post(url, json=request, headers=ORIGIN)
+    assert rejected.status_code == 409
+    assert rejected.json()["code"] == "VIDEO_PROGRESS_SESSION_CHANGED"
 
 
 @pytest.mark.parametrize(
@@ -122,7 +142,7 @@ def test_invalid_progress_body_does_not_write(video, change):
     client, store, identity, _clock = video
     login(client)
     url = path(identity)
-    writer = client.post(url + "/session", json={}, headers=ORIGIN).json()["session_id"]
+    writer = begin_session(client, url + "/session").json()["session_id"]
     response = client.put(url, json=body(writer) | change, headers=ORIGIN)
     assert response.status_code == 422, response.text
     assert store.video_progress(identity) is None
@@ -133,7 +153,7 @@ def test_nonfinite_json_seconds_are_rejected_without_echo(video, number):
     client, store, identity, _clock = video
     login(client)
     url = path(identity)
-    writer = client.post(url + "/session", json={}, headers=ORIGIN).json()["session_id"]
+    writer = begin_session(client, url + "/session").json()["session_id"]
     raw = json.dumps(body(writer)).replace(
         '"position_seconds": 20', '"position_seconds": ' + number
     )
@@ -148,7 +168,7 @@ def test_share_authority_never_grants_progress_or_discloses_node_metadata(video)
     client, store, identity, _clock = video
     login(client)
     url = path(identity)
-    writer = client.post(url + "/session", json={}, headers=ORIGIN).json()["session_id"]
+    writer = begin_session(client, url + "/session").json()["session_id"]
     client.put(url, json=body(writer), headers=ORIGIN)
     folder = store.create_folder("/", "Shared")
     store.move("/" + identity, "/" + folder["id"])
@@ -158,7 +178,7 @@ def test_share_authority_never_grants_progress_or_discloses_node_metadata(video)
     assert client.get(url, params={"auth": share}).status_code == 403
     client.post("/api/logout", headers=ORIGIN)
     assert client.get(url, params={"auth": share}).status_code == 401
-    assert client.post(url + "/session", json={}, headers=ORIGIN).status_code == 401
+    assert begin_session(client, url + "/session").status_code == 401
     listing = client.post(
         "/api/getDirectory",
         json={"path": "/share_" + folder["id"], "auth": share},
@@ -174,9 +194,7 @@ def test_video_summary_batch_is_bounded_private_and_omits_unavailable_files(vide
     payload = {"file_ids": [identity]}
     assert client.post(route, json=payload, headers=ORIGIN).status_code == 401
     login(client)
-    writer = client.post(path(identity) + "/session", json={}, headers=ORIGIN).json()[
-        "session_id"
-    ]
+    writer = begin_session(client, path(identity) + "/session").json()["session_id"]
     saved = client.put(path(identity), json=body(writer), headers=ORIGIN).json()[
         "progress"
     ]
@@ -217,7 +235,7 @@ def test_public_demo_cannot_read_or_write_owner_progress(tmp_path, password, all
         assert sign_in(client, password).status_code == 200
         url = path(identity)
         read = client.get(url)
-        begin = client.post(url + "/session", json={}, headers=ORIGIN)
+        begin = begin_session(client, url + "/session")
         summaries = client.post(
             "/api/v1/video-progress/summaries",
             json={"file_ids": [identity]},
@@ -247,7 +265,10 @@ async def test_cancelled_progress_commit_is_drained_before_return(
     identity = store.add_file(
         "/", "movie.mp4" if kind == "video" else "reading.pdf", 7, 3
     )["id"]
-    writer = getattr(store, "begin_" + kind + "_progress")(identity)["session_id"]
+    generation = getattr(store, f"{kind}_progress_generation")(identity)
+    writer = getattr(store, f"begin_{kind}_progress")(identity, generation)[
+        "session_id"
+    ]
     entered, release = threading.Event(), threading.Event()
     update = store.db.nodes.update_one
 
@@ -305,7 +326,7 @@ def test_shared_browser_fixture_exposes_production_progress_routes():
         ).json()["seed"]
         identity = seed["video"].rsplit("/", 1)[-1]
         url = path(identity)
-        writer = client.post(url + "/session", json={}, headers=ORIGIN)
+        writer = begin_session(client, url + "/session")
         assert writer.status_code == 200, writer.text
         session = writer.json()["session_id"]
         assert (

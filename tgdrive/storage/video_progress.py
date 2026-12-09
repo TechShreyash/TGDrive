@@ -8,7 +8,6 @@ import re
 from tgdrive.core.errors import ValidationError
 
 SAVE_INTERVAL_SECONDS = 5
-SESSION_INTERVAL_SECONDS = 1
 MAX_SUMMARY_FILES = 128
 MAX_SEQUENCE = 2**53 - 1
 SESSION_PATTERN = r"[A-Za-z0-9_-]{32}"

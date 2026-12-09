@@ -630,9 +630,19 @@ export default function ChannelBackup({
                     </p>
                     {discoveryUnconfirmed && (
                         <div className="channel-backup-feedback">
+                            {state.error?.detail && (
+                                <ErrorNotice message={state.error.detail} />
+                            )}
                             {state.error?.code ===
                             "LEGACY_BACKUP_REQUIRES_UPGRADE" ? (
-                                <ErrorNotice message={state.error.detail} />
+                                <p>{state.error.action}</p>
+                            ) : state.error?.retry_at ? (
+                                <p>
+                                    Restart TGDrive after{" "}
+                                    {retryTime(state.error.retry_at)} to check
+                                    again. You can also inspect a saved recovery
+                                    file below.
+                                </p>
                             ) : (
                                 <p>
                                     Check access to the Telegram storage channel

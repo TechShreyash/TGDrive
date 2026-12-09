@@ -33,9 +33,9 @@ lives in `tgdrive/` and the React, Mantine and Vite frontend lives in `website/`
   checkout in the Linux filesystem.
 - Before UI work, read the [product brief](PRODUCT.md). Before changing transfer
   or recovery behavior, review the [architecture guide](docs/architecture.md).
-- For commits, pull requests, and documentation updates, follow the
-  [contribution guide](CONTRIBUTING.md). Update the relevant guide in the same
-  change when behavior, settings, defaults, or limits change.
+- For commits and pull requests, follow the [contribution guide](CONTRIBUTING.md).
+- For docs edits and changes to behavior, settings, defaults, limits, or UI,
+  follow the [docs standard](CONTRIBUTING.md#documentation) and [docs checks](docs/verify.md#check-docs-and-media).
 - Use the `tgdrive-release` skill for version bumps and releases. Major version
   bumps require the owner's direction. [Release procedure](docs/release.md)
 
