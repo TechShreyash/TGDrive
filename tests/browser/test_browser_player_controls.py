@@ -272,7 +272,7 @@ def test_seek_waits_for_delayed_decoded_audio_without_fake_buffer_percentage(
     )
     player.evaluate(
         """(el,latency)=>{
-      // Hold real software-decoded PCM briefly: the video source is already loaded.
+      // Hold real software-decoded PCM until the test checks the waiting state.
       const renderer=el.player.audioRenderer, render=renderer.renderPCM.bind(renderer);
       if(latency)renderer.expectedStartLead=()=>latency;
       let holding=true, pending=[];
@@ -285,15 +285,20 @@ def test_seek_waits_for_delayed_decoded_audio_without_fake_buffer_percentage(
         state:el.player.getState(),frames:el.player.videoRenderer.getQueueSize()
       }),50);
       el.addEventListener('seeking',()=>window.delayedAudio.events.push('seeking'));
-      setTimeout(()=>{
+      window.delayedAudio.release=()=>{
         holding=false;for(const frame of pending)render(frame);pending=[];
-      },1800);
+      };
       el.currentTime=2;
     }""",
         output_latency,
     )
     status = page.locator(".advanced-state")
     expect(status).to_be_visible(timeout=1500)
+    page.wait_for_function(
+        """() => window.delayedAudio.samples.filter(
+            sample => sample.audio === 0 && sample.frames > 0
+        ).length >= 10"""
+    )
     expect(status).not_to_contain_text("% buffered")
     expect(status).not_to_contain_text("s ahead")
     indicator = status.get_by_role("progressbar", name="Loading video")
@@ -308,6 +313,7 @@ def test_seek_waits_for_delayed_decoded_audio_without_fake_buffer_percentage(
     # Wait feedback never intercepts the controls or offers an early reload.
     expect(status.get_by_role("button", name="Try again")).to_have_count(0)
     page.screenshot(path=ARTIFACTS / "seek-waiting-for-real-audio.png", full_page=False)
+    page.evaluate("window.delayedAudio.release()")
     page.wait_for_function(
         "()=>document.querySelector('movi-player')?.currentTime>2.15"
     )
