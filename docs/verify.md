@@ -15,6 +15,16 @@ the pull request. Use a disposable drive or test fixture for product checks.
 | Docs or media | Run the docs check below. Follow the changed steps and inspect the rendered pages and captures. |
 | Release artifacts | Follow the [release verification checklist](release.md) for the exact candidate. |
 
+## Before pushing a merged batch
+
+If the batch changed Python code or Python tests, including fixtures, the agent
+responsible for merging runs the CI typecheck from the merged candidate before
+pushing it to `dev`.
+
+~~~bash
+uv run --frozen --all-groups --python 3.14.8 pyright
+~~~
+
 ## Check docs and media
 
 1. From the repository root, run the shipped-guide link check.

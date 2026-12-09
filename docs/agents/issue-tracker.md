@@ -1,10 +1,11 @@
 # GitHub issue tracker
 
-Issues and specs live in GitHub Issues for `TechShreyash/TGDrive`. Use `gh`
-from the checkout and verify the target with `gh repo view --json nameWithOwner`
-before the first write. Use `-R TechShreyash/TGDrive` for issue commands if the
-checkout resolves to a different repository. Follow [SECURITY.md](../../SECURITY.md)
-for security reports.
+Issues and specs live in GitHub Issues for `TechShreyash/TGDrive`. Use the GitHub
+CLI from the checkout for all tracker operations. Before every write, confirm
+`gh api user --jq .login` returns `TechShreyash` and
+`gh repo view --json nameWithOwner --jq .nameWithOwner` returns
+`TechShreyash/TGDrive`. Follow [SECURITY.md](../../SECURITY.md) for security
+reports.
 
 - Publish a spec or ticket with `gh issue create --title "<title>" --body-file <file>`.
 - Fetch a ticket with `gh issue view <number> --json number,title,body,labels,comments`.
