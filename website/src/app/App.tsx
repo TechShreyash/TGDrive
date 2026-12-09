@@ -143,11 +143,6 @@ function OwnerPageLoading() {
 }
 
 const ownerPageUnavailable = () => ({ default: OwnerPageUnavailable });
-const PerformanceSettings = lazy(() =>
-    import("../features/performance/PerformanceSettings").catch(
-        ownerPageUnavailable,
-    ),
-);
 const StorageView = lazy(() =>
     import("../features/settings/StorageView").catch(ownerPageUnavailable),
 );
@@ -609,6 +604,21 @@ export default function App() {
         isPublic && Boolean(lockedShare) && lockedShare === location.auth;
     const isSearch = currentPath.startsWith("/search_");
     const view = location.view;
+    const [LoadedSettingsPage, setSettingsPage] = useState<
+        | typeof import("../features/performance/PerformanceSettings").default
+        | null
+    >(null);
+    const loadSettingsPage = useCallback(() => {
+        if (LoadedSettingsPage) return;
+        void import("../features/performance/PerformanceSettings")
+            .catch(ownerPageUnavailable)
+            .then(({ default: Page }) => setSettingsPage(() => Page));
+    }, [LoadedSettingsPage]);
+    useEffect(() => {
+        if (authenticated && !isPublic && view === "settings")
+            loadSettingsPage();
+    }, [authenticated, isPublic, view, loadSettingsPage]);
+    const SettingsPage = LoadedSettingsPage ?? OwnerPageLoading;
     const activeTool = TOOLS_NAVIGATION.links.find(
         (tool) => tool.view === view,
     );
@@ -2044,11 +2054,17 @@ export default function App() {
         const current =
             view === item.view &&
             (!item.section || location.settingsSection === item.section);
+        const onSettingsIntent =
+            item.view === "settings" && !item.section
+                ? loadSettingsPage
+                : undefined;
         return (
             <a
                 key={item.label}
                 href={"/" + (params.size ? "?" + params.toString() : "")}
                 aria-current={current ? "page" : undefined}
+                onPointerEnter={onSettingsIntent}
+                onFocus={onSettingsIntent}
                 onClick={(event) => {
                     if (!handleLocalLink(event)) return;
                     navigate(
@@ -3107,7 +3123,7 @@ export default function App() {
                                                 onNotice={notify}
                                             />
                                         ) : view === "settings" ? (
-                                            <PerformanceSettings
+                                            <SettingsPage
                                                 demoMode={demoReadOnly}
                                                 onNotice={notify}
                                                 category={
