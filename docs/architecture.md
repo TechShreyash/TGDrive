@@ -177,12 +177,12 @@ indexes. Those initial connections are active in the same process.
 All drive state, including the independent backup journal, lives in MongoDB.
 The same environment and `MONGODB_URI` on another server reopens the same
 drive with its backup channel configuration and copy progress.
-Nothing on the local volume decides whether a drive exists. When MongoDB is
-empty, startup checks the backup pin in the storage channel. It opens
-**Restore drive** while a backup exists or the pin cannot be checked. It
-creates a new drive after confirming there is no backup pin. This clears the
+MongoDB holds the drive identity. When MongoDB lacks a catalog, startup
+[checks the backup pin](#database-safety-copies-and-security) to route to
+recovery or initialize a new drive. Successful initialization clears the
 earlier discovery error from current status and retains it in backup activity.
-An existing catalog remains available for metadata operations during a Telegram outage.
+An existing catalog remains available for metadata operations during a Telegram
+outage.
 To start over on purpose, use **Start new drive** (see
 [backup and recovery](backup-recovery.md#start-a-new-drive)).
 
@@ -694,10 +694,10 @@ reusing server blocks.
 
 ## Media and performance
 
-Uploads retain original document bytes. Text previews read at most 256 KiB;
-local PDF.js uses bounded lazy ranges up to 256 MiB; SVG uses a passive image;
-video uses the local Movi/WASM player. Unsupported files retain original downloads.
-Quality choices exist only for representations actually present in Telegram.
+Uploads retain original document bytes. Text previews read a bounded prefix,
+local PDF.js reads lazy ranges, SVG uses a passive image, and video uses the
+local Movi/WASM player. Quality choices reflect representations stored in
+Telegram. See [supported previews and limits](formats.md#file-previews).
 
 Staged video uploads produce a small thumbnail and a larger poster from one
 selected picture. The poster is a separate ordinary Telegram document, tracked
@@ -753,7 +753,7 @@ public thumbnail views use scoped local progress, even with owner cookies.
 
 ## PDF and ZIP preview internals
 
-PDF.js retains a source buffer up to the **256 MiB** file limit. HTTP requests use
+PDF.js retains a source buffer up to the [PDF file limit](formats.md#file-previews). HTTP requests use
 at most **1 MiB** ranges with **two** reader requests active. Combined active
 response buffers normally stay within **64 MiB**; a larger metadata request runs
 alone, bounded by source size. Queued requests hold descriptors, not response
@@ -763,8 +763,8 @@ guarantee a complex PDF will fit every device's memory.
 
 ZIP previews list directory entries without extracting payloads. The worker reads
 up to **32 MiB** through aligned **1 MiB** blocks and keeps four blocks in memory.
-It validates the central directory before allocating entries, with limits of
-**10,000 entries** and **2 MiB** for the directory. There are two parser slots and
+It enforces the [ZIP listing limits](formats.md#file-previews) while validating
+the central directory before allocating entries. There are two parser slots and
 16 pending requests. The parser has a **45-second** timeout within a **55-second**
 route deadline. On systems that support resource limits, the subprocess has
 **384 MiB** of address space and **10 seconds** of CPU time.

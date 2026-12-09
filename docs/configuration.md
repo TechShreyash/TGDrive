@@ -6,6 +6,7 @@ Choose how much retained cache and temporary staging TGDrive may use before
 large uploads or playback on a shared host. Leave **Auto** selected for bounded
 defaults, or save lower ceilings to leave more room for other applications.
 **Configuration** also holds playback preloading, split size and timezone.
+[Look up exact settings and defaults](reference.md#configuration).
 
 | I want to… | Where |
 | --- | --- |
@@ -60,7 +61,9 @@ after confirmation. See [rebuild progress and limits](thumbnails.md#rebuild-exis
 | Resource control | Auto | When to change it |
 | --- | --- | --- |
 | Temporary staging ceiling | 16 GiB | Bound unfinished upload/import work; an explicit value must be positive. |
-| Protected free space | Larger of 1 GiB and 5% of each relevant filesystem | Leave more space for other applications; zero removes this extra TGDrive floor. |
+| Protected free space | [Automatic reserve](reference.md#performance-and-cache-settings) | Set the [free-space reserve](reference.md#file-capacity-staging-and-work-limits) for the upload filesystem. |
+
+If a transfer is already waiting, [check current upload space and reservations](performance-tuning.md#diagnose-an-upload-space-wait) before changing a ceiling.
 
 Save before starting more work. A lower staging ceiling preserves unchanged
 or shrinking claims for already admitted work. New or growing claims must fit

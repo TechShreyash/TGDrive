@@ -41,27 +41,14 @@ To make a computer-hosted installation reachable remotely, follow
 
 ## What you prepare
 
-Create these in accounts you control:
+Use accounts you control. The setup guide shows how to prepare the [MongoDB
+database](setup.md#1-prepare-mongodb), [Telegram bot and private
+channel](setup.md#2-prepare-telegram), and [owner credentials and encryption
+key](setup.md#3-configure-your-drive).
 
-| Prepare | What is needed |
-| --- | --- |
-| MongoDB Atlas | A cluster, dedicated database, database user with read/write access and connection URI. Allow the TGDrive server's IP in Network Access. [MongoDB steps](setup.md#1-prepare-mongodb) |
-| Telegram application | Your API ID and API hash from Telegram's application page. [Telegram steps](setup.md#2-prepare-telegram) |
-| Private Telegram channel | A dedicated private broadcast channel, its numeric ID, message auto-delete off, and no unrelated message management |
-| Main bot | A bot you create through BotFather and its token; add it as a channel administrator with **Post Messages**, **Delete Messages** and **Edit Messages** for backup pins. It initially provides storage and the private-chat upload interface. |
-| Allowed Telegram users | Your numeric Telegram user ID, plus any other users allowed to send files to your main bot. [Find your ID](setup.md#find-your-telegram-user-id) |
-| Owner sign-in | A private TGDrive web password, kept separately from the public demo password |
-
-Extra storage bots, Premium and a separate backup channel are optional.
-Use TGDrive's normal authorization flow if you choose Premium.
-[Bot uploads](usage.md#upload-through-your-telegram-bot) ·
-[Additional bots and Premium](setup.md#additional-bots-and-premium-accounts)
-
-Never post credentials in an issue, screenshot or repository. Credential
-changes can interrupt the drive; follow [connection maintenance](operations.md#connection-changes).
-
-Keep the [off-host recovery material](backup-recovery.md#save-off-host-recovery-material),
-including a confirmed backup and the original `ENCRYPTION_KEY`.
+Extra storage bots, Premium, and a separate backup channel are optional.
+[Manage storage accounts](setup.md#additional-bots-and-premium-accounts) ·
+[Set up a backup channel](backup-recovery.md#add-a-backup-channel)
 
 ## Capacity and practical limits
 
@@ -97,9 +84,9 @@ protect files from the host operator. See [encryption coverage and limits](refer
 and [recovery limits](backup-recovery.md).
 
 Before moving or shutting down a host, preserve your database and configuration.
-Completed Telegram files can reopen on another host with the matching catalog and channel access;
-unfinished uploads still need staged bytes or originals. Sharing and background
-work stop until TGDrive is reachable again.
+Completed Telegram files can reopen on another host with the matching catalog and channel access.
+Check Transfers and My Files after restarting.
+[Recover interrupted work](operations.md#after-a-shutdown-crash-or-network-loss).
 [Move or reopen your drive](operations.md#move-to-another-host).
 
 ## Help improve TGDrive

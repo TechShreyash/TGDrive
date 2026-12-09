@@ -81,6 +81,8 @@ fixture or its `/__test__` endpoints.
 
 ## Validation commands
 
+Choose what to run and report with [Verify a change](verify.md).
+
 Run relevant checks for a small change. Before release, run full validation and
 [artifact verification](release.md). Coverage requires opt-in isolated MongoDB;
 offline tests alone do not sufficiently exercise the production database.
