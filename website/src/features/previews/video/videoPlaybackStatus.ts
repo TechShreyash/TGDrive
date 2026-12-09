@@ -97,6 +97,8 @@ export type VideoBufferSnapshot = {
     httpFailure?: number;
     invalidRangeResponse?: boolean;
     decodeBound: boolean;
+    renderContended?: boolean;
+    presentationDeadlineMissedAtMs?: number;
     softwareDecoding: boolean;
 };
 /** Movi's source-window time ranges are estimates, not decoded readiness. */
@@ -109,6 +111,10 @@ export function videoBufferSnapshot(player: {
         pictureRunwaySeconds?: () => number;
         deliveryStarved?: () => boolean;
         isDecodeBound?: () => boolean;
+        getRenderHealth?: () => {
+            hostContended: boolean;
+            presentationDeadlineMissedAtMs?: number;
+        } | null;
         isSoftwareDecoding?: () => boolean;
     } | null;
 }): VideoBufferSnapshot {
@@ -152,6 +158,8 @@ export function videoBufferSnapshot(player: {
             : {}),
         ...(source?.invalidRangeResponse ? { invalidRangeResponse: true } : {}),
         decodeBound: player.player?.isDecodeBound?.() === true,
+        presentationDeadlineMissedAtMs:
+            player.player?.getRenderHealth?.()?.presentationDeadlineMissedAtMs,
         softwareDecoding: player.player?.isSoftwareDecoding?.() === true,
     };
 }
@@ -183,6 +191,7 @@ export function usePlaybackStatus(
     const startup = useRef<PlaybackStartup | undefined>(undefined);
     const lastError = useRef<string | undefined>(undefined);
     const lastWait = useRef<PlaybackWait | null>(null);
+    const waitStartBuffer = useRef<VideoBufferSnapshot | undefined>(undefined);
     const previousWait = useRef<PlaybackWait | null>(null);
     const lastDiagnosticFrame = useRef<number | undefined>(undefined);
     const diagnosticContext = useRef({
@@ -275,12 +284,19 @@ export function usePlaybackStatus(
         }, 1000);
         return () => clearInterval(timer);
     }, [state.phase, source, seekAttempt]);
+    const core = activePlayer.current?.player;
+    const expectingVideo =
+        state.phase === "buffering" &&
+        core?.getVideoTracks().some((track) => !track.isAttachedPic) &&
+        !core.isAudioOnly() &&
+        !core.isPastVideoEnd() &&
+        (!document.hidden || core.isPiPActive);
     const waitMessage = playbackWaitMessage({
         offline,
         delivery:
             statusSample?.scope === statusScope ? statusSample.delivery : null,
         buffer: transfer,
-        decodingWait: state.phase === "buffering",
+        bufferingWithoutError: !playbackError && expectingVideo === true,
         position: activePlayer.current?.currentTime,
     });
     const copy =
@@ -328,6 +344,8 @@ export function usePlaybackStatus(
                 endedAtMs: previous.endedAtMs ?? performance.now(),
             };
         const player = activePlayer.current;
+        const startBuffer = waitStartBuffer.current;
+        waitStartBuffer.current = undefined;
         const wait: PlaybackWait = continuing
             ? previous
             : {
@@ -335,14 +353,14 @@ export function usePlaybackStatus(
                   seekAttempt,
                   startedAtMs: performance.now(),
                   positionSeconds: player?.currentTime,
-                  buffer: player ? videoBufferSnapshot(player) : undefined,
+                  buffer:
+                      startBuffer ??
+                      (player ? videoBufferSnapshot(player) : undefined),
               };
         lastWait.current = {
             ...wait,
-            problem: continuing ? (waitMessage ?? wait.problem) : undefined,
-            httpFailure: continuing
-                ? (transfer?.httpFailure ?? wait.httpFailure)
-                : undefined,
+            problem: waitMessage ?? wait.problem,
+            httpFailure: transfer?.httpFailure ?? wait.httpFailure,
         };
     }, [
         state.phase,
@@ -370,7 +388,12 @@ export function usePlaybackStatus(
         showStatus,
         waitSeconds,
         slow,
+        recordWaitStart(sample: VideoBufferSnapshot) {
+            waitStartBuffer.current = sample;
+            setTransfer(sample);
+        },
         resetStatus() {
+            waitStartBuffer.current = undefined;
             startup.current = { startedAtMs: performance.now() };
             lastWait.current = null;
             previousWait.current = null;

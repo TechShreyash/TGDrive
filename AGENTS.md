@@ -18,4 +18,5 @@ and `cache/` out of commits.
 
 - Setup, build, and typecheck. [Development guide](docs/development.md)
 - Commits, pull requests, and docs changes. [Contribution guide](CONTRIBUTING.md)
-- UI, testing, transfers, recovery, issues, and releases. [Agent workflows](docs/agent/README.md)
+- Choosing tests, hosted checks, and merged batches. [Testing guide](docs/agent/testing.md)
+- UI, transfers, recovery, issues, and releases. [Agent workflows](docs/agent/README.md)

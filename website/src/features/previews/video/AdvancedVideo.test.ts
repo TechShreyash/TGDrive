@@ -295,6 +295,7 @@ describe("measured player buffer", () => {
             decodedSeconds: 0,
             deliveryWaiting: false,
             decodeBound: false,
+            presentationDeadlineMissedAtMs: undefined,
             softwareDecoding: false,
         });
     });
@@ -335,6 +336,10 @@ describe("measured player buffer", () => {
                 pictureRunwaySeconds: () => 0.75,
                 deliveryStarved: () => false,
                 isDecodeBound: () => true,
+                getRenderHealth: () => ({
+                    hostContended: true,
+                    presentationDeadlineMissedAtMs: 42,
+                }),
                 isSoftwareDecoding: () => true,
             },
         });
@@ -344,6 +349,7 @@ describe("measured player buffer", () => {
         expect(result.bytesPerSecond).toBe(0);
         expect(result.decodedSeconds).toBe(0.75);
         expect(result.decodeBound).toBe(true);
+        expect(result.presentationDeadlineMissedAtMs).toBe(42);
         expect(result.softwareDecoding).toBe(true);
         expect(result.deliveryWaiting).toBe(false);
         expect(result).not.toHaveProperty("percent");

@@ -12,6 +12,50 @@ const INSTALLED_VERSION = "0.4.1-tgdrive.3";
 const INSTALLED_SHA256 =
     "f14123275c415393e88a5cfed2c529c23c6d0a5ed66d56d8de5bd0c4ff8fb59f";
 
+function patchPresentationClock(source: string) {
+    const anchors = [
+        ["  rafId = null;\n", "  frameClock = new PresentationClock();\n", 1],
+        ["null === this.rafId", "!this.frameClock.pending", 3],
+        [
+            "null !== this.rafId && (cancelAnimationFrame(this.rafId), this.rafId = null)",
+            "this.frameClock.cancel()",
+            2,
+        ],
+        [
+            "if (!this.isPlaying) return void (this.rafId = null);",
+            "if (!this.isPlaying) return this.frameClock.cancel();",
+            1,
+        ],
+        [
+            "    this._rafTicks++;",
+            "    this._rafTicks += this.frameClock.takeNativeCallbacks();",
+            1,
+        ],
+        [
+            "hostContended: this.videoRenderer.isHostContended()",
+            "hostContended: this.videoRenderer.isHostContended(), presentationDeadlineMissedAtMs: this.videoRenderer.frameClock.lastMissedDeadlineAtMs",
+            1,
+        ],
+        [
+            "this.rafId = requestAnimationFrame(this.presentationLoop)",
+            "this.frameClock.schedule(this.presentationLoop, this.videoFrameRate * this.playbackRate)",
+            1,
+        ],
+    ] as const;
+    let patched = source;
+    for (const [before, after, count] of anchors) {
+        if (patched.split(before).length !== count + 1)
+            throw new Error(
+                "The reviewed Movi presentation clock anchor changed.",
+            );
+        patched = patched.replaceAll(before, after);
+    }
+    return (
+        'import { PresentationClock } from "virtual:tgdrive-movi-presentation-clock";\n' +
+        patched
+    );
+}
+
 /** Apply the reviewed recipe in memory; the locked npm package stays untouched. */
 export function moviPlayerBuild() {
     const entry = normalizePath(
@@ -39,6 +83,10 @@ export function moviPlayerBuild() {
             if (id === "virtual:tgdrive-movi-range-delivery")
                 return fileURLToPath(
                     new URL("./movi-range-delivery.js", import.meta.url),
+                );
+            if (id === "virtual:tgdrive-movi-presentation-clock")
+                return fileURLToPath(
+                    new URL("./movi-presentation-clock.ts", import.meta.url),
                 );
             if (id === SLIM_MODULE) return entry;
             return null;
@@ -105,7 +153,7 @@ export function moviPlayerBuild() {
                 "+ this._playbackRate * this.signalsmith.mod._movi_stretch_output_latency(this.signalsmith.handle)) " +
                 "/ this.signalsmithSampleRate : 0)";
             return {
-                code: patched
+                code: patchPresentationClock(patched)
                     .replaceAll(
                         audioClock,
                         // The stretcher reports input and output delay in frames.

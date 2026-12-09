@@ -193,6 +193,90 @@ def test_playback_diagnostics_retains_or_resets_startup_after_interruption(
         assert float(completed[1]) > float(interrupted[1])
 
 
+def test_buffering_keeps_render_delay_seen_before_the_player_holds(server, desktop):
+    _, page = desktop
+    serve_media(page, (ROOT / "tests/fixtures/multitrack.mkv").read_bytes())
+    login(page, server.url)
+    page.get_by_role("button", name="Preview samples", exact=True).dblclick()
+    page.get_by_role("button", name="multitrack.mkv", exact=True).dblclick()
+    player = page.locator("movi-player")
+    page.wait_for_function(
+        """() => document.querySelector('movi-player')?.player?.getSource()
+            ?.isFullyCached()"""
+    )
+    player.locator("button.movi-play-pause").click()
+    page.wait_for_function(
+        """() => document.querySelector('movi-player')?.player?.videoRenderer
+            ?.getLastPresentedTime() > .25"""
+    )
+    player.evaluate("""el => {
+        const core = el.player;
+        const renderer = core.videoRenderer;
+        const getHealth = core.getRenderHealth.bind(core);
+        let deadlineMissedAt = performance.now();
+        core.getRenderHealth = () => ({
+            ...getHealth(), presentationDeadlineMissedAtMs: deadlineMissedAt,
+        });
+        core.deliveryStarved = () => false;
+        renderer.stopPresentationLoop();
+        const stopPresentation = renderer.stopPresentationLoop.bind(renderer);
+        renderer.stopPresentationLoop = () => {
+            deadlineMissedAt = undefined;
+            stopPresentation();
+        };
+        renderer.startPresentationLoop = () => {};
+        el.dispatchEvent(new Event('waiting'));
+    }""")
+    expect(
+        page.get_by_text("This browser is taking longer to display video frames.")
+    ).to_be_visible()
+    assert (
+        player.evaluate(
+            "el => el.player.getRenderHealth().presentationDeadlineMissedAtMs"
+        )
+        is None
+    )
+    player.locator(".movi-settings-btn").click()
+    player.get_by_role("button", name="Playback Diagnostics", exact=True).click()
+    report = page.get_by_role("textbox", name="Playback Diagnostics").input_value()
+    assert "Browser rendering delay at wait start: Observed" in report
+
+
+def test_foreground_playback_stays_in_sync_when_animation_callbacks_are_slow(
+    server, desktop
+):
+    _, page = desktop
+    page.add_init_script("""(() => {
+        window.requestAnimationFrame = callback =>
+            window.setTimeout(() => callback(performance.now()), 180);
+        window.cancelAnimationFrame = id => window.clearTimeout(id);
+    })()""")
+    serve_media(page, (ROOT / "tests/fixtures/multitrack.mkv").read_bytes())
+    login(page, server.url)
+    page.get_by_role("button", name="Preview samples", exact=True).dblclick()
+    page.get_by_role("button", name="multitrack.mkv", exact=True).dblclick()
+    player = page.locator("movi-player")
+    page.wait_for_function("() => document.querySelector('movi-player')?.duration > 4")
+    player.locator("button.movi-play-pause").click()
+    page.wait_for_function(
+        "() => document.querySelector('movi-player').currentTime > 2.5",
+        timeout=10000,
+    )
+    cadence = player.evaluate("""el => {
+        const health = el.player.getRenderHealth();
+        return {
+            time: el.currentTime,
+            frames: health.framesPresented,
+            expected: health.sourceFps * el.currentTime,
+            frame: el.player.videoRenderer.getLastPresentedTime(),
+        };
+    }""")
+    assert cadence["frames"] >= cadence["expected"] * 0.75, cadence
+    assert abs(cadence["time"] - cadence["frame"]) < 0.25, cadence
+    player.locator("button.movi-play-pause").click()
+    expect(player).to_have_js_property("paused", True)
+
+
 def test_hidden_video_keeps_playing_audio_without_a_picture_wait(server, desktop):
     _, page = desktop
     serve_media(page, (ROOT / "tests/fixtures/multitrack.mkv").read_bytes())

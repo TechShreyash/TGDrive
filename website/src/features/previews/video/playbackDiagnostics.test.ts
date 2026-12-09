@@ -44,11 +44,12 @@ describe("playback wait evidence", () => {
             decodeBound: true,
             deliveryWaiting: false,
             softwareDecoding: true,
+            renderContended: false,
         };
         const wait = {
             offline: false,
             delivery: null,
-            decodingWait: true,
+            bufferingWithoutError: true,
             buffer,
         };
         expect(playbackWaitMessage({ ...wait, position: 1 })).toBeNull();
@@ -79,5 +80,56 @@ describe("playback wait evidence", () => {
                 buffer: { ...buffer, httpFailure: 503 },
             }),
         ).toBe("The server returned an error while delivering video data.");
+    });
+
+    it("prefers measured rendering delays and keeps delivery evidence authoritative", () => {
+        const buffer = {
+            ranges: [{ start: 2, end: 12 }],
+            received: 100,
+            bytesPerSecond: 0,
+            measured: true,
+            decodedSeconds: 0,
+            decodeBound: false,
+            deliveryWaiting: false,
+            softwareDecoding: false,
+            renderContended: true,
+        };
+        const wait = {
+            offline: false,
+            delivery: null,
+            bufferingWithoutError: true,
+            position: 4,
+            buffer,
+        };
+        expect(playbackWaitMessage(wait)).toBe(
+            "This browser is taking longer to display video frames.",
+        );
+        expect(
+            playbackWaitMessage({ ...wait, bufferingWithoutError: false }),
+        ).toBeNull();
+        expect(
+            playbackWaitMessage({
+                ...wait,
+                buffer: { ...buffer, renderContended: false },
+            }),
+        ).toBe("Waiting for the next video frame…");
+        expect(
+            playbackWaitMessage({
+                ...wait,
+                buffer: { ...buffer, deliveryWaiting: true },
+            }),
+        ).toBeNull();
+        expect(
+            playbackWaitMessage({
+                ...wait,
+                buffer: { ...buffer, httpFailure: 503 },
+            }),
+        ).toBe("The server returned an error while delivering video data.");
+        expect(
+            playbackWaitMessage({
+                ...wait,
+                buffer: { ...buffer, httpFailure: 408 },
+            }),
+        ).toBeNull();
     });
 });
