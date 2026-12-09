@@ -2,6 +2,8 @@
 
 [Agent workflows](README.md) · [Contributor verification](../verify.md)
 
+To drive a user journey and capture proof, use [verify-tgdrive](../../.agents/skills/verify-tgdrive/SKILL.md) and the [feature map](verification/README.md).
+
 ## Pick the checks
 
 Start from the issue's acceptance checks. Find the owning code and tests in
