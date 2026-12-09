@@ -1290,6 +1290,7 @@ async def test_startup_pin_requires_a_complete_response_for_the_expected_channel
 
     async def bad_channel(self, request):
         result = await original(self, request)
+        assert isinstance(result, SimpleNamespace)
         if malformed == "missing_pin":
             del result.full_chat.pinned_msg_id
         else:
