@@ -55,7 +55,10 @@ addopts = "-ra --strict-config --strict-markers"
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
-markers = ["e2e: opt-in browser tests against a local synthetic backend"]
+markers = [
+    "e2e: opt-in browser tests against a local synthetic backend",
+    "browser_fast: core Chromium workflows checked on every pull request",
+]
 
 [tool.coverage.run]
 branch = true

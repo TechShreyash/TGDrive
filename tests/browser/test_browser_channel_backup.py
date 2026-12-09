@@ -370,6 +370,7 @@ def test_unconfirmed_telegram_backup_explains_how_to_check_again(
 @pytest.mark.parametrize(
     "catalog_only,width,theme", [(False, 320, "light"), (True, 390, "dark")]
 )
+@pytest.mark.browser_fast
 def test_recovery_only_inspection_confirmation_resume_and_activation(
     server, desktop, catalog_only, width, theme
 ):
@@ -686,6 +687,7 @@ def test_enabled_backup_refreshes_idle_lag_without_manual_reload(server, desktop
     expect(section.locator(".channel-backup-phase")).to_contain_text("Ready to sync")
 
 
+@pytest.mark.browser_fast
 def test_slow_backup_poll_updates_progress_before_starting_the_next_request(
     server, desktop
 ):
