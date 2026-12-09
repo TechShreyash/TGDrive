@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -325,9 +326,11 @@ def test_channel_backup_setup_progress_pause_errors_and_private_exports(
     expect(section.locator(".channel-backup-phase")).to_contain_text("Copying")
 
 
-@pytest.mark.parametrize("width", [390, 1536])
+@pytest.mark.parametrize(
+    "width,retry_at", [(390, 0), (1536, 4_102_444_800)], ids=["390", "1536"]
+)
 def test_unconfirmed_telegram_backup_explains_how_to_check_again(
-    server, desktop, width
+    server, desktop, width, retry_at
 ):
     _, page = desktop
     page.set_viewport_size({"width": width, "height": 844})
@@ -340,11 +343,11 @@ def test_unconfirmed_telegram_backup_explains_how_to_check_again(
         status = response.json()
         status.update(
             backup_discovery_unconfirmed=True,
-            phase="waiting",
+            phase="waiting" if retry_at else "error",
             total_files=0,
             total_parts=0,
             total_bytes=0,
-            error={"code": "REPLICA_UNAVAILABLE", "retry_at": 1},
+            error={"code": "REPLICA_UNAVAILABLE", "retry_at": retry_at},
         )
         route.fulfill(response=response, json=status)
 
@@ -354,9 +357,16 @@ def test_unconfirmed_telegram_backup_explains_how_to_check_again(
     expect(
         section.get_by_text("Telegram backup not confirmed", exact=True)
     ).to_be_visible()
-    expect(
-        section.get_by_text("restart TGDrive to check again", exact=False)
-    ).to_be_visible()
+    if retry_at:
+        expect(
+            section.get_by_text(
+                re.compile(r"Restart TGDrive after .+ to check again\.")
+            )
+        ).to_be_visible()
+    else:
+        expect(
+            section.get_by_text("restart TGDrive to check again", exact=False)
+        ).to_be_visible()
     expect(section.get_by_label("Recovery file (required)", exact=True)).to_be_enabled()
     expect(section.get_by_role("progressbar")).to_have_count(0)
     expect(

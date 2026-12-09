@@ -122,9 +122,12 @@ describe("owner PDF progress", () => {
         vi.useFakeTimers();
         const writes: Record<string, unknown>[] = [];
         const fetcher = vi.fn(async (_url: string, options: RequestInit) => {
+            if (options.method === "GET")
+                return Response.json({ generation: null });
             if (options.method === "POST")
                 return Response.json({
                     session_id: "a".repeat(32),
+                    generation: "b".repeat(64),
                     save_interval_seconds: 5,
                     progress: null,
                 });
@@ -140,6 +143,8 @@ describe("owner PDF progress", () => {
         });
         vi.stubGlobal("fetch", fetcher);
         const writer = createPdfProgressWriter("file", vi.fn());
+        await vi.advanceTimersByTimeAsync(0);
+        writer.observeActivation();
         writer.start();
         writer.save(2, 10);
         await vi.advanceTimersByTimeAsync(0);
@@ -158,6 +163,7 @@ describe("owner PDF progress", () => {
             { page_number: 4, sequence: 2, final: true },
         ]);
         writer.save(5, 10);
+        writer.observeActivation();
         writer.start();
         await vi.advanceTimersByTimeAsync(10000);
         expect(writes).toHaveLength(2);

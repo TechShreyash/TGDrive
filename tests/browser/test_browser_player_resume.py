@@ -379,7 +379,10 @@ def test_close_while_begin_response_is_pending_sends_one_owned_final_save(
     writes = []
 
     def hold_begin(route):
-        pending.append((route, route.fetch()))
+        if route.request.method == "POST":
+            pending.append((route, route.fetch()))
+        else:
+            route.continue_()
 
     page.route("**/api/v1/files/*/video-progress/session", hold_begin)
     page.on(
@@ -483,6 +486,237 @@ def test_delayed_final_save_cannot_replace_a_new_device_writer(
         )
     finally:
         context.tracing.stop(path=ARTIFACTS / "video-delayed-final-second-context.zip")
+        context.close()
+
+
+@pytest.mark.parametrize("held_method", ["GET", "POST"])
+def test_delayed_activation_cannot_take_over_after_the_new_viewer_saves(
+    server, browser, desktop, held_method
+):
+    _, old = desktop
+    _samples(old, server)
+    pending = []
+    activation_posts = []
+    old_saves = []
+
+    def intercept(route):
+        if route.request.method == "POST":
+            activation_posts.append(route.request)
+        if route.request.method == held_method:
+            pending.append(route)
+        else:
+            route.continue_()
+
+    old.route("**/api/v1/files/*/video-progress/session", intercept)
+    old.on(
+        "request",
+        lambda request: (
+            old_saves.append(request)
+            if request.url.endswith("/video-progress") and request.method == "PUT"
+            else None
+        ),
+    )
+
+    def matches(request):
+        return request.method == held_method and request.url.endswith(
+            "/video-progress/session"
+        )
+
+    if held_method == "GET":
+        with old.expect_request(matches):
+            old_dialog, old_player, identity = _open_video(old)
+        old_player.evaluate("el=>el.play()")
+        expect(
+            old_dialog.get_by_text("Video progress could not be saved", exact=False)
+        ).to_be_visible()
+    else:
+        with old.expect_response(
+            lambda response: (
+                response.request.method == "GET"
+                and response.url.endswith("/video-progress/session")
+            )
+        ):
+            old_dialog, old_player, identity = _open_video(old)
+        with old.expect_request(matches):
+            old_player.evaluate("el=>el.play()")
+    context = browser.new_context(viewport={"width": 1440, "height": 960})
+    try:
+        newer = context.new_page()
+        _samples(newer, server)
+        newer.bring_to_front()
+        with newer.expect_response(
+            lambda response: (
+                response.request.method == "GET"
+                and response.url.endswith("/video-progress/session")
+            )
+        ):
+            new_dialog, new_player, _ = _open_video(newer)
+        with newer.expect_response(
+            lambda response: (
+                response.request.method == "PUT"
+                and response.url.endswith("/video-progress")
+            )
+        ) as saved:
+            new_player.evaluate("el=>el.play()")
+        assert saved.value.ok
+        with newer.expect_response(
+            lambda response: (
+                response.request.method == "PUT"
+                and response.url.endswith("/video-progress")
+                and response.request.post_data_json["final"]
+            )
+        ) as final:
+            new_dialog.get_by_role("button", name="Close Preview", exact=True).click()
+        assert final.value.ok
+        expected = final.value.json()["progress"]
+        assert len(pending) == 1
+        with old.expect_response(
+            lambda response: matches(response.request)
+        ) as released:
+            pending.pop().continue_()
+        if held_method == "POST":
+            assert released.value.status == 409
+            assert released.value.json()["code"] == "VIDEO_PROGRESS_SESSION_CHANGED"
+        else:
+            assert released.value.ok
+            assert released.value.json()["generation"]
+        expect(
+            old_dialog.get_by_text(
+                "Another playback session"
+                if held_method == "POST"
+                else "Video progress could not be saved",
+                exact=False,
+            )
+        ).to_be_visible()
+        old_dialog.get_by_role("button", name="Close Preview", exact=True).click()
+        assert len(activation_posts) == (1 if held_method == "POST" else 0)
+        assert old_saves == []
+        assert _position(newer, server, identity) == expected
+    finally:
+        context.close()
+
+
+def test_play_captures_preflight_before_late_saved_position_decision(
+    server, browser, desktop
+):
+    _, old = desktop
+    _samples(old, server)
+    generation_routes = []
+    position_routes = []
+    activation_posts = []
+
+    def generation(route):
+        if route.request.method == "GET":
+            generation_routes.append(route)
+        else:
+            activation_posts.append(route.request)
+            route.continue_()
+
+    def progress(route):
+        if route.request.method == "GET":
+            position_routes.append((route, route.fetch()))
+        else:
+            route.continue_()
+
+    old.route("**/api/v1/files/*/video-progress/session", generation)
+    old.route("**/api/v1/files/*/video-progress", progress)
+    old_dialog, old_player, identity = _open_video(old)
+    old_player.evaluate("el=>el.play()")
+    old.wait_for_function("()=>document.querySelector('movi-player')?.currentTime>0")
+    assert position_routes[0][1].json() == {"progress": None}
+    context = browser.new_context(viewport={"width": 1440, "height": 960})
+    try:
+        newer = context.new_page()
+        _samples(newer, server)
+        newer.bring_to_front()
+        with newer.expect_response(
+            lambda response: (
+                response.request.method == "GET"
+                and response.url.endswith("/video-progress/session")
+            )
+        ):
+            new_dialog, new_player, _ = _open_video(newer)
+        with newer.expect_response(
+            lambda response: (
+                response.request.method == "PUT"
+                and response.url.endswith("/video-progress")
+            )
+        ) as saved:
+            new_player.evaluate("el=>el.play()")
+        assert saved.value.ok
+        with newer.expect_response(
+            lambda response: (
+                response.request.method == "PUT"
+                and response.url.endswith("/video-progress")
+                and response.request.post_data_json["final"]
+            )
+        ) as final:
+            new_dialog.get_by_role("button", name="Close Preview", exact=True).click()
+        assert final.value.ok
+        expected = final.value.json()["progress"]
+        with old.expect_response(
+            lambda response: (
+                response.request.method == "GET"
+                and response.url.endswith("/video-progress/session")
+            )
+        ) as observed:
+            generation_routes.pop().continue_()
+        assert observed.value.json()["generation"]
+        route, response = position_routes.pop()
+        route.fulfill(response=response)
+        expect(
+            old_dialog.get_by_text("Video progress could not be saved", exact=False)
+        ).to_be_visible()
+        old_dialog.get_by_role("button", name="Close Preview", exact=True).click()
+        assert activation_posts == []
+        assert _position(newer, server, identity) == expected
+    finally:
+        context.close()
+
+
+def test_anonymous_video_tabs_keep_newer_local_position(server, browser, desktop):
+    _, owner = desktop
+    _samples(owner, server)
+    _, _, identity = _open_video(owner)
+    share = owner.request.post(
+        server.url + "/api/v1/shares", data={"path": "/" + identity}
+    ).json()
+    url = server.url + "/embed?path=/" + identity + "&auth=" + share["auth"]
+    key = "tgdrive.video.position.v2:share:" + identity
+    context = browser.new_context(viewport={"width": 1024, "height": 768})
+    progress_requests = []
+    context.on(
+        "request",
+        lambda request: (
+            progress_requests.append(request.url)
+            if "/video-progress" in request.url
+            else None
+        ),
+    )
+    try:
+        older = context.new_page()
+        older.goto(url)
+        # The player mounts before Movi accepts seeks on the shared media.
+        older.wait_for_function("""()=>{const el=document.querySelector('movi-player');
+          return el&&el.readyState>=3&&el.paused&&el.duration>4.25}""")
+        _seek(older, older.locator("movi-player"), 2.25)
+        older.wait_for_function(
+            "key=>Math.abs(Number(localStorage.getItem(key))-2.25)<0.1", arg=key
+        )
+        newer = context.new_page()
+        newer.goto(url)
+        new_player = newer.locator("movi-player")
+        _resumed_paused(newer, new_player, 2.25)
+        _seek(newer, new_player, 2.5)
+        newer.wait_for_function(
+            "key=>Math.abs(Number(localStorage.getItem(key))-2.5)<0.1", arg=key
+        )
+        older.goto("about:blank")
+        newer.reload()
+        _resumed_paused(newer, newer.locator("movi-player"), 2.5)
+        assert progress_requests == []
+        assert _position(owner, server, identity) is None
+    finally:
         context.close()
 
 
@@ -653,7 +887,14 @@ def _seed_saved_position(page, server):
     assert duration > 4.25
     dialog.get_by_role("button", name="Close Preview", exact=True).click()
     url = server.url + f"/api/v1/files/{identity}/video-progress"
-    session = page.request.post(url + "/session", data={})
+    session = page.request.post(
+        url + "/session",
+        data={
+            "expected_generation": page.request.get(url + "/session").json()[
+                "generation"
+            ]
+        },
+    )
     assert session.ok, session.text()
     response = page.request.put(
         url,

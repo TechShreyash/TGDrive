@@ -52,7 +52,7 @@ import {
     loadServerPdfPosition,
     pdfResumePage,
     readLocalPdfPosition,
-    saveLocalPdfPosition,
+    createLocalPdfWriter,
     type PdfPosition,
 } from "./pdfProgress";
 import "./PdfPreview.css";
@@ -379,6 +379,10 @@ export default function PdfPreview({
     const progressWriter = useRef<ReturnType<
         typeof createPdfProgressWriter
     > | null>(null);
+    const localWriter = useRef<ReturnType<typeof createLocalPdfWriter> | null>(
+        null,
+    );
+    const scrollIntent = useRef<{ top: number; page: number } | null>(null);
     const previousProgressMode = useRef(progressMode);
     const navigated = useRef(false);
     const restored = useRef(false);
@@ -407,6 +411,11 @@ export default function PdfPreview({
                 ? createPdfProgressWriter(fileId, setProgressNotice)
                 : null;
         progressWriter.current = writer;
+        const deviceWriter =
+            progressMode === "share" || progressMode === "demo"
+                ? createLocalPdfWriter(fileId, progressMode)
+                : null;
+        localWriter.current = deviceWriter;
         if (progressMode === "server" && navigated.current) {
             setProgressReady(true);
         } else if (progressMode === "server") {
@@ -438,7 +447,7 @@ export default function PdfPreview({
                 "PDF resume access could not be checked. Reading still works; reopen the PDF to check again.",
             );
         }
-        const close = () => {
+        const close = (persisted = false) => {
             const currentWriter = progressWriter.current;
             const count = documentRef.current?.numPages;
             const layout = layoutRef.current;
@@ -457,33 +466,50 @@ export default function PdfPreview({
                     : currentPage.current;
                 currentPage.current = page;
                 if (currentWriter) {
-                    currentWriter.start();
                     currentWriter.save(page, count);
-                } else if (
-                    progressMode === "share" ||
-                    progressMode === "demo"
-                ) {
+                } else if (deviceWriter) {
                     try {
-                        saveLocalPdfPosition(fileId, progressMode, page, count);
+                        const snapshot = {
+                            page_number: page,
+                            page_count: count,
+                            updated_at: Date.now() / 1000,
+                        };
+                        if (persisted) deviceWriter.checkpoint(snapshot);
+                        else deviceWriter.close(snapshot);
                     } catch {
                         // Closing must still release PDF.js when storage is blocked.
                     }
                 }
             }
             currentWriter?.close();
+            if (!persisted) deviceWriter?.close();
         };
+        const pagehide = (event: PageTransitionEvent) => close(event.persisted);
         closeProgress.current = close;
-        window.addEventListener("pagehide", close);
+        window.addEventListener("pagehide", pagehide);
         return () => {
             controller.abort();
             close();
-            window.removeEventListener("pagehide", close);
+            window.removeEventListener("pagehide", pagehide);
         };
     }, [fileId, progressMode, url, size]);
-    const choosePosition = () => {
-        navigated.current = true;
+    const cancelPageRestore = () => {
         progressRead.current?.abort();
         setProgressReady(true);
+    };
+    const choosePosition = () => {
+        scrollIntent.current = null;
+        navigated.current = true;
+        cancelPageRestore();
+        if (progressWriter.current?.closed)
+            progressWriter.current = createPdfProgressWriter(
+                fileId,
+                setProgressNotice,
+                progressWriter.current.generation,
+            );
+        progressWriter.current?.observeActivation(true);
+        progressWriter.current?.start();
+        void localWriter.current?.start().catch(() => {});
     };
     const [zoom, setZoom] = useState<number | null>(null);
     const [passwordChallenge, setPasswordChallenge] = useState<{
@@ -709,6 +735,7 @@ export default function PdfPreview({
         const target = scroll.current;
         const remembered = anchor.current;
         if (target && remembered && layout.pages[remembered.index]) {
+            scrollIntent.current = null;
             const page = layout.pages[remembered.index];
             target.scrollTop = Math.max(
                 0,
@@ -757,6 +784,7 @@ export default function PdfPreview({
             );
             return;
         }
+        scrollIntent.current = null;
         scroll.current?.scrollTo({ top: layout.pages[page - 1].top });
         syncView();
     }, [
@@ -786,27 +814,24 @@ export default function PdfPreview({
                 progressWriter.current = createPdfProgressWriter(
                     fileId,
                     setProgressNotice,
+                    progressWriter.current.generation,
                 );
             progressWriter.current?.start();
             progressWriter.current?.save(page, document.numPages);
         } else if (progressMode === "share" || progressMode === "demo") {
-            // Coalesce scrolling; close/pagehide still flush the actual final page.
-            const timer = setTimeout(() => {
-                try {
-                    saveLocalPdfPosition(
-                        fileId,
-                        progressMode,
-                        page,
-                        document.numPages,
-                    );
-                    setProgressNotice("");
-                } catch {
+            const deviceWriter = localWriter.current;
+            if (!deviceWriter) return;
+            void deviceWriter
+                .save({
+                    page_number: page,
+                    page_count: document.numPages,
+                    updated_at: Date.now() / 1000,
+                })
+                .catch(() => {
                     setProgressNotice(
                         "Browser storage is unavailable. Your PDF page cannot be saved on this device.",
                     );
-                }
-            }, 500);
-            return () => clearTimeout(timer);
+                });
         }
     }, [current, document, firstPaint, progressReady, progressMode, fileId]);
     const currentSize = sizes.get(current + 1) ?? firstSize;
@@ -882,9 +907,23 @@ export default function PdfPreview({
         setZoom(normalized);
     }
     function goToPage(page: number) {
+        const destination = layout.pages[page - 1];
+        if (!destination || !scroll.current) return;
         choosePosition();
-        scroll.current?.scrollTo({ top: layout.pages[page - 1]?.top ?? 0 });
+        scroll.current.scrollTo({ top: destination.top });
         syncView();
+    }
+    function noteScrollIntent() {
+        const target = scroll.current;
+        if (target && !scrollIntent.current)
+            scrollIntent.current = {
+                top: target.scrollTop,
+                page: readingPage(
+                    layout,
+                    target.scrollTop,
+                    target.clientHeight,
+                ),
+            };
     }
     const zoomText = document ? Math.round(scale * 100) + "%" : "—";
     const zoomLabel = (
@@ -1167,9 +1206,9 @@ export default function PdfPreview({
                 role="region"
                 aria-label={name + " PDF pages"}
                 hidden={busy || !!error}
-                onPointerDown={choosePosition}
-                onWheel={choosePosition}
-                onTouchStart={choosePosition}
+                onPointerDown={noteScrollIntent}
+                onWheel={noteScrollIntent}
+                onTouchStart={noteScrollIntent}
                 onKeyDown={(event) => {
                     if (
                         [
@@ -1182,9 +1221,22 @@ export default function PdfPreview({
                             " ",
                         ].includes(event.key)
                     )
-                        choosePosition();
+                        noteScrollIntent();
                 }}
                 onScroll={() => {
+                    const intent = scrollIntent.current;
+                    const target = scroll.current;
+                    if (intent && target && target.scrollTop !== intent.top) {
+                        cancelPageRestore();
+                        if (
+                            readingPage(
+                                layout,
+                                target.scrollTop,
+                                target.clientHeight,
+                            ) !== intent.page
+                        )
+                            choosePosition();
+                    }
                     cancelAnimationFrame(animation.current);
                     animation.current = requestAnimationFrame(syncView);
                 }}

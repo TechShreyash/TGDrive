@@ -4,7 +4,7 @@ import asyncio
 import hashlib
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -297,6 +297,8 @@ def test_unconfirmed_pin_reports_discovery_instead_of_running_restore(
     from tgdrive.storage import mongo
 
     monkeypatch.setattr(mongo, "database_is_empty", lambda backend: True)
+    initialize = Mock()
+    monkeypatch.setattr(mongo, "initialize_if_empty", initialize)
     discovery = AsyncMock(
         side_effect=ReplicaTransportError(
             "Telegram channel could not be checked.",
@@ -314,10 +316,47 @@ def test_unconfirmed_pin_reports_discovery_instead_of_running_restore(
         status = client.get("/api/v1/replica").json()
         assert status["recovery_only"] is True
         assert status["backup_discovery_unconfirmed"] is True
+        assert "Telegram channel could not be checked." in status["error"]["detail"]
+        assert "Check channel access" in status["error"]["action"]
         assert status.get("recovery_candidate") is None
         assert status["total_files"] == status["total_parts"] == 0
         assert runtime.store is None
     discovery.assert_awaited_once()
+    initialize.assert_not_called()
+
+
+def test_channel_backup_recovery_pauses_writes_keeps_healthy_owner_reads(
+    owner, monkeypatch
+):
+    from fastapi import Response
+
+    client, runtime, replica = owner
+    folder = runtime.store.create_folder("/", "Saved")
+    file = runtime.store.add_file(f"/{folder['id']}", "notes.txt", 42, 5)
+
+    async def stream(**kwargs):
+        return Response(b"notes", media_type="text/plain")
+
+    monkeypatch.setattr("tgdrive.web.app.stream_telegram_file", stream)
+    replica.journal.set("recovery", {"phase": "paused"})
+    login(client)
+
+    assert client.get("/api/v1/nodes").status_code == 200
+    assert client.post("/api/getDirectory", json={"path": "/"}).status_code == 200
+    download = {"path": f"/{file['id']}", "download": "1"}
+    assert client.get("/file", params=download).content == b"notes"
+    assert (
+        client.post(
+            "/api/createNewFolder", json={"path": "/", "name": "New"}
+        ).status_code
+        == 409
+    )
+
+    runtime.backup = SimpleNamespace(recovery_required=True)
+    assert client.get("/file", params=download).status_code == 409
+    runtime.recovery_only = True
+    assert client.get("/api/v1/nodes").status_code == 503
+    assert client.post("/api/getDirectory", json={"path": "/"}).status_code == 409
 
 
 def test_mongo_ownership_unavailable_rejects_startup_without_local_fallback(
