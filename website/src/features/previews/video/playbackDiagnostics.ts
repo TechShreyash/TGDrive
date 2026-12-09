@@ -26,10 +26,15 @@ function knownCodec(value: string | undefined): string | undefined {
         : undefined;
 }
 
-export type BufferingTransition = {
-    state: "entered" | "left";
-    at: number;
-    position?: number;
+export type PlaybackWait = {
+    phase: "buffering" | "seeking";
+    startedAtMs: number;
+    endedAtMs?: number;
+    positionSeconds?: number;
+    seekAttempt: number;
+    problem?: string;
+    httpFailure?: number;
+    buffer?: VideoBufferSnapshot;
 };
 
 export type PlaybackDeliveryStatus = "telegram-queue" | "telegram-busy";
@@ -77,16 +82,6 @@ export function playbackWaitMessage({
     position?: number;
 }): string | null {
     if (offline) return "This browser is offline. Check your connection.";
-    if (
-        decodingWait &&
-        buffer?.decodeBound &&
-        !buffer.deliveryWaiting &&
-        position !== undefined &&
-        buffer.ranges.some(
-            ({ start, end }) => start <= position && end > position + 0.25,
-        )
-    )
-        return "Video decoding is falling behind on this device.";
     if (delivery === "telegram-busy")
         return "TGDrive’s Telegram download queue is full. Try again shortly.";
     if (delivery === "telegram-queue")
@@ -101,6 +96,16 @@ export function playbackWaitMessage({
         return "The server returned an error while delivering video data.";
     if (buffer?.invalidRangeResponse)
         return "The server returned an invalid video byte range.";
+    if (
+        decodingWait &&
+        buffer?.decodeBound &&
+        !buffer.deliveryWaiting &&
+        position !== undefined &&
+        buffer.ranges.some(
+            ({ start, end }) => start <= position && end > position + 0.25,
+        )
+    )
+        return "Video decoding is falling behind on this device.";
     return null;
 }
 
@@ -110,11 +115,22 @@ function seconds(value: number | undefined) {
         : "Unavailable";
 }
 
+function describeWait(wait: PlaybackWait) {
+    const label = wait.phase === "seeking" ? "Seeking" : "Buffering";
+    const duration = seconds(
+        ((wait.endedAtMs ?? performance.now()) - wait.startedAtMs) / 1000,
+    );
+    return wait.endedAtMs === undefined
+        ? label + " in progress for " + duration
+        : label + " ended after " + duration;
+}
+
 export function playbackDiagnostics({
     player,
     buffer,
     lastFrame,
-    buffering,
+    lastWait,
+    previousWait,
     lastProblem,
     phase,
     explanation,
@@ -123,7 +139,8 @@ export function playbackDiagnostics({
     player: MoviElement | null;
     buffer?: VideoBufferSnapshot;
     lastFrame?: number;
-    buffering: BufferingTransition | null;
+    lastWait: PlaybackWait | null;
+    previousWait: PlaybackWait | null;
     lastProblem?: string;
     phase: string;
     explanation: string;
@@ -153,6 +170,19 @@ export function playbackDiagnostics({
     const audioState = audio?.audioRenderer?.audioContext?.state;
     const ranges = buffer?.ranges.slice(-8);
     const rate = player?.playbackRate;
+    const waitPosition = lastWait?.positionSeconds;
+    const waitRange = lastWait?.buffer?.ranges.find(
+        ({ start, end }) =>
+            waitPosition !== undefined &&
+            start <= waitPosition &&
+            end >= waitPosition,
+    );
+    const estimatedAhead =
+        waitPosition === undefined
+            ? undefined
+            : waitRange
+              ? waitRange.end - waitPosition
+              : 0;
     return [
         "TGDrive playback diagnostics",
         "Build: " + version + (build ? " (" + build + ")" : ""),
@@ -180,15 +210,40 @@ export function playbackDiagnostics({
             (rate && Number.isFinite(rate)
                 ? rate.toFixed(2) + "×"
                 : "Unavailable"),
-        "Last buffering transition: " +
-            (buffering
-                ? buffering.state +
-                  " at " +
-                  seconds(buffering.position) +
-                  " (" +
-                  seconds((performance.now() - buffering.at) / 1000) +
-                  " ago)"
-                : "None observed"),
+        "Last playback wait: " +
+            (lastWait ? describeWait(lastWait) : "None observed"),
+        ...(lastWait ? ["Wait started at: " + seconds(waitPosition)] : []),
+        ...(lastWait?.httpFailure
+            ? ["Range response during wait: HTTP " + lastWait.httpFailure]
+            : []),
+        ...(lastWait?.buffer
+            ? [
+                  "Estimated source video ahead at wait start: " +
+                      seconds(estimatedAhead),
+                  "Decoded video ahead at wait start: " +
+                      seconds(lastWait.buffer.decodedSeconds),
+                  ...(lastWait.buffer.deliveryWaiting
+                      ? ["Delivery wait at start: Reported"]
+                      : []),
+                  ...(lastWait.buffer.decodeBound
+                      ? ["Decoder wait at start: Reported"]
+                      : []),
+              ]
+            : []),
+        ...(previousWait
+            ? [
+                  "Previous playback wait: " +
+                      describeWait(previousWait) +
+                      " at " +
+                      seconds(previousWait.positionSeconds),
+                  ...(previousWait.httpFailure
+                      ? [
+                            "Range response during previous wait: HTTP " +
+                                previousWait.httpFailure,
+                        ]
+                      : []),
+              ]
+            : []),
         "Buffered time ranges: " +
             (ranges?.length
                 ? ranges
