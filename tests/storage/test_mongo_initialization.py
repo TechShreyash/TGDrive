@@ -13,6 +13,7 @@ from tgdrive.recovery.mongo_backup import COLLECTIONS
 from tgdrive.storage.mongo import (
     DatabaseUnavailable,
     MongoBackend,
+    database_is_empty,
     for_settings,
     initialize_if_empty,
 )
@@ -68,6 +69,12 @@ def test_missing_catalog_with_saved_records_is_never_initialized(
     create.assert_not_called()
 
 
+def test_encryption_record_alone_is_existing_drive_state(backend):
+    assert database_is_empty(backend)
+    backend.db.settings.find_one.return_value = {"_id": "encryption"}
+    assert not database_is_empty(backend)
+
+
 def test_existing_catalog_is_reused_without_initialization(
     tmp_path, monkeypatch, backend
 ):
@@ -111,6 +118,23 @@ def test_first_setup_applies_initial_connections_without_a_restart(
     manager = ConnectionManager(settings, SimpleNamespace(mongo=backend))
     assert settings.managed_revision == 1
     assert tuple(row.id for row in manager.active) == settings.managed_client_ids
+
+
+def test_recovery_shell_session_survives_clean_catalog_initialization(
+    tmp_path, monkeypatch
+):
+    from tests.support.app_fixtures import make_settings
+    from tests.support.mongo_fixtures import register_test_backend
+    from tgdrive.core.security import SessionManager
+
+    settings = make_settings(tmp_path)
+    backend = register_test_backend(monkeypatch, settings)
+    sessions = SessionManager(b"k" * 32, 300, mongo_backend=backend)
+    token = sessions.create(recovery_shell=True)
+
+    assert initialize_if_empty(settings, cast(MongoBackend, backend))
+    assert backend.db.catalog.find_one({"_id": "catalog"}) is not None
+    assert SessionManager(b"k" * 32, 300, mongo_backend=backend).verify(token)
 
 
 def test_archive_restore_pause_blocks_old_writers_but_allows_restore_transaction():
