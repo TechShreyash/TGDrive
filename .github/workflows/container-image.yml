@@ -61,9 +61,8 @@ jobs:
                   fi
 
     build:
-        name: Build and smoke-check ${{ matrix.arch }}
+        name: Verify native ${{ matrix.arch }} image
         needs: existing
-        if: needs.existing.outputs.digest == ''
         strategy:
             matrix:
                 include:
@@ -78,16 +77,19 @@ jobs:
             packages: write
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              if: needs.existing.outputs.digest == ''
               with:
                   ref: ${{ inputs.revision }}
                   persist-credentials: false
             - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+              if: needs.existing.outputs.digest == ''
             - name: Log in to GHCR
               env:
                   GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
               run: printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
             - name: Build and push untagged image
               id: build
+              if: needs.existing.outputs.digest == ''
               uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
               with:
                   context: .
@@ -100,24 +102,26 @@ jobs:
                   outputs: type=image,name=${{ inputs.image }},push-by-digest=true,name-canonical=true,push=true
                   cache-from: type=gha,scope=tgdrive-image-${{ matrix.arch }}
                   cache-to: type=gha,mode=max,scope=tgdrive-image-${{ matrix.arch }},timeout=2m,ignore-error=true
-            - name: Verify the exact image on native hardware
+            - name: Check out the smoke harness from the workflow revision
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  ref: ${{ github.workflow_sha }}
+                  path: smoke-source
+                  persist-credentials: false
+            - name: Run the offline smoke check on the exact image digest
               env:
-                  DIGEST: ${{ steps.build.outputs.digest }}
+                  BUILT_DIGEST: ${{ steps.build.outputs.digest }}
+                  EXISTING_DIGEST: ${{ needs.existing.outputs.digest }}
+                  PLATFORM: linux/${{ matrix.arch }}
               run: |
-                  ref="$IMAGE@$DIGEST"
-                  docker pull "$ref"
-                  test "$(docker image inspect "$ref" --format '{{.Config.User}}')" = "10001:10001"
-                  docker run --rm --network none --entrypoint python "$ref" -c '
-                  import os, shutil, ssl
-                  from pathlib import Path
-                  import tgdrive.web.app, telethon, cryptg, argon2, libarchive
-                  assert Path("/app/website/dist/index.html").is_file()
-                  assert all(os.access(path, os.W_OK) for path in ("/app/data", "/app/cache"))
-                  assert all(shutil.which(tool) for tool in ("ffmpeg", "ffprobe", "pdftoppm", "qpdf", "prlimit", "aria2c"))
-                  assert "emSign ECC Root CA - G3" not in str(ssl.create_default_context().get_ca_certs())
-                  '
-                  printf '%s\n' "$DIGEST" > digest.txt
+                  digest="${EXISTING_DIGEST:-$BUILT_DIGEST}"
+                  [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+                  ref="$IMAGE@$digest"
+                  docker pull --platform "$PLATFORM" "$ref"
+                  bash smoke-source/scripts/smoke-container.sh "$ref" "$PLATFORM"
+                  printf '%s\n' "$digest" > digest.txt
             - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+              if: needs.existing.outputs.digest == ''
               with:
                   name: image-digest-${{ matrix.arch }}
                   path: digest.txt
@@ -129,7 +133,7 @@ jobs:
         needs: [existing, build]
         if: >-
             !cancelled() && needs.existing.result == 'success' &&
-            (needs.build.result == 'success' || needs.existing.outputs.digest != '')
+            needs.build.result == 'success'
         runs-on: ubuntu-24.04
         timeout-minutes: 5
         permissions:
