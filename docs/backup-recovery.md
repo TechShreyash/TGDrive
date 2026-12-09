@@ -172,9 +172,9 @@ then open **Backups → Restore backup**. Select the saved archive, choose
 **Inspect backup**, and follow step 3. An existing catalog with a mismatched
 key stops startup before serving files.
 
-You can still browse and download from a healthy main drive when a Channel
-Backup operation pauses writes. If the main drive itself needs recovery,
-its recovery restrictions apply.
+You can still browse, download, view transfer history, and open transfer
+locations on a healthy main drive when a Channel Backup operation pauses writes.
+If the main drive itself needs recovery, its recovery restrictions apply.
 
 <details>
 <summary>Troubleshoot recovery file inspection</summary>
