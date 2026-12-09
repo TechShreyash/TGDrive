@@ -76,3 +76,7 @@ Desktop WebCodecs playback also uses the decoded-picture budget and burst
 admission checks on browsers reporting at most 4 GiB of device memory.
 Superseded native seeks release their own work before changing playback clocks
 or split-audio state belonging to a more recent seek.
+
+The December 2026 build overlay adds a foreground timer fallback for late
+animation callbacks. The renderer returns to native scheduling when callback
+cadence recovers and counts native callbacks separately from timer presentations.

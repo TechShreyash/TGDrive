@@ -254,6 +254,7 @@ export default function AdvancedVideo({
         resetStatus,
         recordOpening,
         recordStartupReconnect,
+        recordWaitStart,
         recordFrame,
         captureReport,
         setTransfer,
@@ -589,9 +590,20 @@ export default function AdvancedVideo({
         resetStatus();
         let lastTransferAt = 0;
         let waitReceivedFrom = 0;
+        let renderDelayObservedAtMs = -Infinity;
+        let renderEvidenceSinceMs = performance.now();
+        let renderDelayAtWaitStart = false;
+        const recordRenderDeadline = (missedAtMs?: number) => {
+            if (missedAtMs !== undefined)
+                renderDelayObservedAtMs = Math.max(
+                    renderDelayObservedAtMs,
+                    missedAtMs,
+                );
+        };
         const clearWaiting = () => {
             clearTimeout(waitingTimer);
             waitingTimer = undefined;
+            renderDelayAtWaitStart = false;
         };
         const recover = () => {
             if (!failed || codecRejected) return;
@@ -850,6 +862,7 @@ export default function AdvancedVideo({
             playbackHasStarted.current = false;
         };
         const onVisibilityChange = () => {
+            renderEvidenceSinceMs = performance.now();
             if (document.hidden) {
                 flushPosition();
             } else {
@@ -866,15 +879,15 @@ export default function AdvancedVideo({
         const updateBuffer = () => {
             if (!player || playbackAttempt.disposed || failed) return;
             const sample = videoBufferSnapshot(player);
+            const now = performance.now();
+            recordRenderDeadline(sample.presentationDeadlineMissedAtMs);
             // Source counters include repeat/seek reads. They describe delivery to this
             // player, never whole-file completion or how many pictures can be decoded.
-            if (
-                waitingForVideo.current &&
-                performance.now() - lastTransferAt >= 500
-            ) {
-                lastTransferAt = performance.now();
+            if (waitingForVideo.current && now - lastTransferAt >= 500) {
+                lastTransferAt = now;
                 setTransfer({
                     ...sample,
+                    renderContended: renderDelayAtWaitStart,
                     received: Math.max(0, sample.received - waitReceivedFrom),
                 });
             }
@@ -967,8 +980,15 @@ export default function AdvancedVideo({
                 dispatch("trackschange");
                 return;
             }
-            if (kind === "waiting" && player?.paused) return;
+            if (kind === "waiting" && player) {
+                if (player.paused) return;
+                recordRenderDeadline(
+                    videoBufferSnapshot(player).presentationDeadlineMissedAtMs,
+                );
+            }
             if (kind === "seeking" && player) {
+                renderEvidenceSinceMs = performance.now();
+                renderDelayAtWaitStart = false;
                 if (!pendingSeek)
                     waitReceivedFrom = videoBufferSnapshot(player).received;
                 pendingSeek = true;
@@ -981,8 +1001,8 @@ export default function AdvancedVideo({
             waitingTimer = window.setTimeout(() => {
                 waitingTimer = undefined;
                 if (playbackAttempt.disposed || failed || !player) return;
+                const now = performance.now();
                 if (pendingWait === "waiting") {
-                    const now = performance.now();
                     if (
                         player.paused ||
                         (isHiddenWithoutPiP() &&
@@ -991,9 +1011,24 @@ export default function AdvancedVideo({
                             Math.max(500, expectedFrameMs())
                     )
                         return;
-                    // Show the wait only after asking the engine to hold sound and position.
+                }
+                const sample = videoBufferSnapshot(player);
+                if (pendingWait === "waiting") {
+                    // Movi clears render cadence when holding the presentation loop.
+                    // Include recent evidence even if Movi started holding before the debounce.
+                    recordRenderDeadline(sample.presentationDeadlineMissedAtMs);
+                    renderDelayAtWaitStart ||=
+                        renderDelayObservedAtMs >=
+                            Math.max(latestProgressAt, renderEvidenceSinceMs) &&
+                        now - renderDelayObservedAtMs <= 1500;
                     holdVideoForBuffering(player.player, now);
                 }
+                lastTransferAt = now;
+                recordWaitStart({
+                    ...sample,
+                    renderContended: renderDelayAtWaitStart,
+                    received: Math.max(0, sample.received - waitReceivedFrom),
+                });
                 hasPresentedFrame = false;
                 dispatch(pendingWait);
             }, 700);
@@ -1001,6 +1036,7 @@ export default function AdvancedVideo({
         const settle = (event: "pause" | "seeked" | "ended") => {
             if (playbackAttempt.disposed || failed) return;
             if (event === "ended") finished = true;
+            if (event !== "seeked") renderEvidenceSinceMs = performance.now();
             clearWaiting();
             if (event !== "seeked") pendingSeek = false;
             dispatch(event);
@@ -1078,6 +1114,7 @@ export default function AdvancedVideo({
                     recover();
                     usable = false;
                     hasPresentedFrame = false;
+                    renderEvidenceSinceMs = performance.now();
                     clearWaiting();
                     setTransfer(null);
                     dispatch("loadstart");

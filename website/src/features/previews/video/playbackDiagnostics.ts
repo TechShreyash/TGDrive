@@ -80,13 +80,13 @@ export function playbackWaitMessage({
     offline,
     delivery,
     buffer,
-    decodingWait,
+    bufferingWithoutError,
     position,
 }: {
     offline: boolean;
     delivery: PlaybackDeliveryStatus | null;
     buffer: VideoBufferSnapshot | null;
-    decodingWait: boolean;
+    bufferingWithoutError: boolean;
     position?: number;
 }): string | null {
     if (offline) return "This browser is offline. Check your connection.";
@@ -105,16 +105,21 @@ export function playbackWaitMessage({
     if (buffer?.invalidRangeResponse)
         return "The server returned an invalid video byte range.";
     if (
-        decodingWait &&
-        buffer?.decodeBound &&
-        !buffer.deliveryWaiting &&
-        position !== undefined &&
-        buffer.ranges.some(
+        !bufferingWithoutError ||
+        !buffer ||
+        buffer.deliveryWaiting ||
+        buffer.httpFailure !== undefined ||
+        position === undefined ||
+        !buffer.ranges.some(
             ({ start, end }) => start <= position && end > position + 0.25,
         )
     )
+        return null;
+    if (buffer.renderContended)
+        return "This browser is taking longer to display video frames.";
+    if (buffer.decodeBound)
         return "Video decoding is falling behind on this device.";
-    return null;
+    return "Waiting for the next video frame…";
 }
 
 function seconds(value: number | undefined) {
@@ -269,6 +274,9 @@ export function playbackDiagnostics({
                   ...(lastWait.buffer.decodeBound
                       ? ["Decoder wait at start: Reported"]
                       : []),
+                  ...(lastWait.buffer.renderContended
+                      ? ["Browser rendering delay at wait start: Observed"]
+                      : []),
               ]
             : []),
         ...(previousWait
@@ -315,6 +323,9 @@ export function playbackDiagnostics({
             ? ["Last range response: HTTP " + buffer.httpFailure]
             : []),
         ...(buffer?.decodeBound ? ["Decoder wait: Reported"] : []),
+        ...(buffer?.renderContended
+            ? ["Browser rendering delay: Observed"]
+            : []),
         ...(audioState &&
         ["running", "suspended", "closed", "interrupted"].includes(audioState)
             ? ["Audio context: " + audioState]
