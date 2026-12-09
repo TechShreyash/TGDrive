@@ -320,12 +320,11 @@ Release pull requests should pass `Quality and security`, `Frontend behavior`,
 Repository branch protection is currently disabled; maintainers follow this
 release process without GitHub enforcing a merge gate.
 PRs that change `Dockerfile`, `.dockerignore`, `.python-version`, Python or
-frontend manifests/locks, `website/vendor/` or the CI workflow also need a passing
-`Container build`. This checks the locked install and bundled assets in the
-AMD64 image; source-only changes do not trigger it. The full AMD64 and ARM64
-container build runs in the manual `container`, `release` and `all` suites.
-Application tag pushes verify the GitHub source archive and build the local
-Compose image from that extraction.
+frontend manifests/locks, `website/vendor/`, the container smoke scripts or the
+CI workflow also need a passing `Container build (amd64)`. The manual
+`container`, `release` and `all` suites run the same check on native AMD64 and
+ARM64 runners. Application tag pushes verify the GitHub source archive, then
+build and smoke-check the local AMD64 Compose image from that extraction.
 
 In **Actions → CI → Run workflow**, select the branch and additional suite:
 
@@ -667,15 +666,18 @@ tag.
 
 ```bash
 docker buildx build --platform linux/amd64 --load -t tgdrive:release-candidate .
-docker run --rm --network none --entrypoint python tgdrive:release-candidate \
-  -c 'import tgdrive.web.app, telethon, cryptg, argon2; print("runtime imports passed")'
+bash scripts/smoke-container.sh tgdrive:release-candidate linux/amd64
 docker buildx build --platform linux/arm64 --load -t tgdrive:release-candidate-arm64 .
+bash scripts/smoke-container.sh tgdrive:release-candidate-arm64 linux/arm64
 ```
 
-ARM execution needs hardware or QEMU/binfmt. Check assets, nonroot/writable
-permissions, disposable initialization, shutdown and restart. Imports do not prove
-login. Distinguish unit, synthetic browser, live Telegram, container and emulated
-execution; small files and receipt crashes do not establish near-limit/send recovery.
+ARM64 execution needs compatible hardware or QEMU/binfmt. The smoke check
+starts the app factory and lifespan with a synthetic runtime in a container
+with networking disabled. It checks Docker health, requests the bundled app
+and player assets over loopback, imports runtime dependencies, and runs the
+required executables. CI also verifies that the same check rejects an image
+with an empty frontend entry point. Test full startup with MongoDB and Telegram
+using the [fresh-install smoke checks](release.md#fresh-install-smoke-checks).
 
 </details>
 
