@@ -7,6 +7,7 @@ import {
     playbackFileStatusUrl,
     playbackWaitMessage,
     type PlaybackDeliveryStatus,
+    type PlaybackStartup,
     type PlaybackWait,
 } from "./playbackDiagnostics";
 
@@ -179,6 +180,7 @@ export function usePlaybackStatus(
     const [showStatus, setShowStatus] = useState(false);
     const [playbackError, setPlaybackError] = useState("");
     const [transfer, setTransfer] = useState<VideoBufferSnapshot | null>(null);
+    const startup = useRef<PlaybackStartup | undefined>(undefined);
     const lastError = useRef<string | undefined>(undefined);
     const lastWait = useRef<PlaybackWait | null>(null);
     const previousWait = useRef<PlaybackWait | null>(null);
@@ -291,6 +293,18 @@ export function usePlaybackStatus(
             : playbackError && (waitMessage ?? playbackError);
     useEffect(() => {
         if (errorMessage) lastError.current = errorMessage;
+        const startupAttempt = startup.current;
+        if (startupAttempt && startupAttempt.endedAtMs === undefined) {
+            const problem = errorMessage || waitMessage;
+            if (problem) startupAttempt.problem = problem;
+            if (state.ready) {
+                startupAttempt.endedAtMs = performance.now();
+            } else if (playbackError) {
+                startupAttempt.interruptedAtMs ??= performance.now();
+            } else {
+                startupAttempt.interruptedAtMs = undefined;
+            }
+        }
         const phase = state.phase;
         const previous = lastWait.current;
         if (playbackError || (phase !== "buffering" && phase !== "seeking")) {
@@ -332,6 +346,7 @@ export function usePlaybackStatus(
         };
     }, [
         state.phase,
+        state.ready,
         seekAttempt,
         playbackError,
         errorMessage,
@@ -356,12 +371,23 @@ export function usePlaybackStatus(
         waitSeconds,
         slow,
         resetStatus() {
+            startup.current = { startedAtMs: performance.now() };
             lastWait.current = null;
             previousWait.current = null;
             lastError.current = undefined;
             lastDiagnosticFrame.current = undefined;
             setPlaybackError("");
             setTransfer(null);
+        },
+        recordOpening() {
+            if (startup.current)
+                startup.current.openingAtMs ??= performance.now();
+        },
+        recordStartupReconnect() {
+            const startupAttempt = startup.current;
+            if (startupAttempt && startupAttempt.endedAtMs === undefined)
+                startupAttempt.problem ??=
+                    "The video connection was interrupted.";
         },
         recordFrame(mediaTime?: number) {
             if (mediaTime != null && Number.isFinite(mediaTime))
@@ -373,6 +399,7 @@ export function usePlaybackStatus(
                 player,
                 buffer: player ? videoBufferSnapshot(player) : undefined,
                 lastFrame: lastDiagnosticFrame.current,
+                startup: startup.current,
                 lastWait: lastWait.current,
                 previousWait: previousWait.current,
                 lastProblem:

@@ -26,6 +26,14 @@ function knownCodec(value: string | undefined): string | undefined {
         : undefined;
 }
 
+export type PlaybackStartup = {
+    startedAtMs: number;
+    openingAtMs?: number;
+    interruptedAtMs?: number;
+    endedAtMs?: number;
+    problem?: string;
+};
+
 export type PlaybackWait = {
     phase: "buffering" | "seeking";
     startedAtMs: number;
@@ -129,6 +137,7 @@ export function playbackDiagnostics({
     player,
     buffer,
     lastFrame,
+    startup,
     lastWait,
     previousWait,
     lastProblem,
@@ -139,6 +148,7 @@ export function playbackDiagnostics({
     player: MoviElement | null;
     buffer?: VideoBufferSnapshot;
     lastFrame?: number;
+    startup?: PlaybackStartup;
     lastWait: PlaybackWait | null;
     previousWait: PlaybackWait | null;
     lastProblem?: string;
@@ -183,6 +193,14 @@ export function playbackDiagnostics({
             : waitRange
               ? waitRange.end - waitPosition
               : 0;
+    const startupEndMs =
+        startup?.endedAtMs ?? startup?.interruptedAtMs ?? performance.now();
+    const startupStatus =
+        startup?.endedAtMs !== undefined
+            ? ""
+            : startup?.interruptedAtMs !== undefined
+              ? " (interrupted)"
+              : " (in progress)";
     return [
         "TGDrive playback diagnostics",
         "Build: " + version + (build ? " (" + build + ")" : ""),
@@ -194,6 +212,29 @@ export function playbackDiagnostics({
             ? ["Last reported problem: " + lastProblem]
             : []),
         ...(waitSeconds > 0 ? ["Current wait: " + seconds(waitSeconds)] : []),
+        ...(startup
+            ? [
+                  "Player setup: " +
+                      seconds(
+                          ((startup.openingAtMs ?? startupEndMs) -
+                              startup.startedAtMs) /
+                              1000,
+                      ) +
+                      (startup.openingAtMs === undefined ? startupStatus : ""),
+                  ...(startup.openingAtMs !== undefined
+                      ? [
+                            "Media opening and preparation: " +
+                                seconds(
+                                    (startupEndMs - startup.openingAtMs) / 1000,
+                                ) +
+                                startupStatus,
+                        ]
+                      : []),
+                  ...(startup.problem
+                      ? ["Problem during startup: " + startup.problem]
+                      : []),
+              ]
+            : []),
         "Container: " +
             (format && Object.hasOwn(formats, format)
                 ? formats[format]

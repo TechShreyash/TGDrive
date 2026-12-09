@@ -745,10 +745,12 @@ Original playback streams the uploaded bytes at their stored resolution. The
 player can identify a browser-reported offline state, Telegram work queued by
 TGDrive, HTTP delivery errors, or decoding that is falling behind. If delivery
 stops without more specific evidence, it shows that it is waiting for video data.
-The report keeps the last observed problem and the durations of the two most recent
-buffering or seek waits shown by the player. For the latest wait it records the playhead position, estimated source
-buffer, and decoded video available when that wait began. This evidence stays
-available after playback resumes.
+The report keeps separate times for setting up the player and opening and
+preparing the media, along with any observed startup problem. It also keeps
+the durations of the two most recent buffering or seek waits. For the latest
+wait it records the playhead position, estimated source buffer, and decoded
+video available when that wait began. This evidence stays available after
+playback resumes.
 
 The file grid can revalidate up to four visible thumbnails concurrently.
 The server still limits cold thumbnail generation to two concurrent fills.

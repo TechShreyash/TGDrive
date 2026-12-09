@@ -53,9 +53,26 @@ def test_playback_diagnostics_copy_or_select_without_file_identity(
       }});
     })()""")
     serve_media(page, (ROOT / "tests/fixtures/multitrack.mkv").read_bytes())
+    held = []
+    opening_blocked = True
+
+    def hold_opening(route):
+        if opening_blocked:
+            held.append(route)
+        else:
+            route.fallback()
+
+    page.route("**/file?*", hold_opening)
     login(page, server.url)
     page.get_by_role("button", name="Preview samples", exact=True).dblclick()
-    page.get_by_role("button", name="multitrack.mkv", exact=True).dblclick()
+    with page.expect_request("**/file?*"):
+        page.get_by_role("button", name="multitrack.mkv", exact=True).dblclick()
+    expect(page.get_by_text("Opening video…", exact=True)).to_be_visible()
+    assert held
+    opening_blocked = False
+    for route in held:
+        route.fallback()
+
     player = page.locator("movi-player")
     page.wait_for_function("() => document.querySelector('movi-player')?.duration > 0")
     player.locator(".movi-settings-btn").click()
@@ -99,8 +116,81 @@ def test_playback_diagnostics_copy_or_select_without_file_identity(
         assert label + ":" in report
     assert re.search(r"Build: [\d.]+ \([A-Za-z0-9_-]+\)", report)
     assert "Matroska" in report
+    assert re.search(r"^Player setup: [0-9.]+ s$", report, re.MULTILINE)
+    opening = re.search(
+        r"^Media opening and preparation: ([0-9.]+) s$", report, re.MULTILINE
+    )
+    assert opening and float(opening[1]) > 0
     assert "multitrack.mkv" not in report and server.url not in report
     assert "auth=" not in report and "path=" not in report
+
+
+@pytest.mark.parametrize("action", ["continue", "retry"])
+def test_playback_diagnostics_retains_or_resets_startup_after_interruption(
+    server, desktop, action
+):
+    _, page = desktop
+    serve_media(page, (ROOT / "tests/fixtures/multitrack.mkv").read_bytes())
+    held = []
+    opening_blocked = True
+
+    def hold_opening(route):
+        if opening_blocked:
+            held.append(route)
+        else:
+            route.fallback()
+
+    page.route("**/file?*", hold_opening)
+    login(page, server.url)
+    page.get_by_role("button", name="Preview samples", exact=True).dblclick()
+    with page.expect_request("**/file?*"):
+        page.get_by_role("button", name="multitrack.mkv", exact=True).dblclick()
+    expect(page.get_by_text("Opening video…", exact=True)).to_be_visible()
+    assert held
+
+    player = page.locator("movi-player")
+    dialog = page.get_by_role("dialog", name="Playback Diagnostics", exact=True)
+    field = dialog.get_by_role("textbox", name="Playback Diagnostics")
+    player.locator(".movi-settings-btn").click()
+    player.get_by_role("button", name="Playback Diagnostics", exact=True).click()
+    assert re.search(
+        r"Media opening and preparation: [0-9.]+ s \(in progress\)",
+        field.input_value(),
+    )
+    dialog.get_by_role("button", name="Close Dialog").click()
+
+    player.evaluate("el => el.dispatchEvent(new Event('error'))")
+    expect(page.get_by_role("alert")).to_contain_text("The video could not play")
+    page.get_by_role("button", name="Playback Diagnostics", exact=True).click()
+    report = field.input_value()
+    interrupted = re.search(
+        r"Media opening and preparation: ([0-9.]+) s \(interrupted\)", report
+    )
+    assert interrupted
+    assert "Problem during startup: The video could not play." in report
+    dialog.get_by_role("button", name="Close Dialog").click()
+
+    opening_blocked = False
+    if action == "retry":
+        page.get_by_role("button", name="Try again", exact=True).click()
+    else:
+        for route in held:
+            route.fallback()
+
+    page.wait_for_function("() => document.querySelector('movi-player')?.duration > 0")
+    expect(page.get_by_role("alert")).to_have_count(0)
+    player.locator(".movi-settings-btn").click()
+    player.get_by_role("button", name="Playback Diagnostics", exact=True).click()
+    report = field.input_value()
+    completed = re.search(
+        r"^Media opening and preparation: ([0-9.]+) s$", report, re.MULTILINE
+    )
+    assert completed
+    if action == "retry":
+        assert "Problem during startup:" not in report
+    else:
+        assert "Problem during startup: The video could not play." in report
+        assert float(completed[1]) > float(interrupted[1])
 
 
 def test_hidden_video_keeps_playing_audio_without_a_picture_wait(server, desktop):

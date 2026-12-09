@@ -252,6 +252,8 @@ export default function AdvancedVideo({
         playbackError,
         setPlaybackError,
         resetStatus,
+        recordOpening,
+        recordStartupReconnect,
         recordFrame,
         captureReport,
         setTransfer,
@@ -605,6 +607,7 @@ export default function AdvancedVideo({
                 (event as CustomEvent<{ title?: string }>).detail?.title ===
                     "Reconnecting…"
             ) {
+                recordStartupReconnect();
                 recover();
                 waiting("waiting");
                 return;
@@ -1281,6 +1284,7 @@ export default function AdvancedVideo({
                     restorePlayerFocus.current = false;
                     player.focus({ preventScroll: true });
                 }
+                recordOpening();
                 player.src = source;
                 const presentedFrame = (_now: number, metadata: unknown) => {
                     if (!player || playbackAttempt.disposed) return;

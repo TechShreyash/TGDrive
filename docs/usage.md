@@ -348,11 +348,12 @@ another player.
 
 </details>
 
-The video player's **Settings → Copy playback diagnostics** copies the build,
-player mode, playback position and available buffering readings. You can also
-copy them from the playback recovery controls. If clipboard permission is
-unavailable, TGDrive shows selectable text. A report leaves out file names,
-paths, URLs and access tokens.
+Open **Settings → Playback Diagnostics**, then choose **Copy Report** to copy
+the build, player mode, playback position, startup times and available
+buffering readings. **Playback Diagnostics** is also available from the
+playback recovery controls. If clipboard permission is unavailable, TGDrive
+shows selectable text. A report leaves out file names, paths, URLs and access
+tokens.
 
 ## Share and revoke
 
