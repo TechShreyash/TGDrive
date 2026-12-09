@@ -10,7 +10,6 @@ from tests.browser.test_browser_e2e import (
     Server,
     expect,
     login,
-    open_admin,
     preview_dialog,
 )
 
@@ -129,7 +128,12 @@ def test_owner_tools_load_only_when_opened(server, desktop, route, chunk, headin
 def test_first_settings_open_loads_bot_uploads(server, desktop):
     _, page = desktop
     login(page, server.url)
-    open_admin(page)
+    tools = page.locator(".sidebar").get_by_role(
+        "button", name="Tools and settings", exact=True
+    )
+    expect(tools).to_be_visible()
+    if tools.get_attribute("aria-expanded") == "false":
+        tools.click()
     with page.expect_request("**/assets/PerformanceSettings-*.js"):
         page.get_by_role("link", name="Settings", exact=True).click()
     settings = page.get_by_role("navigation", name="Settings sections")
