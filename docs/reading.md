@@ -18,8 +18,8 @@ the unchanged file.
 PDFs return to the saved page after the document and its page count are ready.
 Your own page selection or scrolling takes precedence over a late saved-position
 read. If the saved count differs from the opened PDF, a warning explains that
-reading starts at page 1; navigate to the page you want instead. The existing
-**10,000-page** and **256 MiB** PDF limits still apply.
+reading starts at page 1; navigate to the page you want instead.
+See [PDF preview limits](formats.md#file-previews).
 
 Owners and independently authenticated demo administrators save PDF pages in
 MongoDB for use across devices. Anonymous share and public-demo positions stay

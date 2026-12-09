@@ -2,14 +2,68 @@
 
 [Docs home](README.md) · [Configuration reference](reference.md) · [Architecture](architecture.md)
 
-These endpoints serve TGDrive's own web app. Each section lists the routes, who
-may call them and the errors worth handling. Behavior and recovery guarantees
-are explained in [Architecture](architecture.md) and [Performance](performance.md);
-this page links there rather than repeating them. There are no API keys,
-per-person accounts or OpenAPI pages, and response fields may grow over time.
+## List files from your own software
 
-**Access** column: **Public** needs nothing, **Owner** needs the login cookie,
-**Share** accepts a scoped share token in `auth`.
+This example signs in as the owner of your TGDrive installation and prints the
+first page of **My Files**. You need Python 3 and the same password you use in
+the website. For a remote installation, use its HTTPS address.
+
+Save this as `list_files.py` and run `python list_files.py`. The password prompt
+keeps the password out of the command and the script keeps the session cookie
+in memory.
+
+```python
+import getpass
+import json
+from http.cookiejar import CookieJar
+from urllib.request import HTTPCookieProcessor, Request, build_opener
+
+base_url = input("TGDrive URL [http://127.0.0.1:8000]: ").strip().rstrip("/")
+base_url = base_url or "http://127.0.0.1:8000"
+password = getpass.getpass("Owner password: ")
+client = build_opener(HTTPCookieProcessor(CookieJar()))
+
+login = Request(
+    f"{base_url}/api/checkPassword",
+    data=json.dumps({"pass": password}).encode("utf-8"),
+    headers={"Content-Type": "application/json"},
+    method="POST",
+)
+with client.open(login, timeout=15):
+    pass
+
+try:
+    with client.open(f"{base_url}/api/v1/nodes?parent_id=%2F", timeout=15) as response:
+        page = json.load(response)
+    for item in page["items"]:
+        print(item["name"])
+    print("More items are available." if page["next_cursor"] else "End of listing.")
+finally:
+    logout = Request(f"{base_url}/api/logout", method="POST")
+    with client.open(logout, timeout=15):
+        pass
+```
+
+On a drive with one file named `sample.txt`, expect this output.
+
+```text
+sample.txt
+End of listing.
+```
+
+On an empty drive it prints only `End of listing.` Pass the response's
+`next_cursor` as `cursor` to read another page. See
+[listing and pagination](#listing-and-metadata),
+[authentication](#conventions-and-authentication), or
+[errors](#errors-and-retry-discipline) for the corresponding contracts.
+
+## Endpoint reference
+
+The **Access** column identifies who can call each endpoint. **Public** needs no
+credentials, **Owner** needs the login cookie, and **Share** accepts a scoped
+share token in `auth`. TGDrive uses a single owner role. Write clients to tolerate
+additional response fields. See [Architecture](architecture.md) and
+[Performance](performance.md) for behavior and recovery guarantees.
 
 **Contents**
 
@@ -260,8 +314,7 @@ they can coexist and do not establish network capacity or a unique cause.
 Both accept `allow_public_exposure` and an optional `password` for ZIP.
 The retry endpoint accepts `password` when the job reports
 `archive_password_required`. Follow and control the job with the
-[job routes](#jobs). Supported formats are listed in
-[the user guide](usage.md#create-zips-and-extract-archives).
+[job routes](#jobs). See the [archive format reference](formats.md#archive-extraction).
 
 PDF jobs require the current password for change and remove, and a new
 password for add and change. A retry may also need `new_password`. The server
@@ -271,8 +324,6 @@ smaller of the upload limit and the original size plus 4 MiB.
 | Limit | Value |
 | --- | --- |
 | ZIP creation | Stored entries, no recompression. Password-protected files use AES-256 |
-| Extraction formats | ZIP (Stored, Deflate, BZIP2, LZMA), 7z, RAR/RAR5, TAR, gzip/bzip2/xz/Zstandard |
-| Rejected | Encrypted formats other than ZIP, split archives, unsafe or duplicate paths, links, empty regular files |
 | Disk space | Shares `STAGING_BUDGET_BYTES` and `MIN_FREE_BYTES` with uploads; extraction needs the archive and its output together |
 | Entries | At most 1,000 files/folders, including implicit parent folders; applies to ZIP creation and extraction |
 | Paths | At most 64 components and 4,096 characters |
@@ -576,10 +627,10 @@ cancel and retry. Job snapshots omit the source link.
 | --- | --- |
 | Engine | `aria2c` on `PATH`; included in Docker |
 | Concurrency | `MAX_CONCURRENT_TRANSFERS` engines (default 2) |
-| Sources | BitTorrent v1 (including hybrid); v2-only unsupported |
+| Sources | [Torrent and magnet compatibility](formats.md#torrents-and-magnet-links) |
 | Metadata | `.torrent` up to 256 MiB input; decoded complexity and parser-worker limits also apply. Magnet lookup times out after 120 seconds |
 | File choice | With `select_files: true`, the job waits in `torrent_select` with `torrent_choice`; send indexes to `/torrent-files` |
-| Peers | IPv4 DHT and public UDP trackers. TGDrive skips trackers that fail DNS or return any non-public IPv4 address. HTTP trackers and web seeds are ignored. |
+| Peers | TGDrive skips trackers that fail DNS or return any non-public IPv4 address. See [peer discovery support](formats.md#torrents-and-magnet-links). |
 | Stall | Five minutes without progress fails with a retry option |
 | Automatic retry | Typed timeout/network interruptions only; four total attempts with 15/30/60-second waits. Waiting releases the download slot while retaining staging and file selection |
 | Terminal failures / manual retry | No-peer stalls and permanent peer, disk or input errors need owner action. Verified pieces and already uploaded files are kept. Manual retry starts a fresh attempt budget. |
