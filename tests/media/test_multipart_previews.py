@@ -213,7 +213,7 @@ def test_http_multipart_owner_share_scope_stable_move_trash_and_revocation(
     file_token = store.create_share(original_path)
     transport = MultipartClient(contents)
     runtime = FakeRuntime(store)
-    runtime.mongo = register_test_backend(monkeypatch, configured)
+    register_test_backend(monkeypatch, configured, runtime.mongo)
     runtime.pool = ClientPool([transport])
     app = create_app(configured, runtime=runtime)
     try:

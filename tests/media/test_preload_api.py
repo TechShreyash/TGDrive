@@ -65,7 +65,7 @@ def test_manual_preload_api_caches_entire_original_for_download_and_seek(
     )
     path = "/" + item["id"]
     runtime = MediaRuntime(store)
-    runtime.mongo = register_test_backend(monkeypatch, settings)
+    register_test_backend(monkeypatch, settings, runtime.mongo)
     runtime.pool = ClientPool([telegram], media_cache_dir=settings.cache_dir)
     app = create_app(settings, runtime=runtime)
     try:
@@ -130,7 +130,7 @@ def test_preload_rejects_disabled_cache_but_direct_download_still_works(
     item = store.add_file("/", "hello.txt", 77, len(payload))
     path = "/" + item["id"]
     runtime = MediaRuntime(store)
-    runtime.mongo = register_test_backend(monkeypatch, settings)
+    register_test_backend(monkeypatch, settings, runtime.mongo)
     runtime.pool = ClientPool([telegram], media_cache_dir=settings.cache_dir)
     app = create_app(settings, runtime=runtime)
     try:

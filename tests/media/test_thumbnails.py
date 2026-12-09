@@ -36,7 +36,7 @@ def app_client(tmp_path, monkeypatch):
     settings = make_settings(tmp_path)
     store = new_store(tmp_path / "drive.json")
     runtime = FakeRuntime(store)
-    runtime.mongo = register_test_backend(monkeypatch, settings)
+    register_test_backend(monkeypatch, settings, runtime.mongo)
     with TestClient(
         create_app(settings, runtime=runtime), base_url="https://testserver"
     ) as client:

@@ -94,7 +94,7 @@ def test_api_logical_capacity_is_independent_of_optional_premium(
     config = settings(tmp_path)
     user = Account("premium", fail=state == "failed")
     pool = ClientPool([Account("bot")], [user], allow_partial_start=True)
-    runtime = Runtime(new_store(), pool, user, state)
+    runtime = Runtime(new_store(backend=mongo_backend), pool, user, state)
     runtime.mongo = mongo_backend
     app = create_app(config, runtime=runtime)
     expected = config.upload_limit

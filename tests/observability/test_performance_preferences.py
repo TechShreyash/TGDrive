@@ -131,10 +131,9 @@ async def test_saved_file_speed_and_split_limits_apply_after_restart(
 
 def test_owner_api_resource_policy_and_share_capability(tmp_path, mongo_backend):
     settings = make_settings(tmp_path)
-    store = new_store(tmp_path / "drive")
+    store = new_store(tmp_path / "drive", backend=mongo_backend)
     item = store.add_file("/", "hello.txt", 123, 12)["id"]
     app_runtime = FakeRuntime(store)
-    app_runtime.mongo = mongo_backend
     app_runtime.pool = runtime().pool
     app = create_app(settings, runtime=app_runtime)
     try:
@@ -251,12 +250,11 @@ def test_valid_public_share_cannot_inspect_or_control_operator_resources(
     tmp_path, method, path, body, mongo_backend
 ):
     settings = make_settings(tmp_path)
-    store = new_store(tmp_path / "drive")
+    store = new_store(tmp_path / "drive", backend=mongo_backend)
     item = store.add_file("/", "public.txt", 123, 12)["id"]
     token = store.create_share("/" + item)
     assert store.authorize_file("/" + item, token)
     state = FakeRuntime(store)
-    state.mongo = mongo_backend
     app = create_app(settings, runtime=state)
     try:
         with TestClient(app, base_url="https://testserver") as client:

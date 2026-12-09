@@ -51,7 +51,7 @@ def download_drive(tmp_path, request, monkeypatch):
         parts=parts,
     )
     runtime = MediaRuntime(store)
-    runtime.mongo = register_test_backend(monkeypatch, settings)
+    register_test_backend(monkeypatch, settings, runtime.mongo)
     runtime.pool = ClientPool([telegram], media_cache_dir=settings.cache_dir)
     app = create_app(settings, runtime=runtime)
     try:

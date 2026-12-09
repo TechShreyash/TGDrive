@@ -284,7 +284,7 @@ def test_http_login_requires_owner_same_origin_and_hides_validation_secrets(
     settings = make_settings(tmp_path)
     store = new_store(tmp_path / "drive.json")
     runtime = FakeRuntime(store)
-    runtime.mongo = register_test_backend(monkeypatch, settings)
+    register_test_backend(monkeypatch, settings, runtime.mongo)
     app = create_app(settings, runtime=runtime)
     service, transport, save = login_service()
     app.state.premium_login_service = service
@@ -336,7 +336,7 @@ def test_owner_can_cancel_pending_premium_login(tmp_path, monkeypatch):
 
     settings = make_settings(tmp_path)
     runtime = FakeRuntime(new_store(tmp_path / "drive.json"))
-    runtime.mongo = register_test_backend(monkeypatch, settings)
+    register_test_backend(monkeypatch, settings, runtime.mongo)
     app = create_app(settings, runtime=runtime)
     service, transport, save = login_service()
     app.state.premium_login_service = service
@@ -365,7 +365,7 @@ def test_new_owner_session_cannot_finish_previous_browser_login(tmp_path, monkey
     settings = make_settings(tmp_path)
     store = new_store(tmp_path / "drive.json")
     runtime = FakeRuntime(store)
-    runtime.mongo = register_test_backend(monkeypatch, settings)
+    register_test_backend(monkeypatch, settings, runtime.mongo)
     app = create_app(settings, runtime=runtime)
     service, transport, save = login_service()
     app.state.premium_login_service = service

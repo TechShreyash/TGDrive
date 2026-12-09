@@ -178,7 +178,7 @@ async def test_owner_location_api_and_history_enrichment(tmp_path, monkeypatch):
     settings = make_settings(tmp_path)
     store = new_store(tmp_path / "drive")
     runtime = FakeRuntime(store)
-    runtime.mongo = register_test_backend(monkeypatch, settings)
+    register_test_backend(monkeypatch, settings, runtime.mongo)
     row = await runtime.transfers.registry.create(
         "queued", transfer_id="committed-upload"
     )

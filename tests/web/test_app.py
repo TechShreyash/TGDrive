@@ -714,7 +714,7 @@ async def test_devices_share_owner_access_but_keep_independent_sessions(
     settings = make_settings(tmp_path)
     store = new_store(tmp_path / "drive.json")
     runtime = FakeRuntime(store)
-    runtime.mongo = register_test_backend(monkeypatch, settings)
+    register_test_backend(monkeypatch, settings, runtime.mongo)
     app = create_app(settings, runtime=runtime)
     collection = runtime.mongo.db.sessions
 
@@ -985,12 +985,9 @@ def test_restarts_preserve_sessions_but_password_changes_revoke_them(tmp_path, h
             }
         )
     store = new_store(tmp_path / "drive.json")
-    backend = FakeMongoBackend()
 
     def app(config):
-        runtime = FakeRuntime(store)
-        runtime.mongo = backend
-        return create_app(config, runtime=runtime)
+        return create_app(config, runtime=FakeRuntime(store))
 
     with TestClient(app(settings), base_url="https://testserver") as client:
         login(client)

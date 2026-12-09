@@ -54,9 +54,8 @@ def mongo_backend(tmp_path, monkeypatch):
 @pytest.fixture
 def owner(tmp_path, mongo_backend, monkeypatch):
     settings = make_settings(tmp_path)
-    store = new_store(tmp_path / "drive")
+    store = new_store(tmp_path / "drive", backend=mongo_backend)
     runtime = FakeRuntime(store)
-    runtime.mongo = mongo_backend
     runtime.pool = None
     monkeypatch.setattr(runtime, "backup", Backup(), raising=False)
     with TestClient(

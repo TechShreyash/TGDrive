@@ -85,3 +85,27 @@ def test_fixture_collection_rejects_unknown_update_before_writing():
         rows.update_one({"_id": 1}, {"$set": {"name": "after"}, "$unknown": {}})
 
     assert rows.find_one({"_id": 1}) == {"_id": 1, "name": "before"}
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [{"$options": "i"}, {"$regex": "sample", "$options": "m"}],
+)
+def test_fixture_collection_rejects_unsupported_regex_options(condition):
+    rows = FixtureMongoBackend().db.samples
+    with pytest.raises(AssertionError, match=r"Unsupported fixture query.*\$options"):
+        rows.find({"name": condition})
+
+
+@pytest.mark.parametrize("condition", [{"$gt": 1}, {"count": 2}, {"$in": 1}])
+def test_fixture_collection_rejects_unsupported_pull_before_writing(condition):
+    rows = FixtureMongoBackend().db.samples
+    original = {"_id": 1, "name": "before", "values": [1, 2]}
+    rows.insert_one(original)
+
+    with pytest.raises(AssertionError, match=r"Unsupported fixture update.*\$pull"):
+        rows.update_one(
+            {"_id": 1}, {"$set": {"name": "after"}, "$pull": {"values": condition}}
+        )
+
+    assert rows.find_one({"_id": 1}) == original

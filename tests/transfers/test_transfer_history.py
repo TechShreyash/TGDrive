@@ -4,17 +4,12 @@ import copy
 import json
 import time
 from types import SimpleNamespace
-from typing import cast
 
 import pytest
 from fastapi.testclient import TestClient
 
 from tests.support.app_fixtures import FakeRuntime, login, make_settings
-from tests.support.mongo_fixtures import (
-    FakeMongoBackend,
-    new_store,
-    register_test_backend,
-)
+from tests.support.mongo_fixtures import new_store, register_test_backend
 from tgdrive.storage.mongo import for_directory
 from tgdrive.transfers.tasks import TransferNotFound, TransferRegistry, TransferStatus
 from tgdrive.web.app import create_app
@@ -199,11 +194,10 @@ async def test_history_cursor_filters_and_deletions_are_independent_of_live_evic
     registry.close()
 
 
-async def test_history_http_owner_boundary_and_validation(tmp_path):
+async def test_history_http_owner_boundary_and_validation(tmp_path, mongo_backend):
     settings = make_settings(tmp_path)
-    store = new_store(tmp_path / "catalog")
+    store = new_store(tmp_path / "catalog", backend=mongo_backend)
     runtime = FakeRuntime(store)
-    runtime.mongo = cast(FakeMongoBackend, for_directory(tmp_path))
     record = await add(
         runtime.transfers.registry, "owner-only.bin", TransferStatus.COMPLETED
     )
@@ -491,11 +485,12 @@ async def test_cleared_history_stays_cleared_after_restart_and_pruning(tmp_path)
         reopened.close()
 
 
-async def test_clear_history_api_requires_login_and_keeps_live_jobs(tmp_path):
+async def test_clear_history_api_requires_login_and_keeps_live_jobs(
+    tmp_path, mongo_backend
+):
     settings = make_settings(tmp_path)
-    store = new_store(tmp_path / "clear-api")
+    store = new_store(tmp_path / "clear-api", backend=mongo_backend)
     runtime = FakeRuntime(store)
-    runtime.mongo = cast(FakeMongoBackend, for_directory(tmp_path))
     finished = await add(
         runtime.transfers.registry, "finished", TransferStatus.COMPLETED
     )
@@ -524,11 +519,12 @@ async def test_clear_history_api_requires_login_and_keeps_live_jobs(tmp_path):
 
 
 @pytest.mark.parametrize("queue_mode", ["batch", "single", "unavailable"])
-async def test_history_routes_share_one_queue_observation(tmp_path, queue_mode):
+async def test_history_routes_share_one_queue_observation(
+    tmp_path, queue_mode, mongo_backend
+):
     settings = make_settings(tmp_path)
-    store = new_store(tmp_path / "queue-history")
+    store = new_store(tmp_path / "queue-history", backend=mongo_backend)
     runtime = FakeRuntime(store)
-    runtime.mongo = cast(FakeMongoBackend, for_directory(tmp_path))
     records = [
         await add(runtime.transfers.registry, name, TransferStatus.QUEUED)
         for name in ["first", "second"]
@@ -701,11 +697,12 @@ async def test_task_status_and_search_apply_before_pagination_across_live_archiv
     assert (await registry.task_history(status="finished"))["total_tasks"] == 2
 
 
-async def test_history_http_cursor_and_numbered_pages_keep_each_task_together(tmp_path):
+async def test_history_http_cursor_and_numbered_pages_keep_each_task_together(
+    tmp_path, mongo_backend
+):
     settings = make_settings(tmp_path)
-    store = new_store(tmp_path / "cursor-catalog")
+    store = new_store(tmp_path / "cursor-catalog", backend=mongo_backend)
     runtime = FakeRuntime(store)
-    runtime.mongo = cast(FakeMongoBackend, for_directory(tmp_path))
     registry = runtime.transfers.registry = registry_for(
         tmp_path / "jobs", ttl_seconds=1
     )
@@ -847,12 +844,11 @@ async def test_folder_task_metadata_survives_mongo_history_reopen(tmp_path):
 
 
 async def test_task_history_http_bounds_owner_boundary_and_current_folder_metadata(
-    tmp_path,
+    tmp_path, mongo_backend
 ):
     settings = make_settings(tmp_path)
-    store = new_store(tmp_path / "task-catalog")
+    store = new_store(tmp_path / "task-catalog", backend=mongo_backend)
     runtime = FakeRuntime(store)
-    runtime.mongo = cast(FakeMongoBackend, for_directory(tmp_path))
     registry = runtime.transfers.registry
     folder = folder_metadata()
     children = [

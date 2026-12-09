@@ -66,6 +66,10 @@ def _check_query(query):
             unknown = expected.keys() - _FIELD_OPERATORS
             if unknown:
                 raise AssertionError(f"Unsupported fixture query: {sorted(unknown)}")
+            if "$options" in expected and (
+                "$regex" not in expected or expected["$options"] not in ("", "i")
+            ):
+                raise AssertionError("Unsupported fixture query: $options")
             if "$elemMatch" in expected:
                 _check_query({"value": expected["$elemMatch"]})
 
@@ -74,6 +78,12 @@ def _check_update(update):
     unknown = update.keys() - _UPDATE_OPERATORS
     if unknown:
         raise AssertionError(f"Unsupported fixture update: {sorted(unknown)}")
+    for field, value in update.get("$pull", {}).items():
+        if "." in field or (
+            isinstance(value, dict)
+            and (value.keys() != {"$in"} or not isinstance(value["$in"], list))
+        ):
+            raise AssertionError(f"Unsupported fixture update: $pull on {field}")
 
 
 def _matches(document, query):
@@ -181,7 +191,7 @@ def _apply(row, update):
         current = row.setdefault(field, [])
         current.extend(copy.deepcopy(item) for item in values if item not in current)
     for field, value in update.get("$pull", {}).items():
-        values = value.get("$in", [value]) if isinstance(value, dict) else [value]
+        values = value["$in"] if isinstance(value, dict) else [value]
         row[field] = [item for item in row.get(field, []) if item not in values]
 
 

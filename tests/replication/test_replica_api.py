@@ -27,10 +27,9 @@ def owner(tmp_path, monkeypatch):
     settings = make_settings(tmp_path)
     backend = register_test_backend(monkeypatch, settings)
     monkeypatch.setattr("tgdrive.storage.mongo.for_settings", lambda _: backend)
-    store = new_store(tmp_path / "catalog")
+    store = new_store(tmp_path / "catalog", backend=backend)
     store.bind_storage_channel(settings.storage_channel)
     runtime = FakeRuntime(store)
-    runtime.mongo = backend
     remote = Telegram()
     replica = ChannelReplica(settings, runtime, transport_factory=remote.factory)
     runtime.replica = replica

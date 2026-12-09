@@ -101,9 +101,8 @@ def test_lazy_resource_api_without_telegram_runtime_is_controlled(
     tmp_path, mongo_backend
 ):
     settings = make_settings(tmp_path)
-    store = new_store(tmp_path / "drive")
+    store = new_store(tmp_path / "drive", backend=mongo_backend)
     runtime = FakeRuntime(store)
-    runtime.mongo = mongo_backend
     app = create_app(settings, runtime=runtime)
     try:
         with TestClient(app, base_url="https://testserver") as client:
@@ -169,10 +168,9 @@ def test_prepare_rejects_catalog_generation_change_before_origin_work(
     tmp_path, monkeypatch, mongo_backend
 ):
     settings = make_settings(tmp_path)
-    store = new_store(tmp_path / "drive")
+    store = new_store(tmp_path / "drive", backend=mongo_backend)
     file_id = store.add_file("/", "movie.mp4", 77, 1024)["id"]
     runtime = FakeRuntime(store)
-    runtime.mongo = mongo_backend
     runtime.pool = performance_runtime().pool
     app = create_app(settings, runtime=runtime)
     original = store.get_file

@@ -300,9 +300,8 @@ def test_compaction_initializes_history_before_reading(tmp_path, mongo_backend):
 def test_history_api_requires_owner_bounds_results_and_hides_storage_errors(
     tmp_path, monkeypatch, mongo_backend
 ):
-    store = new_store(tmp_path / "drive")
+    store = new_store(tmp_path / "drive", backend=mongo_backend)
     runtime = FakeRuntime(store)
-    runtime.mongo = mongo_backend
     app = create_app(make_settings(tmp_path), runtime=runtime)
     try:
         with TestClient(app, base_url="https://testserver") as client:

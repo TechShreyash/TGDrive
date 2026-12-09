@@ -686,7 +686,7 @@ def test_rebuild_routes_require_owner_confirmation_and_offer_progress(
     settings = make_settings(tmp_path)
     store = new_store(tmp_path / "store.json")
     runtime = FakeRuntime(store)
-    runtime.mongo = register_test_backend(monkeypatch, settings)
+    register_test_backend(monkeypatch, settings, runtime.mongo)
     app = create_app(settings, runtime=runtime)
     url = "/api/v1/settings/thumbnails/rebuild"
     with TestClient(app, base_url="https://testserver") as client:

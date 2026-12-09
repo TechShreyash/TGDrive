@@ -254,7 +254,7 @@ def test_bot_settings_owner_api_validates_and_persists(tmp_path, monkeypatch):
     configured = make_settings(tmp_path)
     store = new_store(tmp_path / "drive")
     runtime = FakeRuntime(store)
-    runtime.mongo = register_test_backend(monkeypatch, configured)
+    register_test_backend(monkeypatch, configured, runtime.mongo)
     app = create_app(configured, runtime=runtime)
     try:
         with TestClient(app, base_url="https://testserver") as client:
