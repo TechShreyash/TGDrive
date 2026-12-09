@@ -665,7 +665,7 @@ navigation label.
   Retain disclosure state across category changes. Show device progress while any
   local upload still needs the browser, then switch to Telegram progress after
   every remaining file has an accepted server job. Follow the
-  [upload display rules](usage.md#what-upload-progress-means); never invent queued timers/ETAs.
+  [upload display rules](guides/transfers.md#what-upload-progress-means); never invent queued timers/ETAs.
 - Folder confirmation shows selection/count/size/destination/actions. Show skipped
   files only when present. Move conflicts use explicit themed choices.
 
@@ -723,13 +723,9 @@ startup with MongoDB and Telegram using the
 Follow the [documentation rules](../CONTRIBUTING.md#documentation). Update each
 guide's **Contents** links when adding, renaming or moving sections.
 
-## Agent skills
+<a name="agent-skills"></a>
 
-Project skills ship in `.agents/skills/` in a Git checkout. List them with
-`npx skills list --agent codex`. `skills-lock.json` records upstream sources.
-Update third-party skills individually and review the diff for TGDrive-specific
-instructions and reference fixes. `tgdrive-release` is maintained in this repo.
-Follow [AGENTS.md](../AGENTS.md) for skill routing and approval rules.
+[Agent skill setup](agent/README.md#skills)
 
 ## Independent channel backup contracts
 

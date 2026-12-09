@@ -1,77 +1,70 @@
+<div align="center">
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="website/public/static/brand/tgdrive-logo-dark.svg">
-  <img src="website/public/static/brand/tgdrive-logo.svg" alt="TGDrive" width="320">
+  <img src="website/public/static/brand/tgdrive-logo.svg" alt="TGDrive" width="240">
 </picture>
 
-# A file drive for your private Telegram channel
+<a name="a-file-drive-for-your-private-telegram-channel"></a>
 
-TGDrive is a free, open-source alternative to Google Drive that you run
-yourself. Browse, search, preview, and share files from your browser.
-Telegram stores the files and MongoDB keeps the catalog.
+# A file drive powered by Telegram
+
+An open-source, self-hosted Google Drive alternative that stores files in your private Telegram channel.
 
 [**Try the demo**](#try-the-demo) · [**Install TGDrive**](docs/setup.md) · [**Read the docs**](docs/README.md)
 
-[![Latest release](https://img.shields.io/github/v/release/TechShreyash/TGDrive?label=release)](https://github.com/TechShreyash/TGDrive/releases/latest)
-[![CI](https://github.com/TechShreyash/TGDrive/actions/workflows/ci.yml/badge.svg?branch=dev)](https://github.com/TechShreyash/TGDrive/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+</div>
 
 <a name="see-it-in-action"></a>
 
-[![My Files grid showing image, video, and PDF previews in TGDrive](docs/assets/my-files-dev.jpg)](docs/showcase.md)
+[![My Files in TGDrive showing folders, photo previews, and a starred file](docs/assets/my-files-space-atlas.jpg)](docs/showcase.md)
 
-*My Files on v2.3 dev with synthetic sample content. [Browse the gallery](docs/showcase.md).*
+[See more screenshots](docs/showcase.md)
 
-<a name="features"></a>
+<a name="why-tgdrive"></a>
 
-## Why TGDrive?
+## Features
 
-- **Store files without a fixed TGDrive storage quota.** All app features are free.
-  TGDrive splits large files across Telegram messages and reassembles the
-  original for download. [File and storage limits](docs/reference.md#file-capacity-staging-and-work-limits)
-- **Send files to your drive through Telegram.** Message a file to your bot and
-  find it in TGDrive. [Bot uploads](docs/usage.md#upload-through-your-telegram-bot)
-- **Find and use what you saved.** Upload folders, star favorites, revisit
-  recent files, and recover items from Trash. [Browse and organize](docs/usage.md#browse-and-organize)
-- **Do more from the drive.** Import a URL or torrent, resume a video, preview
-  a PDF or ZIP, and share selected files by link. [Everyday tasks](docs/usage.md)
-
-<a name="try-the-public-demo"></a>
-
-## Try the demo
-
-**[Open the live demo](https://tgdrive.nexgenbots.us/)** · Password: `password12345`
-
-The demo is shared. Use disposable files and keep private data off it.
-[Demo guide](docs/usage.md#try-the-public-demo)
+- 📁 **Unlimited storage.** TGDrive sets no fixed limit on how many files you store or how much space they take up. [Storage FAQ](docs/faq.md#are-there-storage-or-upload-limits)
+- 📤 **Upload from your device or Telegram.** Add whole folders from your browser, or forward a file to your Telegram bot and find it in your drive.
+- 🧲 **Import links and torrents.** Paste a file URL or choose which files to import from a torrent or magnet link.
+- 🔍 **Find what you saved.** Search by name, star favorites, revisit recent files, and restore items from Trash.
+- ▶️ **Watch and read in your browser.** Stream video and audio, preview photos and PDFs, and pick up videos or PDFs on another device when signed in.
+- 📦 **Work with archives.** Turn files and folders into a ZIP or unpack an archive directly into your drive.
+- 🔗 **Share or embed.** Send a file or folder link with an optional password or expiration date, or embed a viewer on your website.
+- 🛟 **Back up and recover.** Save a backup of your drive's catalog and keep a second copy of your files in another Telegram channel.
 
 <a name="make-it-yours"></a>
 
 ## Get started
 
-Bring Docker Compose, a Telegram account with a bot and a private channel, and a
-MongoDB database. Run TGDrive on your computer or on a server.
+<a name="try-the-demo"></a>
+<a name="try-the-public-demo"></a>
 
-- [Build v2.3 from dev and verify your first upload](docs/setup.md)
-- [Deploy on a server or with Coolify](docs/setup.md#hosting-beyond-your-machine)
-- [Set up published v2.2.0](https://github.com/TechShreyash/TGDrive/blob/v2.2.0/docs/setup.md)
+- [**Try it in your browser**](https://tgdrive.nexgenbots.us/). Sign in with `password12345` and open **Demo Files**. Use sample files in this shared demo.
+- [**Run it on your computer**](docs/setup.md). Build v2.3 from `dev` with Docker Compose.
+- [**Run it on a server**](docs/setup.md#hosting-beyond-your-machine). Deploy with Coolify or Docker Compose.
+
+[Install the published v2.2.0 release](https://github.com/TechShreyash/TGDrive/blob/v2.2.0/docs/setup.md)
 
 <a name="find-your-guide"></a>
 
 ## Documentation
 
-[Use the drive](docs/usage.md) · [Back up or restore](docs/backup-recovery.md) ·
-[Troubleshoot](docs/operations.md#troubleshooting) · [HTTP API](docs/api.md)
+**[TGDrive documentation](docs/README.md)** covers installation, everyday tasks, and running a drive.
+
+[Upload files](docs/guides/upload.md) · [Back up or restore](docs/backup-recovery.md) · [HTTP API](docs/api.md) · [FAQ](docs/faq.md)
 
 <a name="updates-and-support"></a>
 <a name="contribute"></a>
+<a name="community"></a>
 
-## Community
+## Help shape TGDrive
 
-What would make TGDrive better for you? Tell us what felt confusing, what went
-wrong, or what you'd like to do next.
+- [**Ask a question or share feedback**](https://t.me/TechZBots_Support) in the Telegram group.
+- [**Report a bug or request a feature**](https://github.com/TechShreyash/TGDrive/issues/new/choose) on GitHub.
+- [**Contribute**](CONTRIBUTING.md) by improving a guide, testing a change, or writing code.
 
-[Ask a question or share feedback](https://t.me/TechZBots_Support) ·
-[Report a bug or request a feature](https://github.com/TechShreyash/TGDrive/issues/new/choose) ·
-[Contribute code or docs](CONTRIBUTING.md)
-
-[Project updates](https://t.me/TechZBots) · [Report a vulnerability privately](SECURITY.md)
+[Releases](https://github.com/TechShreyash/TGDrive/releases) ·
+[Project updates](https://t.me/TechZBots) ·
+[Report a vulnerability privately](SECURITY.md) · [MIT License](LICENSE)

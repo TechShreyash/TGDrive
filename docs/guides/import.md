@@ -1,0 +1,75 @@
+# Import files from Telegram, URLs, or torrents
+
+[← Docs home](../README.md) · [Upload from your device](upload.md) · [Transfers](transfers.md)
+
+[💬 Telegram bot](#upload-through-your-telegram-bot) · [🔗 Direct download link](#import-from-a-url) · [🧲 Torrent or magnet link](#import-a-torrent-or-magnet-link)
+
+## Upload through your Telegram bot
+
+1. Send or forward a file in a private chat with your bot. Send photos **as files** to keep the original quality.
+2. Wait for **Saved ✓**. The reply shows the destination. Use **Open in TGDrive** when available.
+
+The default destination is **My Files / TGDriveBotModeFiles**. To change it, go to **Settings → Transfer limits → Bot uploads → Change folder**. [Choose who can send files to your bot](../configuration.md#telegram-bot-access)
+
+- **Stop an import.** Reply to the message with **/cancel**, or choose **Cancel** in **Transfers**.
+- **Try again.** Use **Retry** while TGDrive is running if offered. After a restart, check **My Files** and send any missing attachments again.
+
+<a name="pooled-bot-imports-and-temporary-copies"></a>
+
+<details>
+<summary>Pooled bot imports and temporary copies</summary>
+
+If the storage channel is used for pooled imports, temporary Telegram copies are plaintext. Limit channel membership to people you trust. If **Transfers** shows **Review temporary copy**, identify the tagged message before removing it. Check **My Files** before resending a file whose upload could not be confirmed.
+
+[Bot upload encryption](../reference.md#stored-file-encryption)
+
+</details>
+
+## Import from a URL
+
+Use an HTTP or HTTPS link that returns the **file itself** and works from **your TGDrive server's IP**. A link tied to your browser's sign-in may fail. If it expires, it needs to stay valid until the download finishes.
+
+1. Open the destination folder and choose **New → Upload from URL**.
+2. Paste the direct download link and choose **Start Import**.
+3. Check **Transfers**. The file appears in **My Files** when the job completes.
+
+![The Upload from URL dialog with a sample direct link and Compatibility Mode switched on](../assets/guides/url-import.jpg)
+
+You can close the tab once the job starts. Keep TGDrive running.
+
+### If the URL import fails
+
+| What happened? | Try this |
+| --- | --- |
+| A web page opens, access is denied, or the link expired | Get a fresh direct link that works from the server. If the source requires signing in, save the file to your device and [upload it from there](upload.md). |
+| The source rejects parallel downloads | TGDrive can fall back to one connection. If the import still fails, start it again with **Compatibility Mode** on. |
+| The connection dropped or TGDrive restarted | Let any countdown finish. Use **Retry** for a failed job if the link still works. After a restart, check **My Files** before importing again. |
+| The job is waiting for temporary storage | [Check staging space](../performance-tuning.md#diagnose-an-upload-space-wait) on the server. |
+
+<details>
+<summary>What the source needs for multiple connections</summary>
+
+A source can advertise byte ranges with `Accept-Ranges: bytes`. TGDrive also needs a known file size, a strong `ETag`, and valid partial responses. **Compatibility Mode** uses one connection from the start.
+
+[URL import limits](../performance.md#url-import-intake)
+
+</details>
+
+## Import a torrent or magnet link
+
+Use a `magnet:?` link or a public HTTP(S) download link to a `.torrent` file. If you have a local `.torrent` file, get a magnet link or download URL from the publisher. [Supported torrents](../formats.md#torrents-and-magnet-links)
+
+1. Open the destination folder and choose **New → Import torrent**.
+2. Paste the link and choose **Start Import**.
+3. Follow the job in **Transfers**. What happens next depends on the torrent.
+
+| Torrent | What happens |
+| --- | --- |
+| **Single file** | The download starts automatically and saves the file in your chosen folder. |
+| **Multiple files or folders** | Choose **Choose files** in **Transfers**. All files start selected. Untick anything you want to skip, then choose **Import N files**. TGDrive makes a folder for the torrent and keeps the subfolders of the files you selected. |
+
+![The torrent file picker with two files selected and a third file unchecked](../assets/guides/torrent-files.jpg)
+
+You can close the tab after the download starts. Keep TGDrive running. If there are no peers, try again when peers are online or use another source. Use **Retry** if offered. After a server restart, check **My Files**, then reimport anything missing.
+
+Peers may see your server's IP and receive pieces during the transfer. Import content you have the right to use. [Torrent limits](../api.md#torrent-imports)

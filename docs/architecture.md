@@ -4,7 +4,7 @@
 
 This guide explains where data lives, how work survives interruption and how
 TGDrive prevents conflicting writes. For everyday actions, use the
-[user guide](usage.md); for a failed drive, start with [recovery steps](backup-recovery.md).
+[user guide](README.md#use-tgdrive); for a failed drive, start with [recovery steps](backup-recovery.md).
 
 | Question | Read |
 | --- | --- |
@@ -498,7 +498,7 @@ at existing operation or payload boundaries. Fair turns preserve progress for
 ordinary downloads when previews keep arriving.
 
 A replay of the same incoming message reuses its transfer identity; a new forward
-is a separate import with [keep-both naming](usage.md#upload-through-your-telegram-bot).
+is a separate import with [keep-both naming](guides/import.md#upload-through-your-telegram-bot).
 A restart settles queued and active bot imports as Failed before the bot
 worker starts. Their managed local staging and reservations are reclaimed.
 Legacy plaintext cache blocks are reclaimed by their saved identity, separately
@@ -553,7 +553,7 @@ transfer rows from the catalog intents and acknowledges cleanup that already
 committed.
 Completed intents drop their message references. **Original Telegram messages
 remain** for every file age and retry. Reconciliation and lineage checks still
-apply. See [deletion progress and retries](usage.md#trash-and-permanent-deletion).
+apply. See [deletion progress and retries](guides/files.md#trash-and-permanent-deletion).
 
 <a id="zip-archive-jobs"></a>
 
@@ -614,7 +614,7 @@ The final transaction removes the root and marks the intent complete.
 
 Resolved jobs stay in a paged history, separate from temporary browser popups.
 The Transfers page's **Clear history** removes finished display history;
-see [the workflow](usage.md#transfer-history).
+see [the workflow](guides/transfers.md#transfer-history).
 
 <details>
 <summary>Compaction, browser ownership and destination lookup</summary>
@@ -743,7 +743,7 @@ zero. Opening a preview does not autoplay or overwrite its bookmark. Known
 positions prepare a paused seek; an early Play never jumps when a late read
 arrives, instead offering an explicit choice. Progress failures do not block
 playback or create a local fallback for owner history. See the
-[watch-position behavior and storage limits](usage.md#open-preview-and-download).
+[watch-position behavior and storage limits](guides/files.md#open-preview-and-download).
 
 PDF progress uses the same ordered owner-save boundaries with page/count metadata;
 restoration waits for document readiness and yields to user navigation. An
@@ -970,7 +970,7 @@ file on the data volume. Transfer events can include a screened filename.
 System events use fixed operation codes and retain their outcome with a
 suggested action. Support copies use allowlisted descriptions and suggestions.
 TGDrive prunes the file while running and filters out expired events when
-reading the timeline. See [reading logs](usage.md#read-logs).
+reading the timeline. See [reading logs](guides/transfers.md#read-logs).
 
 MongoDB retains 31 days of performance history: minute rows for 3 days, merged
 into hourly rows after that; lifetime traffic checkpoints

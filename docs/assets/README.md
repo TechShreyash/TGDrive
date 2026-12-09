@@ -2,7 +2,7 @@
 
 [Docs home](../README.md) · [Gallery and video chapters](../showcase.md) · [Project README](../../README.md)
 
-The media was captured on **28 October 2026** from the interface at that revision.
+The historical gallery and video were captured on **28 October 2026**.
 The historical collection contains **23 JPEG screenshots** and one
 **62-second silent tour**.
 It illustrates features, not throughput, physical-device compatibility or
@@ -24,14 +24,40 @@ not the screenshot date.
 
 ## README lead image
 
-The README uses [my-files-dev.jpg](my-files-dev.jpg), a Chromium capture of My
-Files on v2.3 development revision `688e0cb`. It shows synthetic samples in the
-local demo at 1440 × 820. It is separate from the historical gallery below.
+The README uses [my-files-space-atlas.jpg](my-files-space-atlas.jpg), a
+1440 × 620 Chromium capture of My Files in the local v2.3 demo at `8ff8075`.
+The Space atlas folder combines sample folders and a synthetic PDF with three
+NASA images. [Earthrise](https://www.nasa.gov/image-detail/apollo-8-earthrise/) ·
+[Blue Marble](https://commons.wikimedia.org/wiki/File:The_Blue_Marble,_AS17-148-22727.jpg) ·
+[Saturn and its rings](https://science.nasa.gov/resource/the-day-the-earth-smiled/)
+(NASA/JPL-Caltech/SSI).
+
+The [earlier v2.3 capture](my-files-dev.jpg) shows the original thumbnail test
+folder.
 
 Recheck the lead image with the final release interface. Keep public captures
 free of credentials and private files. When replacing it, update the README
 caption and link together. Older links to the historical image remain available
 through the [gallery](../showcase.md).
+
+## v2.3 guide screenshots
+
+The JPEGs in [guides/](guides/) show the current UI in Chromium at `f095631`.
+The Space atlas drive uses the sample files listed above. The URL dialog
+was opened without a download, the torrent picker uses fixture metadata,
+the upload uses a test transfer, and the sharing dialog was captured before creating a link.
+
+| Screenshot | Guide |
+| --- | --- |
+| [File actions](guides/file-actions.jpg) | [Organize files](../guides/files.md#browse-and-organize) |
+| [New menu](guides/upload-menu.jpg) | [Upload a file or folder](../guides/upload.md) |
+| [Upload progress](guides/upload-progress.jpg) | [When you can close the tab](../guides/upload.md#can-i-close-the-tab) |
+| [Upload from URL](guides/url-import.jpg) | [Import a direct link](../guides/import.md#import-from-a-url) |
+| [Torrent file picker](guides/torrent-files.jpg) | [Choose files to import](../guides/import.md#import-a-torrent-or-magnet-link) |
+| [Share link](guides/share-link.jpg) | [Share a file or folder](../guides/share.md#share-and-revoke) |
+
+Recheck the screenshots against the release candidate.
+
 
 ## What is included
 

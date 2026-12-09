@@ -1,0 +1,82 @@
+# Find, open, and organize files
+
+[← Docs home](../README.md) · [Upload files](upload.md) · [Share files](share.md)
+
+[📁 Organize](#browse-and-organize) · [▶️ Preview and download](#open-preview-and-download) · [📦 Archives](#create-zips-and-extract-archives) · [🗑️ Trash](#trash-and-permanent-deletion)
+
+## Browse and organize
+
+Open **My Files**. Use **List** to compare names, dates, and sizes, or **Grid** to see thumbnails. Double-click a file to open it. On a touchscreen, tap it once.
+
+Open **⋯** next to a file or folder for actions like **Rename**, **Move**, or **Share Link**.
+
+![The three-dot menu for Earthrise.jpg, with download, organize, and share actions](../assets/guides/file-actions.jpg)
+
+<a name="recent"></a>
+<a name="move-files-and-folders"></a>
+<a name="starred-files-and-folders"></a>
+
+| To… | Do this |
+| --- | --- |
+| Make a folder | **New → New Folder** |
+| Move items | Choose **Move**, pick a destination, then choose **Move Here**. TGDrive asks before moving items into a shared folder if the move will give others access. |
+| Find something you just used | Open **Recent**. From the file menu, choose **Show in Folder** to see where it is. |
+| Keep something handy | Choose **Add to Starred**. Find it in **Starred** in the sidebar. |
+
+<details>
+<summary>Select multiple items</summary>
+
+Use **Select** or hold **Ctrl** (**Command** on Mac) as you click items.
+**Shift**-click selects a range on the current page. Filters and sorting apply to the entire folder.
+
+</details>
+
+### Search
+
+1. In **My Files**, click the search box or press **/**. On a phone, tap the search icon.
+2. Type the start of a word in the filename. Add another word to narrow the results.
+3. Press **Esc** in the search box or choose **Clear Search** to return to the folder.
+
+**My Files** searches the drive. Search in **Starred**, **Trash**, and **Transfers** stays within that view.
+
+## Open, preview, and download
+
+Open a file and choose **Download** in the viewer to get the original. For files without a preview, choose **Download File** from the details. [Supported previews](../formats.md#file-previews)
+
+### Read a PDF
+
+- **Jump to a page.** Enter its number and press **Enter**.
+- **Change the zoom.** Choose **Fit width** or **Fit page**. On a phone, tap the magnifier first.
+- **Open a locked PDF.** Enter its password when the viewer asks.
+
+To change password protection, choose **PDF password** from the file menu. TGDrive saves a new copy. If the old password was incorrect, use **Retry** in **Transfers**.
+
+### Resume playback or reading
+
+Reopen the file. Choose **Play** to resume a video, or let the PDF return to your saved page. Owners can continue on another signed-in device. Demo and anonymous share progress stays in the same browser.
+
+### Video won't start or keeps buffering
+
+1. Open **Playback Diagnostics** in the player or its **Settings**.
+2. For slow delivery, try [preloading the file](transfers.md#preload-a-file-for-smoother-playback-and-downloads). If the device can't decode it, choose **Download** and try another player.
+3. Still stuck? Choose **Copy Report**, then **Report Playback Issue**. Say what you were doing when the video stalled.
+
+## Create ZIPs and extract archives
+
+- **Create a ZIP.** Select the items, choose **Create ZIP**, enter a name, and start. You can add a password.
+- **Extract an archive.** Choose **Extract archive** from its menu and pick a destination. For a locked ZIP, enter its password. Use **Retry** in **Transfers** if the password was incorrect.
+
+Follow the job in **Transfers**. It can finish with the tab closed while TGDrive stays running. After a server restart, check what was saved before retrying. Outputs in a shared folder inherit its access. [Supported archive formats](../formats.md#archive-extraction)
+
+## Trash and permanent deletion
+
+- **Move to Trash** revokes share links for the item and everything inside it.
+- **Restore** brings the item back. Create a new share link if you want to share it again.
+- **Delete permanently** removes the item from TGDrive. If the job fails, check **View Failed Items** before retrying.
+
+Accepted deletions can continue after you close the tab or restart TGDrive. [Backup and recovery](../backup-recovery.md)
+
+### Why permanent deletion keeps the Telegram files
+
+> [!IMPORTANT]
+> Original messages stay in Telegram. Anyone with access to those messages or a downloaded copy can still read the file. Older backups can also refer to the original messages.

@@ -1,0 +1,40 @@
+# Upload files or folders
+
+[← Docs home](../README.md) · [Import from Telegram, a URL, or a torrent](import.md)
+
+1. Open the destination folder in **My Files**.
+2. Choose **New → Upload Files** or **New → Upload Folder**. You can also drag files into the file area.
+3. For a folder, review the upload summary and confirm.
+4. In **Transfers**, wait for **Completed**. Your files appear in **My Files**.
+
+![The New menu with Upload Files and Upload Folder at the top](../assets/guides/upload-menu.jpg)
+
+> [!TIP]
+> Keep your originals until **Completed**. If a folder says **Finished**, expand it to check for failed or cancelled files.
+
+## Can I close the tab?
+
+Keep it open until **Transfers** says **You can close this tab**. TGDrive needs to stay running to finish the upload.
+
+![A running upload in Transfers with You can close this tab above it](../assets/guides/upload-progress.jpg)
+
+## Recover an interrupted upload
+
+- **Browser closed or connection dropped.** Open the existing upload in **Transfers**. Choose **Retry** if offered, or use **Choose Files**, **Choose Folder**, or **Choose File** to select the same originals. TGDrive checks which bytes it already has.
+- **TGDrive restarted.** In v2.3, unfinished uploads show **Failed**. Check **My Files**, then start a new upload for anything missing. [Restart guidance for v2.2.0](https://github.com/TechShreyash/TGDrive/blob/v2.2.0/docs/operations.md#after-a-shutdown-crash-or-network-loss)
+
+## Upload a large file
+
+TGDrive can upload files larger than Telegram's limit for one message. Your upload needs available staging space and must fit your installation's file-size limit. [File-size limits](../reference.md#file-capacity-staging-and-work-limits) · [Check staging space](../performance-tuning.md#diagnose-an-upload-space-wait)
+
+<details>
+<summary>Folder uploads and retries</summary>
+
+- TGDrive copies the folder and its subfolders and keeps conflicting names alongside each other. Browser pickers omit empty folders.
+- If preparing the folder fails, choose **Retry** in the confirmation dialog to reuse the same folder structure.
+- When you reselect a folder, review the matches. TGDrive skips files it already received and lists the ones it couldn't match.
+- Uploads need HTTPS or localhost. Use the original tab if the browser couldn't save recovery information.
+
+</details>
+
+[Read transfer statuses and history](transfers.md)

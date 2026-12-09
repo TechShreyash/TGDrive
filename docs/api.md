@@ -270,7 +270,7 @@ deletion checks the full selection before starting jobs. The `202` response list
 accepted job IDs and returns `status: "error"` for every item whose job did not
 start. Permanent deletion removes catalog records only and can't be cancelled.
 See
-[why Telegram files are kept](usage.md#why-permanent-deletion-keeps-the-telegram-files).
+[why Telegram files are kept](guides/files.md#why-permanent-deletion-keeps-the-telegram-files).
 
 ## Performance, cache inventory and preparation
 
@@ -590,7 +590,7 @@ URL formats:
   Continue to send `auth` and retain the cookie from the unlock response for
   listings, previews, embeds, and file reads.
 
-Embedding steps: [the user guide](usage.md#embed-a-file-or-folder-in-a-website).
+Embedding steps: [the user guide](guides/share.md#embed-a-file-or-folder-in-a-website).
 Caching and read-ahead: [Performance](performance.md#shared-download-load-and-queues).
 
 ## URL imports and transfer routes
@@ -657,7 +657,7 @@ limits, not a promise that a swarm has peers or that payload downloads will fit.
 Phases run `torrent_metadata`, `downloading`, then `torrent_uploading`, with
 `torrent_files: {total, completed}`. Cancelling keeps files already saved, so a
 folder import can be partly filled. User steps:
-[the user guide](usage.md#import-a-torrent-or-magnet-link).
+[the user guide](guides/import.md#import-a-torrent-or-magnet-link).
 
 ## Errors and retry discipline
 

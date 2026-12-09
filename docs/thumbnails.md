@@ -1,6 +1,6 @@
 # Thumbnails and video posters
 
-[Docs home](README.md) · [User guide](usage.md) · [Browse files](usage.md#browse-and-organize)
+[Docs home](README.md) · [User guide](README.md#use-tgdrive) · [Browse files](guides/files.md#browse-and-organize)
 
 TGDrive creates covers during upload without changing originals. A file-type icon
 usually means no usable cover was available; it does not prove the file is damaged.
@@ -39,7 +39,7 @@ video-cover support. The original video bytes stay unchanged.
 
 The file's catalog links its video parts and poster. Posters follow files through
 renames, moves, Trash and restoration. Permanent deletion removes their catalog
-references under the [same Telegram-retention policy](usage.md#why-permanent-deletion-keeps-the-telegram-files)
+references under the [same Telegram-retention policy](guides/files.md#why-permanent-deletion-keeps-the-telegram-files)
 as originals. Metadata backups retain the reference, and an independent channel
 backup copies and remaps the poster with the video. Local poster cache loss only
 requires fetching the saved JPEG again, not decoding the movie again.

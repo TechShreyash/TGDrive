@@ -12,16 +12,16 @@ illustrative and do not certify the validation still listed below.
 
 | Available | Learn more |
 | --- | --- |
-| Resumable file/folder uploads, automatic splitting, Trash and transfer history | [Uploads](usage.md#upload-files-or-folders) · [Transfers](usage.md#transfer-history) |
-| Direct URLs, torrent/magnet imports with nested folders, and Telegram bot uploads | [URLs](usage.md#import-from-a-url) · [Torrents](usage.md#import-a-torrent-or-magnet-link) · [Bot](usage.md#upload-through-your-telegram-bot) |
-| Background ZIP creation and ZIP/7z/RAR/TAR/compressed-file extraction | [Archives](usage.md#create-zips-and-extract-archives) |
-| Video Continue with cross-device owner positions, local anonymous positions, track/subtitle menus, chapters and seek previews | [Player](usage.md#open-preview-and-download) |
-| Photos, PDFs and text | [Previews](usage.md#open-preview-and-download) · [PDF reader](reading.md) |
-| Scoped read-only share links and embeddable file/folder viewers | [Sharing](usage.md#share-and-revoke) · [Embeds](usage.md#embed-a-file-or-folder-in-a-website) |
+| Resumable file/folder uploads, automatic splitting, Trash and transfer history | [Uploads](guides/upload.md) · [Transfers](guides/transfers.md#transfer-history) |
+| Direct URLs, torrent/magnet imports with nested folders, and Telegram bot uploads | [URLs](guides/import.md#import-from-a-url) · [Torrents](guides/import.md#import-a-torrent-or-magnet-link) · [Bot](guides/import.md#upload-through-your-telegram-bot) |
+| Background ZIP creation and ZIP/7z/RAR/TAR/compressed-file extraction | [Archives](guides/files.md#create-zips-and-extract-archives) |
+| Video Continue with cross-device owner positions, local anonymous positions, track/subtitle menus, chapters and seek previews | [Player](guides/files.md#open-preview-and-download) |
+| Photos, PDFs and text | [Previews](guides/files.md#open-preview-and-download) · [PDF reader](guides/files.md#read-a-pdf) |
+| Scoped read-only share links and embeddable file/folder viewers | [Sharing](guides/share.md#share-and-revoke) · [Embeds](guides/share.md#embed-a-file-or-folder-in-a-website) |
 | Preloads, monitoring and multiple Telegram accounts | [Performance](performance.md) · [Configuration](configuration.md) |
 | MongoDB persistence, encrypted backups derived from `ENCRYPTION_KEY`, database restore and optional independent-channel recovery | [Backup & recovery](backup-recovery.md) |
 | Encrypted new uploads with legacy plaintext reads | [Encryption coverage](reference.md#stored-file-encryption) |
-| Indexed folder cursor pages and server-side sort/type filters | [Browse](usage.md#browse-and-organize) · [API](api.md#listing-and-metadata) |
+| Indexed folder cursor pages and server-side sort/type filters | [Browse](guides/files.md#browse-and-organize) · [API](api.md#listing-and-metadata) |
 
 Available features still have [configured limits](configuration.md) and are not
 certified for every device or network.

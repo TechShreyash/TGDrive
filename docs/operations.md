@@ -425,7 +425,7 @@ database, [match the archive to its restore version](backup-recovery.md#upgrade-
 | Upload waits for server space | [Read the staging budget, reservations, and available space](performance-tuning.md#diagnose-an-upload-space-wait). |
 | `ACTIVATION_RESOURCE_LIMIT` | Preserve the rejected pending record, database, volumes and keys. Follow the separate-deployment procedure only with an intact compatible archive; [prerequisites and limits](backup-recovery.md#restore-after-losing-mongodb). |
 | Upload cannot resume | After a browser or network interruption, reselect the original in the existing transfer. After a server restart, check My Files and start a new upload if needed. |
-| Archive job fails | Read its error in Transfers, free temporary server storage if needed, then retry the existing job. Unsupported, encrypted or damaged archives need a corrected source; non-Docker installations also need libarchive. Earlier committed outputs remain; see [archive workflow and limits](usage.md#create-zips-and-extract-archives). |
+| Archive job fails | Read its error in Transfers, free temporary server storage if needed, then retry the existing job. Unsupported, encrypted or damaged archives need a corrected source; non-Docker installations also need libarchive. Earlier committed outputs remain; see [archive workflow and limits](guides/files.md#create-zips-and-extract-archives). |
 | Video/download slow or fails | Check [performance](performance.md), connections and the Telegram document; unsupported codecs need original download. |
 | Browser slow, server download fast | Check [HTTP delivery](#http-delivery-and-proxy-configuration). |
 | Preload incomplete | Check effective cache tier/free space; full coverage includes integrity overhead. |

@@ -4,7 +4,7 @@
 
 Use this page to look up exact deployment settings and security boundaries;
 HTTP endpoints are in the [API reference](api.md). For website tasks,
-use the [user guide](usage.md); for settings you can change on screen, use
+use the [user guide](README.md#use-tgdrive); for settings you can change on screen, use
 [Configuration](configuration.md). Expand a section below when you need its details.
 
 <a id="http-api"></a>

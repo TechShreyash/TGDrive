@@ -1,23 +1,25 @@
 # Set up TGDrive
 
-[Docs home](README.md) · [New-user essentials](new-user-guide.md) · Next: [Using TGDrive](usage.md)
+[Docs home](README.md) · [How TGDrive works](new-user-guide.md)
 
-Follow this quick start to build **v2.3 from `dev`** with Docker Compose,
-sign in, and verify your first upload and download.
+Build **v2.3 from `dev`**, upload a sample, and check that your download matches.
 
-| Your goal | Start here |
-| --- | --- |
-| Try v2.3 on your computer | Start with [Before you start](#before-you-start). Use an empty MongoDB database and a new private Telegram channel. |
-| Install the published v2.2.0 release | Follow the [tagged v2.2.0 setup guide](https://github.com/TechShreyash/TGDrive/blob/v2.2.0/docs/setup.md) and use the Compose files from that release. |
-| Upgrade an existing drive to v2.3 | Follow [upgrade and rollback](operations.md#upgrade-and-rollback) before starting v2.3 against your existing database. |
-| Deploy v2.3 on a server | Choose [Coolify](#coolify) or [server Compose](#docker-compose-on-a-server). |
+You'll need Docker Compose, an empty MongoDB database, a Telegram bot, and a
+new private channel.
 
-For setup help, ask in the [support group](https://t.me/TechZBots_Support).
+<a name="choose-your-installation"></a>
+
+- **Install on your computer.** Start at [Before you start](#before-you-start) and follow steps 1–5.
+- **Install on a server.** Follow the prerequisites and steps 1–3, then deploy with
+  [Coolify](#coolify) or [Docker Compose](#docker-compose-on-a-server).
+- **Use v2.2.0.** Follow the [published setup guide](https://github.com/TechShreyash/TGDrive/blob/v2.2.0/docs/setup.md).
+- **Already have a drive?** Start with [upgrade and rollback](operations.md#upgrade-and-rollback).
+
+[Compare hosting options](hosting.md#local-computer-or-server) · [Ask for setup help](https://t.me/TechZBots_Support)
 
 <details>
 <summary>Contents</summary>
 
-- [Choose your installation](#choose-your-installation)
 - [Before you start](#before-you-start)
   - [Get the Compose files](#get-the-source)
 - [1. Prepare MongoDB](#1-prepare-mongodb)
@@ -40,18 +42,6 @@ For setup help, ask in the [support group](https://t.me/TechZBots_Support).
 - [Optional independent channel protection](#optional-independent-channel-protection)
 
 </details>
-
-## Choose your installation
-
-| Run it on | Follow this path |
-| --- | --- |
-| Your computer | Complete the prerequisites and steps 1–5 below. Docker must stay running. |
-| A server managed by Coolify | Complete the prerequisites and steps 1–3, then [deploy with Coolify](#coolify) and [verify your drive](#5-open-your-drive). |
-| A server with your own HTTPS proxy | Complete the prerequisites and steps 1–3, then use [server Compose](#docker-compose-on-a-server) and [verify your drive](#5-open-your-drive). |
-
-A sleeping or stopped host cannot serve transfers, backups or share links. Use
-a server for access while your computer is off.
-[Compare hosting options](hosting.md#local-computer-or-server).
 
 ## Before you start
 
@@ -322,7 +312,7 @@ test tag that you can reuse across builds.
 5. [Create and confirm a backup](backup-recovery.md#how-backups-work), then
    [save the off-host recovery material](backup-recovery.md#save-off-host-recovery-material).
 
-You're ready to [use TGDrive](usage.md). For larger transfers, review
+You're ready to [use TGDrive](README.md#use-tgdrive). For larger transfers, review
 [upload and disk budgets](configuration.md#transfer-limits).
 
 ## Apply updates to an existing drive
@@ -372,7 +362,7 @@ replacing one.
 
 Premium is optional. Use **Connections → Connect Premium account** to sign in,
 or its advanced controls to import an authorized session. All accounts use the
-same **2000 MiB** document cap and [automatic splitting](usage.md#files-above-2-gb).
+same **2000 MiB** document cap and [automatic splitting](guides/upload.md#upload-a-large-file).
 Premium clients are preferred when available; extra accounts do not guarantee
 more speed or bypass Telegram cooldowns. A live Premium speedup has not been measured.
 
@@ -460,7 +450,7 @@ replaced disks or short upload/request timeouts can interrupt transfers.
 
 ## Features and settings after setup
 
-Start with [Using TGDrive](usage.md) for uploads, sharing and bot imports.
+Start with [Using TGDrive](README.md#use-tgdrive) for uploads, sharing and bot imports.
 [Configuration](configuration.md) covers cache, limits and timezone;
 [deployment variables](reference.md#configuration) cover sessions, proxy trust and backups.
 

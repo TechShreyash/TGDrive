@@ -4,6 +4,7 @@
 
 Run checks for the behavior your change affects, then record the results in
 the pull request. Use a disposable drive or test fixture for product checks.
+For hosted checks and merged batches, see the [agent testing guide](agent/testing.md).
 
 ## Choose the checks
 
@@ -14,30 +15,6 @@ the pull request. Use a disposable drive or test fixture for product checks.
 | Transfers, playback, or recovery | Exercise the changed success and failure paths. Use relevant [browser and backend tests](development.md#validation-commands) for retry, interruption, and confirmation. |
 | Docs or media | Run the docs check below. Follow the changed steps and inspect the rendered pages and captures. |
 | Release artifacts | Follow the [release verification checklist](release.md) for the exact candidate. |
-
-## Run a batch
-
-- Assign one agent to merge and push to `dev`. Implementation can run in
-  parallel in separate worktrees.
-- Run one heavy verification job at a time on the Azure test server. Queue
-  Chromium, full backend suites, and container builds separately.
-- Before hosted testing, confirm the test URL, deployed commit, and scope of
-  disposable data with the maintainer. On the test host, check the running
-  image tag with `docker ps --format '{{.Names}} {{.Image}}'`. Obtain credentials
-  through the maintainer's private channel.
-- Use a uniquely named folder for upload, download, Trash, and restore checks.
-  Remove only the test catalog entries you created. Use an isolated deployment
-  and disposable data for restart and Channel Backup recovery rehearsals.
-
-## Before pushing a merged batch
-
-If the batch changed Python code or Python tests, including fixtures, the agent
-responsible for merging runs the CI typecheck from the merged candidate before
-pushing it to `dev`.
-
-~~~bash
-uv run --frozen --all-groups --python 3.14.8 pyright
-~~~
 
 ## Check docs and media
 

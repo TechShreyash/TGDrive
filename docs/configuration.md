@@ -47,7 +47,7 @@ chunks sooner. This setting does not change RAM retention or protected backup
 archives. Stream buffers start around 32 MiB or lower and can grow when
 foreground reads wait and measured headroom permits. Their ceiling does not
 reserve RAM or cap total process memory.
-See [preloading](usage.md#preload-a-file-for-smoother-playback-and-downloads).
+See [preloading](guides/transfers.md#preload-a-file-for-smoother-playback-and-downloads).
 
 **Regenerate all thumbnails** refreshes existing file covers in the background
 after confirmation. See [rebuild progress and limits](thumbnails.md#rebuild-existing-thumbnails).
@@ -146,7 +146,7 @@ See [startup and recovery boundaries](architecture.md#lifecycle).
 
 ## Telegram bot access
 
-The main bot accepts [bot uploads](usage.md#upload-through-your-telegram-bot)
+The main bot accepts [bot uploads](guides/import.md#upload-through-your-telegram-bot)
 only from the Telegram user IDs in `TELEGRAM_ADMIN_IDS`. Anyone else gets one
 reply with their user ID, so you can add it. The bot's **Open in TGDrive** button
 uses the website address once it has been saved; set `PUBLIC_URL` to supply it
@@ -219,7 +219,7 @@ If another file or folder already uses the name **Demo Files**,
 that item, then enable demo mode again. Existing content is preserved.
 
 Use disposable content outside the protected folder. Closing a visitor's browser
-follows the [usual transfer rules](usage.md#what-upload-progress-means).
+follows the [usual transfer rules](guides/transfers.md#what-upload-progress-means).
 
 ### Return to a private deployment
 
@@ -234,5 +234,5 @@ The usual owner password grants full access once demo mode is off. The separate
 cannot be changed in the app.
 
 Keep the public address and visitor sign-in instructions in the
-[public demo guide](usage.md#try-the-public-demo). Keep the full-access password
+[public demo guide](faq.md#can-i-try-tgdrive-before-installing-it). Keep the full-access password
 private.

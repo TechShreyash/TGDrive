@@ -1,10 +1,23 @@
 # See TGDrive in action
 
-[Docs home](README.md) · [User guide](usage.md) · [Live demo and password](usage.md#try-the-public-demo)
+[Docs home](README.md) · [User guide](README.md#use-tgdrive) · [Live demo and password](faq.md#can-i-try-tgdrive-before-installing-it)
 
-Historical screens, captured **28 October 2026**. Start with the short tour, then
-open the screenshots for a closer look. Public-demo captures use disposable
-samples; monitoring, configuration and recovery screens use a labelled local demo.
+## v2.3 screenshots
+
+![My Files in v2.3 with folders, image thumbnails, and a PDF in a sample drive](assets/my-files-space-atlas.jpg)
+
+See the controls in the current guides.
+
+- [File actions](guides/files.md#browse-and-organize) · [New menu](guides/upload.md) · [Upload progress](guides/upload.md#can-i-close-the-tab)
+- [Direct URL dialog](guides/import.md#import-from-a-url) · [Torrent file picker](guides/import.md#import-a-torrent-or-magnet-link)
+- [Share link dialog](guides/share.md#share-and-revoke)
+
+## Earlier tour and gallery
+
+
+The tour and gallery below were captured on **28 October 2026**. The public-demo
+screens use sample files. Monitoring, configuration and recovery screens use a
+labeled local demo.
 [Provenance and coverage](assets/README.md).
 
 > [!NOTE]
@@ -36,7 +49,7 @@ the local recovery form. It does not perform a torrent import, extraction or rec
 Import magnet links or `.torrent` URLs while keeping nested folders. Create a
 ZIP from drive files/folders, or extract ZIP, 7z, RAR, TAR and compressed files.
 Accepted archive jobs continue while TGDrive runs, even with the tab closed.
-[Torrent guide](usage.md#import-a-torrent-or-magnet-link) · [Archive guide](usage.md#create-zips-and-extract-archives)
+[Torrent guide](guides/import.md#import-a-torrent-or-magnet-link) · [Archive guide](guides/files.md#create-zips-and-extract-archives)
 
 | Torrent import setup | Create a ZIP |
 | --- | --- |
@@ -60,7 +73,7 @@ Videos offer **Continue** from saved progress: owners can continue across
 devices; anonymous viewers keep browser-local positions. Built-in menus provide
 available audio/subtitle tracks and playback settings; chapters and seek
 previews depend on the file. PDFs have a dedicated reader.
-[Player controls](usage.md#open-preview-and-download) · [Reader guide](reading.md)
+[Player controls](guides/files.md#open-preview-and-download) · [Reader guide](guides/files.md#read-a-pdf)
 
 | Continue watching | Player settings |
 | --- | --- |
@@ -86,7 +99,7 @@ Preview support depends on the file and browser. The original remains downloadab
 Save a confirmed backup and retain the original `ENCRYPTION_KEY`. The file restores saved
 database data using surviving Telegram files; an optional independent channel
 copy supports rebuilding a lost main channel.
-[Backup and recovery](backup-recovery.md) · [Connections](usage.md#settings-and-connections)
+[Backup and recovery](backup-recovery.md) · [Connections](operations.md#connection-changes)
 
 **Obsolete local demo:** this form predates recovery with `ENCRYPTION_KEY` and
 does not show current restore steps. No recovery ran during capture. Follow the
@@ -102,7 +115,7 @@ does not show current restore steps. No recovery ran during capture. Follow the
 ## Browse and organize
 
 Use **My Files** for folders, List/Grid views and item actions.
-[Browse, search and organize](usage.md#browse-and-organize)
+[Browse, search and organize](guides/files.md#browse-and-organize)
 
 ![My Files grid with a disposable sample collection](assets/drive-overview.jpg)
 
@@ -123,7 +136,7 @@ The phone view is an emulated viewport, not a physical-device check.
 
 Choose **New → Upload files / Upload folder**, or import a URL. Keep device-upload
 tabs open until **You can close this tab** and originals until **Completed**.
-[Upload and resume](usage.md#upload-files-or-folders) · [History](usage.md#transfer-history)
+[Upload and resume](guides/upload.md) · [History](guides/transfers.md#transfer-history)
 
 <details>
 <summary>New menu and URL import dialog</summary>
@@ -133,7 +146,7 @@ tabs open until **You can close this tab** and originals until **Completed**.
 ![Upload from URL dialog](assets/url-import.jpg)
 
 The screenshots show entry points; the tour's running job creates a ZIP.
-[URL import guide](usage.md#import-from-a-url)
+[URL import guide](guides/import.md#import-from-a-url)
 
 </details>
 
@@ -141,20 +154,20 @@ The screenshots show entry points; the tour's running job creates a ZIP.
 
 Create a read-only link with an optional label and expiry, or embed a file/folder
 viewer in a website. Anyone holding a valid link can read its selected content.
-[Create, edit and revoke links](usage.md#share-and-revoke) · [Embed guide](usage.md#embed-a-file-or-folder-in-a-website)
+[Create, edit and revoke links](guides/share.md#share-and-revoke) · [Embed guide](guides/share.md#embed-a-file-or-folder-in-a-website)
 
 ## Restore from Trash
 
 **Deleted from** identifies the previous folder. Restore an item, or confirm its
 permanent removal from the catalog. Telegram originals remain.
-[Trash and permanent deletion](usage.md#trash-and-permanent-deletion)
+[Trash and permanent deletion](guides/files.md#trash-and-permanent-deletion)
 
 ## Preload and monitor
 
 Choose **Preload file**, then open **Preloads**. Cached data is
 disposable and is not a backup. These **local demo screens** show illustrative
 metrics, not deployment performance.
-[Preload guide](usage.md#preload-a-file-for-smoother-playback-and-downloads) · [Performance guide](performance.md)
+[Preload guide](guides/transfers.md#preload-a-file-for-smoother-playback-and-downloads) · [Performance guide](performance.md)
 
 <details>
 <summary>Preloads, traffic and server resources — local demo</summary>
@@ -190,9 +203,9 @@ Configuration guide and Performance tuning cards. The rebuild was not started.
 
 ## Workflows beyond these recordings
 
-Use the written guides for [sharing](usage.md#share-and-revoke),
-[Telegram bot uploads](usage.md#upload-through-your-telegram-bot), Premium sign-in,
-[multiple devices](usage.md#use-several-devices) and [recovery](backup-recovery.md).
+Use the written guides for [sharing](guides/share.md#share-and-revoke),
+[Telegram bot uploads](guides/import.md#upload-through-your-telegram-bot), Premium sign-in,
+[multiple devices](guides/share.md#use-several-devices) and [recovery](backup-recovery.md).
 [Setup](setup.md) and [Operations](operations.md) cover installation and moving hosts.
 The media illustrates the interface; it does not certify provider throughput,
 physical-device compatibility or a recovery rehearsal.

@@ -30,7 +30,7 @@ interface; their values are examples, not throughput benchmarks.
 | Server → Telegram | Telegram datacenter, request latency, upload pipeline, cooldowns and server upload bandwidth |
 | Telegram → server | Network route, available Telegram accounts, request limits and missing cached bytes |
 | Server → viewer | Server upload bandwidth, proxy, viewer connection and simultaneous downloads |
-| Permanent deletion | Backup protection checks shared across the selection, plus stopping uploads into the selected folders; see [deletion progress](usage.md#trash-and-permanent-deletion) |
+| Permanent deletion | Backup protection checks shared across the selection, plus stopping uploads into the selected folders; see [deletion progress](guides/files.md#trash-and-permanent-deletion) |
 | Video decoding | Container/codec support and browser/device capacity |
 
 TGDrive uses Telethon with cryptg, bounded upload pipelining and pooled downloads.
@@ -273,7 +273,7 @@ does not establish a server-cache miss.
 
 ## Prepare a file before sharing
 
-[Preload file](usage.md#preload-a-file-for-smoother-playback-and-downloads) prepares
+[Preload file](guides/transfers.md#preload-a-file-for-smoother-playback-and-downloads) prepares
 the whole original on the server, including multipart files. Wait for
 **Fully cached** and full coverage on the original's row in **Preloads**
 before relying on it; **Poster cached** covers only the preview image.
@@ -557,7 +557,7 @@ grows in 8 MiB steps as bytes arrive, with a free-space check before each write.
 Solid 7z/RAR entries are consumed sequentially, avoiding a separate decompression
 pass per file. Memory, CPU, output and metadata limits keep unusual archives
 bounded; they can also reject valid archives with expensive dictionaries. See
-[supported formats](usage.md#create-zips-and-extract-archives) and
+[supported formats](guides/files.md#create-zips-and-extract-archives) and
 [exact resource limits](api.md#archive-jobs). No archive throughput target
 has been measured.
 
@@ -568,7 +568,7 @@ seeking and errors. It uses browser WebCodecs or software decoding through
 WebAssembly (WASM). A file playing in a browser's native player does not establish
 that this separate pipeline can decode it smoothly. **Try again** and
 **Download Original** remain available for slow starts or unsupported files.
-[Player controls](usage.md#open-preview-and-download).
+[Player controls](guides/files.md#open-preview-and-download).
 
 Unknown-duration HTTP media stays subject to network scan limits, including on
 localhost; a duration may remain unavailable. Closing the preview also closes

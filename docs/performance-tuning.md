@@ -268,7 +268,7 @@ schedulers apply cooldown and recover effective limits within configured
 ceilings after successful requests. Resource resizing preserves that feedback.
 See [automatic tuning](performance.md#automatic-tuning).
 Your levers are the accounts in **Connections** and the server's resources. Add
-or change accounts through the [connection maintenance workflow](usage.md#settings-and-connections).
+or change accounts through the [connection maintenance workflow](operations.md#connection-changes).
 
 Respect saved retry deadlines and Telegram's
 [`FLOOD_WAIT_X`](https://core.telegram.org/api/errors) / [account limits](https://core.telegram.org/method/channels.editAdmin).

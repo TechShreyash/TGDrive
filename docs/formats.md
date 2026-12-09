@@ -1,6 +1,6 @@
 # Supported formats
 
-[Docs home](README.md) · [Using TGDrive](usage.md)
+[Docs home](README.md) · [Using TGDrive](README.md#use-tgdrive)
 
 These formats describe v2.3. For v2.2.0, see the
 [tagged file previews](https://github.com/TechShreyash/TGDrive/blob/v2.2.0/docs/usage.md#open-preview-and-download).
@@ -20,8 +20,8 @@ inspect supported files before downloading.
 | ZIP and ZIP64 | Browse the directory without extracting it. Single-volume archives only, with up to 10,000 entries and a 2 MiB directory. An encrypted file can appear in the listing when its directory is readable. |
 | Office, OpenDocument, ebooks and comics | Original download. |
 
-[Open or download a file](usage.md#open-preview-and-download) ·
-[Fix a playback problem](usage.md#video-wont-start-or-keeps-buffering) ·
+[Open or download a file](guides/files.md#open-preview-and-download) ·
+[Fix a playback problem](guides/files.md#video-wont-start-or-keeps-buffering) ·
 [Preview API](api.md#previews-and-media)
 
 ## Archive extraction
@@ -39,7 +39,7 @@ other encrypted archives, unsafe or duplicate paths, links, and empty regular
 files. Some RAR features and large dictionaries are unsupported. Docker
 includes libarchive, the reader used for extraction.
 
-[Create or extract an archive](usage.md#create-zips-and-extract-archives) ·
+[Create or extract an archive](guides/files.md#create-zips-and-extract-archives) ·
 [Archive job limits](api.md#archive-jobs)
 
 ## Torrents and magnet links
@@ -51,5 +51,5 @@ cannot be imported.
 TGDrive discovers peers through IPv4 DHT and public UDP trackers. It ignores
 HTTP trackers and web seeds. Imports need reachable peers.
 
-[Import a torrent](usage.md#import-a-torrent-or-magnet-link) ·
+[Import a torrent](guides/import.md#import-a-torrent-or-magnet-link) ·
 [Torrent limits and API](api.md#torrent-imports)
