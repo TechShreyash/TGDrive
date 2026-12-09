@@ -25,7 +25,7 @@ from its tag. [Published v2.2.0 docs](https://github.com/TechShreyash/TGDrive/tr
   [create ZIPs and extract archives](usage.md#create-zips-and-extract-archives).
 - [Share or revoke a link](usage.md#share-and-revoke),
   [embed a viewer](usage.md#embed-a-file-or-folder-in-a-website), or
-  [use the HTTP API](api.md).
+  [list files from your own software](api.md#list-files-from-your-own-software).
 
 ## Run and recover
 
@@ -51,4 +51,4 @@ see [architecture](architecture.md) and [performance policies](performance.md).
 
 ## Reference
 
-[Settings, limits, and security](reference.md) · [HTTP API](api.md)
+[Settings, limits, and security](reference.md) · [Supported formats](formats.md) · [HTTP API](api.md)
