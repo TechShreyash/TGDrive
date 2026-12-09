@@ -164,6 +164,19 @@ def test_mkv_range_refill_keeps_wait_visible_until_frames_present(
             ).input_value()
             assert "Video dimensions: 1920 \N{MULTIPLICATION SIGN} 1080" in report
             assert "Last reported problem: The server returned an error" in report
+            waits = re.findall(
+                r"(?:Last|Previous) playback wait: "
+                r"(Buffering|Seeking) ended after (\d+\.\d+) s",
+                report,
+            )
+            assert any(phase == "Buffering" for phase, _ in waits), report
+            # The player can report the recovery seek separately from the delivery wait.
+            assert sum(float(elapsed) for _, elapsed in waits) >= 7.1, report
+            assert "Wait started at: " in report
+            assert "Decoded video ahead at wait start: " in report
+            assert re.search(
+                r"Range response during (?:previous )?wait: HTTP 503", report
+            )
         return
 
     if refill_timing == "user-pause":
@@ -177,7 +190,7 @@ def test_mkv_range_refill_keeps_wait_visible_until_frames_present(
             page.get_by_text("Playback diagnostics copied.", exact=True)
         ).to_be_visible()
         report = page.evaluate("navigator.clipboard.readText()")
-        assert "Last buffering transition: entered at" in report
+        assert "Last playback wait: Buffering in progress for " in report
         assert "Audio context: suspended" in report
         assert "Player message: Waiting for a Telegram download slot." in report
         page.keyboard.press("Escape")

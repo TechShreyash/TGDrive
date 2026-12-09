@@ -8,8 +8,8 @@ specific zoom level. On phones, the magnifier opens these controls. Use arrow
 keys while the page controls have focus, or **Enter Fullscreen** for more space.
 
 Password-protected PDFs ask for their password in the viewer. The browser
-keeps it in memory until the preview closes. **Download Original** retrieves
-the unchanged file.
+keeps it in memory until the preview closes. Choose **Download** in the preview
+toolbar to retrieve the unchanged file.
 
 [PDF screenshot](showcase.md#read-and-preview)
 
@@ -18,8 +18,8 @@ the unchanged file.
 PDFs return to the saved page after the document and its page count are ready.
 Your own page selection or scrolling takes precedence over a late saved-position
 read. If the saved count differs from the opened PDF, a warning explains that
-reading starts at page 1; navigate to the page you want instead. The existing
-**10,000-page** and **256 MiB** PDF limits still apply.
+reading starts at page 1; navigate to the page you want instead.
+See [PDF preview limits](formats.md#file-previews).
 
 Owners and independently authenticated demo administrators save PDF pages in
 MongoDB for use across devices. Anonymous share and public-demo positions stay

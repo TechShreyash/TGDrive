@@ -69,12 +69,14 @@ same-repository tag-push CI, including the full Chromium profile, when the
 annotated application tag identifies the tested SHA in main history and
 matches the application version.
 
-The publisher builds on native AMD64 and ARM64 runners, smoke-checks both
-images by digest and publishes `ghcr.io/techshreyash/tgdrive:X.Y.Z`. It advances
+The publisher builds on native AMD64 and ARM64 runners, runs the
+[candidate smoke check](development.md#source-releases) on both images by
+digest and publishes `ghcr.io/techshreyash/tgdrive:X.Y.Z`. It advances
 eligible `:latest` and minor-version tags after both checks pass. The first
 release needs the `tgdrive` registry package set to **Public**. Confirm an
 anonymous manifest read and both architectures before announcing installation.
-Re-running a completed publish reuses the verified exact image.
+Re-running a completed publish reuses the exact image and rechecks both
+architectures by digest before advancing aliases.
 
 Normal dev pushes run CI. Use **Build deployment image** on dev when a test
 checkpoint is needed. It updates `tgdrive-deployment:dev` and supports optional

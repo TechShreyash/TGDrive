@@ -278,9 +278,17 @@ async def test_runtime_starts_once_and_stops_components(
     runtime.backup = cast(MongoProtection, backup)
     runtime.remote = cast(RemoteClient, remote)
     monkeypatch.setattr(runtime_module, "build_bot_mode_client", lambda _settings: None)
+    discover = AsyncMock()
+    initialize = Mock()
+    monkeypatch.setattr(
+        "tgdrive.replication.replica.ChannelReplica.discover_backup", discover
+    )
+    monkeypatch.setattr("tgdrive.storage.mongo.initialize_if_empty", initialize)
 
     await runtime.start()
     await runtime.start()
+    discover.assert_not_awaited()
+    initialize.assert_not_called()
 
     assert runtime.ready
     assert runtime.store is store
@@ -522,7 +530,7 @@ async def test_known_legacy_pin_stops_fresh_initialization(
         async def inspect(self, *_args, **_kwargs):
             return {}
 
-        async def pinned_message(self, _channel):
+        async def pinned_message(self, _channel, **_kwargs):
             return 77
 
         async def download(self, *_args, **_kwargs):
@@ -782,20 +790,32 @@ async def test_empty_database_with_pinned_backup_opens_restore_not_a_new_drive(
 
 
 @pytest.mark.asyncio
-async def test_empty_database_without_backup_creates_a_new_drive(
+async def test_empty_database_with_verified_clean_channel_creates_a_new_drive(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from tgdrive.replication.replica import ChannelReplica
 
+    events = []
     monkeypatch.setattr("tgdrive.storage.mongo.database_is_empty", lambda *_: True)
+    monkeypatch.setattr(runtime_module, "build_bot_mode_client", lambda _settings: None)
 
-    async def none(self):
+    async def no_pin(self):
+        events.append("checked channel")
         return False
 
-    monkeypatch.setattr(ChannelReplica, "discover_backup", none)
+    initialize = Mock(side_effect=lambda *_: events.append("initialized") or True)
+    monkeypatch.setattr("tgdrive.storage.mongo.initialize_if_empty", initialize)
+    monkeypatch.setattr(ChannelReplica, "discover_backup", no_pin)
     runtime = Runtime(settings(tmp_path), pool=cast(ClientPool, FakePool()))
-    assert await runtime._offer_backup_restore() is False
-    assert not getattr(runtime, "recovery_only", False)
+    store = new_store(tmp_path / "drive.json")
+    runtime.backup = cast(MongoProtection, FakeBackup(store))
+    try:
+        await runtime.start()
+        assert events == ["checked channel", "initialized"]
+        assert runtime.ready and not runtime.recovery_only and runtime.store is store
+        initialize.assert_called_once_with(runtime.settings, runtime.mongo)
+    finally:
+        await runtime.stop()
 
 
 @pytest.mark.asyncio

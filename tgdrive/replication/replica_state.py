@@ -271,8 +271,8 @@ class ReplicaJournal:
             )
             return self._read(key, row, default)
 
-    def get_many(self, defaults, *, retain=None):
-        """Read related keys from one committed journal version."""
+    def get_many(self, defaults, *, retain=None, presence=()):
+        """Read a journal version, reducing presence-only values to booleans."""
         with self.lock:
             rows = {
                 row["_id"]: row
@@ -283,7 +283,9 @@ class ReplicaJournal:
             result = {}
             for key, default in defaults.items():
                 value = self._read(key, rows.get(key), default)
-                if retain is None or key in retain:
+                if key in presence:
+                    result[key] = bool(value)
+                elif retain is None or key in retain:
                     result[key] = value
                 del value
             return result

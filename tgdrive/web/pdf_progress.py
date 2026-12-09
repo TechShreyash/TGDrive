@@ -15,13 +15,14 @@ from tgdrive.storage.video_progress import (
 )
 from tgdrive.transfers.tasks import _journalled
 from tgdrive.web.demo_access import is_demo_restricted
-from tgdrive.web.video_progress import FileId
+from tgdrive.web.video_progress import FileId, Generation
 
 _worker = _journalled(asyncio.to_thread)
 
 
 class BeginPdfProgress(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+    expected_generation: Generation | None = None
 
 
 class SavePdfProgress(BaseModel):
@@ -66,9 +67,25 @@ def register_pdf_progress_routes(app, *, require_admin, get_store):
         value = await asyncio.to_thread(get_store(request).pdf_progress, file_id)
         return JSONResponse({"progress": value}, headers={"Cache-Control": "no-store"})
 
+    @app.get("/api/v1/files/{file_id}/pdf-progress/session", dependencies=admin)
+    async def generation(file_id: FileId, request: Request):
+        value = await asyncio.to_thread(
+            get_store(request).pdf_progress_generation, file_id
+        )
+        return JSONResponse(
+            {"generation": value}, headers={"Cache-Control": "no-store"}
+        )
+
     @app.post("/api/v1/files/{file_id}/pdf-progress/session", dependencies=admin)
     async def begin(file_id: FileId, payload: BeginPdfProgress, request: Request):
-        value = await _worker(get_store(request).begin_pdf_progress, file_id)
+        if "expected_generation" not in payload.model_fields_set:
+            raise PdfProgressError(
+                "Reopen this file to check for newer progress.",
+                code="PDF_PROGRESS_REOPEN_REQUIRED",
+            )
+        value = await _worker(
+            get_store(request).begin_pdf_progress, file_id, payload.expected_generation
+        )
         return JSONResponse(
             value | {"save_interval_seconds": SAVE_INTERVAL_SECONDS},
             headers={"Cache-Control": "no-store"},
