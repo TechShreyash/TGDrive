@@ -325,6 +325,12 @@ def test_seek_waits_for_delayed_decoded_audio_without_fake_buffer_percentage(
     assert result["events"] == ["seeking"], (
         "Audio refill must not re-seek to the old target"
     )
+    player.hover()
+    player.locator(".movi-settings-btn").click()
+    player.get_by_role("button", name="Playback Diagnostics", exact=True).click()
+    report = page.get_by_role("textbox", name="Playback Diagnostics").input_value()
+    assert "Last playback wait: Seeking ended after " in report
+    assert "Wait started at: 2.00 s" in report
 
 
 @pytest.mark.parametrize("mode", ["video-only", "muted", "audio-off", "dropping-audio"])

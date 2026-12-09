@@ -7,7 +7,7 @@ import {
     playbackFileStatusUrl,
     playbackWaitMessage,
     type PlaybackDeliveryStatus,
-    type BufferingTransition,
+    type PlaybackWait,
 } from "./playbackDiagnostics";
 
 export type VideoLoadState = {
@@ -179,25 +179,15 @@ export function usePlaybackStatus(
     const [showStatus, setShowStatus] = useState(false);
     const [playbackError, setPlaybackError] = useState("");
     const [transfer, setTransfer] = useState<VideoBufferSnapshot | null>(null);
-    const lastProblem = useRef<string | undefined>(undefined);
-    const bufferingTransition = useRef<BufferingTransition | null>(null);
+    const lastError = useRef<string | undefined>(undefined);
+    const lastWait = useRef<PlaybackWait | null>(null);
+    const previousWait = useRef<PlaybackWait | null>(null);
     const lastDiagnosticFrame = useRef<number | undefined>(undefined);
     const diagnosticContext = useRef({
         phase: "player",
         explanation: "",
         waitSeconds: 0,
     });
-    useEffect(() => {
-        if (
-            state.phase === "buffering" ||
-            bufferingTransition.current?.state === "entered"
-        )
-            bufferingTransition.current = {
-                state: state.phase === "buffering" ? "entered" : "left",
-                at: performance.now(),
-                position: activePlayer.current?.currentTime,
-            };
-    }, [state.phase, activePlayer]);
     const [offline, setOffline] = useState(() => navigator.onLine === false);
     useEffect(() => {
         const update = () => setOffline(navigator.onLine === false);
@@ -300,10 +290,55 @@ export function usePlaybackStatus(
             ? codecError
             : playbackError && (waitMessage ?? playbackError);
     useEffect(() => {
-        const problem =
-            errorMessage || (state.phase !== "ready" && waitMessage);
-        if (problem) lastProblem.current = problem;
-    }, [errorMessage, state.phase, waitMessage]);
+        if (errorMessage) lastError.current = errorMessage;
+        const phase = state.phase;
+        const previous = lastWait.current;
+        if (playbackError || (phase !== "buffering" && phase !== "seeking")) {
+            if (previous && previous.endedAtMs === undefined)
+                lastWait.current = {
+                    ...previous,
+                    endedAtMs: performance.now(),
+                };
+            return;
+        }
+
+        const continuing =
+            previous !== null &&
+            previous.endedAtMs === undefined &&
+            (phase !== "seeking" ||
+                (previous.phase === "seeking" &&
+                    previous.seekAttempt === seekAttempt));
+        if (!continuing && previous)
+            previousWait.current = {
+                ...previous,
+                endedAtMs: previous.endedAtMs ?? performance.now(),
+            };
+        const player = activePlayer.current;
+        const wait: PlaybackWait = continuing
+            ? previous
+            : {
+                  phase,
+                  seekAttempt,
+                  startedAtMs: performance.now(),
+                  positionSeconds: player?.currentTime,
+                  buffer: player ? videoBufferSnapshot(player) : undefined,
+              };
+        lastWait.current = {
+            ...wait,
+            problem: continuing ? (waitMessage ?? wait.problem) : undefined,
+            httpFailure: continuing
+                ? (transfer?.httpFailure ?? wait.httpFailure)
+                : undefined,
+        };
+    }, [
+        state.phase,
+        seekAttempt,
+        playbackError,
+        errorMessage,
+        waitMessage,
+        transfer,
+        activePlayer,
+    ]);
     diagnosticContext.current = {
         phase: playbackError ? "error" : state.phase,
         explanation: errorMessage || copy || "No current playback wait.",
@@ -321,8 +356,9 @@ export function usePlaybackStatus(
         waitSeconds,
         slow,
         resetStatus() {
-            bufferingTransition.current = null;
-            lastProblem.current = undefined;
+            lastWait.current = null;
+            previousWait.current = null;
+            lastError.current = undefined;
             lastDiagnosticFrame.current = undefined;
             setPlaybackError("");
             setTransfer(null);
@@ -337,8 +373,12 @@ export function usePlaybackStatus(
                 player,
                 buffer: player ? videoBufferSnapshot(player) : undefined,
                 lastFrame: lastDiagnosticFrame.current,
-                buffering: bufferingTransition.current,
-                lastProblem: lastProblem.current,
+                lastWait: lastWait.current,
+                previousWait: previousWait.current,
+                lastProblem:
+                    lastWait.current?.problem ??
+                    previousWait.current?.problem ??
+                    lastError.current,
                 ...diagnosticContext.current,
             });
         },
