@@ -17,3 +17,35 @@ Playback of the uploaded video at its stored resolution using the uploaded bytes
 **Transcoding**
 Creating a playback rendition by encoding the video or audio in a different
 format. Tracked for a future release in [issue #98](https://github.com/TechShreyash/TGDrive/issues/98).
+
+## Recovery and admission
+
+**Primary Backup**:
+An encrypted drive snapshot pinned in the primary storage channel to recover the catalog when database state is lost.
+_Avoid_: Main backup, database copy
+
+**Channel Replica**:
+An optional copy of drive files and recovery checkpoints maintained in a separate Telegram backup channel.
+_Avoid_: Secondary backup, mirror channel, replica service
+
+**Recovery Activation**:
+The owner-initiated replacement of an empty or existing drive catalog with a verified **Primary Backup** or **Channel Replica** snapshot.
+_Avoid_: Restore flow, recovery migration
+
+**Drive Mode**:
+The drive's write-admission state (`ready`, `recovery_required`, `channel_recovery_paused`, or `restart_required`), orthogonal to public-demo read-only restrictions.
+_Avoid_: Admission flag, recovery mode
+
+## Transfers
+
+**Upload Receipt**:
+A persisted server record of verified bytes received from a browser before handing off to a **Durable Job**.
+_Avoid_: Chunk session, browser upload job
+
+**Durable Job**:
+A persisted background transfer or deletion unit whose identity, state, and retry ownership survive process restarts.
+_Avoid_: Task, background worker, transfer item
+
+**Workspace Job**:
+A **Durable Job** (such as archive extraction, torrent download, or PDF password update) that owns a staged local working directory and zero or more child upload jobs.
+_Avoid_: Parent task, staging job
