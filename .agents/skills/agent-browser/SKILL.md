@@ -1,6 +1,6 @@
 ---
 name: agent-browser
-description: Use the agent-browser CLI when the user requests it or built-in browser controls are unavailable for an approved ad hoc TGDrive browser check.
+description: Use the agent-browser CLI when the user requests it or built-in browser controls are unavailable for an ad hoc TGDrive browser check.
 allowed-tools: Bash(agent-browser:*)
 hidden: true
 ---
@@ -9,9 +9,8 @@ hidden: true
 
 Fast browser automation CLI for AI agents. Chrome/Chromium via CDP with accessibility-tree snapshots and compact `@eN` element refs.
 
-Use the session's built-in browser controls first and follow the
-[owner approval rules](../../../AGENTS.md#owner-approval-rules) for checks.
-The automated suite uses [Python Playwright](../../../docs/development.md#validation-commands).
+Use the session's built-in browser controls first; automated tests use
+[Python Playwright](../../../docs/agent/testing.md).
 
 ## Start here
 

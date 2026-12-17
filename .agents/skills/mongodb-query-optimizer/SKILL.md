@@ -24,10 +24,10 @@ Do **not** invoke for routine query authoring unless the user has requested help
 ## High Level Workflow
 
 For TGDrive, start with the query and index definitions in the checkout. Run
-approved integration checks against the disposable database documented in the
-[development guide](../../../docs/development.md#validation-commands). Use live
-MongoDB tools only for a live investigation the user requested and a deployment
-you can identify.
+integration checks against the disposable replica-set harness in the
+[development guide](../../../docs/development.md#opt-in-mongodb-replica-set-tests).
+Use live MongoDB tools only for a live investigation the user requested and a
+deployment you can identify.
 
 ### General Performance Help
 

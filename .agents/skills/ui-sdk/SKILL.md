@@ -34,8 +34,7 @@ Otherwise, if no `@ui-sdk` package is installed yet, install `@ui-sdk/core` and 
 Most interfaces only need path 1. When one part of it needs a component we don't have, follow path 2 for that part.
 
 For a requested agent integration, read [Agent integration](references/agent-ready.md).
-For verification, read [Testing](references/testing.md) and follow the
-[owner approval rules](../../../AGENTS.md#owner-approval-rules) before running checks.
+For verification, read [Testing](references/testing.md).
 
 ## Rules for every path
 

@@ -1,23 +1,20 @@
 ---
 name: architecture-review-pro
-description: Review TGDrive's module design and maintainability. Combine Improve Codebase Architecture with Thermo-Nuclear Code Quality Review and Deslop. Use for an Architecture Review Pro request or an architecture review of a module, subsystem, or change.
+description: Architecture review of TGDrive module design, deepening opportunities, and maintainability across a module, subsystem, or diff.
 ---
 
 # Architecture Review Pro
 
-Read all three skills before reviewing.
+Read all three skills before starting the review:
 
-- [Improve Codebase Architecture](../improve-codebase-architecture/SKILL.md) owns scoping, domain vocabulary, the HTML report, and the follow-up discussion.
-- [Thermo-Nuclear Code Quality Review](../thermo-nuclear-code-quality-review/SKILL.md) looks for structural regressions and simplifications that remove complexity.
-- [Deslop](../deslop/SKILL.md) looks for unnecessary code and style drift introduced by the change.
+- [Improve Codebase Architecture](../improve-codebase-architecture/SKILL.md) owns scoping, `GLOSSARY.md` and `docs/adr/` alignment, the HTML report, and follow-up grilling.
+- [Thermo-Nuclear Code Quality Review](../thermo-nuclear-code-quality-review/SKILL.md) checks for structural regressions and simplifications that delete complexity.
+- [Deslop](../deslop/SKILL.md) catches style drift and unnecessary code introduced by recent changes.
 
-Use the scope from Improve Codebase Architecture for all three passes. When the
-review is about a diff, use the same comparison for the maintainability and
-deslop passes. For a subsystem review, use recent changes in that subsystem
-to identify which friction is new.
+## Steps
 
-Use the architecture report to present the candidates in recommendation order.
-Include maintainability and deslop evidence with the relevant candidate.
-Report isolated cleanup findings briefly, with file and line references.
-Use the follow-up discussion to explore the candidate the user picks.
-Apply code changes only when implementation or cleanup is requested.
+1. **Scope and compare.** Use the scope from Improve Codebase Architecture across all three passes. When reviewing a diff, pin one comparison ref (`dev`, PR base, or `HEAD` for uncommitted work on `dev`) for both Thermo-Nuclear and Deslop rather than `Deslop`'s default `main`. For a subsystem review, inspect recent subsystem commits to separate new friction from legacy structure.
+2. **Analyze in parallel terms.** Ground domain nouns in [GLOSSARY.md](../../../GLOSSARY.md), respect [docs/adr/](../../../docs/adr/), and use `codebase-design` terms (`module`, `interface`, `depth`, `seam`, `adapter`, `leverage`, `locality`). Gather maintainability and deslop evidence alongside each deepening candidate.
+3. **Present the report.** Render candidates in recommendation order via the HTML report, attach maintainability and deslop evidence to the matching candidate, and list isolated cleanup findings briefly with `file:line` references. Keep the review read-only until the user picks a candidate to explore or requests cleanup.
+
+**Done when:** the HTML report covers the agreed scope with every deepening candidate grounded in `GLOSSARY.md` and `codebase-design`, maintainability and deslop findings attached with `file:line` citations, and the user prompted to choose a candidate.

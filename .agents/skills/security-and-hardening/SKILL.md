@@ -6,8 +6,7 @@ description: Hardens code against vulnerabilities. Use when auditing an input ha
 # Security and Hardening
 
 Use TGDrive's existing authorization and request boundaries as the starting
-point. Follow [SECURITY.md](../../../SECURITY.md) for private reporting and the
-[owner approval rules](../../../AGENTS.md#owner-approval-rules) before running checks.
+point, and follow [SECURITY.md](../../../SECURITY.md) for private reporting.
 
 ## Overview
 
