@@ -14,6 +14,12 @@ import { normalizePath } from "vite";
 import { moviPlayerBuild } from "./movi-player-build.ts";
 import { patchMoviSource, VERSION } from "./patch-movi-player.js";
 
+vi.mock("./patch-movi-player.js", async (importOriginal) => {
+    const actual =
+        await importOriginal<typeof import("./patch-movi-player.js")>();
+    return { ...actual, patchMoviSource: vi.fn(actual.patchMoviSource) };
+});
+
 vi.mock("node:fs", async (importOriginal) => {
     const actual = await importOriginal<typeof import("node:fs")>();
     return { ...actual, readFileSync: vi.fn(actual.readFileSync) };
@@ -90,6 +96,12 @@ describe("reviewed Movi build transform", () => {
         expect(historical).toBe(installed);
         expect(patched).not.toBe(historical);
         expect(production.map).toBeNull();
+    });
+    it("verifies and patches the slim entry in a single pass without reversing and re-applying patches", () => {
+        vi.mocked(patchMoviSource).mockClear();
+        const result = moviPlayerBuild().transform(installed, entry);
+        expect(patchMoviSource).not.toHaveBeenCalled();
+        expect(result).toEqual(production);
     });
     it("delivers the seek range when the previous reader was held at its prefetch gate", async () => {
         const offset = 4 * 1024 * 1024;
