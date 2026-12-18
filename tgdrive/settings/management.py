@@ -15,6 +15,7 @@ from pydantic import Field, SecretStr, ValidationError
 from telethon import TelegramClient, functions, types, utils
 from telethon.sessions import StringSession
 
+from tgdrive.core.concurrency import journalled
 from tgdrive.core.config import Settings
 from tgdrive.observability.log_descriptions import SystemOperation
 from tgdrive.observability.owner_logs import OwnerLogs
@@ -38,7 +39,6 @@ from tgdrive.transfers.staging import (
     StorageUnavailable,
     capture_staging,
 )
-from tgdrive.transfers.tasks import _journalled
 
 logger = logging.getLogger(__name__)
 _PREFLIGHT_LOG = logging.getLogger("tgdrive.private_telegram_preflight")
@@ -970,7 +970,7 @@ class ConnectionManager:
                     logger.exception("Saved connections could not be applied live")
                     return response
 
-            return await _journalled(commit_and_apply)()
+            return await journalled(commit_and_apply)()
 
     async def _apply(self, document: ManagedDocument) -> dict[str, Any]:
         """Load saved connections into the running settings and client pool."""

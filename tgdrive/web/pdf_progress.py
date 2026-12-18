@@ -6,6 +6,7 @@ from fastapi import Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from tgdrive.core.concurrency import owned_worker
 from tgdrive.settings.managed_settings import SettingsProblem
 from tgdrive.storage.pdf_progress import MAX_PDF_PAGES, PdfProgressError, page_record
 from tgdrive.storage.video_progress import (
@@ -13,11 +14,10 @@ from tgdrive.storage.video_progress import (
     SAVE_INTERVAL_SECONDS,
     SESSION_PATTERN,
 )
-from tgdrive.transfers.tasks import _journalled
 from tgdrive.web.demo_access import is_demo_restricted
 from tgdrive.web.video_progress import FileId, Generation
 
-_worker = _journalled(asyncio.to_thread)
+_worker = owned_worker
 
 
 class BeginPdfProgress(BaseModel):

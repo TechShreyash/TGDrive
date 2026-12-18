@@ -8,11 +8,13 @@ import inspect
 import logging
 import time
 from contextlib import AsyncExitStack
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from pymongo.errors import PyMongoError
 
+from tgdrive.core.concurrency import journalled, owned_worker
 from tgdrive.core.config import Settings
 from tgdrive.observability.owner_logs import OwnerLogs
 from tgdrive.recovery.backup import RecoveryConflict
@@ -27,7 +29,7 @@ from tgdrive.transfers.background import BackgroundAdmission
 from tgdrive.transfers.bandwidth import FileBandwidth
 from tgdrive.transfers.manager import TransferManager, restore_telegram_cooldowns
 from tgdrive.transfers.remote import RemoteClient, RemoteTimeouts
-from tgdrive.transfers.tasks import TransferRegistry, _journalled
+from tgdrive.transfers.tasks import TransferRegistry
 
 if TYPE_CHECKING:
     from tgdrive.core.governor import Governor
@@ -38,22 +40,91 @@ if TYPE_CHECKING:
     from tgdrive.transfers.uploads import ResumableUploads
 
 logger = logging.getLogger(__name__)
-_worker = _journalled(asyncio.to_thread)
+_worker = owned_worker
+
+DriveMode = Literal[
+    "ready",
+    "recovery_required",
+    "channel_recovery_paused",
+    "restart_required",
+]
+
+RESTART_REQUIRED_DETAIL = (
+    "Database restore has paused this installation. Restart TGDrive "
+    "through Docker or Coolify before making further changes."
+)
+RECOVERY_REQUIRED_DETAIL = (
+    "This installation needs recovery before changes are allowed. "
+    "Preserve its local data and recover the latest Telegram checkpoint."
+)
+CHANNEL_RECOVERY_PAUSED_DETAIL = (
+    "Channel recovery has paused file changes. Open Storage & Backups."
+)
 
 
-def recovery_pauses_admission(runtime):
-    replica = getattr(runtime, "replica", None)
-    return (
-        getattr(runtime, "recovery_only", False)
-        or getattr(runtime, "archive_restore_restart_required", False)
-        or getattr(getattr(runtime, "backup", None), "recovery_required", False)
-        or (replica is not None and replica.blocked)
+@dataclass(frozen=True)
+class DriveAdmission:
+    """Single source of truth for drive mode and catalog admission."""
+
+    mode: DriveMode
+    catalog_available: bool = True
+
+    @property
+    def pauses_admission(self) -> bool:
+        return self.mode != "ready"
+
+    @property
+    def recovery_only(self) -> bool:
+        return self.mode == "recovery_required" and not self.catalog_available
+
+    @property
+    def blocks_media_and_shares(self) -> bool:
+        return self.mode == "recovery_required" and self.catalog_available
+
+    def check_upload_allowed(self) -> None:
+        if self.mode == "restart_required":
+            from tgdrive.settings.managed_settings import SettingsProblem
+
+            raise SettingsProblem(
+                RESTART_REQUIRED_DETAIL,
+                code="DATABASE_RESTORE_RESTART_REQUIRED",
+                status=409,
+            )
+        if self.mode == "recovery_required":
+            raise RecoveryConflict(RECOVERY_REQUIRED_DETAIL)
+        if self.mode == "channel_recovery_paused":
+            from tgdrive.settings.managed_settings import SettingsProblem
+
+            raise SettingsProblem(
+                "Finish or disable channel recovery before uploading.", status=409
+            )
+
+
+def drive_admission(runtime: object, *, check_replica: bool = True) -> DriveAdmission:
+    """Resolve one DriveAdmission snapshot from Runtime or a test runtime double."""
+    restart_required = bool(getattr(runtime, "archive_restore_restart_required", False))
+    recovery_only = bool(getattr(runtime, "recovery_only", False))
+    backup = getattr(runtime, "backup", None)
+    backup_recovery_required = bool(getattr(backup, "recovery_required", False))
+    if restart_required:
+        mode: DriveMode = "restart_required"
+    elif recovery_only or backup_recovery_required:
+        mode = "recovery_required"
+    elif check_replica and bool(
+        (replica := getattr(runtime, "replica", None)) is not None and replica.blocked
+    ):
+        mode = "channel_recovery_paused"
+    else:
+        mode = "ready"
+    catalog_available = (
+        getattr(runtime, "store", None) is not None and not recovery_only
     )
+    return DriveAdmission(mode=mode, catalog_available=catalog_available)
 
 
 def admission_status(runtime) -> str:
     try:
-        if recovery_pauses_admission(runtime):
+        if drive_admission(runtime).pauses_admission:
             return "recovery"
         check_owner = getattr(getattr(runtime, "mongo", None), "check_owner", None)
         if check_owner is not None:
@@ -113,6 +184,8 @@ class Runtime:
         self.transfers: TransferManager | None = None
         self.bot_mode: BotMode | None = None
         self.ready = False
+        self.recovery_only = False
+        self.archive_restore_restart_required = False
         self._activation_unavailable: ActivationError | None = None
         self._owner_lock = None
         self._mongo_acquired = False
@@ -403,7 +476,7 @@ class Runtime:
                 else "Opening the existing MongoDB drive"
             )
 
-            @_journalled
+            @journalled
             async def restore_store():
                 self.store = await self.backup.restore()
 
@@ -439,12 +512,7 @@ class Runtime:
         return True
 
     def _check_upload_allowed(self) -> None:
-        if recovery_pauses_admission(self):
-            from tgdrive.settings.managed_settings import SettingsProblem
-
-            raise SettingsProblem(
-                "Finish or disable channel recovery before uploading.", status=409
-            )
+        drive_admission(self).check_upload_allowed()
         self.backup.check_upload_allowed(self.store)
 
     async def _check_bot_upload_allowed(self) -> None:
@@ -558,7 +626,7 @@ class Runtime:
                 return [exc]
         return []
 
-    @_journalled
+    @journalled
     async def stop(self) -> list[BaseException]:
         self.ready = False
         failures: list[BaseException] = []
@@ -647,7 +715,7 @@ class Runtime:
             self._owner_lock.close()
             self._owner_lock = None
 
-    @_journalled
+    @journalled
     async def _cleanup_failed_start(self) -> None:
         self.ready = False
         async with AsyncExitStack() as cleanup:

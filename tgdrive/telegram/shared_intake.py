@@ -13,15 +13,15 @@ from typing import Any
 
 from telethon.errors import ChatForwardsRestrictedError, FloodWaitError, RPCError
 
+from tgdrive.core.concurrency import journalled, owned_worker
 from tgdrive.media.media_reader import BLOCK, media_cache_for, stream_pooled_media
 from tgdrive.storage.mongo import DatabaseUnavailable
 from tgdrive.telegram.client_pool import ClientPoolError
 from tgdrive.telegram.clients import _block_identity
 from tgdrive.transfers.tasks import BOT_INTAKE_CLEANUP_PENDING as CLEANUP_PENDING
-from tgdrive.transfers.tasks import _journalled
 
 logger = logging.getLogger(__name__)
-_worker = _journalled(asyncio.to_thread)
+_worker = owned_worker
 COPY_UNCERTAIN = (
     "Telegram did not confirm the temporary copy. Review the channel in Telegram."
 )
@@ -182,7 +182,7 @@ def _validate_copy(mode, record, message, *, allow_missing=False):
     return True
 
 
-@_journalled
+@journalled
 async def _copy(mode, record, source):
     plan = _plan(mode, record)
     if plan.get("dispatched") and not plan.get("message_id"):
@@ -263,7 +263,7 @@ async def purge_legacy_intake_cache(pool, record, plan) -> None:
     )
 
 
-@_journalled
+@journalled
 async def cleanup_shared(mode, record):
     """Keep the obligation even when the public transfer is already terminal."""
     plan = record.context["bot_intake"]

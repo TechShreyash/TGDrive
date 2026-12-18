@@ -9,6 +9,7 @@ from fastapi import Depends, Path, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from tgdrive.core.concurrency import owned_worker
 from tgdrive.settings.managed_settings import SettingsProblem
 from tgdrive.storage.video_progress import (
     MAX_SEQUENCE,
@@ -18,10 +19,9 @@ from tgdrive.storage.video_progress import (
     VideoProgressError,
     position_record,
 )
-from tgdrive.transfers.tasks import _journalled
 from tgdrive.web.demo_access import is_demo_restricted
 
-_worker = _journalled(asyncio.to_thread)
+_worker = owned_worker
 FileId = Annotated[str, Path(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")]
 
 

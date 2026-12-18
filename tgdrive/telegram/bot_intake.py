@@ -11,9 +11,10 @@ from contextlib import suppress
 from functools import partial
 from typing import TYPE_CHECKING
 
+from tgdrive.core.concurrency import journalled
 from tgdrive.media.media_scheduler import media_priority
 from tgdrive.transfers.staging import StorageUnavailable, reserve_staging
-from tgdrive.transfers.tasks import TransferRecord, _bot_cleanup_pending, _journalled
+from tgdrive.transfers.tasks import TransferRecord, _bot_cleanup_pending
 
 if TYPE_CHECKING:
     from tgdrive.transfers.manager import TransferManager
@@ -63,7 +64,7 @@ class BotIntake:
             for row in self.manager.registry.list()
         )
 
-    @_journalled
+    @journalled
     async def submit(self, transfer_id: str, size: int, context: dict):
         record = await self.manager.registry.create(
             "queued", total=size, transfer_id=transfer_id, context=context

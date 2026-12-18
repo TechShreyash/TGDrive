@@ -10,6 +10,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
+from tgdrive.core.concurrency import journalled, owned_worker
 from tgdrive.media.media_scheduler import (
     MediaAdmissionTurns,
     MediaPriority,
@@ -19,7 +20,6 @@ from tgdrive.media.media_scheduler import (
     fair_group_ranks,
     media_priority,
 )
-from tgdrive.transfers.tasks import _journalled
 
 QUANTUM_BYTES = 64 * 1024
 MIN_LIMIT_BYTES_PER_SECOND = 1024
@@ -204,7 +204,7 @@ class BudgetedReader:
         self.name = source.name
 
     async def read(self, size: int):
-        block = await _journalled(asyncio.to_thread)(self.source.read, size)
+        block = await owned_worker(self.source.read, size)
         await self.budget.acquire(len(block))
         return block
 
@@ -221,7 +221,7 @@ class FileBandwidth:
         self._engines: dict[Any, tuple[int | None, ...]] = {}
         self._lock = asyncio.Lock()
 
-    @_journalled
+    @journalled
     async def configure(self, upload: int | None, download: int | None):
         for rate in (upload, download):
             if rate is not None and (
@@ -299,7 +299,7 @@ class FileBandwidth:
         finally:
             await self._finish(engine)
 
-    @_journalled
+    @journalled
     async def _finish(self, engine):
         # Stop payload before returning its allocation to other participants.
         await engine.stop_for_bandwidth()

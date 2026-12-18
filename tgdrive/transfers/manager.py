@@ -21,6 +21,7 @@ from weakref import WeakValueDictionary
 import aiofiles
 from fastapi import UploadFile
 
+from tgdrive.core.concurrency import journalled, owned_worker
 from tgdrive.core.config import Settings
 from tgdrive.core.errors import (
     DriveError,
@@ -55,7 +56,6 @@ from tgdrive.transfers.tasks import (
     TransferRecord,
     TransferRegistry,
     TransferStatus,
-    _journalled,
     upload_effects,
 )
 
@@ -63,7 +63,7 @@ if TYPE_CHECKING:
     from tgdrive.transfers.uploads import ResumableUploads
 
 logger = logging.getLogger(__name__)
-_worker = _journalled(asyncio.to_thread)
+_worker = owned_worker
 _CHUNK_SIZE = 1024 * 1024
 _UPLOAD_CLEANUP_TIMEOUT = 1.0
 _MEDIA_ATTRIBUTES = (
@@ -475,7 +475,7 @@ class TransferManager:
             password=password,
         )
 
-    @_journalled
+    @journalled
     async def start_torrent(
         self, *, source: str, destination: str, select_files: bool = False
     ) -> TransferRecord:
@@ -875,7 +875,7 @@ class TransferManager:
             return
         shutil.rmtree(self.cache_dir / "torrents" / record.id, ignore_errors=True)
 
-    @_journalled
+    @journalled
     async def start_remote(
         self,
         *,
@@ -1105,7 +1105,7 @@ class TransferManager:
             if record.status in {TransferStatus.COMPLETED, TransferStatus.CANCELLED}:
                 shutil.rmtree(download_dir, ignore_errors=True)
 
-    @_journalled
+    @journalled
     async def enqueue_upload(
         self,
         local_path: Path,
@@ -1571,7 +1571,7 @@ class TransferManager:
             elif not record.terminal and (record.task is None or record.task.done()):
                 await self._resume(record)
 
-    @_journalled
+    @journalled
     async def cancel_job(self, job_id: str) -> TransferRecord:
         record = self.registry.get(job_id)
         if record.requires_new_upload:
@@ -1628,7 +1628,7 @@ class TransferManager:
             discard_stage(self, record)
         return record
 
-    @_journalled
+    @journalled
     async def review_bot_intake(self, job_id: str) -> TransferRecord:
         record = await self.registry.review_bot_intake(job_id)
         intake = getattr(self, "_bot_intake", None)
@@ -1636,7 +1636,7 @@ class TransferManager:
             intake.wake()
         return record
 
-    @_journalled
+    @journalled
     async def retry_job(
         self,
         job_id: str,
@@ -1888,7 +1888,7 @@ class TransferManager:
     async def start_deletion(self, path: str) -> TransferRecord:
         return (await self.start_deletions([path], report_partial=False))[0]
 
-    @_journalled
+    @journalled
     async def start_deletions(
         self, paths: list[str], *, report_partial: bool = True
     ) -> list[TransferRecord]:

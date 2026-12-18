@@ -15,6 +15,7 @@ from typing import BinaryIO
 from fastapi import Depends, HTTPException, Request, Response
 from pydantic import Field, SecretStr, StrictBool
 
+from tgdrive.core.concurrency import owned_worker
 from tgdrive.observability.log_descriptions import SystemOperation
 from tgdrive.observability.owner_logs_api import log_operation
 from tgdrive.recovery.recovery_file import MAX_STAGED_RECOVERY_BYTES, LegacyRecoveryFile
@@ -25,7 +26,6 @@ from tgdrive.storage.capacity import (
     probe_for_directory,
     require_headroom,
 )
-from tgdrive.transfers.uploads import ResumableUploads
 
 
 class ConfigureReplica(PrivateModel):
@@ -141,7 +141,7 @@ def register_replica_routes(app, settings, require_admin, get_runtime):
             return path, content
 
         try:
-            _path, content = await ResumableUploads._owned_worker(open_download)
+            _path, content = await owned_worker(open_download)
         except BaseException:
             for content in opened:
                 content.close()
@@ -151,9 +151,7 @@ def register_replica_routes(app, settings, require_admin, get_runtime):
             content.close()
 
         async def body():
-            while block := await ResumableUploads._owned_worker(
-                content.read, 64 * 1024
-            ):
+            while block := await owned_worker(content.read, 64 * 1024):
                 yield block
 
         return _LeasedStreamingResponse(
@@ -255,7 +253,7 @@ def register_replica_routes(app, settings, require_admin, get_runtime):
                                 if target.write(part) != len(part):
                                     raise OSError("Incomplete recovery import write")
 
-                            await ResumableUploads._owned_worker(write_part)
+                            await owned_worker(write_part)
                     await require_admin(request)
                     return await invoke(
                         current.inspect_file(path, current.key(), source, token)
@@ -325,7 +323,7 @@ def register_replica_routes(app, settings, require_admin, get_runtime):
                                 "to confirm activation.",
                                 status=422,
                             )
-                    return await ResumableUploads._owned_worker(
+                    return await owned_worker(
                         partial(
                             current.activate,
                             outstanding_bytes=current._remaining_staging_bytes(),

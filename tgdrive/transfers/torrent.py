@@ -24,12 +24,11 @@ from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 import aiohttp
 
+from tgdrive.core.concurrency import journalled, owned_worker
 from tgdrive.core.errors import InvalidNameError
 from tgdrive.storage.capacity import measure_capacity, require_headroom
 from tgdrive.storage.store import _normalize_name
 from tgdrive.transfers.remote import RemoteClient, address_is_forbidden
-from tgdrive.transfers.tasks import _journalled
-from tgdrive.transfers.uploads import ResumableUploads
 
 # Serialized input and decoded allocation have separate bounds.
 MAX_METADATA_BYTES = 256 * 1024 * 1024
@@ -47,7 +46,7 @@ STALL_TIMEOUT = 300
 TORRENT_MAX_ATTEMPTS = 4
 _METADATA_DIRECTORY = ".tgdrive-torrent"
 _PACKAGE_ROOT = str(Path(__file__).resolve().parents[2])
-_worker = ResumableUploads._owned_worker
+_worker = owned_worker
 
 
 class TorrentError(ValueError):
@@ -427,7 +426,7 @@ class _Aria2:
             await self.__aexit__(None, None, None)
             raise
 
-    @_journalled
+    @journalled
     async def _start_process(self, executable: str, port: int) -> None:
         # The subprocess retains the lock if TGDrive itself exits abruptly.
         with lock_torrent_workspace(self.workspace) as workspace_fd:
@@ -471,7 +470,7 @@ class _Aria2:
                 pass_fds=(workspace_fd,),
             )
 
-    @_journalled
+    @journalled
     async def __aexit__(self, *_args):
         await self.stop_for_bandwidth()
         context, self._bandwidth_context = self._bandwidth_context, None
@@ -488,7 +487,7 @@ class _Aria2:
         if any(actual.get(key) != value for key, value in expected.items()):
             raise TorrentTransportError("Torrent speed limit could not be verified.")
 
-    @_journalled
+    @journalled
     async def stop_for_bandwidth(self):
         self._stopped_for_bandwidth = True
         if self.process is not None and self.process.returncode is None:
@@ -571,7 +570,7 @@ class _Aria2:
             await asyncio.sleep(1)
 
 
-@_journalled
+@journalled
 async def _stop_parser(process):
     if process.returncode is None:
         with contextlib.suppress(ProcessLookupError):
@@ -671,7 +670,7 @@ async def _parse_metadata(source, sanitized):
         await _stop_parser(process)
 
 
-@_journalled
+@journalled
 async def _stop_download(worker, cancelled):
     worker.cancel()
     cancelled.cancel()

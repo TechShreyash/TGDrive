@@ -16,6 +16,7 @@ from typing import Any
 from telethon.errors import FloodPremiumWaitError, FloodWaitError, RPCError
 
 from tgdrive.core import encryption
+from tgdrive.core.concurrency import await_owned
 from tgdrive.storage.file_parts import (
     MAX_POSTER_BYTES,
     validate_parts,
@@ -150,25 +151,7 @@ async def _fingerprint_owned(path, size, part_size, cancel_event):
             stop_event=stop,
         )
     )
-    interrupted = False
-    while True:
-        try:
-            result = await asyncio.shield(work)
-        except asyncio.CancelledError:
-            interrupted = True
-            stop.set()
-            if work.done():
-                if not work.cancelled():
-                    work.exception()
-                raise
-            continue
-        except BaseException:
-            if interrupted:
-                raise asyncio.CancelledError from None
-            raise
-        if interrupted:
-            raise asyncio.CancelledError
-        return result
+    return await await_owned(work, on_cancel=stop.set, cancel_on_exception=True)
 
 
 def _validate_plan(plan: Any, size: int, checksum: Any) -> None:

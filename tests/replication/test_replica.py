@@ -1109,6 +1109,71 @@ async def test_first_resource_rejection_blocks_mutations_and_keeps_status_readab
 
 
 @pytest.mark.asyncio
+async def test_blocked_check_skips_replica_chunks_when_candidate_is_present(
+    tmp_path, monkeypatch
+):
+    _configured, store, _remote, replica, _config = setup(tmp_path)
+    assert replica.journal.backend is not None
+    database = replica.journal.backend.db
+    replica.journal.set_many(
+        {
+            "config": {"enabled": True, "channel": -1002234567890},
+            "status": {"phase": "idle", "protected_revision": 1},
+            "candidate": {"complete": True, "catalog": {"revision": 1}},
+            "recovery": None,
+            "activation": None,
+        }
+    )
+
+    def forbid_chunks(*_args, **_kwargs):
+        raise AssertionError("blocked check must not read replica_chunks")
+
+    try:
+        with monkeypatch.context() as scoped:
+            scoped.setattr(database.replica_chunks, "find", forbid_chunks)
+            assert replica.blocked is False
+        replica.journal.set("recovery", {"target": -1002234567890})
+        with monkeypatch.context() as scoped:
+            scoped.setattr(database.replica_chunks, "find", forbid_chunks)
+            assert replica.blocked is True
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_blocked_check_skips_replica_chunks_after_lazy_backfill(
+    tmp_path, monkeypatch
+):
+    import json
+
+    _configured, store, _remote, replica, _config = setup(tmp_path)
+    assert replica.journal.backend is not None
+    database = replica.journal.backend.db
+    replica.journal._write_state(
+        {
+            "config": json.dumps({"enabled": True, "channel": -1002234567890}),
+            "status": json.dumps({"phase": "idle", "protected_revision": 1}),
+            "candidate": json.dumps({"complete": True, "catalog": {"revision": 1}}),
+            "recovery": "null",
+            "activation": "null",
+        },
+        None,
+    )
+
+    def forbid_chunks(*_args, **_kwargs):
+        raise AssertionError("blocked check must not read replica_chunks")
+
+    try:
+        # First check lazily backfills missing metadata on pre-refactor rows.
+        assert replica.blocked is False
+        with monkeypatch.context() as scoped:
+            scoped.setattr(database.replica_chunks, "find", forbid_chunks)
+            assert replica.blocked is False
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("fault", ["publish", "pause"])
 async def test_staged_resume_preserves_acknowledgements_and_publication_identity(
     tmp_path, fault

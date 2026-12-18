@@ -17,13 +17,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from tgdrive.core.concurrency import await_owned, owned_worker
 from tgdrive.recovery.backup import BackupError, RecoveryConflict
 from tgdrive.recovery.recovery_file import write_recovery_snapshot
 from tgdrive.storage.mongo import DatabaseUnavailable
 from tgdrive.storage.mongo_store import MongoStore
 from tgdrive.storage.store import ROOT_ID, SCHEMA_VERSION
 from tgdrive.telegram.client_pool import ClientPoolNotRunning
-from tgdrive.transfers.tasks import _journalled
 
 if TYPE_CHECKING:
     from tgdrive.replication.replica import ChannelReplica
@@ -50,7 +50,7 @@ _PIN_UNVERIFIED = (
     "The previous Telegram backup pin could not be verified. Its recovery file "
     "is retained; a new backup will be scheduled."
 )
-_worker = _journalled(asyncio.to_thread)
+_worker = owned_worker
 
 
 def file_checksum(path):
@@ -444,16 +444,10 @@ class MongoProtection:
                     )
                 )
                 try:
-                    revision, counts, digest = await asyncio.shield(export)
+                    revision, counts, digest = await await_owned(
+                        export, cancel_on_exception=True
+                    )
                 except asyncio.CancelledError:
-                    # The unadmitted file still belongs to its worker until it drains.
-                    while not export.done():
-                        try:
-                            await asyncio.shield(export)
-                        except asyncio.CancelledError:
-                            continue
-                        except Exception:
-                            break
                     if not export.cancelled() and export.exception() is None:
                         path.unlink(missing_ok=True)
                     raise

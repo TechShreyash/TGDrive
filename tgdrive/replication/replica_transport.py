@@ -26,6 +26,7 @@ from typing import Any, cast
 from telethon import TelegramClient, functions, types, utils
 from telethon.errors import NetworkMigrateError, PhoneMigrateError, UserMigrateError
 
+from tgdrive.core.concurrency import owned_worker
 from tgdrive.recovery.recovery_file import MAX_STAGED_RECOVERY_BYTES
 from tgdrive.storage.capacity import (
     measure_capacity,
@@ -33,13 +34,12 @@ from tgdrive.storage.capacity import (
     require_headroom,
 )
 from tgdrive.transfers.bandwidth import BudgetedReader, FileBandwidth, payload_timeout
-from tgdrive.transfers.tasks import _journalled
 
 BACKUP_NAME = "tgdrive-backup.tgdb"
 MAX_CAPSULE_BYTES = MAX_STAGED_RECOVERY_BYTES
 MAX_VERIFY_BATCH = 32
 _BLOCK = 512 * 1024
-_worker = _journalled(asyncio.to_thread)
+_worker = owned_worker
 _BOT = re.compile(r"[1-9][0-9]{4,14}:[A-Za-z0-9_-]{20,}")
 
 

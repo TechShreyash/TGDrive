@@ -33,6 +33,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError as SettingsValidationError
 
 from tgdrive import __version__
+from tgdrive.core.concurrency import journalled, owned_worker
 from tgdrive.core.config import Settings, get_settings
 from tgdrive.core.errors import (
     DriveError,
@@ -48,7 +49,7 @@ from tgdrive.core.errors import (
     ValidationError as DriveValidationError,
 )
 from tgdrive.core.logging import configure_logging
-from tgdrive.core.runtime import Runtime, admission_status
+from tgdrive.core.runtime import Runtime, admission_status, drive_admission
 from tgdrive.core.security import (
     SESSION_COOKIE,
     InvalidSession,
@@ -95,7 +96,8 @@ from tgdrive.transfers.manager import (
     TransferTooLarge,
 )
 from tgdrive.transfers.remote import RemoteError, RemoteTooLarge, UnsafeRemoteURL
-from tgdrive.transfers.tasks import TransferNotFound, TransferRecord, _journalled
+from tgdrive.transfers.tasks import TransferNotFound, TransferRecord
+from tgdrive.web.admission import enforce_route_admission
 from tgdrive.web.api_v1 import register_routes
 from tgdrive.web.demo_access import session_access
 from tgdrive.web.file_bandwidth import FILE_DELIVERY_CHECK
@@ -154,7 +156,7 @@ def _runtime(request: Request) -> Any:
 def _store(request: Request) -> MongoStore:
     runtime = _runtime(request)
     store = getattr(runtime, "store", None)
-    if store is None or getattr(runtime, "recovery_only", False):
+    if store is None or drive_admission(runtime, check_replica=False).recovery_only:
         raise HTTPException(status_code=503, detail="TGDrive is not ready")
     return cast(MongoStore, store)
 
@@ -175,14 +177,14 @@ async def require_admin(request: Request) -> None:
     if not access["authenticated"]:
         raise HTTPException(status_code=401, detail="Not authenticated")
     request_policy(restricted=access["demo_read_only"])
-    # Use the matched route so proxy root paths cannot bypass demo restrictions.
-    path = request.scope["route"].path
+    # Use the matched route so proxy root paths cannot bypass restrictions.
+    route_path = request.scope["route"].path
     if access["demo_read_only"]:
         management_path = any(
-            path == root or path.startswith(root + "/")
+            route_path == root or route_path.startswith(root + "/")
             for root in ("/api/v1/settings", "/api/v1/replica", "/api/v1/backup")
         )
-        secret_export = path in {
+        secret_export = route_path in {
             "/api/v1/replica/file",
         }
         if secret_export or (
@@ -195,76 +197,11 @@ async def require_admin(request: Request) -> None:
                 code="DEMO_MODE_READ_ONLY",
                 status=403,
             )
+    if request.method in {"GET", "HEAD", "OPTIONS"}:
+        return
     runtime = _runtime(request)
-    if (
-        getattr(runtime, "archive_restore_restart_required", False)
-        and request.method not in {"GET", "HEAD", "OPTIONS"}
-        and request.url.path != "/api/logout"
-    ):
-        from tgdrive.settings.managed_settings import SettingsProblem
-
-        raise SettingsProblem(
-            "Database restore has paused this installation. Restart TGDrive "
-            "through Docker or Coolify before making further changes.",
-            code="DATABASE_RESTORE_RESTART_REQUIRED",
-            status=409,
-        )
-    replica = getattr(runtime, "replica", None)
-    read_only_post = request.method == "POST" and path in {
-        "/api/getDirectory",
-        "/api/v1/transfers/history/tasks",
-        "/api/v1/transfers/location",
-    }
-    if (
-        request.method not in {"GET", "HEAD", "OPTIONS"}
-        and not request.url.path.startswith("/api/v1/replica")
-        and request.url.path != "/api/v1/start-new"
-        and request.url.path
-        not in {
-            "/api/checkPassword",
-            "/api/logout",
-        }
-        and not request.url.path.endswith("/cancel")
-    ) and (
-        getattr(runtime, "recovery_only", False)
-        or (
-            not read_only_post
-            and replica is not None
-            and await asyncio.to_thread(lambda: replica.blocked)
-        )
-    ):
-        raise HTTPException(
-            409, "Channel recovery has paused file changes. Open Storage & Backups."
-        )
-    service = getattr(runtime, "backup", None)
-    if not getattr(service, "recovery_required", False):
-        return
-    path = request.url.path
-    read_posts = {
-        "/api/getDirectory",
-        "/api/getFileInfoFromUrl",
-        "/api/getTransferByRequest",
-        "/api/getTransferProgress",
-        "/api/logout",
-    }
-    if (
-        request.method in {"GET", "HEAD", "OPTIONS"}
-        or path in read_posts
-        or path
-        in {
-            "/api/v1/replica/import",
-            "/api/v1/start-new",
-            "/api/v1/replica/recover",
-            "/api/v1/replica/action",
-        }
-    ):
-        return
-    if path == "/api/cancelUpload" or path.endswith("/cancel"):
-        return
-    raise RecoveryConflict(
-        "This installation needs recovery before changes are allowed. "
-        "Preserve its local data and recover the latest Telegram checkpoint."
-    )
+    admission = await asyncio.to_thread(drive_admission, runtime)
+    enforce_route_admission(admission, route_path, request.method)
 
 
 Admin = Annotated[None, Depends(require_admin)]
@@ -371,7 +308,7 @@ def create_app(
     async def lifespan(_app: FastAPI):
         from tgdrive.observability.traffic import checkpoint_history, sample_performance
 
-        @_journalled
+        @journalled
         async def close(sampler):
             async with AsyncExitStack() as cleanup:
                 if runtime_logs is None:
@@ -413,7 +350,7 @@ def create_app(
                 await _app.state.thumbnail_rebuild.restore()
                 demo_store = app_runtime.store if settings.demo_mode else None
                 if demo_store is not None:
-                    await _journalled(asyncio.to_thread)(demo_store.ensure_demo_files)
+                    await owned_worker(demo_store.ensure_demo_files)
                 sampler = asyncio.create_task(
                     sample_performance(
                         _app.state.traffic,
@@ -673,7 +610,9 @@ def create_app(
             "demo_mode": settings.demo_mode,
             "demo_read_only": access["demo_read_only"],
             "demo_admin": access["demo_admin"],
-            "recovery_only": bool(getattr(_runtime(request), "recovery_only", False)),
+            "recovery_only": drive_admission(
+                _runtime(request), check_replica=False
+            ).recovery_only,
         }
 
     @app.post("/api/checkPassword")
@@ -725,7 +664,9 @@ def create_app(
             await asyncio.to_thread(
                 sessions.create,
                 demo_admin=demo_admin,
-                recovery_shell=getattr(_runtime(request), "recovery_only", False),
+                recovery_shell=drive_admission(
+                    _runtime(request), check_replica=False
+                ).recovery_only,
             ),
             max_age=settings.session_ttl_seconds,
             httponly=True,
@@ -773,11 +714,9 @@ def create_app(
                     },
                 }
             elif requested.startswith("/share_"):
-                if getattr(
-                    getattr(_runtime(request), "backup", None),
-                    "recovery_required",
-                    False,
-                ):
+                if drive_admission(
+                    _runtime(request), check_replica=False
+                ).blocks_media_and_shares:
                     raise RecoveryConflict(
                         "Shared access is paused until recovery completes"
                     )
@@ -1121,9 +1060,9 @@ def create_app(
         request: Request, path: str, auth: str | None
     ) -> tuple[str, dict[str, Any]]:
         store = _store(request)
-        if getattr(
-            getattr(_runtime(request), "backup", None), "recovery_required", False
-        ):
+        if drive_admission(
+            _runtime(request), check_replica=False
+        ).blocks_media_and_shares:
             raise RecoveryConflict(
                 "File access is paused until this installation is recovered. "
                 "Preserve local data and recover the latest Telegram checkpoint."

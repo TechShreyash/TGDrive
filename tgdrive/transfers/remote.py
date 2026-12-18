@@ -24,6 +24,7 @@ import aiohttp
 from aiohttp.abc import AbstractResolver, ResolveResult
 from aiohttp.resolver import DefaultResolver
 
+from tgdrive.core.concurrency import await_owned
 from tgdrive.storage.capacity import (
     measure_capacity,
     probe_for_directory,
@@ -846,19 +847,7 @@ class RemoteClient:
         # Cancelling an await does not stop its thread. Drain the write before
         # any worker/file cleanup can close or reuse its descriptor.
         worker = asyncio.create_task(asyncio.to_thread(operation, *args, **kwargs))
-        try:
-            return await asyncio.shield(worker)
-        except asyncio.CancelledError:
-            while not worker.done():
-                try:
-                    await asyncio.shield(worker)
-                except asyncio.CancelledError:
-                    continue
-                except Exception:
-                    break
-            if not worker.cancelled():
-                worker.exception()
-            raise
+        return await await_owned(worker, cancel_on_exception=True)
 
     async def _read_chunk(
         self,

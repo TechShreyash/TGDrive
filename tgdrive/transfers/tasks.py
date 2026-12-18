@@ -15,7 +15,6 @@ from collections.abc import Awaitable, Callable, Iterable, Iterator
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
-from functools import wraps
 from pathlib import Path
 from typing import Any, cast
 
@@ -25,6 +24,7 @@ from pymongo.collection import Collection
 from pymongo.errors import PyMongoError
 from telethon.errors import RpcCallFailError, ServerError, TimedOutError
 
+from tgdrive.core.concurrency import journalled, owned_worker
 from tgdrive.observability.log_descriptions import BOT_CHECK_MY_FILES
 from tgdrive.observability.owner_logs import TRANSFER_AREAS, Outcome, OwnerLogs
 from tgdrive.storage.mongo import DatabaseUnavailable
@@ -100,29 +100,9 @@ def upload_effects(plan):
     return plan["parts"] + ([poster] if isinstance(poster, dict) else [])
 
 
-def _journalled(operation):
-    """A disconnected caller must drain its commit before releasing the journal."""
-
-    @wraps(operation)
-    async def owned(*args, **kwargs):
-        task = asyncio.create_task(operation(*args, **kwargs))
-        cancelled = False
-        while True:
-            try:
-                result = await asyncio.shield(task)
-                break
-            except asyncio.CancelledError:
-                if task.cancelled():
-                    raise
-                cancelled = True
-        if cancelled:
-            raise asyncio.CancelledError
-        return result
-
-    return owned
-
-
-_owned_worker = _journalled(asyncio.to_thread)
+# Backward-compatible aliases for callers importing transfer-task internals.
+_journalled = journalled
+_owned_worker = owned_worker
 
 
 def _retry_after_restart(error: Exception) -> bool:

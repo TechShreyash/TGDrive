@@ -13,9 +13,10 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool
 from starlette.requests import ClientDisconnect
 
+from tgdrive.core.concurrency import owned_worker
 from tgdrive.core.errors import NotDirectoryError, NotFoundError, TrashedItemError
 from tgdrive.core.errors import ValidationError as DriveValidationError
-from tgdrive.core.runtime import admission_status
+from tgdrive.core.runtime import admission_status, drive_admission
 from tgdrive.core.security import LoginLimiter, verify_password
 from tgdrive.observability.log_descriptions import SystemOperation
 from tgdrive.observability.owner_logs_api import log_operation
@@ -49,6 +50,7 @@ from tgdrive.transfers.manager import PartialDeletionError
 from tgdrive.transfers.task_history import HistoryPage
 from tgdrive.transfers.transfer_locations import enrich_locations, locate_transfer
 from tgdrive.transfers.uploads import CHUNK_SIZE, ResumableUploads, UploadError
+from tgdrive.web.admission import enforce_share_mutation_admission
 from tgdrive.web.archive_api import ArchivePassword
 from tgdrive.web.demo_access import session_access
 from tgdrive.web.schemas import (
@@ -234,20 +236,24 @@ def register_routes(
     @app.get("/api/v1/status", dependencies=admin)
     async def status(request: Request) -> dict[str, Any]:
         runtime = get_runtime(request)
-        if getattr(runtime, "recovery_only", False):
+        snapshot_admission = drive_admission(runtime, check_replica=False)
+        restart_required = snapshot_admission.mode == "restart_required"
+        if snapshot_admission.recovery_only:
             return {
                 "recovery_only": True,
                 "telegram_ready": False,
-                "restart_required": bool(
-                    getattr(runtime, "archive_restore_restart_required", False)
-                ),
+                "restart_required": restart_required,
                 "admission_paused": True,
                 "metadata_revision": 0,
                 "backup": [],
                 "recovery": None,
                 "clients": None,
             }
-        admission = await asyncio.to_thread(admission_status, runtime)
+        admission = (
+            "recovery"
+            if snapshot_admission.pauses_admission
+            else await asyncio.to_thread(admission_status, runtime)
+        )
         pool = getattr(runtime, "pool", None)
         health = await pool.health() if pool else None
         statuses = (
@@ -270,9 +276,7 @@ def register_routes(
         history = latest() if callable(latest) else []
         return {
             "admission_paused": admission != "ok",
-            "restart_required": bool(
-                getattr(runtime, "archive_restore_restart_required", False)
-            ),
+            "restart_required": restart_required,
             "telegram_ready": bool(health and health.ready),
             "telegram_issues": telegram_issues,
             "demo": bool(getattr(runtime, "synthetic", False)),
@@ -333,7 +337,7 @@ def register_routes(
                             try:
                                 await replica._sync(config, force_snapshot=True)
                             except Exception as error:
-                                raise await ResumableUploads._owned_worker(
+                                raise await owned_worker(
                                     replica._record_failure, error
                                 ) from None
                             if (await asyncio.to_thread(replica.status))[
@@ -556,9 +560,9 @@ def register_routes(
     ) -> dict[str, Any]:
         """A paged folder listing inside a share, authorized by its token."""
         response.headers["Cache-Control"] = "private, no-store"
-        if getattr(
-            getattr(get_runtime(request), "backup", None), "recovery_required", False
-        ):
+        if drive_admission(
+            get_runtime(request), check_replica=False
+        ).blocks_media_and_shares:
             raise HTTPException(409, "Shared access is paused until recovery completes")
         try:
             page = await folder_page(
@@ -581,10 +585,7 @@ def register_routes(
 
     @app.post("/api/v1/shared/opens", status_code=204)
     async def open_shared_link(payload: ShareOpen, request: Request) -> Response:
-        if getattr(
-            getattr(get_runtime(request), "backup", None), "recovery_required", False
-        ):
-            raise HTTPException(409, "Shared access is paused until recovery completes")
+        enforce_share_mutation_admission(get_runtime(request))
         auth = payload.auth.get_secret_value()
         try:
             await asyncio.to_thread(
@@ -606,10 +607,7 @@ def register_routes(
 
     @app.post("/api/v1/shared/unlock")
     async def unlock_share(payload: ShareUnlock, request: Request) -> Response:
-        if getattr(
-            getattr(get_runtime(request), "backup", None), "recovery_required", False
-        ):
-            raise HTTPException(409, "Shared access is paused until recovery completes")
+        enforce_share_mutation_admission(get_runtime(request))
         client = request.client.host if request.client else "unknown"
         cookie_name = unlock_cookie_name(payload.auth)
         attempt_key = client + ":" + cookie_name

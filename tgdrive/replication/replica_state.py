@@ -8,6 +8,7 @@ import os
 import secrets
 import stat
 import threading
+from collections.abc import Iterable
 from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
@@ -198,6 +199,13 @@ def read_private(path: Path):
         return source.read()
 
 
+def _key_metadata(key: str, value: Any) -> dict[str, Any]:
+    entry: dict[str, Any] = {"present": bool(value)}
+    if key == "status":
+        entry["phase"] = value.get("phase") if isinstance(value, dict) else None
+    return entry
+
+
 class ReplicaJournal:
     """Backup-channel state and send intents, stored in MongoDB with the drive."""
 
@@ -262,6 +270,61 @@ class ReplicaJournal:
 
         raise _resource_error(reason) from None
 
+    def _backfill_metadata(self, key: str, value: Any) -> dict[str, Any]:
+        fields = _key_metadata(key, value)
+        # Persist lazy backfill only while ownership is held and writes are active.
+        if (
+            not hasattr(self.backend, "token") or self.backend.token is not None
+        ) and not getattr(self.backend, "_writes_paused", False):
+            self.backend.write(
+                self.backend.db.replica_state,
+                "update_one",
+                {"_id": key},
+                {"$set": fields},
+            )
+        return fields
+
+    def _metadata_for_key(
+        self, key: str, row: dict[str, Any] | None, default: Any = None
+    ) -> dict[str, Any]:
+        if row is None:
+            return _key_metadata(key, default)
+        has_present = isinstance(row.get("present"), bool)
+        has_phase = key != "status" or "phase" in row
+        if has_present and has_phase:
+            entry: dict[str, Any] = {"present": row["present"]}
+            if key == "status":
+                entry["phase"] = row.get("phase")
+            return entry
+        value = self._read(key, row, default)
+        return self._backfill_metadata(key, value)
+
+    def metadata(self, keys: Iterable[str]) -> dict[str, dict[str, Any]]:
+        """Read compact state presence and status phase without streaming chunks."""
+        key_list = list(dict.fromkeys(keys))
+        with self.lock:
+            for key in key_list:
+                if key in self._resource_errors:
+                    from tgdrive.replication.replica_activation import _resource_error
+
+                    raise _resource_error(self._resource_errors[key]) from None
+            rows = {
+                row["_id"]: row
+                for row in self.backend.db.replica_state.find(
+                    {"_id": {"$in": key_list}}
+                )
+            }
+            return {key: self._metadata_for_key(key, rows.get(key)) for key in key_list}
+
+    def presence(self, keys: Iterable[str]) -> dict[str, bool]:
+        """Return whether each key holds a truthy journal value via metadata only."""
+        return {key: entry["present"] for key, entry in self.metadata(keys).items()}
+
+    def status_phase(self, default: str | None = None) -> str | None:
+        """Read the current status phase without decoding the full status payload."""
+        phase = self.metadata(("status",))["status"].get("phase")
+        return default if phase is None else phase
+
     def get(self, key, default=None) -> Any:
         with self.lock:
             row = (
@@ -272,8 +335,14 @@ class ReplicaJournal:
             return self._read(key, row, default)
 
     def get_many(self, defaults, *, retain=None, presence=()):
-        """Read a journal version, reducing presence-only values to booleans."""
+        """Read a journal version, resolving presence-only keys via metadata."""
+        presence_set = set(presence)
         with self.lock:
+            for key in defaults:
+                if key in self._resource_errors:
+                    from tgdrive.replication.replica_activation import _resource_error
+
+                    raise _resource_error(self._resource_errors[key]) from None
             rows = {
                 row["_id"]: row
                 for row in self.backend.db.replica_state.find(
@@ -282,10 +351,12 @@ class ReplicaJournal:
             }
             result = {}
             for key, default in defaults.items():
-                value = self._read(key, rows.get(key), default)
-                if key in presence:
-                    result[key] = bool(value)
-                elif retain is None or key in retain:
+                row = rows.get(key)
+                if key in presence_set:
+                    result[key] = self._metadata_for_key(key, row, default)["present"]
+                    continue
+                value = self._read(key, row, default)
+                if retain is None or key in retain:
                     result[key] = value
                 del value
             return result
@@ -293,7 +364,7 @@ class ReplicaJournal:
     def set(self, key, value):
         self.set_many({key: value})
 
-    def _write_state(self, values, session):
+    def _write_state(self, values, session, *, metadata=None):
         db = self.backend.db
         for key, raw in values.items():
             if not isinstance(raw, str):
@@ -315,9 +386,14 @@ class ReplicaJournal:
                     ],
                     session=session,
                 )
+            document: dict[str, Any] = {"_id": key, "length": len(raw)}
+            if metadata is not None and key in metadata:
+                document["present"] = metadata[key]["present"]
+                if "phase" in metadata[key]:
+                    document["phase"] = metadata[key]["phase"]
             db.replica_state.replace_one(
                 {"_id": key},
-                {"_id": key, "length": len(raw)},
+                document,
                 upsert=True,
                 session=session,
             )
@@ -330,6 +406,7 @@ class ReplicaJournal:
             )
             for key, value in values.items()
         }
+        metadata = {key: _key_metadata(key, value) for key, value in values.items()}
         from tgdrive.recovery.staged_snapshot import RecoveryResourceLimit
 
         for raw in encoded.values():
@@ -348,7 +425,7 @@ class ReplicaJournal:
 
         def write(session):
             self.backend.fence(session)
-            self._write_state(encoded, session)
+            self._write_state(encoded, session, metadata=metadata)
 
         with self.lock:
             try:

@@ -4,7 +4,7 @@ import asyncio
 from contextlib import suppress
 from typing import Any
 
-from tgdrive.transfers.tasks import _journalled
+from tgdrive.core.concurrency import journalled
 
 
 async def _drain(reader: asyncio.StreamReader | None) -> None:
@@ -20,7 +20,7 @@ async def _close_stdin(writer: asyncio.StreamWriter | None) -> None:
             await writer.wait_closed()
 
 
-@_journalled
+@journalled
 async def stop_worker(
     process: asyncio.subprocess.Process, *tasks: asyncio.Task
 ) -> None:
@@ -55,7 +55,7 @@ async def start_worker(*arguments: str, **options: Any) -> asyncio.subprocess.Pr
     return process
 
 
-@_journalled
+@journalled
 async def cancel_worker_tasks(*tasks: asyncio.Task) -> None:
     """Stop pipe I/O before the process owner drains the same streams."""
     for task in tasks:

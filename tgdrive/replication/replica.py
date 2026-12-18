@@ -21,6 +21,7 @@ from pathlib import Path
 from bson import json_util
 from pydantic import SecretStr
 
+from tgdrive.core.concurrency import journalled, owned_worker
 from tgdrive.recovery.recovery_file import (
     MAX_STAGED_RECOVERY_BYTES,
     LegacyRecoveryFile,
@@ -44,9 +45,8 @@ from tgdrive.storage.capacity import (
     probe_for_directory,
     require_headroom,
 )
-from tgdrive.transfers.tasks import _journalled
 
-_worker = _journalled(asyncio.to_thread)
+_worker = owned_worker
 
 HEALTH_CHECK_INTERVAL_SECONDS = 60 * 60
 BACKUP_BATCH_SECONDS = 60
@@ -142,6 +142,17 @@ class StartupRecoveryEvidence:
     existing_drive: bool
 
 
+_SAVED_STATE_KEYS = (
+    "config",
+    "status",
+    "job",
+    "candidate",
+    "recovery",
+    "activation",
+    "restore_point",
+)
+
+
 class ChannelReplica:
     def __init__(self, settings, runtime, *, transport_factory=None):
         from tgdrive.replication.replica_transport import (
@@ -197,28 +208,14 @@ class ChannelReplica:
 
             raise ActivationError(problem["detail"], code=problem["code"])
 
-    def _check_saved_state(self, *, presence=()):
+    def _check_saved_state(self):
         self._check_resources()
-        return self.journal.get_many(
-            dict.fromkeys(
-                (
-                    "config",
-                    "status",
-                    "job",
-                    "candidate",
-                    "recovery",
-                    "activation",
-                    "restore_point",
-                )
-            ),
-            retain={"recovery", "activation"},
-            presence=presence,
-        )
+        return self.journal.presence(_SAVED_STATE_KEYS)
 
     def startup_recovery_evidence(self) -> StartupRecoveryEvidence:
         pending = ("candidate", "recovery", "activation")
         existing = ("config", "job", "restore_point")
-        saved = self._check_saved_state(presence=pending + existing)
+        saved = self._check_saved_state()
         return StartupRecoveryEvidence(
             pending_recovery=any(saved[key] for key in pending),
             existing_drive=any(saved[key] for key in existing),
@@ -241,13 +238,17 @@ class ChannelReplica:
                 problem = self._resource_error()
                 if not problem:
                     raise
+        from tgdrive.core.runtime import drive_admission
+
         config, state = saved["config"], saved["status"]
         store = getattr(self.runtime, "store", None)
         revision = store.revision if store else 0
         result = {
             "enabled": bool(config.get("enabled")),
             "configured": bool(config),
-            "recovery_only": bool(getattr(self.runtime, "recovery_only", False)),
+            "recovery_only": drive_admission(
+                self.runtime, check_replica=False
+            ).recovery_only,
             "phase": "idle" if config else "disabled",
             "source_channel": self.settings.storage_channel,
             "backup_channel": config.get("channel"),
@@ -514,7 +515,6 @@ class ChannelReplica:
 
     async def action(self, action):
         await _worker(self._check_saved_state)
-        config = await _worker(self.journal.get, "config", {})
         if action in {"pause", "disable"}:
             if await _worker(self.journal.get, "activation"):
                 raise SettingsProblem(
@@ -522,33 +522,56 @@ class ChannelReplica:
                 )
             if action == "disable":
                 self._recovery_pin_generation += 1
-            await _worker(
-                self.update, phase="paused" if action == "pause" else "disabled"
-            )
-            if action == "disable":
-                candidate = await _worker(self.journal.get, "candidate")
-                config["enabled"] = False
-                await _worker(self.journal.set, "config", config)
-                await _worker(self.journal.set, "recovery", None)
-                await _worker(self.journal.set, "candidate", None)
+
+                def disable_state():
+                    with self.journal.lock:
+                        saved = self.journal.get_many(
+                            {"status": {}, "config": {}, "candidate": None}
+                        )
+                        next_config = dict(saved["config"])
+                        next_config["enabled"] = False
+                        self.journal.set_many(
+                            {
+                                "status": saved["status"] | {"phase": "disabled"},
+                                "config": next_config,
+                                "recovery": None,
+                                "candidate": None,
+                            }
+                        )
+                        return saved["candidate"]
+
+                candidate = await _worker(disable_state)
                 if not self._operation.locked():
                     await _worker(self._discard_staged, candidate)
+            else:
+                await _worker(self.update, phase="paused")
             await _worker(
                 self.report,
                 "info",
                 "Operation paused. Confirmed source and backup messages are retained.",
             )
         elif action in {"resume", "retry", "sync"}:
-            error = (await _worker(self.journal.get, "status", {})).get("error")
-            if error and error.get("retry_at", 0) > time.time():
-                await _worker(self.update, phase="waiting")
-            else:
-                await _worker(self.update, phase="idle", error=None)
-                if action == "sync" or error:
-                    await _worker(self.update, checked_at=0)
-            if config:
-                config["enabled"] = True
-                await _worker(self.journal.set, "config", config)
+
+            def resume_state():
+                with self.journal.lock:
+                    saved = self.journal.get_many({"status": {}, "config": {}})
+                    status = dict(saved["status"])
+                    error = status.get("error")
+                    if error and error.get("retry_at", 0) > time.time():
+                        status["phase"] = "waiting"
+                    else:
+                        status["phase"] = "idle"
+                        status["error"] = None
+                        if action == "sync" or error:
+                            status["checked_at"] = 0
+                    values: dict[str, object] = {"status": status}
+                    if saved["config"]:
+                        next_config = dict(saved["config"])
+                        next_config["enabled"] = True
+                        values["config"] = next_config
+                    self.journal.set_many(values)
+
+            await _worker(resume_state)
             self.start()
             self._wake.set()
         else:
@@ -1017,7 +1040,7 @@ class ChannelReplica:
     async def _staged_worker(self, function, *args, **kwargs):
         result = {}
 
-        @_journalled
+        @journalled
         async def perform():
             result["value"] = await asyncio.to_thread(function, *args, **kwargs)
             return result["value"]
@@ -1051,10 +1074,13 @@ class ChannelReplica:
                 yield node
 
     async def _stopped(self, recovery=False):
-        state = await _worker(self.journal.get_many, {"status": {}, "recovery": None})
-        return state["status"].get("phase") in {"paused", "disabled"} or (
-            recovery and state["recovery"] is None
-        )
+        def read_stopped():
+            meta = self.journal.metadata(("status", "recovery"))
+            if meta["status"].get("phase") in {"paused", "disabled"}:
+                return True
+            return bool(recovery and not meta["recovery"]["present"])
+
+        return await _worker(read_stopped)
 
     async def _copy_staged(self, transport, value, destination, *, recovery=False):
         from tgdrive.replication.replica_transport import MAX_VERIFY_BATCH
@@ -2793,7 +2819,8 @@ class ChannelReplica:
     def _mutation_config(self):
         self._check_resources()
         saved = self.journal.get_many(
-            {"recovery": None, "activation": None, "config": {}, "status": {}}
+            {"recovery": None, "activation": None, "config": {}, "status": {}},
+            presence=("recovery", "activation"),
         )
         if saved["recovery"] or saved["activation"]:
             raise SettingsProblem(

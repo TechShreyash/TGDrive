@@ -9,7 +9,7 @@ from telethon import TelegramClient, functions
 from telethon.network import MTProtoSender
 from telethon.tl.alltlobjects import LAYER
 
-from tgdrive.transfers.tasks import _journalled
+from tgdrive.core.concurrency import journalled
 
 
 class MediaTelegramClient(TelegramClient):
@@ -44,7 +44,7 @@ class MediaTelegramClient(TelegramClient):
             request = functions.InvokeWithLayerRequest(LAYER, init)
             await cast(Awaitable[object], sender.send(request))
         except BaseException:
-            await _journalled(sender.disconnect)()
+            await journalled(sender.disconnect)()
             raise
         return sender
 
@@ -55,5 +55,5 @@ class MediaTelegramClient(TelegramClient):
             # Native return only suspends while acquiring the pool lock. Once
             # acquired, it decrements synchronously. close() clears its handle
             # even on cancellation, so finish this pending return exactly once.
-            await _journalled(super()._return_exported_sender)(sender)
+            await journalled(super()._return_exported_sender)(sender)
             raise

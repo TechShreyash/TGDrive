@@ -17,6 +17,7 @@ from functools import partial
 from pathlib import Path
 from zipfile import ZIP_BZIP2, ZIP_DEFLATED, ZIP_LZMA, ZIP_STORED, BadZipFile, ZipFile
 
+from tgdrive.core.concurrency import journalled, owned_worker
 from tgdrive.core.errors import InvalidNameError, NotDirectoryError, ValidationError
 from tgdrive.media.logical_media import part_ranges, read_logical_range
 from tgdrive.media.ranges import ByteRange
@@ -36,8 +37,7 @@ from tgdrive.transfers.staging import (
     pending_staging_claim,
     reserve_staging,
 )
-from tgdrive.transfers.tasks import TransferStatus, _journalled
-from tgdrive.transfers.uploads import ResumableUploads
+from tgdrive.transfers.tasks import TransferStatus
 from tgdrive.transfers.worker_process import (
     cancel_worker_tasks,
     start_worker,
@@ -46,7 +46,7 @@ from tgdrive.transfers.worker_process import (
 
 BLOCK = 1024**2
 MAX_DIRECTORY_BYTES = 8 * BLOCK
-_worker = ResumableUploads._owned_worker
+_worker = owned_worker
 
 
 class ArchiveError(ValidationError):
@@ -447,7 +447,7 @@ def _sync_path(path):
         _sync(file)
 
 
-@_journalled
+@journalled
 async def start_archive(
     manager, paths, destination, name, *, allow_public_exposure=False, password=None
 ):
@@ -498,7 +498,7 @@ async def start_archive(
     return record
 
 
-@_journalled
+@journalled
 async def start_extraction(
     manager,
     path,
@@ -544,7 +544,7 @@ async def start_extraction(
     return record
 
 
-@_journalled
+@journalled
 async def start_pdf_password(
     manager,
     path,

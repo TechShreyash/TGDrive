@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from tgdrive.core.concurrency import journalled
 from tgdrive.core.errors import (
     DuplicateNameError,
     NotDirectoryError,
@@ -15,7 +16,6 @@ from tgdrive.core.errors import (
 )
 from tgdrive.settings.managed_settings import SettingsProblem
 from tgdrive.storage.store import _normalize_path
-from tgdrive.transfers.tasks import _journalled
 
 DEFAULT_FOLDER_NAME = "TGDriveBotModeFiles"
 SETTINGS_LOCATION = "/?view=settings&section=transfers#bot-mode"
@@ -154,7 +154,7 @@ class BotSettings:
                         "Choose an existing folder outside Trash.", status=409
                     ) from None
 
-            @_journalled
+            @journalled
             async def commit():
                 try:
                     await asyncio.to_thread(self._write, value)
@@ -191,7 +191,7 @@ class BotSettings:
                 if replica is not None:
                     await replica.before_mutation()
 
-            @_journalled
+            @journalled
             async def commit_destination():
                 nonlocal path, label
                 if path is None:

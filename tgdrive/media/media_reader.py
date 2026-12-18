@@ -19,6 +19,7 @@ from typing import Any
 from telethon.errors import FloodPremiumWaitError, FloodWaitError, RPCError
 
 from tgdrive.core import encryption
+from tgdrive.core.concurrency import journalled, owned_worker
 from tgdrive.core.system_resources import memory_snapshot
 from tgdrive.media.media_cache import DiskMediaCache
 from tgdrive.media.media_policy import (
@@ -46,7 +47,6 @@ from tgdrive.storage.capacity import (
     require_headroom,
 )
 from tgdrive.telegram.clients import _block_identity, _BlockCache
-from tgdrive.transfers.tasks import _journalled
 
 BLOCK = 1024**2
 HEAD_WAIT_SECONDS = 30
@@ -776,7 +776,7 @@ class MediaReadCache:
             while not self._closed and generation == self._generation:
                 # One find and up to 64 single-document cursor batches.
                 await pacing.background.wait(65)
-                last_id, matches = await _journalled(asyncio.to_thread)(
+                last_id, matches = await owned_worker(
                     store.cache_metadata_page, after_id, wanted
                 )
                 if last_id is None:
@@ -803,7 +803,7 @@ class MediaReadCache:
                 if (row["name"], row.get("purpose", "unknown")) != (name, purpose):
                     row.update(name=name, purpose=purpose)
                     self._index_dirty = True
-            await _journalled(self._persist_index)()
+            await journalled(self._persist_index)()
         except asyncio.CancelledError:
             raise
         except Exception:

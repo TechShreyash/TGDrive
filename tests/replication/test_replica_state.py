@@ -442,6 +442,10 @@ async def test_blocking_replica_work_keeps_loop_responsive_and_drains_cancellati
         SimpleNamespace(
             get=lambda *_args: {"phase": "paused"},
             get_many=lambda _: {"status": {"phase": "paused"}, "recovery": None},
+            metadata=lambda _keys: {
+                "status": {"present": True, "phase": "paused"},
+                "recovery": {"present": False},
+            },
         ),
         raising=False,
     )
@@ -512,3 +516,102 @@ async def test_copy_progress_coalesces_without_coalescing_durable_receipts(
     assert updates[-1]["done_bytes"] == 15
     assert len(receipts) == transport.copy.await_count == 2
     assert [node["message_id"] for node in files_in(restored)] == [111, 112]
+
+
+def test_presence_and_status_phase_skip_replica_chunks_for_written_state(
+    tmp_path, monkeypatch
+):
+    backend = FakeMongoBackend()
+    journal = journal_for(tmp_path, backend)
+    journal.set_many(
+        {
+            "candidate": {"catalog": {"revision": 3}, "complete": True},
+            "recovery": {"target": -100123},
+            "activation": None,
+            "status": {"phase": "recovering", "protected_revision": 2},
+        }
+    )
+
+    def forbid_chunks(*_args, **_kwargs):
+        raise AssertionError("Metadata checks must not query replica_chunks")
+
+    monkeypatch.setattr(backend.db.replica_chunks, "find", forbid_chunks)
+    assert journal.presence(("candidate", "recovery", "activation")) == {
+        "candidate": True,
+        "recovery": True,
+        "activation": False,
+    }
+    assert journal.status_phase() == "recovering"
+    assert journal.get_many(
+        {"candidate": None, "recovery": None, "activation": None},
+        presence=("candidate", "recovery", "activation"),
+    ) == {"candidate": True, "recovery": True, "activation": False}
+
+
+def test_presence_lazily_backfills_pre_refactor_rows_once(tmp_path, monkeypatch):
+    backend = FakeMongoBackend()
+    journal = journal_for(tmp_path, backend)
+    journal._write_state(
+        {
+            "candidate": json.dumps({"revision": 5}),
+            "status": json.dumps({"phase": "idle", "protected_revision": 5}),
+            "recovery": "null",
+        },
+        None,
+    )
+    original_find = backend.db.replica_chunks.find
+    reads: list[str] = []
+
+    def counted_find(query, *args, **kwargs):
+        reads.append(query["key"])
+        return original_find(query, *args, **kwargs)
+
+    monkeypatch.setattr(backend.db.replica_chunks, "find", counted_find)
+    assert journal.presence(("candidate", "status", "recovery")) == {
+        "candidate": True,
+        "status": True,
+        "recovery": False,
+    }
+    assert journal.status_phase() == "idle"
+    assert sorted(reads) == ["candidate", "recovery", "status"]
+
+    reads.clear()
+    assert journal.presence(("candidate", "status", "recovery")) == {
+        "candidate": True,
+        "status": True,
+        "recovery": False,
+    }
+    assert journal.status_phase() == "idle"
+    assert reads == []
+
+
+def test_oversize_legacy_row_backfill_leaves_rows_unmodified_and_memoizes(
+    tmp_path, monkeypatch
+):
+    import tgdrive.recovery.staged_snapshot as staged
+    from tgdrive.replication.replica_activation import ActivationError
+
+    backend = FakeMongoBackend()
+    journal = journal_for(tmp_path, backend)
+    raw = json.dumps({"items": [None] * 16})
+    journal._write_state({"candidate": raw}, None)
+    preserved = copy.deepcopy(
+        (backend.db.replica_state.rows, backend.db.replica_chunks.rows)
+    )
+    original_find = backend.db.replica_chunks.find
+    reads: list[str] = []
+
+    def counted_find(query, *args, **kwargs):
+        reads.append(query["key"])
+        return original_find(query, *args, **kwargs)
+
+    monkeypatch.setattr(backend.db.replica_chunks, "find", counted_find)
+    monkeypatch.setattr(staged, "MAX_VALUE_ITEMS", 8)
+
+    for _ in range(2):
+        with pytest.raises(ActivationError) as failure:
+            journal.presence(("candidate",))
+        assert failure.value.code == "ACTIVATION_RESOURCE_LIMIT"
+    assert reads == ["candidate"]
+    assert preserved == (backend.db.replica_state.rows, backend.db.replica_chunks.rows)
+    assert journal.resource_error() is not None

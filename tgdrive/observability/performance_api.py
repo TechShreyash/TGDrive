@@ -181,7 +181,9 @@ def register_performance_routes(
 
         async def authorize():
             # Deletion, trash and recovery must stop background work too.
-            if getattr(getattr(runtime, "backup", None), "recovery_required", False):
+            from tgdrive.core.runtime import drive_admission
+
+            if drive_admission(runtime, check_replica=False).blocks_media_and_shares:
                 raise HTTPException(409, "Drive recovery is required")
             current = await asyncio.to_thread(
                 store.get_file, "/" + data["id"] if "id" in data else path

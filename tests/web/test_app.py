@@ -1670,3 +1670,72 @@ def test_health_and_owner_status_reflect_admission(app_client, monkeypatch, mode
         )
     finally:
         runtime.recovery_only = False
+
+
+def test_drive_mode_seam_resolves_precedence_and_consistent_route_admission(
+    app_client,
+):
+    from unittest.mock import AsyncMock
+
+    from tgdrive.core.runtime import drive_admission
+
+    client, _, runtime, _ = app_client
+    login(client)
+
+    assert drive_admission(runtime).mode == "ready"
+
+    restore = AsyncMock(return_value={"status": "ok"})
+    runtime.replica = SimpleNamespace(
+        blocked=True, restore_discovered=restore, control=asyncio.Lock()
+    )
+    assert drive_admission(runtime).mode == "channel_recovery_paused"
+    # Read-only directory and transfer POSTs stay available when only channel
+    # recovery paused writes, while write routes like /api/v1/preloads are paused.
+    assert client.post("/api/getDirectory", json={"path": "/"}).status_code == 200
+    assert client.post("/api/v1/transfers/history/tasks", json={}).status_code == 200
+    assert (
+        client.post("/api/v1/transfers/location", json={"destination": "/"}).status_code
+        == 200
+    )
+    summaries = client.post("/api/v1/video-progress/summaries", json={"file_ids": []})
+    assert summaries.status_code == 200
+    assert client.post("/api/v1/preloads", json={"path": "/file"}).status_code == 409
+    assert client.post("/api/v1/replica/restore").status_code == 200
+
+    runtime.backup = SimpleNamespace(recovery_required=True)
+    assert drive_admission(runtime).mode == "recovery_required"
+    assert client.post("/api/getDirectory", json={"path": "/"}).status_code == 200
+    summaries = client.post("/api/v1/video-progress/summaries", json={"file_ids": []})
+    assert summaries.status_code == 200
+    assert client.post("/api/v1/replica/restore").status_code == 200
+    for denied in ("/api/v1/transfers/history/tasks", "/api/v1/preloads"):
+        response = client.post(denied, json={"path": "/file"})
+        assert response.status_code == 409
+        assert response.json()["code"] == "RECOVERY_REQUIRED"
+    location_denied = client.post(
+        "/api/v1/transfers/location", json={"destination": "/"}
+    )
+    assert location_denied.status_code == 409
+    assert location_denied.json()["code"] == "RECOVERY_REQUIRED"
+
+    runtime.recovery_only = True
+    assert drive_admission(runtime).mode == "recovery_required"
+    assert client.get("/api/v1/nodes").status_code == 503
+    assert client.get("/api/config").json()["recovery_only"] is True
+    assert client.get("/api/v1/status").json()["recovery_only"] is True
+    assert client.post("/api/getDirectory", json={"path": "/"}).status_code == 409
+    assert client.post("/api/v1/replica/restore").status_code == 200
+
+    runtime.archive_restore_restart_required = True
+    assert drive_admission(runtime).mode == "restart_required"
+    for blocked in ("/api/v1/replica/action", "/api/v1/replica/restore"):
+        response = client.post(blocked, json={"action": "pause"})
+        assert response.status_code == 409
+        assert response.json()["code"] == "DATABASE_RESTORE_RESTART_REQUIRED"
+    shared_unlock = client.post(
+        "/api/v1/shared/unlock",
+        json={"auth": "token", "password": "secret"},
+    )
+    assert shared_unlock.status_code == 409
+    assert shared_unlock.json()["code"] == "DATABASE_RESTORE_RESTART_REQUIRED"
+    assert client.post("/api/logout", json={}).status_code == 200

@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
@@ -886,10 +886,10 @@ async def test_cancelled_startup_drains_worker_before_releasing_ownership(
         original_bind = store.bind_storage_channel
         monkeypatch.setattr(store, "bind_storage_channel", held)
     elif boundary == "discovery":
-        from tgdrive.transfers.tasks import _journalled
+        from tgdrive.core.concurrency import owned_worker
 
         async def discover(_replica):
-            return await _journalled(asyncio.to_thread)(held)
+            return await owned_worker(held)
 
         monkeypatch.setattr("tgdrive.storage.mongo.database_is_empty", lambda *_: True)
         monkeypatch.setattr(
@@ -1236,3 +1236,29 @@ async def test_bot_upload_guard_runs_blocking_admission_off_loop():
         release.set()
         await admission
     verify.assert_awaited_once()
+
+
+def test_check_upload_allowed_enforces_drive_mode_precedence(tmp_path, mongo_backend):
+    from tgdrive.recovery.backup import RecoveryConflict
+    from tgdrive.settings.managed_settings import SettingsProblem
+
+    runtime = Runtime(settings(tmp_path), pool=cast(ClientPool, FakePool()))
+    runtime.replica = cast(Any, SimpleNamespace(blocked=True))
+    with pytest.raises(SettingsProblem, match="channel recovery") as paused:
+        runtime._check_upload_allowed()
+    assert paused.value.status == 409
+
+    runtime.backup.recovery_required = True
+    with pytest.raises(RecoveryConflict):
+        runtime._check_upload_allowed()
+
+    runtime.backup.recovery_required = False
+    runtime.recovery_only = True
+    with pytest.raises(RecoveryConflict):
+        runtime._check_upload_allowed()
+
+    runtime.archive_restore_restart_required = True
+    with pytest.raises(SettingsProblem) as restart:
+        runtime._check_upload_allowed()
+    assert restart.value.code == "DATABASE_RESTORE_RESTART_REQUIRED"
+    assert restart.value.status == 409

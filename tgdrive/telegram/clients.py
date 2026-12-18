@@ -34,6 +34,7 @@ from telethon.errors import (
 from telethon.sessions import StringSession
 
 from tgdrive.core import encryption
+from tgdrive.core.concurrency import journalled, owned_worker
 from tgdrive.core.config import Settings
 from tgdrive.media.media_scheduler import (
     MediaPriorityScope,
@@ -53,10 +54,9 @@ from tgdrive.telegram.connection_errors import (
 from tgdrive.telegram.telethon_client import MediaTelegramClient
 from tgdrive.transfers.bandwidth import payload_timeout, provider_timeout
 from tgdrive.transfers.file_window import FileWindow
-from tgdrive.transfers.tasks import _journalled
 
 log = logging.getLogger(__name__)
-_worker = _journalled(asyncio.to_thread)
+_worker = owned_worker
 
 _DOWNLOAD_BLOCK = 1024**2
 _DOWNLOAD_REQUEST = 512 * 1024
@@ -608,7 +608,7 @@ class Client:
         )
         return problem is None and transient
 
-    @_journalled
+    @journalled
     async def _disconnect_transport(self) -> None:
         # Native disconnect shields its cleanup; cancellation must join it.
         await cast(Awaitable[None], self.native.disconnect())
