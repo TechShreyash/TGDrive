@@ -112,6 +112,10 @@ def test_lazy_resource_api_without_telegram_runtime_is_controlled(
             assert performance.status_code == 200
             assert performance.json()["cache"]["disk"]["available"] is False
             assert performance.json()["cache"]["files"] == []
+            management_stats = performance.json()["management_stats"]
+            assert management_stats["staging_budget_bytes"] >= 0
+            assert "staging_reserved_bytes" in management_stats
+            assert "disk_capacity" in management_stats
             summary = performance.json()["resource_summary"]
             assert summary["sampled_at"] > 0
             assert set(summary["storage"]) == {"data", "cache"}

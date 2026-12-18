@@ -729,7 +729,19 @@ class ConnectionManager:
             else None,
         }
 
-    def _stats(self, staging: tuple[int, StagingSnapshot]) -> dict[str, Any]:
+    async def usage_stats(
+        self, drive_stats: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Return staging and local capacity readings without connection identities."""
+        return await asyncio.to_thread(
+            self._stats, self._staging_snapshot(), drive_stats
+        )
+
+    def _stats(
+        self,
+        staging: tuple[int, StagingSnapshot],
+        drive_stats: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         staging_budget, claims = staging
         staging_sampled_at = time.time()
         try:
@@ -747,7 +759,9 @@ class ConnectionManager:
         statistics: Callable[[], dict[str, Any]] | None = getattr(
             store, "statistics", None
         )
-        if callable(statistics):
+        if drive_stats is not None:
+            result.update(drive_stats)
+        elif callable(statistics):
             result.update(statistics())
         registry = getattr(self.runtime, "registry", None) or getattr(
             getattr(self.runtime, "transfers", None), "registry", None

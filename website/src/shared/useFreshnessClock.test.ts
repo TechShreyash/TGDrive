@@ -1,0 +1,50 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+    isFresh,
+    nextExpiryDeadline,
+    startFreshnessClock,
+} from "./useFreshnessClock";
+
+describe("useFreshnessClock helpers", () => {
+    let visibility: EventTarget & { hidden: boolean };
+
+    beforeEach(() => {
+        vi.useFakeTimers();
+        vi.setSystemTime(10000);
+        visibility = Object.assign(new EventTarget(), { hidden: false });
+        vi.stubGlobal("document", visibility);
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+        vi.unstubAllGlobals();
+        vi.useRealTimers();
+    });
+
+    it("selects the earliest future deadline and evaluates freshness", () => {
+        expect(nextExpiryDeadline([null, 9000, 15000, 12000], 10000)).toBe(
+            12000,
+        );
+        expect(nextExpiryDeadline([null, 9000, 10000], 10000)).toBeNull();
+        expect(isFresh(12000, 10000)).toBe(true);
+        expect(isFresh(10000, 10000)).toBe(false);
+        expect(isFresh(null, 10000)).toBe(false);
+    });
+
+    it("fires at the next expiry and on visibilitychange and cleans up", async () => {
+        const refresh = vi.fn();
+        const stop = startFreshnessClock(15000, refresh);
+        await vi.advanceTimersByTimeAsync(4999);
+        expect(refresh).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(1);
+        expect(refresh).toHaveBeenCalledTimes(1);
+
+        visibility.dispatchEvent(new Event("visibilitychange"));
+        expect(refresh).toHaveBeenCalledTimes(2);
+
+        stop();
+        visibility.dispatchEvent(new Event("visibilitychange"));
+        expect(refresh).toHaveBeenCalledTimes(2);
+    });
+});

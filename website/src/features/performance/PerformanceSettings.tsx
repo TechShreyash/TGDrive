@@ -8,12 +8,9 @@ import {
 import {
     ExternalLink,
     RefreshCw,
-    HardDrive,
     PlayCircle,
     Upload,
     Globe,
-    Minus,
-    Plus,
 } from "lucide-react";
 import {
     Button,
@@ -46,6 +43,11 @@ import DemoModeNotice from "../../shared/DemoModeNotice";
 import ThumbnailSettings from "./ThumbnailSettings";
 import SettingHelp from "../../shared/SettingHelp";
 import BotModeSettings from "../settings/BotModeSettings";
+import {
+    NumericPreferenceField,
+    ResourceLimitField,
+} from "./PerformanceSettingsFields";
+import TimezonePreview from "./TimezonePreview";
 
 const RETENTION_UNITS = { minutes: 60, hours: 3600, days: 86400 } as const;
 
@@ -256,201 +258,36 @@ export default function PerformanceSettings({
         }
     };
     const field = (definition: (typeof numericPreferences)[number]) => (
-        <div className="performance-field" key={definition.key}>
-            <div>
-                <label htmlFor={"perf-" + definition.key}>
-                    {definition.label}
-                </label>
-                <SettingHelp label={definition.label}>
-                    <p>{definition.help}</p>
-                </SettingHelp>
-                <p id={"perf-help-" + definition.key}>{definition.help} </p>
-            </div>
-            <div className="configuration-value number-control">
-                <button
-                    type="button"
-                    className="number-step"
-                    tabIndex={-1}
-                    aria-label={"Decrease " + definition.label}
-                    disabled={
-                        demoMode ||
-                        busy ||
-                        Number(draft![definition.key]) <= definition.min
-                    }
-                    onClick={() =>
-                        steppers.current[definition.key]?.decrement()
-                    }
-                >
-                    <Minus size={16} aria-hidden="true" />
-                </button>
-                <NumberInput
-                    hideControls
-                    handlersRef={(handlers) => {
-                        steppers.current[definition.key] =
-                            handlers ?? undefined;
-                    }}
-                    id={"perf-" + definition.key}
-                    min={definition.min}
-                    max={definition.max}
-                    step={definition.unit === 1 ? 1 : 0.25}
-                    allowDecimal={definition.unit !== 1}
-                    allowNegative={false}
-                    aria-label={definition.label}
-                    required
-                    disabled={demoMode || busy}
-                    aria-describedby={"perf-help-" + definition.key}
-                    value={draft![definition.key]}
-                    onChange={(value) => {
-                        setDraft({
-                            ...draft!,
-                            [definition.key]: String(value),
-                        });
-                        setNotice("");
-                    }}
-                />
-                {definition.unitLabel && (
-                    <span className="number-unit" aria-hidden="true">
-                        {definition.unitLabel}
-                    </span>
-                )}
-                <button
-                    type="button"
-                    className="number-step"
-                    tabIndex={-1}
-                    aria-label={"Increase " + definition.label}
-                    disabled={
-                        demoMode ||
-                        busy ||
-                        Number(draft![definition.key]) >=
-                            (definition.max ?? Infinity)
-                    }
-                    onClick={() =>
-                        steppers.current[definition.key]?.increment()
-                    }
-                >
-                    <Plus size={16} aria-hidden="true" />
-                </button>
-            </div>
-        </div>
+        <NumericPreferenceField
+            key={definition.key}
+            definition={definition}
+            draft={draft!}
+            busy={busy}
+            demoMode={demoMode}
+            steppers={steppers}
+            onChange={(value) => {
+                setDraft({
+                    ...draft!,
+                    [definition.key]: value,
+                });
+                setNotice("");
+            }}
+        />
     );
-    const limitField = (definition: (typeof resourceLimits)[number]) => {
-        const value = draft![definition.key];
-        const automatic =
-            definition.key === "protected_free_bytes"
-                ? saved?.auto_free_space_reserve
-                : saved?.auto_resource_limits?.[definition.key];
-        const automaticLabel =
-            typeof automatic === "number"
-                ? "Automatic ceiling: " +
-                  (automatic / definition.unit).toLocaleString() +
-                  " " +
-                  definition.unitLabel
-                : automatic && typeof automatic === "object"
-                  ? "Automatic: the larger of " +
-                    (
-                        automatic.minimum_bytes / definition.unit
-                    ).toLocaleString() +
-                    " " +
-                    definition.unitLabel +
-                    " and " +
-                    automatic.fraction * 100 +
-                    "% of the reported volume."
-                  : "Automatic limit unavailable.";
-        const update = (next: ResourceLimitDraft) => {
-            setDraft({ ...draft!, [definition.key]: next });
-            setNotice("");
-        };
-        return (
-            <div className="performance-field" key={definition.key}>
-                <div>
-                    <label htmlFor={"limit-mode-" + definition.key}>
-                        {definition.label}
-                    </label>
-                    <SettingHelp label={definition.label}>
-                        <p>
-                            {definition.key === "stream_memory_limit_bytes"
-                                ? "A ceiling for temporary shared stream buffers, separate from retained RAM cache and total process memory. Automatic sizing starts around 32 MiB or lower and grows only with observed foreground waits and verified headroom. Unknown memory does not cause growth. Owned reservations drain safely after a lower ceiling."
-                                : definition.key === "protected_free_bytes"
-                                  ? "Space left free on the reported media-cache and upload volumes. It is separate from outstanding upload reservations. In Docker or a VM, the visible volume may differ from the physical host."
-                                  : definition.key === "staging_limit_bytes"
-                                    ? "Uploads, imports and archives reserve this temporary disk space. Lowering the limit preserves existing reservations; new work must fit."
-                                    : "Disposable media copies retained for future reads. Automatic selects a resource-based ceiling; custom sets your ceiling; disabled stops retention in this tier. Originals remain in Telegram. Memory cache is part of server RAM."}
-                        </p>
-                    </SettingHelp>
-                    <p id={"limit-help-" + definition.key}>
-                        {value.mode === "automatic"
-                            ? automaticLabel
-                            : value.mode === "disabled"
-                              ? "This media retention tier is disabled."
-                              : value.mode === "none"
-                                ? "No additional TGDrive free-space reserve."
-                                : definition.key === "protected_free_bytes"
-                                  ? "Minimum free space on media-cache and upload volumes."
-                                  : "Maximum " +
-                                    definition.unitLabel +
-                                    "; automatic tuning may use less."}
-                    </p>
-                </div>
-                <div className="configuration-value resource-limit-controls">
-                    <NativeSelect
-                        id={"limit-mode-" + definition.key}
-                        aria-label={definition.label + " mode"}
-                        aria-describedby={"limit-help-" + definition.key}
-                        disabled={demoMode || busy}
-                        value={value.mode}
-                        data={[
-                            { value: "automatic", label: "Automatic" },
-                            {
-                                value: "custom",
-                                label:
-                                    definition.key === "protected_free_bytes"
-                                        ? "Custom reserve"
-                                        : "Custom limit",
-                            },
-                            ...(definition.zeroMode
-                                ? [
-                                      {
-                                          value: definition.zeroMode,
-                                          label:
-                                              definition.zeroMode === "disabled"
-                                                  ? "Disabled"
-                                                  : "No extra reserve",
-                                      },
-                                  ]
-                                : []),
-                        ]}
-                        onChange={(event) =>
-                            update({
-                                ...value,
-                                mode: event.currentTarget
-                                    .value as ResourceLimitDraft["mode"],
-                            })
-                        }
-                    />
-                    {value.mode === "custom" && (
-                        <NumberInput
-                            aria-label={
-                                definition.label +
-                                " (" +
-                                definition.unitLabel +
-                                ")"
-                            }
-                            min={definition.min ?? 0}
-                            allowNegative={false}
-                            step={definition.unitLabel === "MiB" ? 1 : 0.25}
-                            suffix={" " + definition.unitLabel}
-                            required
-                            disabled={demoMode || busy}
-                            value={value.value}
-                            onChange={(amount) =>
-                                update({ ...value, value: String(amount) })
-                            }
-                        />
-                    )}
-                </div>
-            </div>
-        );
-    };
+    const limitField = (definition: (typeof resourceLimits)[number]) => (
+        <ResourceLimitField
+            key={definition.key}
+            definition={definition}
+            draft={draft!}
+            saved={saved}
+            busy={busy}
+            demoMode={demoMode}
+            onChange={(next: ResourceLimitDraft) => {
+                setDraft({ ...draft!, [definition.key]: next });
+                setNotice("");
+            }}
+        />
+    );
     return (
         <section
             className="settings-section performance-settings"
@@ -496,7 +333,9 @@ export default function PerformanceSettings({
                 className="settings-card-grid"
                 hidden={category !== "transfers"}
             >
-                <BotModeSettings demoMode={demoMode} onNotice={onNotice} />
+                {category === "transfers" && (
+                    <BotModeSettings demoMode={demoMode} onNotice={onNotice} />
+                )}
             </div>
             {loading ? (
                 <p className="performance-loading" role="status">
@@ -818,85 +657,89 @@ export default function PerformanceSettings({
                         </>
                     )}
 
-                    <Fieldset
-                        className="performance-setting-group"
-                        data-hue="violet"
-                        hidden={category !== "transfers"}
-                        legend={
-                            <span className="configuration-group-title">
-                                <Upload size={18} aria-hidden="true" />
-                                Upload splitting
-                            </span>
-                        }
-                    >
-                        {numericPreferences
-                            .filter((value) => value.key === "upload_split_mib")
-                            .map(field)}
-                    </Fieldset>
-                    <Fieldset
-                        className="performance-setting-group"
-                        data-hue="green"
-                        hidden={category !== "regional"}
-                        legend={
-                            <span className="configuration-group-title">
-                                <Globe size={18} aria-hidden="true" />
-                                Display time
-                            </span>
-                        }
-                    >
-                        <p className="settings-help">
-                            Applies to every browser that opens this
-                            installation.
-                        </p>
-                        {category === "regional" && (
+                    {category === "transfers" && (
+                        <Fieldset
+                            className="performance-setting-group"
+                            data-hue="violet"
+                            legend={
+                                <span className="configuration-group-title">
+                                    <Upload size={18} aria-hidden="true" />
+                                    Upload splitting
+                                </span>
+                            }
+                        >
+                            {numericPreferences
+                                .filter(
+                                    (value) => value.key === "upload_split_mib",
+                                )
+                                .map(field)}
+                        </Fieldset>
+                    )}
+                    {category === "regional" && (
+                        <Fieldset
+                            className="performance-setting-group"
+                            data-hue="green"
+                            legend={
+                                <span className="configuration-group-title">
+                                    <Globe size={18} aria-hidden="true" />
+                                    Display time
+                                </span>
+                            }
+                        >
+                            <p className="settings-help">
+                                Applies to every browser that opens this
+                                installation.
+                            </p>
                             <TimezonePreview zone={draft.timezone} />
-                        )}
-                        <div className="performance-field">
-                            <div>
-                                <label htmlFor="performance-timezone">
-                                    Timezone
-                                </label>
-                                <SettingHelp label="Timezone">
-                                    <p>
-                                        Use an IANA name such as Asia/Kolkata,
-                                        Europe/London or UTC. Dates show their
-                                        UTC offset for the date being displayed,
-                                        including daylight-saving changes. Share
-                                        expiry uses this installation timezone.
-                                    </p>
-                                </SettingHelp>
+                            <div className="performance-field">
+                                <div>
+                                    <label htmlFor="performance-timezone">
+                                        Timezone
+                                    </label>
+                                    <SettingHelp label="Timezone">
+                                        <p>
+                                            Use an IANA name such as
+                                            Asia/Kolkata, Europe/London or UTC.
+                                            Dates show their UTC offset for the
+                                            date being displayed, including
+                                            daylight-saving changes. Share
+                                            expiry uses this installation
+                                            timezone.
+                                        </p>
+                                    </SettingHelp>
+                                </div>
+                                <TextInput
+                                    id="performance-timezone"
+                                    ref={timezoneField}
+                                    value={draft.timezone}
+                                    required
+                                    disabled={demoMode || busy}
+                                    description="Used for dates and share expiry. Examples: Asia/Kolkata, Europe/London or UTC."
+                                    inputWrapperOrder={[
+                                        "label",
+                                        "input",
+                                        "error",
+                                        "description",
+                                    ]}
+                                    error={
+                                        timezoneError && (
+                                            <span role="alert">
+                                                {timezoneError}
+                                            </span>
+                                        )
+                                    }
+                                    onChange={(event) => {
+                                        setDraft({
+                                            ...draft,
+                                            timezone: event.target.value,
+                                        });
+                                        setTimezoneError("");
+                                        setNotice("");
+                                    }}
+                                />
                             </div>
-                            <TextInput
-                                id="performance-timezone"
-                                ref={timezoneField}
-                                value={draft.timezone}
-                                required
-                                disabled={demoMode || busy}
-                                description="Used for dates and share expiry. Examples: Asia/Kolkata, Europe/London or UTC."
-                                inputWrapperOrder={[
-                                    "label",
-                                    "input",
-                                    "error",
-                                    "description",
-                                ]}
-                                error={
-                                    timezoneError && (
-                                        <span role="alert">
-                                            {timezoneError}
-                                        </span>
-                                    )
-                                }
-                                onChange={(event) => {
-                                    setDraft({
-                                        ...draft,
-                                        timezone: event.target.value,
-                                    });
-                                    setTimezoneError("");
-                                    setNotice("");
-                                }}
-                            />
-                        </div>
-                    </Fieldset>
+                        </Fieldset>
+                    )}
                     <p className="settings-help performance-save-scope">
                         Save applies to this section. Restore defaults loads
                         values for review before saving.
@@ -1000,54 +843,5 @@ export default function PerformanceSettings({
             <ErrorNotice message={error} />
             {category === "cache" && <ThumbnailSettings demoMode={demoMode} />}
         </section>
-    );
-}
-
-function TimezonePreview({ zone }: { zone: string }) {
-    const [now, setNow] = useState(() => new Date());
-    useEffect(() => {
-        const timer = setInterval(() => setNow(new Date()), 1000);
-        return () => clearInterval(timer);
-    }, []);
-    let time = "";
-    let date = "";
-    let offset = "";
-    try {
-        const zoneOptions = { timeZone: zone.trim() || "invalid" };
-        time = new Intl.DateTimeFormat(undefined, {
-            ...zoneOptions,
-            timeStyle: "short",
-        }).format(now);
-        date = new Intl.DateTimeFormat(undefined, {
-            ...zoneOptions,
-            dateStyle: "full",
-        }).format(now);
-        offset =
-            new Intl.DateTimeFormat("en-US", {
-                ...zoneOptions,
-                timeZoneName: "longOffset",
-            })
-                .formatToParts(now)
-                .find((part) => part.type === "timeZoneName")
-                ?.value.replace(/^GMT/, "UTC") || "";
-    } catch {
-        time = "";
-    }
-    return (
-        <div className="timezone-preview" data-invalid={!time || undefined}>
-            <span className="timezone-preview-label">Current time</span>
-            {time ? (
-                <>
-                    <strong className="timezone-preview-time">{time}</strong>
-                    <span className="timezone-preview-date">
-                        {date} · {offset}
-                    </span>
-                </>
-            ) : (
-                <span className="timezone-preview-date">
-                    Enter a valid IANA timezone, such as UTC or Asia/Kolkata.
-                </span>
-            )}
-        </div>
     );
 }

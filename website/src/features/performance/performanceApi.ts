@@ -1,5 +1,9 @@
 import { request } from "../../shared/api";
-import { formatBytes, type StorageCapacity } from "../../shared/types";
+import {
+    formatBytes,
+    type ManagementStats,
+    type StorageCapacity,
+} from "../../shared/types";
 
 export const MIB = 1024 ** 2;
 export const GIB = 1024 ** 3;
@@ -435,6 +439,7 @@ export interface AccountPerformance {
 }
 export interface PerformanceSnapshot {
     reported_at?: number;
+    management_stats?: ManagementStats;
     drive_sampled_at?: number;
     bandwidth?: {
         upload: {

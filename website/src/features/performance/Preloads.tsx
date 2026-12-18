@@ -18,6 +18,7 @@ import { errorMessage } from "../../shared/api";
 import { ErrorNotice, Spinner, FileIcon, Modal } from "../../shared/components";
 import { formatByteProgress, formatBytes } from "../../shared/types";
 import { useManualRefresh } from "../../shared/useManualRefresh";
+import { usePolledResource } from "../../shared/usePolledResource";
 import {
     performanceApi,
     resourceBytes,
@@ -283,20 +284,7 @@ export default function Preloads({
                 manualLoading.current = false;
             }
         }, "Cache inventory refreshed.");
-    useEffect(() => {
-        const controller = new AbortController();
-        let timer: ReturnType<typeof setTimeout>;
-        const poll = async () => {
-            await load(controller.signal);
-            if (!controller.signal.aborted)
-                timer = setTimeout(poll, document.hidden ? 15000 : 3000);
-        };
-        void poll();
-        return () => {
-            controller.abort();
-            clearTimeout(timer);
-        };
-    }, [load, refresh]);
+    usePolledResource(load, 3000, true, refresh);
     const act = async (
         key: string,
         task: () => Promise<unknown>,
@@ -441,7 +429,7 @@ export default function Preloads({
                             </span>
                             <a
                                 className="inline-link"
-                                href="/?view=settings&section=performance"
+                                href="/?view=settings&section=cache"
                             >
                                 <Settings2 size={15} aria-hidden="true" /> Cache
                                 settings

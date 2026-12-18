@@ -13,8 +13,9 @@ import {
     RefreshCw,
     Search,
 } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useId, useMemo, useRef, useState } from "react";
 import { errorMessage, request } from "../../shared/api";
+import { usePolledResource } from "../../shared/usePolledResource";
 import {
     ErrorNotice,
     Modal,
@@ -58,7 +59,11 @@ function connectionLabel(event: LogEvent): string | null {
         : "Saved connection " + event.connection_position;
 }
 
-export default function OwnerLogs() {
+export default function OwnerLogs({
+    onNotice,
+}: {
+    onNotice?: (message: string, error?: boolean) => void;
+} = {}) {
     const [snapshot, setSnapshot] = useState<LogSnapshot | null>(null);
     const [loading, setLoading] = useState(true);
     const [reload, setReload] = useState(0);
@@ -79,52 +84,41 @@ export default function OwnerLogs() {
     const copySupportDetails = async (details: string) => {
         try {
             await navigator.clipboard.writeText(details);
-            setCopied({ message: "Support details copied.", error: false });
+            if (onNotice) onNotice("Support details copied.");
+            else
+                setCopied({ message: "Support details copied.", error: false });
         } catch {
             setCopied(null);
             setManualCopy(details);
         }
     };
 
-    useEffect(() => {
-        const controller = new AbortController();
-        let timer: number;
-        const load = async () => {
-            let nextRefresh = REFRESH_MS;
-            try {
-                const result = await request<LogSnapshot>(
-                    "/api/v1/logs",
-                    undefined,
-                    {
-                        signal: controller.signal,
-                    },
-                );
-                if (controller.signal.aborted) return;
-                setSnapshot(result);
-                setError("");
-                if (result.oldest_at != null) {
-                    const untilExpiry =
-                        result.oldest_at * 1000 + RETENTION_MS - Date.now();
-                    nextRefresh = Math.min(
-                        REFRESH_MS,
-                        Math.max(1000, untilExpiry),
-                    );
-                }
-            } catch (cause) {
-                if (!controller.signal.aborted) setError(errorMessage(cause));
-            } finally {
-                if (!controller.signal.aborted) {
-                    setLoading(false);
-                    timer = window.setTimeout(load, nextRefresh);
-                }
+    const load = useCallback(async (signal: AbortSignal) => {
+        let nextRefresh = REFRESH_MS;
+        try {
+            const result = await request<LogSnapshot>(
+                "/api/v1/logs",
+                undefined,
+                {
+                    signal,
+                },
+            );
+            if (signal.aborted) return null;
+            setSnapshot(result);
+            setError("");
+            if (result.oldest_at != null) {
+                const untilExpiry =
+                    result.oldest_at * 1000 + RETENTION_MS - Date.now();
+                nextRefresh = Math.min(REFRESH_MS, Math.max(1000, untilExpiry));
             }
-        };
-        void load();
-        return () => {
-            controller.abort();
-            window.clearTimeout(timer);
-        };
-    }, [reload]);
+        } catch (cause) {
+            if (!signal.aborted) setError(errorMessage(cause));
+        } finally {
+            if (!signal.aborted) setLoading(false);
+        }
+        return nextRefresh;
+    }, []);
+    usePolledResource(load, REFRESH_MS, true, reload);
 
     const now = Date.now();
     const events = (snapshot?.events ?? []).filter(
@@ -138,16 +132,21 @@ export default function OwnerLogs() {
     const term = query.trim().toLowerCase();
     const filtering = Boolean(term || area || days || failedOnly);
     const timeZone = getTimezone();
-    const dayFormat = new Intl.DateTimeFormat(undefined, {
-        timeZone,
-        dateStyle: "long",
-    });
-    const timeFormat = new Intl.DateTimeFormat(undefined, {
-        timeZone,
-        hour: "numeric",
-        minute: "2-digit",
-        second: "2-digit",
-    });
+    const dayFormat = useMemo(
+        () =>
+            new Intl.DateTimeFormat(undefined, { timeZone, dateStyle: "long" }),
+        [timeZone],
+    );
+    const timeFormat = useMemo(
+        () =>
+            new Intl.DateTimeFormat(undefined, {
+                timeZone,
+                hour: "numeric",
+                minute: "2-digit",
+                second: "2-digit",
+            }),
+        [timeZone],
+    );
     const filtered = events.filter(
         (event) =>
             (!area || event.area === area) &&

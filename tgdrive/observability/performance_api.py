@@ -7,6 +7,7 @@ import os
 import resource
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -234,6 +235,8 @@ def register_performance_routes(
 
     @app.get("/api/v1/performance", dependencies=admin)
     async def performance(request: Request):
+        from tgdrive.settings.management import get_connection_manager
+
         value = await service(request)
         runtime, store = get_runtime(request), get_store(request)
         pool = getattr(runtime, "pool", None)
@@ -241,9 +244,14 @@ def register_performance_routes(
         cache = getattr(pool, "_media_read_cache", None)
         if cache is not None:
             cache.backfill_metadata(store, settings.storage_channel)
-        statistics = getattr(store, "statistics", None)
+        statistics: Callable[[], dict[str, Any]] | None = getattr(
+            store, "statistics", None
+        )
         drive_sampled_at = time.time()
         drive = await asyncio.to_thread(statistics) if callable(statistics) else {}
+        management_stats = await get_connection_manager(settings, runtime).usage_stats(
+            drive
+        )
         governor = getattr(runtime, "governor", None)
         database = await asyncio.to_thread(database_snapshot, runtime)
         server = await asyncio.to_thread(system_snapshot, settings)
@@ -279,6 +287,7 @@ def register_performance_routes(
                 else None,
                 "drive": drive,
                 "drive_sampled_at": drive_sampled_at,
+                "management_stats": management_stats,
                 "database": database,
                 "traffic": request.app.state.traffic.snapshot(),
                 "diagnosis": request.app.state.traffic.diagnosis.snapshot(),

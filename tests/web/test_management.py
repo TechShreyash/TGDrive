@@ -54,15 +54,15 @@ def managed(tmp_path, monkeypatch):
     runtime.mongo = backend
 
     async def verifier(
-        _api_id,
-        _api_hash,
+        api_id,
+        api_hash,
         row,
-        _channel,
+        channel,
         *,
         identity_cache=None,
         require_pin=True,
     ):
-        del identity_cache, require_pin
+        del api_id, api_hash, channel, identity_cache, require_pin
         return (
             "storage-bot-" + row.credential.get_secret_value().split(":", 1)[0]
             if row.kind == "bot"
@@ -257,7 +257,16 @@ async def test_delayed_verification_cannot_clear_replacement_channel_error(manag
     verifying = asyncio.Event()
     release = asyncio.Event()
 
-    async def verifier(*_args):
+    async def verifier(
+        api_id,
+        api_hash,
+        row,
+        channel,
+        *,
+        identity_cache=None,
+        require_pin=True,
+    ):
+        del api_id, api_hash, row, channel, identity_cache, require_pin
         verifying.set()
         await release.wait()
         return name
@@ -289,10 +298,18 @@ async def test_busy_rechecked_after_network_verification(managed):
     resume = asyncio.Event()
     original = manager.verifier
 
-    async def verifier(*arguments):
+    async def verifier(
+        *arguments,
+        identity_cache=None,
+        require_pin=True,
+    ):
         entered.set()
         await resume.wait()
-        return await original(*arguments)
+        return await original(
+            *arguments,
+            identity_cache=identity_cache,
+            require_pin=require_pin,
+        )
 
     manager.verifier = verifier
     task = asyncio.create_task(
@@ -939,11 +956,15 @@ async def test_concurrent_managers_cas_after_candidate_verification(managed):
     both = asyncio.Event()
 
     async def verifier(
-        *_args,
+        api_id,
+        api_hash,
+        row,
+        channel,
+        *,
         identity_cache=None,
         require_pin=True,
     ):
-        del identity_cache, require_pin
+        del api_id, api_hash, row, channel, identity_cache, require_pin
         nonlocal entered
         entered += 1
         if entered == 2:
@@ -973,11 +994,15 @@ async def test_cancelled_preflight_drains_all_probe_tasks_and_never_saves(manage
     both = asyncio.Event()
 
     async def verifier(
-        *_args,
+        api_id,
+        api_hash,
+        row,
+        channel,
+        *,
         identity_cache=None,
         require_pin=True,
     ):
-        del identity_cache, require_pin
+        del api_id, api_hash, row, channel, identity_cache, require_pin
         nonlocal entered, closed
         entered += 1
         if entered == 2:
@@ -1190,9 +1215,7 @@ async def test_save_propagates_verifier_cancellation_without_converting_to_probl
 
 
 @pytest.mark.asyncio
-async def test_save_captures_snapshot_only_after_commit_and_apply(
-    managed, monkeypatch
-):
+async def test_save_captures_snapshot_only_after_commit_and_apply(managed, monkeypatch):
     manager, runtime, settings, _ = managed
     events = []
     original_save = management_module.save_document
@@ -1219,7 +1242,7 @@ async def test_save_captures_snapshot_only_after_commit_and_apply(
 
 
 @pytest.mark.asyncio
-async def test_cancellation_while_collecting_health_after_commit_preserves_saved_session(
+async def test_cancellation_while_collecting_health_after_commit_preserves_session(
     managed,
 ):
     from tests.telegram.test_premium_login import LoginClient

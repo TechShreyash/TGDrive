@@ -8,6 +8,7 @@ import {
 import { Download, Pause, Play, RefreshCw, ShieldCheck } from "lucide-react";
 import { errorMessage, request } from "../../shared/api";
 import { useManualRefresh } from "../../shared/useManualRefresh";
+import { usePolledResource } from "../../shared/usePolledResource";
 import { ErrorNotice, Spinner } from "../../shared/components";
 import {
     currentRate,
@@ -216,44 +217,24 @@ export default function ChannelBackup({
 
     useEffect(() => {
         mounted.current = true;
-        const controller = new AbortController();
-        void load(controller.signal);
-        const visible = () => {
-            if (document.visibilityState === "visible")
-                void load(controller.signal);
-        };
-        document.addEventListener("visibilitychange", visible);
         return () => {
             mounted.current = false;
             ++generation.current;
-            controller.abort();
-            document.removeEventListener("visibilitychange", visible);
         };
-    }, [load]);
-    useEffect(() => {
-        if (!state || state.phase === "restart_required") return;
-        const active = ACTIVE.has(state.phase);
-        if (!active && recoveryOnly && (!state.configured || !state.enabled))
-            return;
-        const controller = new AbortController();
-        const interval = active
-            ? recoveryOnly || state.phase === "recovering"
-                ? 3000
-                : 5000
-            : 15000;
-        let timer: ReturnType<typeof setTimeout>;
-        const poll = async () => {
-            if (document.visibilityState === "visible")
-                await load(controller.signal);
-            // Slow responses still update the page before another poll starts.
-            if (!controller.signal.aborted) timer = setTimeout(poll, interval);
-        };
-        timer = setTimeout(poll, interval);
-        return () => {
-            clearTimeout(timer);
-            controller.abort();
-        };
-    }, [state?.phase, state?.configured, state?.enabled, recoveryOnly, load]);
+    }, []);
+    const pollingActive = Boolean(state && ACTIVE.has(state.phase));
+    const pollEnabled =
+        !state ||
+        (state.phase !== "restart_required" &&
+            (pollingActive ||
+                !recoveryOnly ||
+                (state.configured && state.enabled)));
+    const pollInterval = pollingActive
+        ? recoveryOnly || state?.phase === "recovering"
+            ? 3000
+            : 5000
+        : 15000;
+    usePolledResource(load, pollInterval, pollEnabled);
     useEffect(() => {
         if (state?.phase === "restart_required" && !restartNotified.current) {
             restartNotified.current = true;

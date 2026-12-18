@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { api, ApiError, errorMessage } from "../../shared/api";
 import { useManualRefresh } from "../../shared/useManualRefresh";
+import { usePolledResource } from "../../shared/usePolledResource";
 import { ErrorNotice, Spinner } from "../../shared/components";
 import type { ManagedClient, ManagementSettings } from "../../shared/types";
 import {
@@ -40,7 +41,7 @@ import DemoModeNotice from "../../shared/DemoModeNotice";
 import SettingHelp from "../../shared/SettingHelp";
 import "./SettingsManagement.css";
 
-function announceSaved(value: ManagementSettings) {
+function announceSaved() {
     window.dispatchEvent(
         new CustomEvent("tgdrive:settings-saved", {
             detail: { admission_paused: false },
@@ -157,29 +158,12 @@ export default function SettingsManagement({
     );
     useEffect(() => {
         mounted.current = true;
-        const controller = new AbortController();
-        let timer: ReturnType<typeof setTimeout>;
-        const poll = async () => {
-            await load(controller.signal);
-            if (!controller.signal.aborted) timer = setTimeout(poll, 10000);
-        };
-        void poll();
         return () => {
             mounted.current = false;
             ++generation.current;
-            controller.abort();
-            clearTimeout(timer);
         };
-    }, [load]);
-    useEffect(() => {
-        if (!checksPending) return;
-        const controller = new AbortController();
-        const timer = setTimeout(() => void load(controller.signal), 1000);
-        return () => {
-            controller.abort();
-            clearTimeout(timer);
-        };
-    }, [checksPending, settings, load]);
+    }, []);
+    usePolledResource(load, checksPending ? 1000 : 10000);
     const refreshSettings = () =>
         run(async (signal) => {
             manualPending.current = true;
@@ -338,7 +322,7 @@ export default function SettingsManagement({
             if (!mounted.current) return;
             ++generation.current;
             publishSettings(value);
-            announceSaved(value);
+            announceSaved();
             closeEditor();
             setNotice("Connection verified and saved.");
         } catch (cause) {
@@ -892,7 +876,7 @@ export default function SettingsManagement({
                                 onComplete={(value) => {
                                     ++generation.current;
                                     publishSettings(value);
-                                    announceSaved(value);
+                                    announceSaved();
                                     setPremiumOpen(false);
                                     setNotice(
                                         "Premium account verified and saved.",

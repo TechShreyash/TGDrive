@@ -161,7 +161,7 @@ def _failure_diagnostic(error: Exception) -> tuple[str, str]:
     if isinstance(error, RecoveryConflict):
         return (
             "RECOVERY_REQUIRED",
-            "check Storage & Backups and follow recovery guidance",
+            "check Backups and follow recovery guidance",
         )
     if isinstance(error, (DatabaseUnavailable, PyMongoError)):
         return "DATABASE_UNAVAILABLE", "restore MongoDB access and retry the transfer"
@@ -191,7 +191,7 @@ def _failure_diagnostic(error: Exception) -> tuple[str, str]:
     if isinstance(error, RemoteTooLarge):
         return "REMOTE_FILE_TOO_LARGE", "check the configured upload limit"
     if isinstance(error, BackupError):
-        return "CHECKPOINT_FAILED", "check Storage & Backups before retrying"
+        return "CHECKPOINT_FAILED", "check Backups before retrying"
     if _retry_after_restart(error):
         return "TRANSPORT_INTERRUPTED", "restore the connection and retry the transfer"
     return "TRANSFER_FAILED", "inspect the transfer error in Transfers"

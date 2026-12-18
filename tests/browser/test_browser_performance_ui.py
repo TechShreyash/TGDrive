@@ -493,6 +493,10 @@ def measured_snapshot(page, server):
     snapshot = page.request.get(server.url + "/api/v1/performance").json()
     now = time.time()
     snapshot.update(reported_at=now, drive_sampled_at=now)
+    if snapshot.get("management_stats") is not None:
+        snapshot["management_stats"].update(
+            staging_sampled_at=now, disk_sampled_at=now, reported_at=now
+        )
     snapshot["server"].update(
         at=now,
         sampled_at=now,
@@ -1035,35 +1039,38 @@ def test_performance_history_loads_without_a_live_snapshot(server, desktop):
             route.fulfill(status=503, json={"detail": "End of fixture"})
 
 
-def test_performance_staging_loads_without_a_live_snapshot(server, desktop):
+def test_performance_staging_reads_from_performance_without_settings_polling(
+    server, desktop
+):
     _, page = desktop
     login(page, server.url)
     snapshot = measured_snapshot(page, server)
-    management = page.request.get(server.url + "/api/v1/settings").json()
-    management["stats"].update(
+    snapshot["management_stats"].update(
         staging_reserved_bytes=2 * 1024**3,
         staging_budget_bytes=8 * 1024**3,
         disk_capacity=snapshot["resource_summary"]["storage"]["cache"],
     )
     pending = []
+    settings_calls = []
     refreshing = False
+    fail_initial = True
 
-    def settings(route):
-        if refreshing:
+    def performance(route):
+        if fail_initial:
+            route.fulfill(status=503, json={"detail": "Snapshot unavailable"})
+        elif refreshing:
             pending.append(route)
         else:
-            route.fulfill(json=management)
+            route.fulfill(json=snapshot)
 
     page.clock.install()
-    page.route("**/api/v1/settings", settings)
     page.route(
-        "**/api/v1/performance",
-        lambda route: route.fulfill(
-            status=503, json={"detail": "Snapshot unavailable"}
-        ),
+        "**/api/v1/settings",
+        lambda route: (settings_calls.append(route.request.url), route.continue_()),
     )
+    page.route("**/api/v1/performance", performance)
     page.goto(server.url + "/?view=performance")
-    expect(page.locator("#performance").get_by_role("alert")).to_contain_text(
+    expect(page.locator("#performance").get_by_role("alert").first).to_contain_text(
         "Snapshot unavailable"
     )
     page.get_by_role("tab", name="Server resources", exact=True).click()
@@ -1072,17 +1079,26 @@ def test_performance_staging_loads_without_a_live_snapshot(server, desktop):
         "Upload staging reservations", exact=True
     ).locator("..")
     headroom = staging.get_by_text("Available after reserve", exact=True).locator("..")
+    expect(reservations).to_contain_text("Unavailable")
+    expect(headroom).to_contain_text("Unavailable")
+    assert not settings_calls
+
+    fail_initial = False
+    with page.expect_response(lambda r: r.url.endswith("/api/v1/performance")):
+        page.clock.fast_forward(5_100)
     expect(reservations).to_contain_text("2 GiB / 8 GiB")
     expect(headroom).to_contain_text("25 GiB")
+    assert not settings_calls
 
     try:
         refreshing = True
-        with page.expect_request("**/api/v1/settings"):
+        with page.expect_request("**/api/v1/performance"):
             page.clock.fast_forward(5_100)
         expect(reservations).to_contain_text("2 GiB / 8 GiB")
         page.clock.fast_forward(10_100)
         expect(reservations).to_contain_text("Unavailable")
         expect(headroom).to_contain_text("Unavailable")
+        assert not settings_calls
     finally:
         for route in pending:
             route.fulfill(status=503, json={"detail": "End of fixture"})
@@ -1543,28 +1559,30 @@ def test_primary_storage_uses_verified_envelope_not_virtual_filesystem(
 
 
 @pytest.mark.parametrize(
-    ("staging_reading", "settings_status"),
+    ("staging_reading", "reservations_available"),
     [
-        ("verified", 200),
-        ("verified", 503),
-        ("failed_probe", 200),
-        ("missing", 200),
-        ("settings_probe_failed", 200),
+        ("verified", True),
+        ("verified", False),
+        ("failed_probe", True),
+        ("missing", True),
+        ("management_probe_failed", True),
     ],
 )
 def test_upload_headroom_respects_staging_capacity_sources(
-    server, desktop, staging_reading, settings_status
+    server, desktop, staging_reading, reservations_available
 ):
     _, page = desktop
     login(page, server.url)
     snapshot = measured_snapshot(page, server)
     storage = snapshot["resource_summary"]["storage"]
     gib = 1024**3
-    management = page.request.get(server.url + "/api/v1/settings").json()
-    management["stats"].pop("disk_capacity", None)
+    snapshot["management_stats"].pop("disk_capacity", None)
+    snapshot["management_stats"]["staging_reserved_bytes"] = (
+        2 * gib if reservations_available else None
+    )
     if staging_reading == "missing":
         del storage["cache"]
-    elif staging_reading in {"failed_probe", "settings_probe_failed"}:
+    elif staging_reading in {"failed_probe", "management_probe_failed"}:
         unavailable_capacity = {
             **storage["data"],
             "backing": {
@@ -1582,8 +1600,8 @@ def test_upload_headroom_respects_staging_capacity_sources(
             },
             "scope": "backing_unavailable",
         }
-        if staging_reading == "settings_probe_failed":
-            management["stats"]["disk_capacity"] = unavailable_capacity
+        if staging_reading == "management_probe_failed":
+            snapshot["management_stats"]["disk_capacity"] = unavailable_capacity
         else:
             storage["cache"] = unavailable_capacity
     else:
@@ -1596,9 +1614,10 @@ def test_upload_headroom_respects_staging_capacity_sources(
                 "headroom_bytes": 10 * gib,
             },
         }
+    settings_calls = []
     page.route(
         "**/api/v1/settings",
-        lambda route: route.fulfill(status=settings_status, json=management),
+        lambda route: (settings_calls.append(route.request.url), route.continue_()),
     )
     page.route("**/api/v1/performance", lambda route: route.fulfill(json=snapshot))
     page.goto(server.url + "/?view=performance")
@@ -1611,8 +1630,8 @@ def test_upload_headroom_respects_staging_capacity_sources(
     staging = page.get_by_role("region", name="Temporary upload storage")
     expect(staging).to_contain_text(
         "Upload reservations checked"
-        if settings_status == 200
-        else "Upload reservation figures unavailable"
+        if reservations_available
+        else "Upload reservation readings are unavailable."
     )
     headroom = (
         staging.get_by_text("Available after reserve", exact=True)
@@ -1623,27 +1642,26 @@ def test_upload_headroom_respects_staging_capacity_sources(
     expect(headroom).to_have_text(
         "10 GiB" if staging_reading == "verified" else "Unavailable"
     )
+    assert not settings_calls
 
 
 @pytest.mark.parametrize(
-    ("performance_reading", "settings_reading"),
+    ("performance_reading", "reservations_reading"),
     [
-        ("verified", "failed_poll"),
-        ("failed_probe", "failed_poll"),
-        ("failed_poll", "failed_poll"),
         ("verified", "unavailable_reservations"),
+        ("failed_probe", "unavailable_reservations"),
+        ("failed_poll", "failed_poll"),
     ],
 )
 def test_upload_headroom_refresh_preserves_reservation_timestamp_on_failure(
-    server, desktop, performance_reading, settings_reading
+    server, desktop, performance_reading, reservations_reading
 ):
     _, page = desktop
     login(page, server.url)
     snapshot = measured_snapshot(page, server)
     storage = snapshot["resource_summary"]["storage"]
     gib = 1024**3
-    management = page.request.get(server.url + "/api/v1/settings").json()
-    management["stats"].update(
+    snapshot["management_stats"].update(
         staging_reserved_bytes=2 * gib,
         staging_budget_bytes=8 * gib,
         disk_capacity={
@@ -1654,15 +1672,6 @@ def test_upload_headroom_refresh_preserves_reservation_timestamp_on_failure(
     )
     refreshed = False
 
-    def settings(route):
-        if refreshed and settings_reading == "unavailable_reservations":
-            route.fulfill(
-                json=management
-                | {"stats": management["stats"] | {"staging_reserved_bytes": None}}
-            )
-        else:
-            route.fulfill(status=503 if refreshed else 200, json=management)
-
     def performance(route):
         if refreshed and performance_reading == "failed_poll":
             route.fulfill(status=503, json={"detail": ""})
@@ -1670,7 +1679,6 @@ def test_upload_headroom_refresh_preserves_reservation_timestamp_on_failure(
             route.fulfill(json=snapshot)
 
     page.clock.install()
-    page.route("**/api/v1/settings", settings)
     page.route("**/api/v1/performance", performance)
     page.goto(server.url + "/?view=performance")
     page.get_by_role("tab", name="Server resources", exact=True).click()
@@ -1710,6 +1718,9 @@ def test_upload_headroom_refresh_preserves_reservation_timestamp_on_failure(
             "headroom_bytes": 20 * gib if probe_available else None,
         },
     }
+    if reservations_reading == "unavailable_reservations":
+        snapshot["management_stats"].pop("disk_capacity", None)
+        snapshot["management_stats"]["staging_reserved_bytes"] = None
     refreshed = True
     with page.expect_response(lambda r: r.url.endswith("/api/v1/performance")):
         page.clock.fast_forward(5100)
@@ -1720,16 +1731,12 @@ def test_upload_headroom_refresh_preserves_reservation_timestamp_on_failure(
     ).locator("..")
     expect(reservations).to_contain_text("Unavailable")
     expect(staging).not_to_contain_text("2 GiB / 8 GiB")
-    if settings_reading == "unavailable_reservations":
-        expect(headroom).to_have_text("18 GiB")
-        expect(filesystem_free).to_have_text("72 GiB")
-    else:
-        expect(headroom).to_have_text(
-            "20 GiB" if performance_reading == "verified" else "Unavailable"
-        )
-        expect(filesystem_free).to_have_text(
-            "Unavailable" if performance_reading == "failed_poll" else "63 GiB"
-        )
+    expect(headroom).to_have_text(
+        "20 GiB" if performance_reading == "verified" else "Unavailable"
+    )
+    expect(filesystem_free).to_have_text(
+        "Unavailable" if performance_reading == "failed_poll" else "63 GiB"
+    )
     if performance_reading != "failed_poll":
         media = page.get_by_role("region", name="Disk and caches", exact=True)
         expect(
@@ -1738,12 +1745,12 @@ def test_upload_headroom_refresh_preserves_reservation_timestamp_on_failure(
 
 
 @pytest.mark.parametrize(
-    ("pending_source", "sample_age_seconds"),
-    [("settings", 0), ("performance", 0), ("performance", 6)],
-    ids=["settings-pending", "performance-pending", "older-performance-sample"],
+    ("stale_target", "sample_age_seconds"),
+    [("management", 0), ("performance", 0), ("performance", 6)],
+    ids=["management-age", "performance-pending", "older-performance-sample"],
 )
 def test_upload_headroom_expires_with_refresh_pending(
-    server, desktop, pending_source, sample_age_seconds
+    server, desktop, stale_target, sample_age_seconds
 ):
     _, page = desktop
     login(page, server.url)
@@ -1752,9 +1759,10 @@ def test_upload_headroom_expires_with_refresh_pending(
     summary["sampled_at"] = snapshot["server"]["at"] - sample_age_seconds
     storage = summary["storage"]
     gib = 1024**3
-    management = page.request.get(server.url + "/api/v1/settings").json()
-    management["stats"].update(
-        staging_sampled_at=management["stats"]["reported_at"] - 7,
+    snapshot["management_stats"].update(
+        staging_sampled_at=snapshot["reported_at"] - 7,
+        disk_sampled_at=snapshot["reported_at"]
+        - (7 if stale_target == "management" else sample_age_seconds),
         staging_reserved_bytes=2 * gib,
         staging_budget_bytes=8 * gib,
         disk_capacity={
@@ -1762,23 +1770,33 @@ def test_upload_headroom_expires_with_refresh_pending(
             "effective": {**storage["cache"]["effective"], "headroom_bytes": 18 * gib},
         },
     )
+    if stale_target == "management":
+        # When management disk_capacity expires, fall back to fresh cache storage.
+        storage["cache"] = {
+            **storage["cache"],
+            "filesystem": {**storage["cache"]["filesystem"], "free_bytes": 63 * gib},
+            "backing": {
+                **storage["cache"]["backing"],
+                "available": False,
+                "free_bytes": None,
+            },
+            "effective": {
+                "available": False,
+                "total_bytes": None,
+                "free_bytes": None,
+                "headroom_bytes": None,
+            },
+        }
     refreshing = False
     held_requests = []
 
-    def settings(route):
-        if refreshing and pending_source == "settings":
-            held_requests.append(route)
-        else:
-            route.fulfill(status=503 if refreshing else 200, json=management)
-
     def performance(route):
-        if refreshing and pending_source == "performance":
+        if refreshing:
             held_requests.append(route)
         else:
             route.fulfill(json=snapshot)
 
     page.clock.install()
-    page.route("**/api/v1/settings", settings)
     page.route("**/api/v1/performance", performance)
     page.goto(server.url + "/?view=performance")
     page.get_by_role("tab", name="Server resources", exact=True).click()
@@ -1796,47 +1814,32 @@ def test_upload_headroom_expires_with_refresh_pending(
     ).locator("..")
     expect(reservations).to_contain_text("2 GiB / 8 GiB")
     original_time = reservation_time.inner_text()
-    if pending_source == "settings":
-        # Continue reporting the visible filesystem when its backing probe fails.
-        storage["cache"] = {
-            **storage["cache"],
-            "filesystem": {**storage["cache"]["filesystem"], "free_bytes": 63 * gib},
-            "backing": {
-                **storage["cache"]["backing"],
-                "available": False,
-                "free_bytes": None,
-            },
-            "effective": {
-                "available": False,
-                "total_bytes": None,
-                "free_bytes": None,
-                "headroom_bytes": None,
-            },
-        }
 
     try:
         refreshing = True
-        with page.expect_request(f"**/api/v1/{pending_source}"):
+        with page.expect_request("**/api/v1/performance"):
             page.clock.fast_forward(5100)
-        if pending_source == "settings":
-            expect(headroom).to_have_text("18 GiB")
-        else:
-            expect(headroom).to_have_text("25 GiB")
-        page.clock.fast_forward(10_100 - sample_age_seconds * 1000)
-        assert held_requests
-        expect(headroom).to_have_text("Unavailable")
+        expect(headroom).to_have_text("18 GiB")
         details = page.get_by_role("region", name="Filesystem measurement details")
         filesystem_free = (
             details.get_by_text("Free on the upload filesystem", exact=True)
             .locator("..")
             .get_by_role("definition")
         )
-        expect(filesystem_free).to_have_text(
-            "63 GiB" if pending_source == "settings" else "Unavailable"
-        )
-        expect(reservation_time).to_have_text(original_time)
-        expect(reservations).to_contain_text("Unavailable")
-        if pending_source == "performance":
+        if stale_target == "management":
+            page.clock.fast_forward(3100)
+            assert held_requests
+            expect(headroom).to_have_text("Unavailable")
+            expect(reservation_time).to_have_text(original_time)
+            expect(reservations).to_contain_text("Unavailable")
+            expect(filesystem_free).to_have_text("63 GiB")
+        else:
+            page.clock.fast_forward(10_100 - sample_age_seconds * 1000)
+            assert held_requests
+            expect(headroom).to_have_text("Unavailable")
+            expect(filesystem_free).to_have_text("Unavailable")
+            expect(reservation_time).to_have_text(original_time)
+            expect(reservations).to_contain_text("Unavailable")
             # A successful response delayed past its deadline cannot revive the reading.
             page.clock.fast_forward(5300 + sample_age_seconds * 1000)
             storage["data"] = {
@@ -1986,6 +1989,10 @@ def test_overview_library_and_server_resources_are_separate(
         key: management["stats"][key]
         for key in ("files", "folders", "total_bytes", "trashed_files", "trashed_bytes")
     }
+    snapshot["management_stats"].update(
+        staging_reserved_bytes=1024**2,
+        staging_budget_bytes=8 * 1024**2,
+    )
     page.route("**/api/v1/performance", lambda route: route.fulfill(json=snapshot))
     page.goto(server.url + "/?view=performance")
     expect(files.locator("dt")).to_have_text(
@@ -2021,20 +2028,21 @@ def test_overview_library_and_server_resources_are_separate(
     expect(staging).to_contain_text("1 MiB / 8 MiB")
 
 
-def test_management_statistics_poll_only_while_resources_are_open(server, desktop):
+def test_management_statistics_do_not_poll_settings_from_performance(server, desktop):
     _, page = desktop
     login(page, server.url)
     snapshot = measured_snapshot(page, server)
     snapshot["drive"] = {"files": 17, "folders": 3, "total_bytes": 1024}
-    management = page.request.get(server.url + "/api/v1/settings").json()
+    snapshot["management_stats"].update(
+        staging_reserved_bytes=1024**2, staging_budget_bytes=8 * 1024**2
+    )
     settings_calls = []
 
-    def settings(route):
-        settings_calls.append(route.request.url)
-        route.fulfill(json=management)
-
     page.clock.install()
-    page.route("**/api/v1/settings", settings)
+    page.route(
+        "**/api/v1/settings",
+        lambda route: (settings_calls.append(route.request.url), route.continue_()),
+    )
     page.route("**/api/v1/performance", lambda route: route.fulfill(json=snapshot))
     page.goto(server.url + "/?view=performance")
     expect(page.get_by_role("tab", name="Overview", exact=True)).to_be_visible()
@@ -2049,13 +2057,17 @@ def test_management_statistics_poll_only_while_resources_are_open(server, deskto
     page.get_by_role("tab", name="Server resources", exact=True).click()
     staging = page.get_by_role("region", name="Temporary upload storage")
     expect(staging).to_contain_text("Upload reservations checked")
-    assert len(settings_calls) == 1
-    management["stats"].update(
+    expect(staging).to_contain_text("1 MiB / 8 MiB")
+    assert not settings_calls
+    snapshot["management_stats"].update(
         staging_reserved_bytes=2 * 1024**2, staging_budget_bytes=8 * 1024**2
     )
-    page.clock.fast_forward(5100)
+    with page.expect_response(
+        lambda response: response.url.endswith("/api/v1/performance")
+    ):
+        page.clock.fast_forward(5100)
     expect(staging).to_contain_text("2 MiB / 8 MiB")
-    assert len(settings_calls) == 2
+    assert not settings_calls
     snapshot["drive"]["files"] = 23
     page.get_by_role("tab", name="Overview", exact=True).click()
     with page.expect_response(
@@ -2063,7 +2075,7 @@ def test_management_statistics_poll_only_while_resources_are_open(server, deskto
     ):
         page.clock.fast_forward(5100)
     expect(files).to_have_text("23")
-    assert len(settings_calls) == 2
+    assert not settings_calls
 
     page.goto(server.url + "/?view=storage")
     expect(page.get_by_role("heading", name="Backups", exact=True)).to_be_visible()
@@ -2072,4 +2084,43 @@ def test_management_statistics_poll_only_while_resources_are_open(server, deskto
             lambda request: request.url.endswith("/api/v1/status")
         ):
             page.clock.fast_forward(5100)
-    assert len(settings_calls) == 2
+    assert not settings_calls
+
+
+def test_failed_custom_history_range_does_not_retry_automatically(server, desktop):
+    _, page = desktop
+    login(page, server.url)
+    snapshot = measured_snapshot(page, server)
+    history_calls = []
+
+    def fail_history(route):
+        history_calls.append(route.request.url)
+        route.fulfill(status=503, json={"detail": "History store unavailable"})
+
+    page.clock.install()
+    page.route("**/api/v1/performance", lambda route: route.fulfill(json=snapshot))
+    page.route("**/api/v1/performance/history?*", fail_history)
+    page.goto(server.url + "/?view=performance")
+    page.get_by_label("Time range", exact=True).select_option("custom")
+    history_calls.clear()
+    page.get_by_role("button", name="Apply Range", exact=True).click()
+    error = page.locator(".performance-history-error")
+    expect(error).to_contain_text("History store unavailable")
+    expect(error).not_to_contain_text("Retrying automatically.")
+    assert len(history_calls) == 1
+
+    page.clock.fast_forward(15_100)
+    assert len(history_calls) == 1
+
+
+def test_preloads_cache_settings_link_opens_cache_section(server, desktop):
+    _, page = desktop
+    login(page, server.url)
+    page.goto(server.url + "/?view=preloads")
+    link = page.get_by_role("link", name="Cache settings", exact=True)
+    expect(link).to_have_attribute("href", "/?view=settings&section=cache")
+    link.click()
+    expect(
+        page.get_by_role("heading", name="Cache and preloading", exact=True)
+    ).to_be_visible()
+    assert "section=cache" in page.url

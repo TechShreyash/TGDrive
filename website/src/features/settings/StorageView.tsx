@@ -22,6 +22,7 @@ import {
     useManualRefresh,
     type RefreshNotice,
 } from "../../shared/useManualRefresh";
+import { usePolledResource } from "../../shared/usePolledResource";
 import ChannelBackup from "../backup/ChannelBackup";
 import { transfers, uploadBackupState } from "../transfers/transfers";
 import "./StorageView.css";
@@ -87,20 +88,12 @@ export default function StorageView({
         }, "Backup status refreshed.");
     useEffect(() => {
         mounted.current = true;
-        const controller = new AbortController();
-        let timer: ReturnType<typeof setTimeout>;
-        const poll = async () => {
-            await load(controller.signal);
-            if (!controller.signal.aborted) timer = setTimeout(poll, 5000);
-        };
-        void poll();
         return () => {
             mounted.current = false;
             ++generation.current;
-            controller.abort();
-            clearTimeout(timer);
         };
-    }, [load]);
+    }, []);
+    usePolledResource(load, 5000);
     const uploadItems = useSyncExternalStore(
         transfers.subscribe,
         transfers.snapshot,

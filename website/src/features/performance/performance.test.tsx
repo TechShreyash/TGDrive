@@ -9,19 +9,16 @@ import {
     cachedFileLabel,
     currentPreloadJobs,
 } from "./Preloads";
+import { loadPoints, queueWait, recentSamples } from "./TelegramAccountsTab";
 import {
-    httpRates,
-    loadPoints,
-    queueWait,
-    recentSamples,
     samplesInWindow,
     nearestSampleAt,
-    customHistoryBounds,
     historyDuration,
-    UsageMeter,
     metricSegments,
     metricCeiling,
-} from "./PerformancePanel";
+} from "./MetricChart";
+import { UsageMeter } from "./UsageMeter";
+import { customHistoryBounds } from "./performanceReadings";
 import StreamMemoryFact from "./StreamMemoryFact";
 import {
     GIB,
@@ -444,26 +441,6 @@ describe("cache coverage and observed queue estimates", () => {
             { at: 300 },
             { at: 301 },
         ]);
-        expect(
-            httpRates([
-                {
-                    at: 0,
-                    upload_bytes: 0,
-                    download_bytes: 0,
-                    requests: 0,
-                    active: 0,
-                    errors: 0,
-                },
-                {
-                    at: 300,
-                    upload_bytes: 100,
-                    download_bytes: 100,
-                    requests: 1,
-                    active: 0,
-                    errors: 0,
-                },
-            ]),
-        ).toEqual([]);
     });
     it("does not invent resource utilization when the limit is unavailable", () => {
         const html = renderToStaticMarkup(
@@ -617,29 +594,6 @@ describe("cache coverage and observed queue estimates", () => {
         expect(loadPoints([], "active", 5)).toBe("");
     });
     it("uses measured byte differences and real sample spacing for throughput", () => {
-        const sample = (
-            at: number,
-            download_bytes: number,
-            upload_bytes: number,
-        ) => ({
-            at,
-            download_bytes,
-            upload_bytes,
-            requests: 1,
-            active: 0,
-            errors: 0,
-        });
-        expect(
-            httpRates([
-                sample(0, 0, 0),
-                sample(2, 200, 40),
-                sample(5, 500, 100),
-            ]),
-        ).toEqual([
-            { at: 2, active: 100, queued: 20 },
-            { at: 5, active: 100, queued: 20 },
-        ]);
-        expect(httpRates([sample(5, 500, 100), sample(6, 0, 0)])).toEqual([]);
         expect(
             loadPoints(
                 [

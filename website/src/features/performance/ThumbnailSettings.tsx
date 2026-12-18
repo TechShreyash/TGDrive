@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, Fieldset } from "@mantine/core";
 import { Image, RefreshCw } from "lucide-react";
 import { errorMessage, request } from "../../shared/api";
 import { ErrorNotice, Modal, Spinner } from "../../shared/components";
 import { formatBytes } from "../../shared/types";
+import { usePolledResource } from "../../shared/usePolledResource";
 import "./ThumbnailSettings.css";
 
 export type ThumbnailRebuild = {
@@ -51,44 +52,31 @@ export default function ThumbnailSettings({
     const generation = useRef(0);
     useEffect(() => {
         mounted.current = true;
-        const controller = new AbortController();
-        let timer: ReturnType<typeof setTimeout>;
-        const poll = async () => {
-            let delay = 2000;
-            if (!action.current) {
-                const id = ++generation.current;
-                try {
-                    const value = await request<ThumbnailRebuild>(
-                        endpoint,
-                        undefined,
-                        {
-                            signal: controller.signal,
-                            timeoutMs: 15000,
-                        },
-                    );
-                    if (
-                        !controller.signal.aborted &&
-                        id === generation.current
-                    ) {
-                        setState(value);
-                        setLoadError("");
-                    }
-                    delay = value.status === "running" ? 2000 : 10000;
-                } catch (cause) {
-                    if (!controller.signal.aborted && id === generation.current)
-                        setLoadError(errorMessage(cause));
-                }
-            }
-            if (!controller.signal.aborted) timer = setTimeout(poll, delay);
-        };
-        void poll();
         return () => {
             mounted.current = false;
-            controller.abort();
-            clearTimeout(timer);
             ++generation.current;
         };
-    }, [refresh]);
+    }, []);
+    const poll = useCallback(async (signal: AbortSignal) => {
+        if (action.current) return 2000;
+        const id = ++generation.current;
+        try {
+            const value = await request<ThumbnailRebuild>(endpoint, undefined, {
+                signal,
+                timeoutMs: 15000,
+            });
+            if (!signal.aborted && id === generation.current) {
+                setState(value);
+                setLoadError("");
+            }
+            return value.status === "running" ? 2000 : 10000;
+        } catch (cause) {
+            if (!signal.aborted && id === generation.current)
+                setLoadError(errorMessage(cause));
+            return 2000;
+        }
+    }, []);
+    usePolledResource(poll, 10000, true, refresh);
     const change = async (cancel = false) => {
         if (demoMode || action.current) return;
         action.current = true;

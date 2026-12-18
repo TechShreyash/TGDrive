@@ -53,16 +53,16 @@ SYSTEM_OPERATIONS: dict[str, OperationDetails] = {
     SystemOperation.BACKUP_NOW: OperationDetails(
         "Backups",
         "TGDrive confirmed a backup.",
-        "Review the restore point in Storage & Backups.",
+        "Review the restore point in Backups.",
         "TGDrive could not confirm the requested backup.",
-        "Check the backup status in Storage & Backups before trying again.",
+        "Check the backup status in Backups before trying again.",
     ),
     SystemOperation.BACKUP_CONFIGURE: OperationDetails(
         "Backups",
         "Channel Backup was configured.",
-        "Follow the first backup in Storage & Backups.",
+        "Follow the first backup in Backups.",
         "Channel Backup could not be configured.",
-        "Check the backup bot and channel permissions in Storage & Backups.",
+        "Check the backup bot and channel permissions in Backups.",
     ),
     SystemOperation.CONNECTION_CHECK: OperationDetails(
         "Connections",
@@ -81,16 +81,19 @@ SYSTEM_OPERATIONS: dict[str, OperationDetails] = {
     SystemOperation.BOT_SETTINGS: OperationDetails(
         "Settings",
         "Bot Mode settings were saved.",
-        "Review the current preferences in Bot Mode.",
+        "Review the current preferences under Settings → Transfer limits.",
         "Bot Mode settings could not be saved.",
-        "Check the selected upload folder in Bot Mode and try again.",
+        (
+            "Check the selected upload folder under Settings → Transfer limits "
+            "and try again."
+        ),
     ),
     SystemOperation.PERFORMANCE_SETTINGS: OperationDetails(
         "Settings",
         "Performance settings were saved.",
-        "Review the current values in Performance Settings.",
+        "Review the current values in Settings.",
         "Performance settings could not be saved.",
-        "Refresh Performance Settings and check the values before saving.",
+        "Refresh Settings and check the values before saving.",
     ),
     SystemOperation.CLEAR_PRELOAD_CACHE: OperationDetails(
         "Maintenance",
@@ -123,7 +126,7 @@ TRANSFER_DIAGNOSTICS = {
     ),
     "RECOVERY_REQUIRED": (
         "Storage recovery is required.",
-        "Follow the recovery guidance in Storage & Backups.",
+        "Follow the recovery guidance in Backups.",
     ),
     "DATABASE_UNAVAILABLE": (
         "The database was unavailable.",
@@ -159,7 +162,7 @@ TRANSFER_DIAGNOSTICS = {
     ),
     "CHECKPOINT_FAILED": (
         "The backup checkpoint could not be confirmed.",
-        "Check Storage & Backups before retrying.",
+        "Check Backups before retrying.",
     ),
     "TRANSPORT_INTERRUPTED": (
         "The connection was interrupted.",

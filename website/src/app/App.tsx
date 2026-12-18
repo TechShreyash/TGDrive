@@ -2376,7 +2376,7 @@ export default function App() {
         <ErrorNotice message="Logs are available to the owner." />
     ) : (
         <Suspense fallback={<OwnerPageLoading />}>
-            <OwnerLogs />
+            <OwnerLogs onNotice={notify} />
         </Suspense>
     );
     if (config.recovery_only && !isPublic)

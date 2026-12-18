@@ -58,7 +58,7 @@ RECOVERY_REQUIRED_DETAIL = (
     "Preserve its local data and recover the latest Telegram checkpoint."
 )
 CHANNEL_RECOVERY_PAUSED_DETAIL = (
-    "Channel recovery has paused file changes. Open Storage & Backups."
+    "Channel recovery has paused file changes. Open Backups."
 )
 
 
