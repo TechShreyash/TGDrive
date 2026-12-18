@@ -26,7 +26,7 @@ while IFS= read -r -d '' path; do
             printf '%s\0' tests/browser/test_browser_zip_preview.py ;;
         website/src/features/previews/MarkdownPreview*)
             printf '%s\0' tests/browser/test_browser_document_previews.py ;;
-        website/src/features/previews/pdf/*|tgdrive/web/pdf_progress.py|website/scripts/patch-pdf-worker.js|website/scripts/pdfjs-assets.ts)
+        website/src/features/previews/pdf/*|website/scripts/patch-pdf-worker.js|website/scripts/pdfjs-assets.ts)
             printf '%s\0' tests/browser/test_browser_pdf_{features,ranges,resume}.py ;;
         website/src/features/previews/video/*|website/src/features/previews/Preview.*|website/scripts/movi-*|website/scripts/patch-movi-player.js)
             printf '%s\0' tests/browser/test_browser_player_{controls,gestures,mobile,resume,settings}.py ;;&
@@ -36,7 +36,11 @@ while IFS= read -r -d '' path; do
             printf '%s\0' tests/browser/test_browser_thumbnail_rebuild.py ;;&
         tgdrive/media/preloading.py|website/src/features/performance/Preloads*)
             printf '%s\0' tests/browser/test_browser_preloads.py ;;&
-        website/src/features/previews/*|tgdrive/web/video_progress.py|tgdrive/media/*)
+        tgdrive/web/reader_progress.py|tgdrive/storage/reader_progress.py|\
+        website/src/features/previews/ReaderProgress*|\
+        website/src/features/previews/*ProgressBackend*|website/src/features/previews/progressSchema*)
+            printf '%s\0' tests/browser/test_browser_{player_resume,pdf_resume}.py ;;&
+        website/src/features/previews/*|tgdrive/media/*)
             printf '%s\0' tests/browser/test_browser_{player_controls,player_resume,pdf_ranges}.py ;;
         website/src/features/transfers/TransferHistory*|website/src/features/transfers/transferHistory*|tgdrive/transfers/task_history*.py)
             printf '%s\0' tests/browser/test_browser_transfer_pagination.py ;;&

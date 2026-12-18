@@ -29,11 +29,10 @@ import {
 import { guardVideoPosterSeek, loadVideoPoster } from "./videoPoster";
 import {
     createReaderProgress,
-    formatVideoTime,
-    savedVideoResumeTime,
     type ReaderProgress,
     type ReaderProgressMode,
 } from "../ReaderProgress";
+import { formatVideoTime, savedVideoResumeTime } from "./videoProgressHelpers";
 import "./AdvancedVideo.css";
 
 export {
@@ -163,6 +162,7 @@ export default function AdvancedVideo({
     const cancelSavedSeek = useRef<(() => void) | null>(null);
     const progressGeneration = useRef(0);
     const readerProgress = useRef<ReaderProgress<"video"> | null>(null);
+    const storageUnavailable = useRef(false);
     const progressAccess = useRef(progressMode);
     progressAccess.current = progressMode;
     const progressActive = useRef(false);
@@ -171,6 +171,12 @@ export default function AdvancedVideo({
     const closingPosition = useRef<
         (() => { time: number; duration: number } | null) | null
     >(null);
+    const handleProgressProblem = (message: string) => {
+        if (message.startsWith("Browser storage is unavailable"))
+            storageUnavailable.current = true;
+        else if (!message) storageUnavailable.current = false;
+        setProgressNotice(message);
+    };
     const closingSnapshot = () => {
         const saved = closingPosition.current?.();
         return saved
@@ -181,7 +187,6 @@ export default function AdvancedVideo({
             : undefined;
     };
     const observeProgressActivation = (explicit = false) => {
-        if (progressAccess.current !== "server") return;
         readerProgress.current?.observeActivation(explicit);
     };
     const acceptCurrentProgress = (manual = false) => {
@@ -192,14 +197,10 @@ export default function AdvancedVideo({
         scopeNeedsChoice.current = false;
         decide("ready");
         setContinueTime(null);
-        setProgressNotice("");
-        if (progressAccess.current === "server" && playbackHasStarted.current) {
-            void readerProgress.current?.start();
-        }
+        if (!storageUnavailable.current) setProgressNotice("");
         if (
-            (progressAccess.current === "share" ||
-                progressAccess.current === "demo") &&
-            (manual || playbackHasStarted.current)
+            playbackHasStarted.current ||
+            (manual && progressAccess.current !== "server")
         )
             void readerProgress.current?.start();
         flushProgress.current?.();
@@ -235,20 +236,18 @@ export default function AdvancedVideo({
         if (changedScope) manualPosition.current = false;
         scopeNeedsChoice.current ||= changedScope;
         knownPosition.current = null;
+        storageUnavailable.current = false;
         decide("pending");
         resumeAppliedPlayer.current = null;
         setContinueTime(null);
-        const progress =
-            progressMode && progressMode !== "unavailable"
-                ? createReaderProgress({
-                      fileId,
-                      kind: "video",
-                      mode: progressMode,
-                      onProblem: setProgressNotice,
-                  })
-                : null;
+        const progress = createReaderProgress({
+            fileId,
+            kind: "video",
+            mode: progressMode,
+            onProblem: handleProgressProblem,
+        });
         readerProgress.current = progress;
-        if (progressMode === "server" && progress) {
+        if (progressMode === "server") {
             if (manualPosition.current) {
                 acceptCurrentProgress();
             } else {
@@ -277,10 +276,7 @@ export default function AdvancedVideo({
                         }
                     });
             }
-        } else if (
-            (progressMode === "share" || progressMode === "demo") &&
-            progress
-        ) {
+        } else if (progressMode === "share" || progressMode === "demo") {
             setProgressNotice("");
             void progress
                 .load(controller.signal)
@@ -310,7 +306,7 @@ export default function AdvancedVideo({
             progressGeneration.current++;
             if (readerProgress.current === progress)
                 readerProgress.current = null;
-            progress?.close(closingSnapshot());
+            progress.close(closingSnapshot());
             decision.current = "pending";
         };
     }, [fileId, progressMode, progressAttempt]);
@@ -489,12 +485,10 @@ export default function AdvancedVideo({
             const now = performance.now();
             if (!force && now - lastSavedAt < 5000) return;
             const time = finished || player?.ended ? 0 : lastPlayback.time;
-            const access = progressAccess.current;
-            if (access === "server" || access === "share" || access === "demo")
-                void readerProgress.current?.save({
-                    position_seconds: time,
-                    duration_seconds: lastPlayback.duration,
-                });
+            void readerProgress.current?.save({
+                position_seconds: time,
+                duration_seconds: lastPlayback.duration,
+            });
             lastSavedAt = now;
         };
         const startWatching = (played = false) => {
@@ -520,17 +514,12 @@ export default function AdvancedVideo({
             if (
                 firstWatch &&
                 decision.current === "ready" &&
+                !storageUnavailable.current &&
                 progressAccess.current !== null &&
                 progressAccess.current !== "unavailable"
             )
                 setProgressNotice("");
-            if (
-                decision.current === "ready" &&
-                playbackHasStarted.current &&
-                (progressAccess.current === "server" ||
-                    progressAccess.current === "share" ||
-                    progressAccess.current === "demo")
-            )
+            if (decision.current === "ready" && playbackHasStarted.current)
                 void readerProgress.current?.start();
             finished = false;
             if (decision.current === "ready") setContinueTime(null);

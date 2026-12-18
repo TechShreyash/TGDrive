@@ -14,6 +14,7 @@ from tgdrive.storage.catalog_session import CatalogSession
 from tgdrive.storage.reader_progress import (
     MAX_SUMMARY_FILES,
     SAVE_INTERVAL_SECONDS,
+    ReaderKind,
     ReaderProgressError,
     check_interval,
     check_writer,
@@ -31,7 +32,7 @@ class CatalogProgressDomain:
         self._graph = graph
 
     def _progress_node(
-        self, item_id: str, *, kind: str, write: bool = False
+        self, item_id: str, *, kind: ReaderKind, write: bool = False
     ) -> dict[str, Any]:
         _validate_id(item_id)
         node, _path, chain = self._graph.resolve("/" + item_id)
@@ -40,7 +41,7 @@ class CatalogProgressDomain:
         ensure_visible(chain)
         if write:
             self._graph.ensure_mutable(chain)
-        validate_progress_state(node, kind=kind)  # type: ignore[arg-type]
+        validate_progress_state(node, kind=kind)
         return node
 
     @staticmethod
@@ -58,7 +59,7 @@ class CatalogProgressDomain:
                 self._progress_node(item_id, kind=spec.kind).get(spec.field)
             )
 
-    def progress_summaries(
+    def reader_progress_summaries(
         self, item_ids: list[str], kind: str = "video"
     ) -> dict[str, dict[str, Any]]:
         spec = reader_spec(kind)

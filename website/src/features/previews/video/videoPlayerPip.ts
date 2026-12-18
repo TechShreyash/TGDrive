@@ -1,6 +1,6 @@
 import pipStyles from "./videoPlayerPip.css?inline";
 import subtitleStyles from "./MovTextRenderer.css?inline";
-import { formatVideoTime } from "../ReaderProgress";
+import { formatVideoTime } from "./videoProgressHelpers";
 import type { MoviElement } from "movi-player/element/slim";
 import {
     pinnedMoviElement,

@@ -2,16 +2,18 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../../shared/api";
 import {
     createReaderProgress,
+    type BrowserStoragePort,
+    type ProgressTransport,
+} from "./ReaderProgress";
+import { pdfResumePage } from "./pdf/pdfProgressHelpers";
+import {
     formatVideoTime,
     loadServerVideoPositions,
-    pdfResumePage,
     readLocalVideoPositions,
     savedVideoResumeTime,
     videoPositionChange,
     VIDEO_POSITION_CHANGED,
-    type BrowserStoragePort,
-    type ProgressTransport,
-} from "./ReaderProgress";
+} from "./video/videoProgressHelpers";
 
 afterEach(() => {
     vi.useRealTimers();
@@ -199,21 +201,25 @@ describe("ReaderProgress local storage adapter and legacy bookmarks", () => {
     });
 
     it("isolates browser-storage errors uniformly without throwing on load, save, pagehide, or close", async () => {
+        const getItem = vi.fn(() => {
+            throw new Error("Storage blocked");
+        });
+        const setItem = vi.fn(() => {
+            throw new Error("Storage full");
+        });
+        const removeItem = vi.fn(() => {
+            throw new Error("Storage blocked");
+        });
+        const claimOwnership = vi.fn(async () => {
+            throw new Error("IDB blocked");
+        });
         const { port } = memoryStoragePort(
             {},
             {
-                getItem: () => {
-                    throw new Error("Storage blocked");
-                },
-                setItem: () => {
-                    throw new Error("Storage full");
-                },
-                removeItem: () => {
-                    throw new Error("Storage blocked");
-                },
-                claimOwnership: async () => {
-                    throw new Error("IDB blocked");
-                },
+                getItem,
+                setItem,
+                removeItem,
+                claimOwnership,
             },
         );
         const problem = vi.fn();
@@ -229,9 +235,11 @@ describe("ReaderProgress local storage adapter and legacy bookmarks", () => {
         await expect(
             reader.load(new AbortController().signal),
         ).resolves.toBeNull();
+        expect(problem).toHaveBeenCalledTimes(1);
         expect(problem).toHaveBeenCalledWith(
             expect.stringContaining("Browser storage is unavailable"),
         );
+        expect(getItem).toHaveBeenCalledTimes(1);
         await expect(reader.start()).resolves.toBeUndefined();
         await expect(
             reader.save({ page_number: 3, page_count: 10 }),
@@ -242,6 +250,8 @@ describe("ReaderProgress local storage adapter and legacy bookmarks", () => {
         expect(() =>
             reader.close({ page_number: 4, page_count: 10 }),
         ).not.toThrow();
+        expect(claimOwnership).not.toHaveBeenCalled();
+        expect(setItem).not.toHaveBeenCalled();
     });
 
     it("does not restore or write final PDF slots when tgdrive.pdf.* storage is blocked", async () => {
@@ -635,6 +645,53 @@ describe("ReaderProgress server lifecycle, close/pagehide, and summaries", () =>
         await vi.advanceTimersByTimeAsync(1);
         expect(attempts).toBe(2);
         expect(problem).toHaveBeenLastCalledWith("");
+        reader.close();
+    });
+
+    it("clamps missing or zero Retry-After on 429 to at least 1s without NaN cooldown", async () => {
+        vi.useFakeTimers();
+        let monotonic = 0;
+        let attempts = 0;
+        const { port } = memoryStoragePort(
+            {},
+            { monotonicNowMs: () => monotonic },
+        );
+        const reader = createReaderProgress({
+            fileId: "file",
+            kind: "video",
+            mode: "server",
+            onProblem: vi.fn(),
+            transport: {
+                ...noopTransport(),
+                beginSession: async () => validSession,
+                save: async (_id, _kind, body) => {
+                    if (++attempts === 1)
+                        throw new ApiError(
+                            "Wait",
+                            429,
+                            "VIDEO_PROGRESS_RATE_LIMITED",
+                        );
+                    return { progress: { ...body, updated_at: 1000 } };
+                },
+            },
+            storage: port,
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        reader.observeActivation();
+        await reader.start();
+        await reader.save({ position_seconds: 1, duration_seconds: 100 });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(attempts).toBe(1);
+
+        await reader.save({ position_seconds: 2, duration_seconds: 100 });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(attempts).toBe(1);
+        monotonic += 4999;
+        await vi.advanceTimersByTimeAsync(4999);
+        expect(attempts).toBe(1);
+        monotonic += 1;
+        await vi.advanceTimersByTimeAsync(1);
+        expect(attempts).toBe(2);
         reader.close();
     });
 });

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import time
 from contextlib import contextmanager
-from typing import Any
+from typing import Any, Literal
 
 from pymongo import ASCENDING
 
@@ -425,8 +425,8 @@ class MongoStore:
     def reader_progress(self, item_id, kind="video"):
         return self._progress.reader_progress(item_id, kind=kind)
 
-    def progress_summaries(self, item_ids, kind="video"):
-        return self._progress.progress_summaries(item_ids, kind=kind)
+    def reader_progress_summaries(self, item_ids, kind="video"):
+        return self._progress.reader_progress_summaries(item_ids, kind=kind)
 
     def reader_progress_generation(self, item_id, kind="video"):
         return self._progress.generation(item_id, kind=kind)
@@ -437,7 +437,14 @@ class MongoStore:
         )
 
     def save_reader_progress(
-        self, item_id, session_id, sequence, values, *, kind="video", final=False
+        self,
+        item_id: str,
+        session_id: str,
+        sequence: int,
+        values: tuple[float, float] | tuple[int, int],
+        *,
+        kind: Literal["video", "pdf"] = "video",
+        final: bool = False,
     ):
         return self._progress.save(
             item_id,

@@ -6,7 +6,7 @@ import { fetchThumbnail, thumbnailCandidate, thumbnailUrl } from "./thumbnails";
 import {
     formatVideoTime,
     type VideoPosition,
-} from "../previews/ReaderProgress";
+} from "../previews/video/videoProgressHelpers";
 
 export default function FileThumbnail({
     item,

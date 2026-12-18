@@ -419,12 +419,13 @@ progress saves do not advance the catalog revision or independently force a
 backup. Activation restores positions and invalidates writer sessions.
 
 PDF values are strict integers with `1 <= page_number <= page_count <= 10000`;
-the page count is client-provided metadata, not a server decode result. The PDF
-routes use `PDF_PROGRESS_OWNER_ONLY` (`403`), `PDF_PROGRESS_SESSION_CHANGED` and
-`PDF_PROGRESS_SEQUENCE_STALE` (`409`), and `PDF_PROGRESS_RATE_LIMITED` (`429`).
-Video summaries grant no share access, return no writer details and do not fetch
-media. Public/share clients must use their scoped local history rather than
-owner summaries, even when owner cookies are present.
+the page count is client-provided metadata, not a server decode result. Progress
+routes use `VIDEO_PROGRESS_*` or `PDF_PROGRESS_*` error codes matching `kind`:
+`*_OWNER_ONLY` (`403`), `*_REOPEN_REQUIRED`, `*_SESSION_CHANGED` and
+`*_SEQUENCE_STALE` (`409`), and `*_RATE_LIMITED` (`429`).
+`POST /api/v1/progress/summaries` grants no share access, returns no writer
+details and does not fetch media. Public/share clients must use their scoped
+local history rather than owner summaries, even when owner cookies are present.
 
 Thumbnails and posters recheck access on every request, including cache hits
 and `304`, and use `Cache-Control: private, no-cache`. They never download an

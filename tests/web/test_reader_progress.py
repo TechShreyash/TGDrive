@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from tests.support.app_fixtures import app_client as app_client
 from tests.support.app_fixtures import login
 from tests.web.test_demo_admin_auth import ADMIN, VISITOR, auth_client, sign_in
-from tgdrive.web.reader_progress import _worker
+from tgdrive.core.concurrency import owned_worker
 
 ORIGIN = {"Origin": "https://testserver"}
 
@@ -381,6 +381,7 @@ def test_summary_batch_is_bounded_private_and_omits_unavailable_files(app_client
         )
     denied = client.post(route + "?auth=share", json=payload, headers=ORIGIN)
     assert denied.status_code == 403
+    assert denied.json()["code"] == f"{kind.upper()}_PROGRESS_OWNER_ONLY"
     store.set_trashed("/" + identity, True)
     assert client.post(route, json=payload, headers=ORIGIN).json() == {"progress": {}}
 
@@ -409,7 +410,12 @@ def test_public_demo_cannot_read_or_write_owner_progress(
             == (200 if allowed else 403)
         )
         if not allowed:
-            assert read.json()["code"] == f"{kind.upper()}_PROGRESS_OWNER_ONLY"
+            assert (
+                read.json()["code"]
+                == begin.json()["code"]
+                == summaries.json()["code"]
+                == f"{kind.upper()}_PROGRESS_OWNER_ONLY"
+            )
             node = runtime.store.db.nodes.find_one({"_id": identity})
             assert node is not None
             session_field = (
@@ -442,7 +448,7 @@ async def test_cancelled_progress_commit_is_drained_before_return(
     monkeypatch.setattr(store.db.nodes, "update_one", delayed)
     values = (20, 200) if kind == "video" else (2, 3)
     task = asyncio.create_task(
-        _worker(
+        owned_worker(
             store.save_reader_progress,
             identity,
             writer,
