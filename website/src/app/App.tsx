@@ -3388,7 +3388,7 @@ export default function App() {
                     destination={destination}
                     destinationName={destination === "/" ? "My Files" : title}
                     auth={location.auth}
-                    videoProgressMode={
+                    progressMode={
                         isPublic || configLoad !== "ready"
                             ? undefined
                             : demoReadOnly

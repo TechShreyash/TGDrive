@@ -83,30 +83,32 @@ def path(row):
 def test_progress_handoff_rejects_delayed_activation_and_final_save(
     store, kind, filename, older, newer
 ):
-    from tgdrive.storage.video_progress import VideoProgressError
+    from tgdrive.storage.reader_progress import ReaderProgressError
 
     identity = store.add_file("/", filename, 7, 3)["id"]
-    read_progress = getattr(store, f"{kind}_progress")
-    read_generation = getattr(store, f"{kind}_progress_generation")
-    begin = getattr(store, f"begin_{kind}_progress")
-    save = getattr(store, f"save_{kind}_progress")
-    old_writer = begin(identity, read_generation(identity))["session_id"]
-    save(identity, old_writer, 1, *older)
-    delayed_generation = read_generation(identity)
-    writer = begin(identity, delayed_generation)["session_id"]
-    latest = save(identity, writer, 1, *newer)
+    old_writer = store.begin_reader_progress(
+        identity, store.reader_progress_generation(identity, kind), kind=kind
+    )["session_id"]
+    store.save_reader_progress(identity, old_writer, 1, older, kind=kind)
+    delayed_generation = store.reader_progress_generation(identity, kind)
+    writer = store.begin_reader_progress(identity, delayed_generation, kind=kind)[
+        "session_id"
+    ]
+    latest = store.save_reader_progress(identity, writer, 1, newer, kind=kind)
 
-    with pytest.raises(VideoProgressError) as stale_begin:
-        begin(identity, delayed_generation)
-    with pytest.raises(VideoProgressError) as stale_close:
-        save(identity, old_writer, 2, *older, final=True)
+    with pytest.raises(ReaderProgressError) as stale_begin:
+        store.begin_reader_progress(identity, delayed_generation, kind=kind)
+    with pytest.raises(ReaderProgressError) as stale_close:
+        store.save_reader_progress(
+            identity, old_writer, 2, older, kind=kind, final=True
+        )
 
     assert (
         stale_begin.value.code
         == stale_close.value.code
         == (f"{kind.upper()}_PROGRESS_SESSION_CHANGED")
     )
-    assert read_progress(identity) == latest
+    assert store.reader_progress(identity, kind) == latest
 
 
 async def test_pristine_startup_builds_catalog_indexes_once(
@@ -931,7 +933,7 @@ def test_share_listing_copyability_expiry_and_move(store, backend, monkeypatch):
     assert record["name"] == "renamed.txt" and record["copyable"]
     assert reopened.authorize_file(record["path"], token)
     monkeypatch.setattr(
-        "tgdrive.storage.mongo_store._utc_now", lambda: "9999-01-01T00:00:00Z"
+        "tgdrive.storage.store._utc_now", lambda: "9999-01-01T00:00:00Z"
     )
     assert reopened.list_shares() == []
     assert len(reopened.list_shares(include_expired=True)) == 1
@@ -1042,7 +1044,7 @@ def test_protected_share_stays_locked_after_mongo_reopen_and_recovery(store, bac
 def test_shared_file_lookup_revalidates_scope_password_and_expiry(
     store, backend, monkeypatch
 ):
-    from tgdrive.storage import mongo_store
+    import tgdrive.storage.store as store_mod
     from tgdrive.storage.mongo_store import ShareDenied
     from tgdrive.web.share_links import share_password_hasher
 
@@ -1075,7 +1077,7 @@ def test_shared_file_lookup_revalidates_scope_password_and_expiry(
 
     store.update_share(share_id, password_hash=None, expires_at="2099-01-01T00:00:00Z")
     with monkeypatch.context() as expired:
-        expired.setattr(mongo_store, "_utc_now", lambda: "2099-01-01T00:00:00Z")
+        expired.setattr(store_mod, "_utc_now", lambda: "2099-01-01T00:00:00Z")
         with pytest.raises(ShareDenied):
             store.get_file(short_path, share_token=token)
     assert store.get_file(short_path, share_token=token)["message_id"] == 42

@@ -31,13 +31,13 @@ pytestmark = pytest.mark.e2e
 def _seed_position(
     page: Any, server: Server, item_id: str, position_seconds: float = 1.5
 ) -> str:
-    url = server.url + f"/api/v1/files/{item_id}/video-progress"
+    url = server.url + f"/api/v1/files/{item_id}/progress?kind=video"
     begin = page.request.post(
-        url + "/session",
+        server.url + f"/api/v1/files/{item_id}/progress/session?kind=video",
         data={
-            "expected_generation": page.request.get(url + "/session").json()[
-                "generation"
-            ]
+            "expected_generation": page.request.get(
+                server.url + f"/api/v1/files/{item_id}/progress/session?kind=video"
+            ).json()["generation"]
         },
     )
     assert begin.ok, begin.text()

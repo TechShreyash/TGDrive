@@ -15,7 +15,7 @@ from pathlib import Path
 from bson import BSON, Decimal128, json_util
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from tgdrive.storage.mongo_store import MongoStore, catalog_counters
+from tgdrive.storage.portable_catalog import PortableCatalog, catalog_counters
 from tgdrive.storage.store import SCHEMA_VERSION
 
 MAGIC = b"TGDRIVE-BACKUP-2\n"
@@ -50,7 +50,7 @@ def validate_catalog_record(catalog):
         )
     if type(version) is not int or version != SCHEMA_VERSION:
         raise ValueError("Invalid recovery catalog schema")
-    MongoStore._validate_snapshot_metadata(catalog)
+    PortableCatalog.validate_snapshot_metadata(catalog)
     channel = catalog.get("storage_channel_id")
     if type(channel) is not int or not -(1 << 63) <= channel < 0:
         raise ValueError("Invalid recovery source channel")
@@ -96,7 +96,7 @@ def snapshot_catalog(records):
                 raise ValueError(
                     "The recovery database exceeds its record or memory budget"
                 )
-    return MongoStore.validate_snapshot_records(records)
+    return PortableCatalog.validate_snapshot_records(records)
 
 
 def capture_database(backend):

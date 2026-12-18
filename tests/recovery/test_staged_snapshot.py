@@ -23,6 +23,7 @@ from tgdrive.recovery.recovery_file import LegacyRecoveryFile, snapshot_catalog
 from tgdrive.replication.replica_settings import credentials_from_snapshot
 from tgdrive.storage.mongo import MongoBackend
 from tgdrive.storage.mongo_store import MongoStore
+from tgdrive.storage.portable_catalog import PortableCatalog
 
 MAIN = -1001234567890
 BACKUP = -1002234567890
@@ -566,7 +567,7 @@ def test_recovery_paths_validate_without_expanding_components(
             "message_ids": [],
             "pending_message_ids": [],
         }
-        MongoStore._validate_deletion_record(record)
+        PortableCatalog.validate_deletion_record(record)
         snapshot["database"]["deletions"] = [dict(record, _id=record["id"])]
         assert stage(tmp_path, snapshot).file_count == 1
         return
@@ -601,7 +602,7 @@ def test_recovery_paths_validate_without_expanding_components(
             },
         },
     }
-    MongoStore._validate_folder_preparation(record)
+    PortableCatalog.validate_folder_preparation(record)
     snapshot["database"]["preparations"] = [dict(record, _id=record["request_id"])]
     assert stage(tmp_path, snapshot).file_count == 1
 

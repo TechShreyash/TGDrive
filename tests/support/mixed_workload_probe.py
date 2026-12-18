@@ -73,10 +73,12 @@ class MongoCommands(monitoring.CommandListener):
 
 
 def seed(store, registry, nodes, jobs):
+    from tgdrive.storage.portable_catalog import PortableCatalog
+
     for cursor in range(0, nodes, 1000):
         store.db.nodes.insert_many(
             [
-                store._node(
+                PortableCatalog.node_document(
                     f"fixture-{i:06}",
                     "root",
                     f"Fixture {i:06}.txt",

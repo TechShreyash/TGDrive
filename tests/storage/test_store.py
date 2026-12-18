@@ -357,7 +357,7 @@ def test_move_conflicts_skip_or_keep_both_preserving_extension() -> None:
 def test_share_expiry_rotation_revocation_and_trash_are_durable(
     tmp_path, monkeypatch
 ) -> None:
-    import tgdrive.storage.mongo_store as module
+    import tgdrive.storage.store as store_module
 
     store = new_store(tmp_path / "shares.drive")
     folder = store.create_folder("/", "Shared")
@@ -368,7 +368,7 @@ def test_share_expiry_rotation_revocation_and_trash_are_durable(
     assert datetime.fromisoformat(expiry.replace("Z", "+00:00")) > datetime.now(
         UTC
     ) + timedelta(days=6)
-    monkeypatch.setattr(module, "_utc_now", lambda: "9999-01-01T00:00:00Z")
+    monkeypatch.setattr(store_module, "_utc_now", lambda: "9999-01-01T00:00:00Z")
     assert not store.authorize_file(file_path, token)
     monkeypatch.undo()
     token = store.create_share(file_path, expires_at=None)

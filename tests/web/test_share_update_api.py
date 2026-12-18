@@ -62,7 +62,7 @@ def test_label_only_edit_preserves_expiry_and_eventual_access_denial(
         .isoformat(timespec="seconds")
         .replace("+00:00", "Z")
     )
-    monkeypatch.setattr("tgdrive.storage.mongo_store._utc_now", lambda: after_expiry)
+    monkeypatch.setattr("tgdrive.storage.store._utc_now", lambda: after_expiry)
     denied = client.head("/file", params={"path": share["path"], "auth": share["auth"]})
     assert denied.status_code == 403
 

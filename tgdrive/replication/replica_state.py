@@ -17,7 +17,7 @@ from typing import Any
 from bson import json_util
 
 from tgdrive.storage.capacity import measure_capacity, require_headroom
-from tgdrive.storage.mongo_store import MongoStore
+from tgdrive.storage.portable_catalog import PortableCatalog
 
 
 class PrivateRecoveryFileTooLarge(ValueError):
@@ -492,7 +492,7 @@ def parts_in(node):
 
 
 def validate_catalog(catalog):
-    MongoStore._validate_payload(catalog)
+    PortableCatalog.validate_payload(catalog)
 
 
 def remap_catalog(catalog, channel, mapping):

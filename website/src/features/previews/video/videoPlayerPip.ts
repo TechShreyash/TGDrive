@@ -1,6 +1,6 @@
 import pipStyles from "./videoPlayerPip.css?inline";
 import subtitleStyles from "./MovTextRenderer.css?inline";
-import { formatVideoTime } from "./videoWatchProgress";
+import { formatVideoTime } from "../ReaderProgress";
 
 type PipWindow = Window & typeof globalThis;
 type PipOptions = { width?: number; height?: number };

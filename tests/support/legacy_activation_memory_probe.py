@@ -170,6 +170,7 @@ def prepare(args):
     from tgdrive.replication.replica_state import atomic_private
     from tgdrive.storage.mongo import MongoBackend
     from tgdrive.storage.mongo_store import MongoStore
+    from tgdrive.storage.portable_catalog import PortableCatalog
 
     directory = args.prepare.resolve()
     directory.mkdir(mode=0o700, parents=False, exist_ok=False)
@@ -181,7 +182,7 @@ def prepare(args):
         cast(MongoBackend, fake), storage_channel=configured.storage_channel
     )
     fake.db.nodes.insert_many(
-        MongoStore._node(
+        PortableCatalog.node_document(
             f"{index:022d}",
             "root",
             f"f{index}",

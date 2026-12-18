@@ -46,15 +46,13 @@ import { ErrorNotice, Spinner } from "../../../shared/components";
 import { errorMessage } from "../../../shared/api";
 import PageJump from "../PageJump";
 import { useMediaQuery } from "@mantine/hooks";
-import type { VideoProgressMode } from "../video/videoWatchProgress";
 import {
-    createPdfProgressWriter,
-    loadServerPdfPosition,
+    createReaderProgress,
     pdfResumePage,
-    readLocalPdfPosition,
-    createLocalPdfWriter,
     type PdfPosition,
-} from "./pdfProgress";
+    type ReaderProgress,
+    type ReaderProgressMode,
+} from "../ReaderProgress";
 import "./PdfPreview.css";
 
 GlobalWorkerOptions.workerSrc = workerUrl;
@@ -352,7 +350,7 @@ export default function PdfPreview({
     toolbarTarget,
 }: {
     fileId: string;
-    progressMode: VideoProgressMode | null;
+    progressMode: ReaderProgressMode | null;
     url: string;
     name: string;
     size: number;
@@ -376,12 +374,7 @@ export default function PdfPreview({
     const [progressReady, setProgressReady] = useState(false);
     const [progressNotice, setProgressNotice] = useState("");
     const progressRead = useRef<AbortController | null>(null);
-    const progressWriter = useRef<ReturnType<
-        typeof createPdfProgressWriter
-    > | null>(null);
-    const localWriter = useRef<ReturnType<typeof createLocalPdfWriter> | null>(
-        null,
-    );
+    const readerProgress = useRef<ReaderProgress<"pdf"> | null>(null);
     const scrollIntent = useRef<{ top: number; page: number } | null>(null);
     const previousProgressMode = useRef(progressMode);
     const navigated = useRef(false);
@@ -406,20 +399,21 @@ export default function PdfPreview({
         setSavedPage(null);
         setProgressReady(false);
         setProgressNotice("");
-        const writer =
-            progressMode === "server"
-                ? createPdfProgressWriter(fileId, setProgressNotice)
+        const progress =
+            progressMode && progressMode !== "unavailable"
+                ? createReaderProgress({
+                      fileId,
+                      kind: "pdf",
+                      mode: progressMode,
+                      onProblem: setProgressNotice,
+                  })
                 : null;
-        progressWriter.current = writer;
-        const deviceWriter =
-            progressMode === "share" || progressMode === "demo"
-                ? createLocalPdfWriter(fileId, progressMode)
-                : null;
-        localWriter.current = deviceWriter;
+        readerProgress.current = progress;
         if (progressMode === "server" && navigated.current) {
             setProgressReady(true);
-        } else if (progressMode === "server") {
-            void loadServerPdfPosition(fileId, controller.signal)
+        } else if (progressMode === "server" && progress) {
+            void progress
+                .load(controller.signal)
                 .then((saved) => {
                     if (controller.signal.aborted) return;
                     setSavedPage(saved);
@@ -432,59 +426,59 @@ export default function PdfPreview({
                         "Saved PDF page is unavailable. Reading still works; navigate to choose a new saved page.",
                     );
                 });
-        } else if (progressMode === "share" || progressMode === "demo") {
-            try {
-                setSavedPage(readLocalPdfPosition(fileId, progressMode));
-            } catch {
-                setProgressNotice(
-                    "Browser storage is unavailable. Your PDF page cannot be saved on this device.",
-                );
-            }
-            setProgressReady(true);
+        } else if (
+            (progressMode === "share" || progressMode === "demo") &&
+            progress
+        ) {
+            void progress
+                .load(controller.signal)
+                .then((saved) => {
+                    if (controller.signal.aborted) return;
+                    setSavedPage(saved);
+                    setProgressReady(true);
+                })
+                .catch(() => {
+                    if (!controller.signal.aborted) setProgressReady(true);
+                });
         } else if (progressMode === "unavailable") {
             setProgressReady(true);
             setProgressNotice(
                 "PDF resume access could not be checked. Reading still works; reopen the PDF to check again.",
             );
         }
-        const close = (persisted = false) => {
-            const currentWriter = progressWriter.current;
+        const closingSnapshot = () => {
             const count = documentRef.current?.numPages;
             const layout = layoutRef.current;
             if (
-                navigated.current &&
-                restored.current &&
-                count &&
-                layout.pages.length === count
-            ) {
-                const page = scroll.current
-                    ? readingPage(
-                          layout,
-                          scroll.current.scrollTop,
-                          scroll.current.clientHeight,
-                      ) + 1
-                    : currentPage.current;
-                currentPage.current = page;
-                if (currentWriter) {
-                    currentWriter.save(page, count);
-                } else if (deviceWriter) {
-                    try {
-                        const snapshot = {
-                            page_number: page,
-                            page_count: count,
-                            updated_at: Date.now() / 1000,
-                        };
-                        if (persisted) deviceWriter.checkpoint(snapshot);
-                        else deviceWriter.close(snapshot);
-                    } catch {
-                        // Closing must still release PDF.js when storage is blocked.
-                    }
-                }
-            }
-            currentWriter?.close();
-            if (!persisted) deviceWriter?.close();
+                !navigated.current ||
+                !restored.current ||
+                !count ||
+                layout.pages.length !== count
+            )
+                return undefined;
+            const page = scroll.current
+                ? readingPage(
+                      layout,
+                      scroll.current.scrollTop,
+                      scroll.current.clientHeight,
+                  ) + 1
+                : currentPage.current;
+            currentPage.current = page;
+            return { page_number: page, page_count: count };
         };
-        const pagehide = (event: PageTransitionEvent) => close(event.persisted);
+        const close = () => {
+            if (!progress) return;
+            if (readerProgress.current === progress)
+                readerProgress.current = null;
+            progress.close(closingSnapshot());
+        };
+        const pagehide = (event: PageTransitionEvent) => {
+            if (!progress) return;
+            const snapshot = closingSnapshot();
+            if (!event.persisted && readerProgress.current === progress)
+                readerProgress.current = null;
+            progress.pagehide(event.persisted, snapshot);
+        };
         closeProgress.current = close;
         window.addEventListener("pagehide", pagehide);
         return () => {
@@ -501,15 +495,8 @@ export default function PdfPreview({
         scrollIntent.current = null;
         navigated.current = true;
         cancelPageRestore();
-        if (progressWriter.current?.closed)
-            progressWriter.current = createPdfProgressWriter(
-                fileId,
-                setProgressNotice,
-                progressWriter.current.generation,
-            );
-        progressWriter.current?.observeActivation(true);
-        progressWriter.current?.start();
-        void localWriter.current?.start().catch(() => {});
+        readerProgress.current?.observeActivation(true);
+        void readerProgress.current?.start();
     };
     const [zoom, setZoom] = useState<number | null>(null);
     const [passwordChallenge, setPasswordChallenge] = useState<{
@@ -809,29 +796,16 @@ export default function PdfPreview({
         const key = page + ":" + document.numPages;
         if (lastSaved.current === key) return;
         lastSaved.current = key;
-        if (progressMode === "server") {
-            if (progressWriter.current?.closed)
-                progressWriter.current = createPdfProgressWriter(
-                    fileId,
-                    setProgressNotice,
-                    progressWriter.current.generation,
-                );
-            progressWriter.current?.start();
-            progressWriter.current?.save(page, document.numPages);
-        } else if (progressMode === "share" || progressMode === "demo") {
-            const deviceWriter = localWriter.current;
-            if (!deviceWriter) return;
-            void deviceWriter
-                .save({
-                    page_number: page,
-                    page_count: document.numPages,
-                    updated_at: Date.now() / 1000,
-                })
-                .catch(() => {
-                    setProgressNotice(
-                        "Browser storage is unavailable. Your PDF page cannot be saved on this device.",
-                    );
-                });
+        if (
+            progressMode === "server" ||
+            progressMode === "share" ||
+            progressMode === "demo"
+        ) {
+            void readerProgress.current?.start();
+            void readerProgress.current?.save({
+                page_number: page,
+                page_count: document.numPages,
+            });
         }
     }, [current, document, firstPaint, progressReady, progressMode, fileId]);
     const currentSize = sizes.get(current + 1) ?? firstSize;

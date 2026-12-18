@@ -43,7 +43,11 @@ from tgdrive.storage.capacity import (
     require_headroom,
 )
 from tgdrive.storage.mongo import DatabaseUnavailable
-from tgdrive.storage.mongo_store import MongoStore
+from tgdrive.storage.portable_catalog import (
+    PortableCatalog,
+    catalog_counters,
+    mongo_nodes,
+)
 from tgdrive.storage.store import ROOT_ID, SCHEMA_VERSION
 
 MANIFEST = "channel-activation.json"
@@ -308,7 +312,7 @@ def _candidate(settings, candidate):
                 for row in rows:
                     _history([row])
         else:
-            MongoStore._validate_payload(catalog)
+            PortableCatalog.validate_payload(catalog)
         catalog = copy.deepcopy(catalog)
         # Never restore source-channel mutation receipts, including preparation
         # request IDs which could accidentally replay from an old browser tab.
@@ -773,8 +777,6 @@ def _preserve(settings, value, backend):
 
 
 def _mongo_nodes(catalog):
-    from tgdrive.storage.mongo_store import mongo_nodes
-
     return mongo_nodes(catalog)
 
 
@@ -796,12 +798,10 @@ def _inline_nodes(catalog, database):
 
 
 def _database_nodes(rows):
-    from tgdrive.storage.pdf_progress import validate_pdf_state
-    from tgdrive.storage.video_progress import validate_video_state
+    from tgdrive.storage.reader_progress import validate_progress_state
 
     for row in rows:
-        validate_video_state(row)
-        validate_pdf_state(row)
+        validate_progress_state(row)
         # Rebuild derived indexes; saved writer sessions never survive activation.
         values = {key: row[key] for key in ("upload_date", "trashed")}
         if row.get("starred"):
@@ -817,7 +817,7 @@ def _database_nodes(rows):
             if row.get("poster") is not None:
                 values["poster"] = row["poster"]
         values["part_count"] = len(values.get("parts") or [None])
-        yield MongoStore._node(
+        yield PortableCatalog.node_document(
             row["_id"], row["parent_id"], row["name"], row["kind"], **values
         )
 
@@ -882,7 +882,6 @@ def _apply_mongo(settings, value, backend):
             else PasswordHasher().hash(settings.admin_password.get_secret_value())
         )
 
-    from tgdrive.storage.mongo_store import catalog_counters
     from tgdrive.transfers.task_history_index import HISTORY_INDEX
 
     def replace(session):
@@ -953,6 +952,11 @@ def _apply_mongo(settings, value, backend):
             )
         )
         _insert_rows(backend.db.shares, shares, session)
+        counters = (
+            staged.counters
+            if staged is not None
+            else catalog_counters(candidate["catalog"])
+        )
         metadata = {
             "_id": "catalog",
             "schema_version": SCHEMA_VERSION,
@@ -962,11 +966,7 @@ def _apply_mongo(settings, value, backend):
             "storage_channel_id": candidate["catalog"]["storage_channel_id"],
             "generation": (before or {}).get("generation", 0) + 1,
             "replica_activation_id": value["id"],
-            **(
-                staged.counters
-                if staged is not None
-                else catalog_counters(candidate["catalog"])
-            ),
+            **counters,
         }
         backend.db.catalog.replace_one(
             {"_id": "catalog"}, metadata, upsert=True, session=session

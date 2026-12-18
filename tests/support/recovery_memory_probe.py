@@ -43,6 +43,7 @@ from tgdrive.replication.replica import ChannelReplica
 from tgdrive.replication.replica_activation import apply_activation
 from tgdrive.storage.mongo import configure, initialize_if_empty
 from tgdrive.storage.mongo_store import MongoStore
+from tgdrive.storage.portable_catalog import PortableCatalog
 
 ROOT = Path(__file__).resolve().parents[2]
 MAIN, BACKUP, TARGET = -1001234567890, -1002234567890, -1003234567890
@@ -272,7 +273,7 @@ async def probe(args, directory):
         encryption.configure(configured.encryption_key)
         for start in range(1, args.files + 1, 256):
             rows = [
-                MongoStore._node(
+                PortableCatalog.node_document(
                     f"{index:022d}",
                     "root",
                     name(index),

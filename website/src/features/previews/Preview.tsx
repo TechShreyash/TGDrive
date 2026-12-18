@@ -5,7 +5,7 @@ import {
     type FileRequestStatus,
 } from "./fileRequestStatus";
 import AdvancedVideo from "./video/AdvancedVideo";
-import type { VideoProgressMode } from "./video/videoWatchProgress";
+import type { ReaderProgressMode } from "./ReaderProgress";
 import { videoPosterUrl } from "./video/videoPoster";
 import "./Preview.css";
 import "./Reader.css";
@@ -263,13 +263,13 @@ export function previewRetryDelay(status: FileRequestStatus, retries: number) {
 export default function Preview({
     item,
     auth,
-    videoProgressMode,
+    progressMode,
     inFrame = false,
     onClose,
 }: {
     item: DriveItem;
     auth: string;
-    videoProgressMode?: VideoProgressMode;
+    progressMode?: ReaderProgressMode;
     inFrame?: boolean;
     onClose?: () => void;
 }) {
@@ -395,9 +395,9 @@ export default function Preview({
     const kind = nativeKind || (descriptor?.kind === "video" ? "video" : null);
     const supportsProgress = kind === "video" || descriptor?.kind === "pdf";
     const [resolvedProgressMode, setResolvedProgressMode] =
-        useState<VideoProgressMode | null>(null);
+        useState<ReaderProgressMode | null>(null);
     useEffect(() => {
-        if (!supportsProgress || videoProgressMode !== undefined) return;
+        if (!supportsProgress || progressMode !== undefined) return;
         const controller = new AbortController();
         setResolvedProgressMode(null);
         // Share tokens never prove owner identity; check the cookie session separately.
@@ -426,7 +426,7 @@ export default function Preview({
                     setResolvedProgressMode("unavailable");
             });
         return () => controller.abort();
-    }, [supportsProgress, videoProgressMode, auth]);
+    }, [supportsProgress, progressMode, auth]);
     const [loadError, setLoadError] = useState<unknown>(null);
     const [loading, setLoading] = useState(!nativeKind);
     const [attempt, setAttempt] = useState(0);
@@ -986,8 +986,7 @@ export default function Preview({
                                     key={item.id + ":" + attempt}
                                     fileId={item.id}
                                     progressMode={
-                                        videoProgressMode ??
-                                        resolvedProgressMode
+                                        progressMode ?? resolvedProgressMode
                                     }
                                     src={src}
                                     posterUrl={videoPosterUrl(path, auth)}
@@ -1119,8 +1118,7 @@ export default function Preview({
                                     <PdfPreview
                                         fileId={item.id}
                                         progressMode={
-                                            videoProgressMode ??
-                                            resolvedProgressMode
+                                            progressMode ?? resolvedProgressMode
                                         }
                                         url={pdf}
                                         name={item.name}

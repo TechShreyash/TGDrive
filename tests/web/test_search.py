@@ -682,13 +682,15 @@ def test_search_caps_matches_and_reports_the_total(store):
 
 
 def test_search_cap_is_deterministic_and_direct_trash_cannot_consume_it(store):
+    from tgdrive.storage.portable_catalog import PortableCatalog
+
     # Equal upload dates make relevance ties use the existing name order.
     timestamp = datetime(2020, 1, 1, tzinfo=UTC).isoformat()
     rows = []
     for hidden in (True, False):
         prefix = "aaa-hidden" if hidden else "zzz-visible"
         rows.extend(
-            MongoStore._node(
+            PortableCatalog.node_document(
                 f"{prefix}-{index:04}",
                 "root",
                 f"cap result {prefix} {index:04}",

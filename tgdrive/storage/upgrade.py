@@ -140,9 +140,9 @@ def upgrade(backend, settings) -> str | None:
     from tgdrive.storage.mongo_store import (
         _EXPIRED_SHARE_RETENTION,
         _RECORD_RETENTION,
-        MongoStore,
         _expiry_date,
     )
+    from tgdrive.storage.portable_catalog import PortableCatalog
     from tgdrive.storage.store import SCHEMA_VERSION
 
     if not needs_upgrade(backend):
@@ -162,7 +162,7 @@ def upgrade(backend, settings) -> str | None:
         (
             UpdateOne(
                 {"_id": row["_id"]},
-                {"$set": MongoStore._names(row["name"], row["kind"])},
+                {"$set": PortableCatalog.name_fields(row["name"], row["kind"])},
             )
             for row in nodes.find({"parent_id": {"$ne": None}}, {"name": 1, "kind": 1})
         ),
