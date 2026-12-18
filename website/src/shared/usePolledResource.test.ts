@@ -1,19 +1,36 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+    createPolledResource,
     startPolledResource,
+    type PolledResourceHandle,
     type PolledResourceLoader,
+    type PolledResourceOptions,
 } from "./usePolledResource";
 
 let visibility: EventTarget & { hidden: boolean };
 const stops: (() => void)[] = [];
 
-function start(load: PolledResourceLoader, intervalMs: number | null) {
-    const stop = startPolledResource(load, intervalMs);
+function start(
+    load: PolledResourceLoader,
+    intervalMs: number | null,
+    options?: PolledResourceOptions,
+) {
+    const stop = startPolledResource(load, intervalMs, options);
     stops.push(stop);
     return stop;
 }
 
-describe("startPolledResource", () => {
+function create(
+    load: PolledResourceLoader,
+    intervalMs: number | null,
+    options?: PolledResourceOptions,
+): PolledResourceHandle {
+    const handle = createPolledResource(load, intervalMs, options);
+    stops.push(handle.stop);
+    return handle;
+}
+
+describe("usePolledResource", () => {
     beforeEach(() => {
         vi.useFakeTimers();
         visibility = Object.assign(new EventTarget(), { hidden: false });
@@ -34,6 +51,24 @@ describe("startPolledResource", () => {
         expect(load).toHaveBeenCalledTimes(1);
 
         await vi.advanceTimersByTimeAsync(9999);
+        expect(load).toHaveBeenCalledTimes(1);
+
+        await vi.advanceTimersByTimeAsync(1);
+        expect(load).toHaveBeenCalledTimes(2);
+    });
+
+    it("does not fire an immediate duplicate request when intervalMs changes", async () => {
+        const load = vi.fn<PolledResourceLoader>().mockResolvedValue(true);
+        const handle = create(load, 15000);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(load).toHaveBeenCalledTimes(1);
+
+        await vi.advanceTimersByTimeAsync(1000);
+        handle.update(3000);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(load).toHaveBeenCalledTimes(1);
+
+        await vi.advanceTimersByTimeAsync(1999);
         expect(load).toHaveBeenCalledTimes(1);
 
         await vi.advanceTimersByTimeAsync(1);
@@ -73,13 +108,37 @@ describe("startPolledResource", () => {
         expect(load).toHaveBeenCalledTimes(1);
     });
 
-    it("backs off to 5 seconds when load returns false or throws on a live interval", async () => {
+    it("preserves intervalMs on failure unless backoffMs is explicitly provided", async () => {
         const load = vi
             .fn<PolledResourceLoader>()
             .mockResolvedValueOnce(false)
             .mockRejectedValueOnce(new Error("Offline"))
             .mockResolvedValue(true);
-        start(load, 20000);
+        start(load, 60000);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(load).toHaveBeenCalledTimes(1);
+
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(load).toHaveBeenCalledTimes(1);
+
+        await vi.advanceTimersByTimeAsync(54999);
+        expect(load).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(load).toHaveBeenCalledTimes(2);
+
+        await vi.advanceTimersByTimeAsync(59999);
+        expect(load).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(load).toHaveBeenCalledTimes(3);
+    });
+
+    it("uses explicit backoffMs on failure and restores intervalMs on success", async () => {
+        const load = vi
+            .fn<PolledResourceLoader>()
+            .mockResolvedValueOnce(false)
+            .mockRejectedValueOnce(new Error("Offline"))
+            .mockResolvedValue(true);
+        start(load, 20000, { backoffMs: 5000 });
         await vi.advanceTimersByTimeAsync(0);
         expect(load).toHaveBeenCalledTimes(1);
 
@@ -142,7 +201,7 @@ describe("startPolledResource", () => {
 
     it("does not retry static resources (intervalMs === null) on failure or tab switch", async () => {
         const load = vi.fn<PolledResourceLoader>().mockResolvedValueOnce(false);
-        start(load, null);
+        start(load, null, { backoffMs: 5000 });
         await vi.advanceTimersByTimeAsync(0);
         expect(load).toHaveBeenCalledTimes(1);
 

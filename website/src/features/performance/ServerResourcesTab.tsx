@@ -1,7 +1,7 @@
 import { TabsPanel } from "@ui-sdk/react/tabs";
 import { ErrorNotice } from "../../shared/components";
 import SettingHelp from "../../shared/SettingHelp";
-import { formatTimestamp, type ManagementStats } from "../../shared/types";
+import { formatTimestamp } from "../../shared/types";
 import { cachedFileComplete } from "./Preloads";
 import StreamMemoryFact from "./StreamMemoryFact";
 import { UsageMeter } from "./UsageMeter";
@@ -13,25 +13,36 @@ import { measuredNumber } from "./performanceReadings";
 
 export default function ServerResourcesTab({
     snapshot,
+    error,
     snapshotCurrent,
     resourcesCurrent,
-    usageStats,
-    currentUsage,
-    settingsDisk,
-    effectiveUsageError,
+    reservationsCurrent,
+    stagingDiskCurrent,
+    lastReservationSampledAt,
     maxFileSize,
 }: {
     snapshot?: PerformanceSnapshot;
+    error: string;
     snapshotCurrent: boolean;
     resourcesCurrent: boolean;
-    usageStats?: ManagementStats;
-    currentUsage?: ManagementStats;
-    settingsDisk?: ManagementStats;
-    effectiveUsageError: string;
+    reservationsCurrent: boolean;
+    stagingDiskCurrent: boolean;
+    lastReservationSampledAt: number | null;
     maxFileSize?: number;
 }) {
     const cache = snapshot?.cache;
     const database = snapshot?.database;
+    const usageStats = snapshot?.management_stats;
+    const effectiveUsageError = error
+        ? "Upload reservation readings are unavailable. " + error
+        : usageStats?.staging_reserved_bytes === null
+          ? "Upload reservation readings are unavailable."
+          : snapshot && !usageStats
+            ? "Upload reservation readings are unavailable."
+            : "";
+    const currentUsage =
+        reservationsCurrent && !effectiveUsageError ? usageStats : undefined;
+    const stagingDisk = stagingDiskCurrent ? usageStats : undefined;
     const memory = resourcesCurrent ? snapshot?.server.memory : undefined;
     const resourceSummary = resourcesCurrent
         ? snapshot?.resource_summary
@@ -55,11 +66,11 @@ export default function ServerResourcesTab({
             ? null
             : measuredNumber(visibleDisk?.total_bytes);
     const stagingCapacity =
-        settingsDisk?.disk_capacity ?? resourceSummary?.storage.cache;
+        stagingDisk?.disk_capacity ?? resourceSummary?.storage.cache;
     const stagingFilesystemFree = measuredNumber(
         stagingCapacity
             ? stagingCapacity.filesystem.free_bytes
-            : settingsDisk?.free_disk_bytes,
+            : stagingDisk?.free_disk_bytes,
     );
     const stagingFree =
         stagingCapacity?.backing.configured &&
@@ -266,12 +277,12 @@ export default function ServerResourcesTab({
                     </a>
                 </div>
                 <p className="performance-sample-time">
-                    {!usageStats
-                        ? effectiveUsageError
-                            ? "Upload reservation figures unavailable"
-                            : "Loading upload reservations…"
-                        : "Upload reservations checked " +
-                          formatTimestamp(usageStats.staging_sampled_at ?? 0)}
+                    {!snapshot && !error
+                        ? "Loading upload reservations…"
+                        : lastReservationSampledAt != null
+                          ? "Upload reservations checked " +
+                            formatTimestamp(lastReservationSampledAt)
+                          : "Upload reservation figures unavailable"}
                 </p>
                 <ErrorNotice message={effectiveUsageError} />
                 <div className="performance-staging-layout">

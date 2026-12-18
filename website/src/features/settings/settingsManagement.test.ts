@@ -40,9 +40,6 @@ const snapshot = (): ManagementSettings => ({
         active_jobs: 1,
         queued_jobs: 2,
         failed_jobs: 0,
-        staging_budget_bytes: 1000,
-        staging_reserved_bytes: 10,
-        free_disk_bytes: 2000,
     },
 });
 

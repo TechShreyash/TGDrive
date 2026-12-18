@@ -34,11 +34,6 @@ from tgdrive.telegram.channel_state import storage_channel_problem
 from tgdrive.telegram.client_identity import IdentityCache, account_identity
 from tgdrive.telegram.client_pool import ClientStatus
 from tgdrive.telegram.connection_errors import connection_problem
-from tgdrive.transfers.staging import (
-    StagingSnapshot,
-    StorageUnavailable,
-    capture_staging,
-)
 
 logger = logging.getLogger(__name__)
 _PREFLIGHT_LOG = logging.getLogger("tgdrive.private_telegram_preflight")
@@ -62,6 +57,7 @@ class ConnectionVerifier(Protocol):
         api_hash: str,
         row: ManagedClient,
         channel: int,
+        /,
         *,
         identity_cache: IdentityCache | None = None,
         require_pin: bool = True,
@@ -651,12 +647,7 @@ class ConnectionManager:
             applied_revision,
             active,
             cached_names,
-            self._staging_snapshot(),
         )
-
-    def _staging_snapshot(self) -> tuple[int, StagingSnapshot]:
-        manager = getattr(self.runtime, "transfers", None)
-        return self.settings.staging_budget_bytes, capture_staging(manager)
 
     def _snapshot(
         self,
@@ -666,7 +657,6 @@ class ConnectionManager:
         applied_revision: int,
         active: list[dict[str, Any]],
         cached_names: dict[str, dict[str, str | None]],
-        staging: tuple[int, StagingSnapshot],
     ) -> dict[str, Any]:
         active_by_id = {row["id"]: row for row in active}
         clients = []
@@ -723,31 +713,13 @@ class ConnectionManager:
             "storage_channel_error": getattr(
                 self.runtime, "storage_channel_error", None
             ),
-            "stats": self._stats(staging),
+            "stats": self._stats(),
             "recovery": protection_status(store)
             if store is not None and callable(protection_status)
             else None,
         }
 
-    async def usage_stats(
-        self, drive_stats: dict[str, Any] | None = None
-    ) -> dict[str, Any]:
-        """Return staging and local capacity readings without connection identities."""
-        return await asyncio.to_thread(
-            self._stats, self._staging_snapshot(), drive_stats
-        )
-
-    def _stats(
-        self,
-        staging: tuple[int, StagingSnapshot],
-        drive_stats: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        staging_budget, claims = staging
-        staging_sampled_at = time.time()
-        try:
-            staging_reserved, _ = claims.measure()
-        except StorageUnavailable:
-            staging_reserved = None
+    def _stats(self) -> dict[str, Any]:
         store = getattr(self.runtime, "store", None)
         result: dict[str, Any] = {
             "files": 0,
@@ -759,9 +731,7 @@ class ConnectionManager:
         statistics: Callable[[], dict[str, Any]] | None = getattr(
             store, "statistics", None
         )
-        if drive_stats is not None:
-            result.update(drive_stats)
-        elif callable(statistics):
+        if callable(statistics):
             result.update(statistics())
         registry = getattr(self.runtime, "registry", None) or getattr(
             getattr(self.runtime, "transfers", None), "registry", None
@@ -776,26 +746,7 @@ class ConnectionManager:
             active_jobs=counts["running"] + counts["cancelling"],
             queued_jobs=counts["queued"],
             failed_jobs=counts["error"],
-            staging_budget_bytes=staging_budget,
-            staging_reserved_bytes=staging_reserved,
-            staging_sampled_at=staging_sampled_at,
-            free_disk_bytes=None,
         )
-
-        from tgdrive.storage.capacity import measure_capacity
-
-        result["disk_sampled_at"] = time.time()
-        capacity = measure_capacity(
-            self.settings.resolved_cache_dir,
-            probe_directory=getattr(self.settings, "cache_backing_capacity_dir", None),
-        )
-        result["free_disk_bytes"] = (
-            capacity.filesystem.free if capacity.filesystem else None
-        )
-        result["disk_capacity"] = capacity.as_dict(
-            reserve_bytes=self.settings.min_free_bytes
-        )
-        result["reported_at"] = time.time()
         return result
 
     async def _credential_repair(

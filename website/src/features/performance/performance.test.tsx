@@ -18,7 +18,6 @@ import {
     metricCeiling,
 } from "./MetricChart";
 import { UsageMeter } from "./UsageMeter";
-import { customHistoryBounds } from "./performanceReadings";
 import StreamMemoryFact from "./StreamMemoryFact";
 import {
     GIB,
@@ -373,24 +372,6 @@ describe("cache coverage and observed queue estimates", () => {
         expect(historyDuration(225)).toBe("3 min 45 sec");
         expect(historyDuration(3600)).toBe("1 hr");
         expect(historyDuration(90000)).toBe("1 day 1 hr");
-    });
-    it("parses absolute UTC custom bounds and rejects normalized dates, reversed or excessive ranges", () => {
-        const now = Date.parse("2026-10-20T12:00:00Z") / 1000;
-        expect(
-            customHistoryBounds("2026-10-20T10:00", "2026-10-20T11:00", now),
-        ).toEqual({ start: now - 7200, end: now - 3600 });
-        expect(() =>
-            customHistoryBounds("2026-02-30T00:00", "2026-10-20T11:00", now),
-        ).toThrow("valid start");
-        expect(() =>
-            customHistoryBounds("2026-10-20T11:00", "2026-10-20T10:00", now),
-        ).toThrow("after start");
-        expect(() =>
-            customHistoryBounds("2026-09-01T00:00", "2026-10-20T11:00", now),
-        ).toThrow("at most 31");
-        expect(() =>
-            customHistoryBounds("2026-10-20T10:00", "2026-10-21T11:00", now),
-        ).toThrow("future");
     });
     it("plots real timestamp spacing and leaves null readings and source changes as gaps", () => {
         const sample = (

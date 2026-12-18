@@ -2,9 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-import threading
 from datetime import UTC, datetime
-from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import AsyncMock
@@ -37,7 +35,7 @@ from tgdrive.storage.mongo import DatabaseUnavailable, MongoBackend
 from tgdrive.storage.mongo_store import MongoStore
 from tgdrive.telegram.client_identity import IdentityCache
 from tgdrive.transfers.tasks import TransferStatus
-from tgdrive.transfers.uploads import ResumableUploads, UploadError
+from tgdrive.transfers.uploads import ResumableUploads
 from tgdrive.web.app import create_app
 
 TOKEN = "123456:" + "x" * 30
@@ -54,15 +52,14 @@ def managed(tmp_path, monkeypatch):
     runtime.mongo = backend
 
     async def verifier(
-        api_id,
-        api_hash,
+        _api_id,
+        _api_hash,
         row,
-        channel,
+        _channel,
         *,
         identity_cache=None,
         require_pin=True,
     ):
-        del api_id, api_hash, channel, identity_cache, require_pin
         return (
             "storage-bot-" + row.credential.get_secret_value().split(":", 1)[0]
             if row.kind == "bot"
@@ -258,15 +255,14 @@ async def test_delayed_verification_cannot_clear_replacement_channel_error(manag
     release = asyncio.Event()
 
     async def verifier(
-        api_id,
-        api_hash,
-        row,
-        channel,
+        _api_id,
+        _api_hash,
+        _row,
+        _channel,
         *,
         identity_cache=None,
         require_pin=True,
     ):
-        del api_id, api_hash, row, channel, identity_cache, require_pin
         verifying.set()
         await release.wait()
         return name
@@ -922,7 +918,6 @@ async def test_disabling_expired_bot_does_not_reverify_disabled_credentials(mana
         identity_cache=None,
         require_pin=True,
     ):
-        del identity_cache, require_pin
         verified.append(candidate.id)
         assert candidate.credential.get_secret_value() == SECOND_TOKEN
         return "storage-bot-654321"
@@ -956,15 +951,14 @@ async def test_concurrent_managers_cas_after_candidate_verification(managed):
     both = asyncio.Event()
 
     async def verifier(
-        api_id,
-        api_hash,
-        row,
-        channel,
+        _api_id,
+        _api_hash,
+        _row,
+        _channel,
         *,
         identity_cache=None,
         require_pin=True,
     ):
-        del api_id, api_hash, row, channel, identity_cache, require_pin
         nonlocal entered
         entered += 1
         if entered == 2:
@@ -994,15 +988,14 @@ async def test_cancelled_preflight_drains_all_probe_tasks_and_never_saves(manage
     both = asyncio.Event()
 
     async def verifier(
-        api_id,
-        api_hash,
-        row,
-        channel,
+        _api_id,
+        _api_hash,
+        _row,
+        _channel,
         *,
         identity_cache=None,
         require_pin=True,
     ):
-        del api_id, api_hash, row, channel, identity_cache, require_pin
         nonlocal entered, closed
         entered += 1
         if entered == 2:
@@ -1065,99 +1058,6 @@ async def test_premium_login_is_allowed_while_transfers_run(managed):
     assert manager.login_api()[2] == 0
 
 
-async def test_storage_meter_measures_staged_files_off_loop(managed, monkeypatch):
-    manager, runtime, settings, _ = managed
-    staged = settings.resolved_cache_dir / "import.bin"
-    staged.write_bytes(b"some data")
-    await runtime.transfers.registry.create(
-        "downloading",
-        context={"kind": "remote", "local_path": str(staged), "staging_size": 20},
-    )
-    event_loop_thread = threading.get_ident()
-    original = Path.stat
-    failed = False
-
-    def read(path, *args, **kwargs):
-        if path == staged:
-            assert threading.get_ident() != event_loop_thread
-            if failed:
-                raise PermissionError("synthetic inaccessible staging")
-        return original(path, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "stat", read)
-    assert (await manager.snapshot())["stats"]["staging_reserved_bytes"] == 20
-
-    failed = True
-    stats = (await manager.snapshot())["stats"]
-    assert stats["staging_reserved_bytes"] is None
-    assert stats["disk_capacity"]["filesystem"]["available"] is True
-
-
-async def test_storage_meter_reports_shared_claims_until_cleanup(managed):
-    manager, runtime, settings, _ = managed
-    settings.staging_budget_bytes = 100
-    settings.min_free_bytes = 0
-    transfers = runtime.transfers
-    transfers.uploads = uploads = ResumableUploads(settings, transfers)
-    receipt = uploads.create("device.bin", "/", 10)
-    remote = await transfers.registry.create(
-        "downloading", context={"kind": "remote", "staging_size": 20}
-    )
-    workspaces = []
-    for kind, parent_field, size in (
-        ("torrent", "torrent_parent_id", 30),
-        ("extract", "archive_parent_id", 25),
-    ):
-        directory = settings.resolved_cache_dir / kind
-        directory.mkdir()
-        child_path = directory / "member.bin"
-        child_path.write_bytes(b"child")
-        parent = await transfers.registry.create(
-            "uploading",
-            context={
-                "kind": kind,
-                "staging_directory": str(directory),
-                "staging_size": size,
-                "staging_written": 5,
-            },
-        )
-        child = await transfers.registry.create(
-            "queued",
-            context={
-                "kind": "upload",
-                parent_field: parent.id,
-                "local_path": str(child_path),
-                "staging_size": 5,
-            },
-        )
-        workspaces.append((parent, child, child_path))
-    bot = await transfers.registry.create(
-        "downloading",
-        context={"kind": "receiving", "source_kind": "telegram", "staging_size": 5},
-    )
-
-    assert (await manager.snapshot())["stats"]["staging_reserved_bytes"] == 90
-    with pytest.raises(UploadError, match="reserved by other transfers"):
-        uploads.create("too-large.bin", "/", 11)
-    settings.staging_budget_bytes = 89
-    stats = (await manager.snapshot())["stats"]
-    assert (stats["staging_reserved_bytes"], stats["staging_budget_bytes"]) == (90, 89)
-    with pytest.raises(UploadError, match="reserved by other transfers"):
-        uploads.create("too-small-to-fit.bin", "/", 1)
-
-    parent, child, child_path = workspaces[0]
-    await transfers.registry.update(parent.id, status=TransferStatus.CANCELLED)
-    assert (await manager.snapshot())["stats"]["staging_reserved_bytes"] == 90
-    await transfers.registry.update(child.id, status=TransferStatus.CANCELLED)
-    child_path.unlink()
-    child_path.parent.rmdir()
-    assert (await manager.snapshot())["stats"]["staging_reserved_bytes"] == 60
-    await uploads.cancel(receipt["id"])
-    await transfers.registry.update(remote.id, status=TransferStatus.CANCELLED)
-    await transfers.registry.update(bot.id, status=TransferStatus.CANCELLED)
-    assert (await manager.snapshot())["stats"]["staging_reserved_bytes"] == 25
-
-
 @pytest.mark.asyncio
 async def test_stale_completed_receipt_does_not_block_connection_changes(managed):
     manager, runtime, settings, _ = managed
@@ -1170,7 +1070,7 @@ async def test_stale_completed_receipt_does_not_block_connection_changes(managed
         record.status = TransferStatus.COMPLETED
         result = await manager.save(SettingsChange(expected_revision=0, api_id=123))
         assert result["revision"] == 1
-        assert result["stats"]["staging_reserved_bytes"] == 0
+        assert result["stats"]["active_jobs"] == 0
     finally:
         uploads.close()
 
@@ -1500,15 +1400,14 @@ async def test_refresh_checks_all_enabled_saved_clients_bounded_and_isolates_fai
     calls = []
 
     async def verify(
-        _id,
-        _hash,
+        _api_id,
+        _api_hash,
         row,
         _channel,
         *,
         identity_cache=None,
         require_pin=True,
     ):
-        del identity_cache, require_pin
         nonlocal entered, peak
         calls.append(row.id)
         entered += 1
@@ -1592,11 +1491,14 @@ async def test_refresh_cancels_on_close_and_hides_results_after_configuration_ch
     cancelled = asyncio.Event()
 
     async def verify(
-        *_args,
+        _api_id,
+        _api_hash,
+        _row,
+        _channel,
+        *,
         identity_cache=None,
         require_pin=True,
     ):
-        del identity_cache, require_pin
         entered.set()
         try:
             await asyncio.Event().wait()

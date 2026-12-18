@@ -670,16 +670,15 @@ class FixtureLoginClient:
 
 
 async def fixture_verify_connection(
-    api_id,
-    api_hash,
+    _api_id,
+    _api_hash,
     row,
-    channel,
+    _channel,
     *,
     identity_cache=None,
     require_pin=True,
 ):
     """Keep the real private persistence/API; replace only Telegram preflight."""
-    del api_id, api_hash, channel, require_pin
     if row.kind == "user":
         return "synthetic-premium-account"
     prefix = row.credential.get_secret_value().split(":", 1)[0]

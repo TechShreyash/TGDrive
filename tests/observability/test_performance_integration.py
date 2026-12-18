@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import AsyncMock, Mock
@@ -21,7 +22,10 @@ from tgdrive.media.preloading import PreloadManager
 from tgdrive.observability.performance_api import database_snapshot, system_snapshot
 from tgdrive.settings.managed_settings import SettingsProblem
 from tgdrive.settings.performance_preferences import PerformanceSettings
+from tgdrive.storage import capacity as capacity_module
 from tgdrive.telegram.client_pool import ClientPool
+from tgdrive.transfers.tasks import TransferStatus
+from tgdrive.transfers.uploads import ResumableUploads, UploadError
 from tgdrive.web.app import create_app
 
 pytestmark = pytest.mark.usefixtures("mongo_backend")
@@ -98,31 +102,57 @@ async def test_zero_tier_settings_initialize_and_report_disabled_cache(
 
 
 def test_lazy_resource_api_without_telegram_runtime_is_controlled(
-    tmp_path, mongo_backend
+    tmp_path, mongo_backend, monkeypatch
 ):
     settings = make_settings(tmp_path)
+    settings.resolved_cache_dir.mkdir(parents=True, exist_ok=True)
     store = new_store(tmp_path / "drive", backend=mongo_backend)
     runtime = FakeRuntime(store)
     app = create_app(settings, runtime=runtime)
+    probed_cache_dirs = []
+    real_measure = capacity_module.measure_capacity
+
+    def spy_measure(directory, **kwargs):
+        if Path(directory) == settings.resolved_cache_dir:
+            probed_cache_dirs.append(directory)
+        return real_measure(directory, **kwargs)
+
+    monkeypatch.setattr(
+        "tgdrive.observability.performance_api.measure_capacity", spy_measure
+    )
     try:
         with TestClient(app, base_url="https://testserver") as client:
             login(client)
             assert client.get("/api/v1/settings/performance").status_code == 200
             performance = client.get("/api/v1/performance")
             assert performance.status_code == 200
-            assert performance.json()["cache"]["disk"]["available"] is False
-            assert performance.json()["cache"]["files"] == []
-            management_stats = performance.json()["management_stats"]
+            assert getattr(runtime, "connection_manager", None) is None
+            assert len(probed_cache_dirs) == 1
+            body = performance.json()
+            assert body["cache"]["disk"]["available"] is False
+            assert body["cache"]["files"] == []
+            management_stats = body["management_stats"]
             assert management_stats["staging_budget_bytes"] >= 0
             assert "staging_reserved_bytes" in management_stats
             assert "disk_capacity" in management_stats
-            summary = performance.json()["resource_summary"]
+            assert not (set(management_stats) & set(body["drive"]))
+            settings_stats = client.get("/api/v1/settings").json()["stats"]
+            for key in (
+                "staging_budget_bytes",
+                "staging_reserved_bytes",
+                "staging_sampled_at",
+                "disk_sampled_at",
+                "free_disk_bytes",
+                "disk_capacity",
+            ):
+                assert key not in settings_stats
+            summary = body["resource_summary"]
             assert summary["sampled_at"] > 0
             assert set(summary["storage"]) == {"data", "cache"}
             assert "capacity_cores" in summary["cpu"]
             assert "available_bytes" in summary["memory"]
             assert "total_bytes" in summary["storage"]["data"]["effective"]
-            assert performance.json()["server"]["stale_after_seconds"] == 15
+            assert body["server"]["stale_after_seconds"] == 15
             assert client.get("/api/v1/preloads").status_code == 503
             assert client.post("/api/v1/preloads/clear", json={}).status_code == 503
             [event] = client.get("/api/v1/logs").json()["events"]
@@ -172,6 +202,7 @@ def test_prepare_rejects_catalog_generation_change_before_origin_work(
     tmp_path, monkeypatch, mongo_backend
 ):
     settings = make_settings(tmp_path)
+    settings.resolved_cache_dir.mkdir(parents=True, exist_ok=True)
     store = new_store(tmp_path / "drive", backend=mongo_backend)
     file_id = store.add_file("/", "movie.mp4", 77, 1024)["id"]
     runtime = FakeRuntime(store)
@@ -261,3 +292,160 @@ async def test_failed_owner_ceiling_apply_restores_saved_and_effective_policy(
         assert row["document"]["cache_disk_limit_bytes"] is None
     finally:
         await state.preloads.close()
+
+
+def test_performance_staging_meter_measures_staged_files_off_loop(
+    tmp_path, mongo_backend, monkeypatch
+):
+    import threading
+
+    settings = make_settings(tmp_path)
+    settings.resolved_cache_dir.mkdir(parents=True, exist_ok=True)
+    store = new_store(tmp_path / "drive", backend=mongo_backend)
+    runtime = FakeRuntime(store)
+    app = create_app(settings, runtime=runtime)
+    staged = settings.resolved_cache_dir / "import.bin"
+    staged.write_bytes(b"some data")
+    event_loop_thread = threading.get_ident()
+    original = Path.stat
+    failed = False
+
+    def read(path, *args, **kwargs):
+        if path == staged:
+            assert threading.get_ident() != event_loop_thread
+            if failed:
+                raise PermissionError("synthetic inaccessible staging")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", read)
+    try:
+        with TestClient(app, base_url="https://testserver") as client:
+            login(client)
+            assert client.portal is not None
+
+            async def create_remote():
+                return await runtime.transfers.registry.create(
+                    "downloading",
+                    context={
+                        "kind": "remote",
+                        "local_path": str(staged),
+                        "staging_size": 20,
+                    },
+                )
+
+            client.portal.call(create_remote)
+            stats = client.get("/api/v1/performance").json()["management_stats"]
+            assert stats["staging_reserved_bytes"] == 20
+
+            failed = True
+            stats = client.get("/api/v1/performance").json()["management_stats"]
+            assert stats["staging_reserved_bytes"] is None
+            assert stats["disk_capacity"]["filesystem"]["available"] is True
+    finally:
+        runtime.transfers.registry.close()
+        store.close()
+
+
+def test_performance_staging_meter_reports_shared_claims_until_cleanup(
+    tmp_path, mongo_backend
+):
+    settings = make_settings(tmp_path)
+    settings.resolved_cache_dir.mkdir(parents=True, exist_ok=True)
+    settings.staging_budget_bytes = 100
+    settings.min_free_bytes = 0
+    store = new_store(tmp_path / "drive", backend=mongo_backend)
+    runtime = FakeRuntime(store)
+    transfers = runtime.transfers
+    transfers.uploads = uploads = ResumableUploads(settings, transfers)
+    app = create_app(settings, runtime=runtime)
+
+    async def seed_claims():
+        receipt = uploads.create("device.bin", "/", 10)
+        remote = await transfers.registry.create(
+            "downloading", context={"kind": "remote", "staging_size": 20}
+        )
+        workspaces = []
+        for kind, parent_field, size in (
+            ("torrent", "torrent_parent_id", 30),
+            ("extract", "archive_parent_id", 25),
+        ):
+            directory = settings.resolved_cache_dir / kind
+            directory.mkdir()
+            child_path = directory / "member.bin"
+            child_path.write_bytes(b"child")
+            parent = await transfers.registry.create(
+                "uploading",
+                context={
+                    "kind": kind,
+                    "staging_directory": str(directory),
+                    "staging_size": size,
+                    "staging_written": 5,
+                },
+            )
+            child = await transfers.registry.create(
+                "queued",
+                context={
+                    "kind": "upload",
+                    parent_field: parent.id,
+                    "local_path": str(child_path),
+                    "staging_size": 5,
+                },
+            )
+            workspaces.append((parent, child, child_path))
+        bot = await transfers.registry.create(
+            "downloading",
+            context={"kind": "receiving", "source_kind": "telegram", "staging_size": 5},
+        )
+        return receipt, remote, workspaces, bot
+
+    try:
+        with TestClient(app, base_url="https://testserver") as client:
+            login(client)
+            assert client.portal is not None
+            receipt, remote, workspaces, bot = client.portal.call(seed_claims)
+            stats = client.get("/api/v1/performance").json()["management_stats"]
+            assert stats["staging_reserved_bytes"] == 90
+            with pytest.raises(UploadError, match="reserved by other transfers"):
+                uploads.create("too-large.bin", "/", 11)
+            settings.staging_budget_bytes = 89
+            stats = client.get("/api/v1/performance").json()["management_stats"]
+            assert (stats["staging_reserved_bytes"], stats["staging_budget_bytes"]) == (
+                90,
+                89,
+            )
+            with pytest.raises(UploadError, match="reserved by other transfers"):
+                uploads.create("too-small-to-fit.bin", "/", 1)
+
+            async def cancel_job(job_id: str) -> None:
+                await transfers.registry.update(job_id, status=TransferStatus.CANCELLED)
+
+            parent, child, child_path = workspaces[0]
+            client.portal.call(cancel_job, parent.id)
+            assert (
+                client.get("/api/v1/performance").json()["management_stats"][
+                    "staging_reserved_bytes"
+                ]
+                == 90
+            )
+            client.portal.call(cancel_job, child.id)
+            child_path.unlink()
+            child_path.parent.rmdir()
+            assert (
+                client.get("/api/v1/performance").json()["management_stats"][
+                    "staging_reserved_bytes"
+                ]
+                == 60
+            )
+            client.portal.call(uploads.cancel, receipt["id"])
+            client.portal.call(cancel_job, remote.id)
+            client.portal.call(cancel_job, bot.id)
+            assert (
+                client.get("/api/v1/performance").json()["management_stats"][
+                    "staging_reserved_bytes"
+                ]
+                == 25
+            )
+    finally:
+        uploads.close()
+        runtime.transfers.registry.close()
+        store.close()

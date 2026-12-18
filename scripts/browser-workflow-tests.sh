@@ -48,9 +48,13 @@ while IFS= read -r -d '' path; do
             printf '%s\0' tests/browser/test_browser_{upload_pipeline,transfer_recovery}.py ;;
         website/src/features/backup/*|tgdrive/recovery/*|tgdrive/replication/*)
             printf '%s\0' tests/browser/test_browser_channel_backup.py ;;
+        website/src/shared/usePolledResource.ts)
+            printf '%s\0' tests/browser/test_browser_{performance_ui,preloads,owner_logs}.py ;;
+        website/src/shared/useFreshnessClock.ts)
+            printf '%s\0' tests/browser/test_browser_performance_ui.py ;;
         website/src/features/logs/*|tgdrive/observability/*log*.py)
             printf '%s\0' tests/browser/test_browser_owner_logs.py ;;
-        website/src/features/performance/PerformancePanel*|tgdrive/observability/performance_api.py|tgdrive/observability/resource_metrics.py)
+        website/src/features/performance/PerformancePanel*|website/src/features/performance/PerformanceOverviewTab*|website/src/features/performance/MetricChart*|tgdrive/observability/performance_api.py|tgdrive/observability/resource_metrics.py)
             printf '%s\0' tests/browser/test_browser_history_ui.py ;;&
         website/src/features/performance/PerformanceSettings*|tgdrive/settings/performance_preferences.py)
             printf '%s\0' tests/browser/test_browser_cache_controls.py ;;&

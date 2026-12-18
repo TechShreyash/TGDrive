@@ -8,10 +8,12 @@ Physical free space already excludes written bytes; subtract only future writes.
 from __future__ import annotations
 
 import contextlib
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
+from typing import Any
 
 from tgdrive.storage.capacity import (
     CapacityUnavailable,
@@ -79,6 +81,58 @@ def _disk_bytes(path: str | None) -> int | None:
 
 def staging_usage(manager, *, receipts=None, exclude=None) -> tuple[int, int]:
     return capture_staging(manager, receipts=receipts, exclude=exclude).measure()
+
+
+def measure_staging_claims(claims: StagingSnapshot) -> tuple[int | None, float]:
+    """Measure captured staging claims off the event loop with timestamp."""
+    sampled_at = time.time()
+    try:
+        reserved, _ = claims.measure()
+    except StorageUnavailable:
+        reserved = None
+    return reserved, sampled_at
+
+
+def staging_and_disk_stats(
+    settings: Any,
+    claims: StagingSnapshot,
+    *,
+    disk_capacity: dict[str, Any] | None = None,
+    disk_sampled_at: float | None = None,
+    measured_staging: tuple[int | None, float] | None = None,
+) -> dict[str, Any]:
+    """Return staging reservation and upload-disk capacity readings."""
+    if measured_staging is None:
+        staging_reserved, staging_sampled_at = measure_staging_claims(claims)
+    else:
+        staging_reserved, staging_sampled_at = measured_staging
+    if disk_capacity is None:
+        sampled_at = time.time()
+        capacity = measure_capacity(
+            settings.resolved_cache_dir,
+            probe_directory=getattr(settings, "cache_backing_capacity_dir", None),
+        )
+        filesystem = capacity.filesystem
+        free_disk_bytes = filesystem.free if filesystem else None
+        capacity_dict = capacity.as_dict(
+            reserve_bytes=getattr(settings, "min_free_bytes", 0)
+        )
+    else:
+        sampled_at = disk_sampled_at if disk_sampled_at is not None else time.time()
+        filesystem = disk_capacity.get("filesystem") or {}
+        free_disk_bytes = (
+            filesystem.get("free_bytes") if filesystem.get("available") else None
+        )
+        capacity_dict = disk_capacity
+    return {
+        "staging_budget_bytes": settings.staging_budget_bytes,
+        "staging_reserved_bytes": staging_reserved,
+        "staging_sampled_at": staging_sampled_at,
+        "disk_sampled_at": sampled_at,
+        "free_disk_bytes": free_disk_bytes,
+        "disk_capacity": capacity_dict,
+        "reported_at": time.time(),
+    }
 
 
 def capture_staging(manager, *, receipts=None, exclude=None) -> StagingSnapshot:

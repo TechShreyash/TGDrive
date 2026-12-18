@@ -25,6 +25,9 @@ export default function PerformancePanel({
         snapshot: PerformanceSnapshot;
         requestedAtMs: number;
     } | null>(null);
+    const [lastReservationSampledAt, setLastReservationSampledAt] = useState<
+        number | null
+    >(null);
     const snapshot = reading?.snapshot;
     const [error, setError] = useState("");
     const [loading, setLoading] = useState(true);
@@ -38,6 +41,13 @@ export default function PerformancePanel({
             const value = await performanceApi.snapshot(signal);
             if (signal.aborted) return false;
             setReading({ snapshot: value, requestedAtMs });
+            const stats = value.management_stats;
+            if (
+                stats?.staging_reserved_bytes != null &&
+                stats.staging_sampled_at != null
+            ) {
+                setLastReservationSampledAt(stats.staging_sampled_at);
+            }
             setError("");
             return true;
         } catch (cause) {
@@ -68,13 +78,6 @@ export default function PerformancePanel({
               )
             : null;
     const usageStats = snapshot?.management_stats;
-    const effectiveUsageError = error
-        ? "Upload reservation readings are unavailable. " + error
-        : usageStats?.staging_reserved_bytes === null
-          ? "Upload reservation readings are unavailable."
-          : snapshot && !usageStats
-            ? "Upload reservation readings are unavailable."
-            : "";
 
     const countersDeadline = deadline(
         snapshot?.server.sampled_at,
@@ -98,7 +101,7 @@ export default function PerformancePanel({
     const reservationsDeadline = deadline(
         usageStats?.staging_sampled_at ?? reportedAt,
     );
-    const settingsDiskDeadline = deadline(
+    const stagingDiskDeadline = deadline(
         usageStats?.disk_sampled_at ?? reportedAt,
     );
     const freshnessNow = useFreshnessClock([
@@ -109,7 +112,7 @@ export default function PerformancePanel({
         diagnosisDeadline,
         tuningDeadline,
         reservationsDeadline,
-        settingsDiskDeadline,
+        stagingDiskDeadline,
     ]);
 
     const current = isFresh(countersDeadline, freshnessNow) && !error;
@@ -122,15 +125,11 @@ export default function PerformancePanel({
         snapshot?.diagnosis?.state !== "unavailable";
     const tuningCurrent = isFresh(tuningDeadline, freshnessNow) && !error;
     const reservationsCurrent =
-        isFresh(reservationsDeadline, freshnessNow) &&
-        !error &&
-        !effectiveUsageError;
-    const settingsDiskCurrent =
-        isFresh(settingsDiskDeadline, freshnessNow) && !error;
+        isFresh(reservationsDeadline, freshnessNow) && !error;
+    const stagingDiskCurrent =
+        isFresh(stagingDiskDeadline, freshnessNow) && !error;
 
     const drive = inventoryCurrent ? snapshot?.drive : undefined;
-    const currentUsage = reservationsCurrent ? usageStats : undefined;
-    const settingsDisk = settingsDiskCurrent ? usageStats : undefined;
     const maxFileSize = tuningCurrent
         ? (snapshot?.tuning?.values.max_file_size ?? maxFileSizeBytes)
         : undefined;
@@ -194,12 +193,10 @@ export default function PerformancePanel({
                         : error
                 }
             />
-            {snapshot && snapshot.telegram && (
-                <TelegramAccountsTab
-                    snapshot={snapshot}
-                    snapshotCurrent={snapshotCurrent}
-                />
-            )}
+            <TelegramAccountsTab
+                snapshot={snapshot}
+                snapshotCurrent={snapshotCurrent}
+            />
             <PerformanceOverviewTab
                 snapshot={snapshot}
                 current={current}
@@ -218,20 +215,18 @@ export default function PerformancePanel({
             />
             <ServerResourcesTab
                 snapshot={snapshot}
+                error={error}
                 snapshotCurrent={snapshotCurrent}
                 resourcesCurrent={resourcesCurrent}
-                usageStats={usageStats}
-                currentUsage={currentUsage}
-                settingsDisk={settingsDisk}
-                effectiveUsageError={effectiveUsageError}
+                reservationsCurrent={reservationsCurrent}
+                stagingDiskCurrent={stagingDiskCurrent}
+                lastReservationSampledAt={lastReservationSampledAt}
                 maxFileSize={maxFileSize}
             />
-            {snapshot && (
-                <AutomaticTuningTab
-                    tuning={snapshot.tuning}
-                    current={tuningCurrent}
-                />
-            )}
+            <AutomaticTuningTab
+                tuning={snapshot?.tuning}
+                current={tuningCurrent}
+            />
         </Tabs>
     );
 }

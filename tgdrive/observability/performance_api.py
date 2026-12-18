@@ -20,6 +20,11 @@ from tgdrive.observability.log_descriptions import SystemOperation
 from tgdrive.observability.owner_logs_api import log_operation
 from tgdrive.settings.performance_preferences import get_performance_settings
 from tgdrive.storage.capacity import measure_capacity
+from tgdrive.transfers.staging import (
+    capture_staging,
+    measure_staging_claims,
+    staging_and_disk_stats,
+)
 
 
 class PrepareFile(BaseModel):
@@ -235,8 +240,6 @@ def register_performance_routes(
 
     @app.get("/api/v1/performance", dependencies=admin)
     async def performance(request: Request):
-        from tgdrive.settings.management import get_connection_manager
-
         value = await service(request)
         runtime, store = get_runtime(request), get_store(request)
         pool = getattr(runtime, "pool", None)
@@ -247,22 +250,19 @@ def register_performance_routes(
         statistics: Callable[[], dict[str, Any]] | None = getattr(
             store, "statistics", None
         )
+        claims = capture_staging(getattr(runtime, "transfers", None))
         drive_sampled_at = time.time()
-        drive = await asyncio.to_thread(statistics) if callable(statistics) else {}
-        management_stats = await get_connection_manager(settings, runtime).usage_stats(
-            drive
+        drive_task = (
+            asyncio.to_thread(statistics)
+            if callable(statistics)
+            else asyncio.sleep(0, result={})
         )
-        governor = getattr(runtime, "governor", None)
-        database = await asyncio.to_thread(database_snapshot, runtime)
-        server = await asyncio.to_thread(system_snapshot, settings)
-        summary = server.pop("resource_summary")
-        return response(
-            {
-                "tuning": governor.snapshot() if governor is not None else None,
-                "telegram": snapshot() if callable(snapshot) else {},
-                "cache": await cache.snapshot()
-                if cache is not None
-                else {
+        cache_task = (
+            cache.snapshot()
+            if cache is not None
+            else asyncio.sleep(
+                0,
+                result={
                     "policy": value.value.cache_policy().as_dict(),
                     "memory": {
                         "bytes": 0,
@@ -280,6 +280,35 @@ def register_performance_routes(
                     "files": [],
                     "pending_writes": 0,
                 },
+            )
+        )
+        (
+            drive,
+            database,
+            server,
+            measured_staging,
+            cache_snapshot,
+        ) = await asyncio.gather(
+            drive_task,
+            asyncio.to_thread(database_snapshot, runtime),
+            asyncio.to_thread(system_snapshot, settings),
+            asyncio.to_thread(measure_staging_claims, claims),
+            cache_task,
+        )
+        governor = getattr(runtime, "governor", None)
+        summary = server.pop("resource_summary")
+        management_stats = staging_and_disk_stats(
+            settings,
+            claims,
+            disk_capacity=summary["storage"]["cache"],
+            disk_sampled_at=summary["sampled_at"],
+            measured_staging=measured_staging,
+        )
+        return response(
+            {
+                "tuning": governor.snapshot() if governor is not None else None,
+                "telegram": snapshot() if callable(snapshot) else {},
+                "cache": cache_snapshot,
                 "server": server | request.app.state.traffic.resources.snapshot(),
                 "resource_summary": summary,
                 "bandwidth": runtime.bandwidth.snapshot()

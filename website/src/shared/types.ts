@@ -432,6 +432,8 @@ export interface ManagementStats {
     active_jobs: number;
     queued_jobs: number;
     failed_jobs: number;
+}
+export interface StagingDiskStats {
     staging_budget_bytes: number;
     staging_reserved_bytes: number | null;
     staging_sampled_at?: number;

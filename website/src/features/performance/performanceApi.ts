@@ -1,7 +1,7 @@
 import { request } from "../../shared/api";
 import {
     formatBytes,
-    type ManagementStats,
+    type StagingDiskStats,
     type StorageCapacity,
 } from "../../shared/types";
 
@@ -439,7 +439,7 @@ export interface AccountPerformance {
 }
 export interface PerformanceSnapshot {
     reported_at?: number;
-    management_stats?: ManagementStats;
+    management_stats?: StagingDiskStats;
     drive_sampled_at?: number;
     bandwidth?: {
         upload: {

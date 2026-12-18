@@ -1,10 +1,4 @@
-import {
-    useCallback,
-    useEffect,
-    useLayoutEffect,
-    useRef,
-    useState,
-} from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import {
     ChevronLeft,
     ChevronRight,
@@ -29,6 +23,7 @@ import {
     useManualRefresh,
     type RefreshNotice,
 } from "../../shared/useManualRefresh";
+import { usePolledResource } from "../../shared/usePolledResource";
 import "./TransferHistory.css";
 
 const filters: { key: HistoryFilter; label: string }[] = [
@@ -138,21 +133,14 @@ export default function TransferHistory({
         previousQuery.current = query;
         move(1, true);
     }, [query]);
-    useEffect(() => {
-        const controller = new AbortController();
-        let timer: ReturnType<typeof setTimeout>;
-        const poll = async () => {
-            if (manualContext.current !== context)
-                await load(controller.signal);
-            if (!controller.signal.aborted)
-                timer = setTimeout(poll, document.hidden ? 30000 : 10000);
-        };
-        void poll();
-        return () => {
-            controller.abort();
-            clearTimeout(timer);
-        };
-    }, [load, context, historyVersion]);
+    const pollHistory = useCallback(
+        (signal: AbortSignal) =>
+            manualContext.current === context
+                ? Promise.resolve(true)
+                : load(signal),
+        [context, load],
+    );
+    usePolledResource(pollHistory, 10000, active, historyVersion);
     const clearHistory = async () => {
         if (clearingRef.current) return;
         clearingRef.current = true;

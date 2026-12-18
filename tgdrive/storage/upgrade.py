@@ -204,7 +204,7 @@ def upgrade(backend, settings) -> str | None:
     )
     # 2.2 kept its independent backup channel's progress in DATA_DIR SQLite,
     # which 2.3 cannot read. Start that channel from scratch: the owner sets it
-    # up again in Storage & Backups. The old channel's messages are not touched.
+    # up again in Backups. The old channel's messages are not touched.
     for name in ("replica_state", "replica_chunks", "replica_copies"):
         backend.check_owner()
         backend.db[name].delete_many({})
@@ -213,7 +213,7 @@ def upgrade(backend, settings) -> str | None:
         old_journal.rename(old_journal.with_name(old_journal.name + ".2.2-unused"))
         logger.warning(
             "The 2.2 independent backup channel is not carried over; set it up "
-            "again in Storage & Backups. Its old messages stay in Telegram."
+            "again in Backups. Its old messages stay in Telegram."
         )
     bootstrap_file = settings.resolved_data_dir / "replica-bootstrap.json"
     if bootstrap_file.is_file() and not bootstrap_file.is_symlink():

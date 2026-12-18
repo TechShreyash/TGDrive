@@ -103,7 +103,7 @@ export default function OwnerLogs({
                     signal,
                 },
             );
-            if (signal.aborted) return null;
+            if (signal.aborted) return false;
             setSnapshot(result);
             setError("");
             if (result.oldest_at != null) {
@@ -111,12 +111,13 @@ export default function OwnerLogs({
                     result.oldest_at * 1000 + RETENTION_MS - Date.now();
                 nextRefresh = Math.min(REFRESH_MS, Math.max(1000, untilExpiry));
             }
+            return nextRefresh;
         } catch (cause) {
             if (!signal.aborted) setError(errorMessage(cause));
+            return false;
         } finally {
             if (!signal.aborted) setLoading(false);
         }
-        return nextRefresh;
     }, []);
     usePolledResource(load, REFRESH_MS, true, reload);
 

@@ -257,37 +257,48 @@ export default function PerformanceSettings({
             setBusy(false);
         }
     };
-    const field = (definition: (typeof numericPreferences)[number]) => (
-        <NumericPreferenceField
-            key={definition.key}
-            definition={definition}
-            draft={draft!}
-            busy={busy}
-            demoMode={demoMode}
-            steppers={steppers}
-            onChange={(value) => {
-                setDraft({
-                    ...draft!,
-                    [definition.key]: value,
-                });
-                setNotice("");
-            }}
-        />
-    );
-    const limitField = (definition: (typeof resourceLimits)[number]) => (
-        <ResourceLimitField
-            key={definition.key}
-            definition={definition}
-            draft={draft!}
-            saved={saved}
-            busy={busy}
-            demoMode={demoMode}
-            onChange={(next: ResourceLimitDraft) => {
-                setDraft({ ...draft!, [definition.key]: next });
-                setNotice("");
-            }}
-        />
-    );
+    const field = (definition: (typeof numericPreferences)[number]) => {
+        if (!draft) return null;
+        return (
+            <NumericPreferenceField
+                key={definition.key}
+                definition={definition}
+                draft={draft}
+                busy={busy}
+                demoMode={demoMode}
+                steppers={steppers}
+                onChange={(value) => {
+                    setDraft((current) =>
+                        current
+                            ? { ...current, [definition.key]: value }
+                            : current,
+                    );
+                    setNotice("");
+                }}
+            />
+        );
+    };
+    const limitField = (definition: (typeof resourceLimits)[number]) => {
+        if (!draft) return null;
+        return (
+            <ResourceLimitField
+                key={definition.key}
+                definition={definition}
+                draft={draft}
+                saved={saved}
+                busy={busy}
+                demoMode={demoMode}
+                onChange={(next: ResourceLimitDraft) => {
+                    setDraft((current) =>
+                        current
+                            ? { ...current, [definition.key]: next }
+                            : current,
+                    );
+                    setNotice("");
+                }}
+            />
+        );
+    };
     return (
         <section
             className="settings-section performance-settings"

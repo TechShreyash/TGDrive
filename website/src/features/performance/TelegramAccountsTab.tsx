@@ -61,26 +61,24 @@ export default function TelegramAccountsTab({
     snapshot,
     snapshotCurrent,
 }: {
-    snapshot: PerformanceSnapshot;
+    snapshot?: PerformanceSnapshot;
     snapshotCurrent: boolean;
 }) {
-    const telegram = snapshot.telegram;
-    if (!telegram) return null;
-
-    const history = recentSamples(telegram.history || [], 300);
+    const telegram = snapshot?.telegram;
+    const history = recentSamples(telegram?.history || [], 300);
     const ceiling = Math.max(
         1,
         ...history.flatMap((sample) => [sample.active, sample.queued]),
     );
-    const traffic = snapshot.traffic;
-    const downloads = telegram.accounts.reduce(
-        (sum, account) => sum + account.downloads,
-        0,
-    );
-    const uploads = telegram.accounts.reduce(
-        (sum, account) => sum + account.uploads,
-        0,
-    );
+    const traffic = snapshot?.traffic;
+    const downloads =
+        telegram?.accounts.reduce(
+            (sum, account) => sum + account.downloads,
+            0,
+        ) ?? 0;
+    const uploads =
+        telegram?.accounts.reduce((sum, account) => sum + account.uploads, 0) ??
+        0;
     const hasTelegramActivity = history.some(
         (sample) => sample.active > 0 || sample.queued > 0,
     );
@@ -92,16 +90,20 @@ export default function TelegramAccountsTab({
                   trafficHistory.at(-1)!.errors - trafficHistory[0].errors,
               )
             : null;
-    const waiting = telegram.accounts.filter(
-        (account) =>
-            Math.max(
-                account.cooldown_seconds,
-                account.requests?.cooldown_seconds || 0,
-            ) > 0,
-    ).length;
-    const accountCount = telegram.accounts.length;
-    const queueFull =
-        telegram.max_queue > 0 && telegram.queued >= telegram.max_queue * 0.8;
+    const waiting =
+        telegram?.accounts.filter(
+            (account) =>
+                Math.max(
+                    account.cooldown_seconds,
+                    account.requests?.cooldown_seconds || 0,
+                ) > 0,
+        ).length ?? 0;
+    const accountCount = telegram?.accounts.length ?? 0;
+    const queueFull = Boolean(
+        telegram &&
+        telegram.max_queue > 0 &&
+        telegram.queued >= telegram.max_queue * 0.8,
+    );
     const health: "ok" | "degraded" | "failing" =
         !snapshotCurrent || !accountCount || waiting === accountCount
             ? "failing"
@@ -168,7 +170,7 @@ export default function TelegramAccountsTab({
                         className="performance-overview-status"
                         aria-label="Live Telegram activity"
                     >
-                        {!snapshotCurrent ? (
+                        {!snapshotCurrent || !telegram ? (
                             <span>Unavailable</span>
                         ) : uploads === 0 &&
                           downloads === 0 &&
@@ -191,7 +193,7 @@ export default function TelegramAccountsTab({
                     </section>
                 </div>
 
-                {snapshotCurrent && telegram.accounts.length ? (
+                {snapshotCurrent && telegram && telegram.accounts.length ? (
                     <div className="performance-table-wrap performance-account-list">
                         <table
                             className="performance-table"
@@ -408,7 +410,7 @@ export default function TelegramAccountsTab({
                     Demand reads have priority over background preparation.
                     Estimates change with workload and provider cooldowns.
                 </p>
-                {snapshotCurrent && telegram.queue.length ? (
+                {snapshotCurrent && telegram && telegram.queue.length ? (
                     <div
                         className="performance-table-wrap"
                         tabIndex={0}
@@ -509,7 +511,7 @@ export default function TelegramAccountsTab({
                         </svg>
                         <p className="settings-help">
                             Recent observations from this running process.{" "}
-                            {snapshot.history_scope ||
+                            {snapshot?.history_scope ||
                                 "Restart resets this operational history."}
                         </p>
                     </>

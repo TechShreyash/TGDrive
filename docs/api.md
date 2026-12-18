@@ -188,7 +188,7 @@ covered in [connection management](architecture.md#connection-management).
 
 | Method and route | Purpose | Notes and errors |
 | --- | --- | --- |
-| `GET /api/v1/settings` | Redacted configuration, running clients, `stats` and recovery state | Never calls Telegram. `stats.staging_reserved_bytes` is null when staging reservations cannot be measured |
+| `GET /api/v1/settings` | Redacted configuration, running clients, job/catalog `stats` and recovery state | Never calls Telegram |
 | `PATCH /api/v1/settings` | `expected_revision`, optional `api_id`, `api_hash`, `clients` (the full desired list) | `409 SETTINGS_CONFLICT`, `409 SETTINGS_BUSY`, `422 SETTINGS_INVALID`, `503 SETTINGS_PREFLIGHT_FAILED` |
 | `POST /api/v1/settings/refresh` | Re-check saved accounts and channel access in the background | `202` |
 | `GET`, `PATCH /api/v1/settings/bot-mode` | Bot upload folder, `site_url` and `encrypt` | `no-store` |
@@ -204,9 +204,7 @@ characters. Account errors include `TELEGRAM_CREDENTIALS_REVOKED`,
 `revision` identifies the saved configuration and `applied_revision` identifies
 the configuration the pool exposes in `active_clients`, including accounts
 still connecting. The saved rows report their live health when these revisions
-match. Match connection rows by `id`. For freshness checks, `stats` provides
-`staging_sampled_at` and `disk_sampled_at` separately, with `reported_at` as their
-server-clock reference. These timestamps use Unix seconds.
+match. Match connection rows by `id`.
 
 ## Listing and metadata
 
@@ -289,8 +287,12 @@ All routes are **Owner**. Field meanings and limits are in
 | `POST /api/v1/preloads/{job_id}/cancel` | Cancel a preload | Keeps work other readers still need |
 
 Live samples include Unix-second timestamps. Compare `server.sampled_at`,
-`resource_summary.sampled_at` and `drive_sampled_at` with `reported_at` to
-determine the age of the server counters, system resources and drive inventory.
+`resource_summary.sampled_at`, `drive_sampled_at`,
+`management_stats.staging_sampled_at`, and `management_stats.disk_sampled_at`
+with `reported_at` to determine the age of server counters, system resources,
+drive inventory, staging reservations, and upload-disk capacity.
+`management_stats.staging_reserved_bytes` is null when staging reservations
+cannot be measured.
 
 The optional `diagnosis` describes recent aggregate observations, not a throughput
 controller or a complete bottleneck analysis. It reports `unavailable` when

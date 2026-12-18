@@ -84,15 +84,11 @@ export default function PerformanceOverviewTab({
 
     const loadHistory = useCallback(
         async (signal: AbortSignal) => {
+            const bounds = range === "custom" ? customBounds : null;
+            if (range === "custom" && !bounds) return false;
             setHistoryLoading(true);
-            const end =
-                range === "custom"
-                    ? customBounds!.end
-                    : Math.floor(Date.now() / 1000);
-            const start =
-                range === "custom"
-                    ? customBounds!.start
-                    : end - HISTORY_RANGES[range];
+            const end = bounds ? bounds.end : Math.floor(Date.now() / 1000);
+            const start = bounds ? bounds.start : end - HISTORY_RANGES[range];
             try {
                 const data = await performanceApi.history(start, end, signal);
                 if (signal.aborted) return false;
@@ -113,6 +109,8 @@ export default function PerformanceOverviewTab({
         loadHistory,
         range === "custom" ? null : HISTORY_POLL_MS,
         range !== "custom" || customBounds !== null,
+        undefined,
+        { backoffMs: 5000 },
     );
 
     const memory = resourcesCurrent ? snapshot?.server.memory : undefined;

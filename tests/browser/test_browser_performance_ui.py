@@ -1642,6 +1642,8 @@ def test_upload_headroom_respects_staging_capacity_sources(
     expect(headroom).to_have_text(
         "10 GiB" if staging_reading == "verified" else "Unavailable"
     )
+    if not reservations_available:
+        expect(staging).not_to_contain_text("1970-01-01")
     assert not settings_calls
 
 
@@ -1966,8 +1968,6 @@ def test_overview_library_and_server_resources_are_separate(
         active_jobs=1,
         queued_jobs=2,
         failed_jobs=3,
-        staging_reserved_bytes=1024**2,
-        staging_budget_bytes=8 * 1024**2,
     )
     page.route("**/api/v1/settings", lambda route: route.fulfill(json=management))
     page.goto(server.url + "/?view=storage")

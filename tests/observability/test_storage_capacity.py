@@ -4,8 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from tgdrive.observability.performance_api import system_snapshot
-from tgdrive.settings.management import ConnectionManager
-from tgdrive.transfers.staging import StagingSnapshot
+from tgdrive.transfers.staging import StagingSnapshot, staging_and_disk_stats
 
 
 @pytest.mark.parametrize("probe_available", [True, False])
@@ -60,7 +59,7 @@ def test_system_snapshot_keeps_guest_totals_and_reports_backing_scope(
 
 
 @pytest.mark.parametrize("probe_available", [True, False])
-def test_connection_stats_keep_guest_free_separate_from_backing_headroom(
+def test_staging_and_disk_stats_keep_guest_free_separate_from_backing_headroom(
     tmp_path, monkeypatch, probe_available
 ):
     probe = tmp_path / "staging-probe"
@@ -72,16 +71,14 @@ def test_connection_stats_keep_guest_free_separate_from_backing_headroom(
         return SimpleNamespace(total=total, used=total - free, free=free)
 
     monkeypatch.setattr("tgdrive.storage.capacity.shutil.disk_usage", usage)
-    manager = object.__new__(ConnectionManager)
-    manager.settings = SimpleNamespace(
+    settings = SimpleNamespace(
         resolved_cache_dir=tmp_path,
         cache_backing_capacity_dir=probe,
         cache_min_free_bytes=5,
         min_free_bytes=11,
         staging_budget_bytes=100,
     )
-    manager.runtime = SimpleNamespace()
-    stats = manager._stats((100, StagingSnapshot(35, 0, ())))
+    stats = staging_and_disk_stats(settings, StagingSnapshot(35, 0, ()))
     assert stats["staging_reserved_bytes"] == 35
     assert stats["free_disk_bytes"] == 400
     assert stats["disk_capacity"]["effective"] == {
