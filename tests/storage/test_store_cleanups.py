@@ -35,9 +35,6 @@ def test_begin_deletion_avoids_duplicate_validation_and_batch_requeries(monkeypa
     store = new_store()
     try:
         monkeypatch.setattr(deletion_batches, "BUCKET_SIZE", 2)
-        import tgdrive.storage.mongo_store as mongo_store_module
-
-        monkeypatch.setattr(mongo_store_module, "BUCKET_SIZE", 2)
 
         folder = store.create_folder("/", "Delete")
         folder_path = "/" + folder["id"]
@@ -51,8 +48,10 @@ def test_begin_deletion_avoids_duplicate_validation_and_batch_requeries(monkeypa
 
         validate_spy = Mock(wraps=store.validate_deletion)
         monkeypatch.setattr(store, "validate_deletion", validate_spy)
+        mutable_spy = Mock(wraps=store._graph.ensure_mutable)
+        monkeypatch.setattr(store._graph, "ensure_mutable", mutable_spy)
         batch_reads = 0
-        original_find = store._find
+        original_find = store._catalog_session.find
 
         def tracked_find(collection, query, projection=None, **options):
             nonlocal batch_reads
@@ -60,12 +59,13 @@ def test_begin_deletion_avoids_duplicate_validation_and_batch_requeries(monkeypa
                 batch_reads += 1
             return original_find(collection, query, projection, **options)
 
-        monkeypatch.setattr(store, "_find", tracked_find)
+        monkeypatch.setattr(store._catalog_session, "find", tracked_find)
 
         intent = store.begin_deletion(folder_path, channel_id=-100123)
         assert intent["message_count"] == 3
         assert intent["message_ids"] == []
         assert validate_spy.call_count == 0
+        assert mutable_spy.call_count == 1
         assert batch_reads == 0
 
         # Also validate root & untrashed validation still hold inside begin_deletion.
@@ -96,5 +96,33 @@ def test_list_recent_cursor_round_trips_and_rejects_malformed_cursors():
 
         with pytest.raises(ValidationError, match="Invalid cursor"):
             store.list_recent(after="not-valid-base64")
+    finally:
+        store.close()
+
+
+def test_mark_opened_routes_through_catalog_session_write():
+    from tgdrive.storage.mongo import DatabaseUnavailable
+
+    store = new_store()
+    write_spy = Mock(wraps=store._catalog_session.write)
+    store._catalog_session.write = write_spy
+    try:
+        item = store.add_file("/", "readme.txt", 7, 1)
+        store.mark_opened(item["id"])
+        assert write_spy.call_count == 1
+        assert write_spy.call_args[0][:2] == ("nodes", "update_one")
+    finally:
+        store.close()
+    with pytest.raises(DatabaseUnavailable, match="closed"):
+        store.mark_opened(item["id"])
+
+
+def test_add_file_validates_inputs_in_tree_domain():
+    store = new_store()
+    try:
+        with pytest.raises(ValidationError, match="keep_both"):
+            store.add_file("/", "bad.txt", 1, 1, keep_both="yes")  # type: ignore[arg-type]
+        with pytest.raises(ValidationError, match="message_id"):
+            store.add_file("/", "bad.txt", 0, 1)
     finally:
         store.close()

@@ -5,13 +5,14 @@ from __future__ import annotations
 import math
 import mimetypes
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Literal
 
 from tgdrive.core.errors import ValidationError
 
 ReaderKind = Literal["video", "pdf"]
+ProgressRecord = dict[str, int | float]
 
 SAVE_INTERVAL_SECONDS = 5
 MAX_SUMMARY_FILES = 128
@@ -37,7 +38,7 @@ class ReaderProgressError(RuntimeError):
         self.retry_after = retry_after
 
 
-def _seconds(value: Any, name: str, *, positive: bool = False) -> int | float:
+def _seconds(value: object, name: str, *, positive: bool = False) -> int | float:
     if (
         isinstance(value, bool)
         or not isinstance(value, (int, float))
@@ -52,24 +53,24 @@ def _seconds(value: Any, name: str, *, positive: bool = False) -> int | float:
 
 
 def position_record(
-    position_seconds: Any, duration_seconds: Any, updated_at: Any
-) -> dict[str, int | float]:
+    position_seconds: object, duration_seconds: object, updated_at: object
+) -> ProgressRecord:
     """Validate and construct a video playback position record."""
-    _seconds(position_seconds, "position_seconds")
-    _seconds(duration_seconds, "duration_seconds", positive=True)
-    _seconds(updated_at, "updated_at")
-    if position_seconds > duration_seconds:
+    pos = _seconds(position_seconds, "position_seconds")
+    dur = _seconds(duration_seconds, "duration_seconds", positive=True)
+    ts = _seconds(updated_at, "updated_at")
+    if pos > dur:
         raise ValidationError("position_seconds cannot exceed duration_seconds")
     return {
-        "position_seconds": position_seconds,
-        "duration_seconds": duration_seconds,
-        "updated_at": updated_at,
+        "position_seconds": pos,
+        "duration_seconds": dur,
+        "updated_at": ts,
     }
 
 
 def page_record(
-    page_number: Any, page_count: Any, updated_at: Any
-) -> dict[str, int | float]:
+    page_number: object, page_count: object, updated_at: object
+) -> ProgressRecord:
     """Validate and construct a PDF page position record."""
     if (
         isinstance(page_number, bool)
@@ -79,11 +80,11 @@ def page_record(
         or not 1 <= page_number <= page_count <= MAX_PDF_PAGES
     ):
         raise ValidationError("PDF pages must be integers within 1..page_count<=10000")
-    _seconds(updated_at, "updated_at")
+    ts = _seconds(updated_at, "updated_at")
     return {
         "page_number": page_number,
         "page_count": page_count,
-        "updated_at": updated_at,
+        "updated_at": ts,
     }
 
 
@@ -95,24 +96,22 @@ class ReaderSpec:
     field: str
     session_field: str
     label: str
+    title_label: str
     activity: str
     code_prefix: str
     record_keys: frozenset[str]
-    build_record: Callable[[Any, Any, Any], dict[str, int | float]]
-    validate_record: Callable[[dict[str, Any]], dict[str, int | float]]
+    build_record: Callable[[object, object, object], ProgressRecord]
+    validate_record: Callable[[Mapping[str, object]], ProgressRecord]
     matches_name: Callable[[str], bool]
 
-    def extract_values(self, payload: tuple[Any, Any]) -> tuple[Any, Any]:
-        return payload
 
-
-def _validate_position_dict(value: dict[str, Any]) -> dict[str, int | float]:
+def _validate_position_dict(value: Mapping[str, object]) -> ProgressRecord:
     return position_record(
         value["position_seconds"], value["duration_seconds"], value["updated_at"]
     )
 
 
-def _validate_page_dict(value: dict[str, Any]) -> dict[str, int | float]:
+def _validate_page_dict(value: Mapping[str, object]) -> ProgressRecord:
     return page_record(value["page_number"], value["page_count"], value["updated_at"])
 
 
@@ -124,12 +123,13 @@ def _is_pdf_name(name: str) -> bool:
     return mimetypes.guess_type(name)[0] == "application/pdf"
 
 
-PROGRESS_SPECS: dict[ReaderKind, ReaderSpec] = {
+PROGRESS_SPECS: Mapping[str, ReaderSpec] = {
     "video": ReaderSpec(
         kind="video",
         field="video_progress",
         session_field="video_progress_session",
         label="video",
+        title_label="Video",
         activity="playback",
         code_prefix="VIDEO_PROGRESS",
         record_keys=frozenset({"position_seconds", "duration_seconds", "updated_at"}),
@@ -142,6 +142,7 @@ PROGRESS_SPECS: dict[ReaderKind, ReaderSpec] = {
         field="pdf_progress",
         session_field="pdf_progress_session",
         label="PDF",
+        title_label="PDF",
         activity="reading",
         code_prefix="PDF_PROGRESS",
         record_keys=frozenset({"page_number", "page_count", "updated_at"}),
@@ -154,13 +155,19 @@ PROGRESS_SPECS: dict[ReaderKind, ReaderSpec] = {
 
 def reader_spec(kind: str) -> ReaderSpec:
     """Return the ReaderSpec for ``kind`` or raise ValidationError."""
-    spec = PROGRESS_SPECS.get(kind)  # type: ignore[arg-type]
+    spec = PROGRESS_SPECS.get(kind)
     if spec is None:
         raise ValidationError(f"Unsupported reader kind: {kind}")
     return spec
 
 
-def validate_writer_state(value: Any, has_progress: bool, *, label: str) -> None:
+def validate_writer_state(
+    value: object,
+    has_progress: bool,
+    *,
+    label: str,
+    title_label: str | None = None,
+) -> None:
     """Validate persisted writer ordering, pacing, and activation state."""
     if not isinstance(value, dict) or set(value) != {
         "id",
@@ -189,28 +196,31 @@ def validate_writer_state(value: Any, has_progress: bool, *, label: str) -> None
         if value["closed"] or value["saved_at"] is not None:
             raise ValidationError(f"Invalid unused {label} writer")
     elif value["saved_at"] is None or not has_progress:
-        raise ValidationError(f"{label.capitalize()} writer has no saved position")
+        prefix = title_label if title_label is not None else label.capitalize()
+        raise ValidationError(f"{prefix} writer has no saved position")
 
 
-def _validate_spec_state(node: dict[str, Any], spec: ReaderSpec) -> None:
+def _validate_spec_state(node: Mapping[str, object], spec: ReaderSpec) -> None:
     if not {spec.field, spec.session_field}.intersection(node):
         return
     if node.get("kind") != "file":
-        prefix = "Video" if spec.kind == "video" else "PDF"
-        raise ValidationError(f"{prefix} progress belongs to a file")
+        raise ValidationError(f"{spec.title_label} progress belongs to a file")
     if spec.field in node:
         value = node[spec.field]
-        if not isinstance(value, dict) or set(value) != spec.record_keys:
+        if not isinstance(value, Mapping) or set(value) != spec.record_keys:
             raise ValidationError(f"Invalid saved {spec.label} progress")
         spec.validate_record(value)
     if spec.session_field in node:
         validate_writer_state(
-            node[spec.session_field], spec.field in node, label=spec.label
+            node[spec.session_field],
+            spec.field in node,
+            label=spec.label,
+            title_label=spec.title_label,
         )
 
 
 def validate_progress_state(
-    node: dict[str, Any], *, kind: ReaderKind | None = None
+    node: Mapping[str, object], *, kind: ReaderKind | None = None
 ) -> None:
     """Validate optional progress and writer fields on a catalog node."""
     specs = (reader_spec(kind),) if kind is not None else tuple(PROGRESS_SPECS.values())
@@ -218,7 +228,9 @@ def validate_progress_state(
         _validate_spec_state(node, spec)
 
 
-def check_writer(session_id: Any, sequence: Any, final: Any, *, label: str) -> None:
+def check_writer(
+    session_id: object, sequence: object, final: object, *, label: str
+) -> None:
     """Validate writer session identifier, sequence number, and final flag."""
     if (
         not isinstance(session_id, str)

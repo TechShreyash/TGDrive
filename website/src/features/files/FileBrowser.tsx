@@ -77,14 +77,14 @@ import { shareExpired } from "../shares/SharesView";
 import { FileIcon, Spinner, fileKind } from "../../shared/components";
 import SortMenu, { type FileSort } from "./SortMenu";
 import FileThumbnail from "./FileThumbnail";
+import type { ReaderProgressMode } from "../previews/ReaderProgress";
 import {
     loadServerVideoPositions,
     readLocalVideoPositions,
     videoPositionChange,
     VIDEO_POSITION_CHANGED,
-    type ReaderProgressMode,
     type VideoPosition,
-} from "../previews/ReaderProgress";
+} from "../previews/video/videoProgressHelpers";
 import { thumbnailCandidate } from "./thumbnails";
 import "./FileBrowser.css";
 import { isExtractableArchive } from "./archiveApi";

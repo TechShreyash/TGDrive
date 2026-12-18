@@ -19,8 +19,9 @@ import pytest
 from tests.support.mongo_fixtures import new_store, store_from_payload
 from tgdrive.core.errors import DuplicateNameError, NotFoundError, ValidationError
 from tgdrive.core.security import InvalidSession, SessionManager
+from tgdrive.storage.catalog_shares import ShareDenied, SharePasswordRequired
 from tgdrive.storage.mongo import DatabaseUnavailable, MongoBackend, configure
-from tgdrive.storage.mongo_store import MongoStore, SharePasswordRequired
+from tgdrive.storage.mongo_store import MongoStore
 from tgdrive.telegram.client_identity import IdentityCache
 from tgdrive.transfers.tasks import TransferRegistry, TransferStatus
 
@@ -116,11 +117,12 @@ async def test_pristine_startup_builds_catalog_indexes_once(
 ):
     from tests.support.app_fixtures import make_settings
     from tgdrive.recovery.mongo_backup import MongoProtection
+    from tgdrive.storage import catalog_schema
     from tgdrive.storage.mongo import initialize_if_empty
 
     settings = make_settings(tmp_path)
-    indexes = Mock(wraps=MongoStore._indexes)
-    monkeypatch.setattr(MongoStore, "_indexes", staticmethod(indexes))
+    indexes = Mock(wraps=catalog_schema.ensure_indexes)
+    monkeypatch.setattr(catalog_schema, "ensure_indexes", indexes)
 
     assert initialize_if_empty(settings, backend)
     store = await MongoProtection(settings, None, backend).restore()
@@ -277,7 +279,7 @@ def test_search_hydration_uses_the_candidate_snapshot(store, monkeypatch, mutati
     second = store.create_folder("/", "Second")
     item = store.add_file(path(first), "snapshot result.txt", 77, 3)
     entered, release = threading.Event(), threading.Event()
-    original = store._find
+    original = store._catalog_session.find
 
     def hold_hydration(collection, query, projection=None, **options):
         if (
@@ -289,7 +291,7 @@ def test_search_hydration_uses_the_candidate_snapshot(store, monkeypatch, mutati
             assert release.wait(5), "The test did not release search hydration"
         return original(collection, query, projection, **options)
 
-    monkeypatch.setattr(store, "_find", hold_hydration)
+    monkeypatch.setattr(store._catalog_session, "find", hold_hydration)
     with ThreadPoolExecutor(max_workers=1) as workers:
         search = workers.submit(store.search_page, "snapshot result")
         try:
@@ -319,8 +321,6 @@ def test_shared_listing_has_one_catalog_snapshot_when_a_folder_moves(
     import threading
     from concurrent.futures import ThreadPoolExecutor
 
-    from tgdrive.storage.mongo_store import ShareDenied
-
     shared = store.create_folder("/", "Shared")
     child = store.create_folder(path(shared), "Child")
     private = store.create_folder("/", "Private")
@@ -328,7 +328,7 @@ def test_shared_listing_has_one_catalog_snapshot_when_a_folder_moves(
     secret = store.add_file(path(private), "secret.txt", 78, 4)
     token = store.create_share(path(shared))
     entered, release = threading.Event(), threading.Event()
-    original = store._authorized
+    original = store._shares.authorized_home
 
     def hold_after_authorization(chain, supplied, unlock=None):
         result = original(chain, supplied, unlock)
@@ -337,7 +337,7 @@ def test_shared_listing_has_one_catalog_snapshot_when_a_folder_moves(
             assert release.wait(5), "The test did not release shared page loading"
         return result
 
-    monkeypatch.setattr(store, "_authorized", hold_after_authorization)
+    monkeypatch.setattr(store._shares, "authorized_home", hold_after_authorization)
 
     def shared_items(folder):
         if listing_style == "legacy":
@@ -1045,7 +1045,6 @@ def test_shared_file_lookup_revalidates_scope_password_and_expiry(
     store, backend, monkeypatch
 ):
     import tgdrive.storage.store as store_mod
-    from tgdrive.storage.mongo_store import ShareDenied
     from tgdrive.web.share_links import share_password_hasher
 
     folder = path(store.create_folder("/", "Shared"))
@@ -1063,7 +1062,7 @@ def test_shared_file_lookup_revalidates_scope_password_and_expiry(
     def separate_share_read(_token):
         pytest.fail("Shared file delivery should use the joined share document")
 
-    monkeypatch.setattr(store, "_active_share", separate_share_read)
+    monkeypatch.setattr(store._shares, "active_share", separate_share_read)
     assert (
         store.get_file(short_path, share_token=token, share_unlock=unlock)["id"]
         == item["id"]
@@ -1091,8 +1090,6 @@ def test_shared_file_lookup_revalidates_scope_password_and_expiry(
 
 def test_share_opens_concurrently_deduplicate_and_restore_legacy_counts(store, backend):
     from concurrent.futures import ThreadPoolExecutor
-
-    from tgdrive.storage.mongo_store import ShareDenied
 
     item = path(store.add_file("/", "Report.pdf", 42, 100))
     token = store.create_share(item)
@@ -1259,8 +1256,10 @@ def test_legacy_node_migration_survives_restart_and_skips_completed_scans(
         },
     )
 
+    from tgdrive.storage import catalog_schema
+
     # The backfill is safe to repeat if the process dies before marking it done.
-    store._migrate_node_fields(backend)
+    catalog_schema.migrate_node_fields(backend)
     backend.db.catalog.update_one(
         {"_id": "catalog"}, {"$unset": {"node_fields_version": ""}}
     )
@@ -1291,7 +1290,7 @@ def test_legacy_node_migration_survives_restart_and_skips_completed_scans(
     def unexpected(_backend):
         pytest.fail("Completed node migration ran again")
 
-    monkeypatch.setattr(MongoStore, "_migrate_node_fields", staticmethod(unexpected))
+    monkeypatch.setattr(catalog_schema, "migrate_node_fields", unexpected)
     MongoStore(backend).close()
 
 
@@ -1535,10 +1534,10 @@ async def test_indexed_numbered_history_matches_legacy_across_rebuild_and_archiv
 def test_large_deletion_manifest_resumes_with_small_buckets(
     store, backend, monkeypatch
 ):
-    from tgdrive.storage import mongo_store
+    from tgdrive.storage import catalog_common
     from tgdrive.storage.deletion_batches import BUCKET_SIZE
 
-    monkeypatch.setattr(mongo_store, "_BATCH", 2)
+    monkeypatch.setattr(catalog_common, "BATCH_SIZE", 2)
 
     folder = store.create_folder("/", "Delete multipart tree")
     unrelated = store.add_file("/", "Retain.bin", 77_777, 1)
@@ -1617,15 +1616,15 @@ def test_large_deletion_manifest_resumes_with_small_buckets(
 def test_staged_deletion_recovers_with_connected_tree_and_shared_references(
     store, backend, monkeypatch, batched_manifest
 ):
-    from tgdrive.storage import mongo_store
+    from tgdrive.storage import catalog_common, deletion_batches
 
-    monkeypatch.setattr(mongo_store, "_BATCH", 2)
+    monkeypatch.setattr(catalog_common, "BATCH_SIZE", 2)
     target = path(store.create_folder("/", "Delete"))
     first = path(store.create_folder(target, "First"))
     second = path(store.create_folder(first, "Second"))
     messages = [41] * 5
     if batched_manifest:
-        monkeypatch.setattr(mongo_store, "BUCKET_SIZE", 2)
+        monkeypatch.setattr(deletion_batches, "BUCKET_SIZE", 2)
         messages = [41, 41, 41, 45, 2500]
     files = [
         store.add_file(second, f"File {i}", message, 3)
@@ -1635,7 +1634,7 @@ def test_staged_deletion_recovers_with_connected_tree_and_shared_references(
     share = store.create_share(unrelated)
     store.set_trashed(target, True)
     intent = store.begin_deletion(target)
-    original = store._remove_nodes
+    original = store._deletions.remove_nodes
     committed = 0
 
     def interrupt_after_first_batch(identities, deadline):
@@ -1647,7 +1646,9 @@ def test_staged_deletion_recovers_with_connected_tree_and_shared_references(
         return count
 
     with monkeypatch.context() as interrupted:
-        interrupted.setattr(store, "_remove_nodes", interrupt_after_first_batch)
+        interrupted.setattr(
+            store._deletions, "remove_nodes", interrupt_after_first_batch
+        )
         with pytest.raises(RuntimeError, match="between committed"):
             store.finish_deletion(intent["id"])
     assert committed == 2
@@ -1696,7 +1697,7 @@ async def test_protected_deletion_resumes_after_committed_catalog_cleanup(
 
     from tests.support.transfer_fixtures import Telegram, manager_for
     from tgdrive.settings.managed_settings import SettingsProblem
-    from tgdrive.storage import mongo_store
+    from tgdrive.storage import catalog_common
     from tgdrive.telegram.client_pool import ClientPool
 
     telegram = Telegram()
@@ -1705,7 +1706,7 @@ async def test_protected_deletion_resumes_after_committed_catalog_cleanup(
     for message_id in message_ids:
         telegram.messages[message_id] = SimpleNamespace(id=message_id)
     if larger_subtree:
-        monkeypatch.setattr(mongo_store, "_BATCH", 2)
+        monkeypatch.setattr(catalog_common, "BATCH_SIZE", 2)
         target = path(store.create_folder("/", "Selected subtree"))
         nested = path(store.create_folder(target, "Nested"))
         for message_id in message_ids:
@@ -1742,7 +1743,7 @@ async def test_protected_deletion_resumes_after_committed_catalog_cleanup(
         assert not telegram.deleted
 
         manager._ensure_replica = protection = AsyncMock()
-        remove_nodes = deletion_store._remove_nodes
+        remove_nodes = deletion_store._deletions.remove_nodes
         finish_deletion = deletion_store.finish_deletion
 
         def stop_after_batch(identities, deadline):
@@ -1759,7 +1760,9 @@ async def test_protected_deletion_resumes_after_committed_catalog_cleanup(
 
         with monkeypatch.context() as interrupted:
             if larger_subtree:
-                interrupted.setattr(deletion_store, "_remove_nodes", stop_after_batch)
+                interrupted.setattr(
+                    deletion_store._deletions, "remove_nodes", stop_after_batch
+                )
             else:
                 interrupted.setattr(
                     deletion_store, "finish_deletion", lose_completion_acknowledgement
@@ -1823,9 +1826,9 @@ async def test_protected_deletion_resumes_after_committed_catalog_cleanup(
 def test_trash_revokes_links_across_large_subtree_batches(
     store, monkeypatch, outside_links
 ):
-    from tgdrive.storage import mongo_store
+    from tgdrive.storage import catalog_common
 
-    monkeypatch.setattr(mongo_store, "_BATCH", 3)
+    monkeypatch.setattr(catalog_common, "BATCH_SIZE", 3)
     target = path(store.create_folder("/", "Target"))
     branch = path(store.create_folder(target, "Branch"))
     inside = path(store.add_file(branch, "Inside.bin", 1, 1))
@@ -1836,13 +1839,13 @@ def test_trash_revokes_links_across_large_subtree_batches(
     outside = path(store.add_file("/", "Outside.bin", 4, 1))
     kept = [store.create_share(outside) for _ in range(outside_links)]
     ancestry_batches = []
-    chains = store._chains
+    chains = store._graph.chains
 
     def track_chains(identities):
         ancestry_batches.append(len(identities))
         return chains(identities)
 
-    monkeypatch.setattr(store, "_chains", track_chains)
+    monkeypatch.setattr(store._graph, "chains", track_chains)
     store.set_trashed(target, True)
     assert ancestry_batches == ([3] if outside_links == 1 else [])
     store.set_trashed(target, False)

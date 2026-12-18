@@ -370,7 +370,7 @@ def test_progress_summaries_use_one_snapshot_batch_and_follow_visibility(
         folder = store.create_folder("/", "Moved")
         store.move("/" + identity, "/" + folder["id"])
         calls = []
-        find, aggregate = store._find, store.db.nodes.aggregate
+        find, aggregate = store._catalog_session.find, store.db.nodes.aggregate
 
         def observed_find(collection, query, projection=None):
             assert store._session is not None
@@ -382,21 +382,21 @@ def test_progress_summaries_use_one_snapshot_batch_and_follow_visibility(
             calls.append("ancestors")
             return aggregate(*args, **kwargs)
 
-        monkeypatch.setattr(store, "_find", observed_find)
+        monkeypatch.setattr(store._catalog_session, "find", observed_find)
         monkeypatch.setattr(store.db.nodes, "aggregate", observed_ancestors)
-        assert store.progress_summaries([], kind=kind) == {} and calls == []
-        assert store.progress_summaries(
+        assert store.reader_progress_summaries([], kind=kind) == {} and calls == []
+        assert store.reader_progress_summaries(
             [identity, identity, text, folder["id"], "missing"], kind=kind
         ) == {identity: saved}
         assert len(calls) == 2 and calls[-1] == "ancestors"
         assert calls[0][0] == "nodes"
         expected_field = "video_progress" if kind == "video" else "pdf_progress"
         assert set(calls[0][2]) == {"_id", "name", "kind", expected_field}
-        monkeypatch.setattr(store, "_find", find)
+        monkeypatch.setattr(store._catalog_session, "find", find)
         monkeypatch.setattr(store.db.nodes, "aggregate", aggregate)
         store.set_trashed("/" + folder["id"], True)
-        assert store.progress_summaries([identity], kind=kind) == {}
+        assert store.reader_progress_summaries([identity], kind=kind) == {}
         with pytest.raises(ValidationError):
-            store.progress_summaries([identity] * 129, kind=kind)
+            store.reader_progress_summaries([identity] * 129, kind=kind)
     finally:
         store.close()

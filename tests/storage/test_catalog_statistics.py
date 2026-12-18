@@ -6,7 +6,8 @@ import pytest
 
 from tests.support.mongo_fixtures import FakeMongoBackend
 from tgdrive.storage.mongo import MongoBackend
-from tgdrive.storage.mongo_store import MongoStore, catalog_counters
+from tgdrive.storage.mongo_store import MongoStore
+from tgdrive.storage.portable_catalog import PortableCatalog
 
 
 def test_statistics_are_counters_kept_in_the_write_transaction():
@@ -35,7 +36,7 @@ def test_statistics_are_counters_kept_in_the_write_transaction():
             trashed_bytes=12,
         )
         assert store.statistics() == trashed
-        assert store.statistics() == catalog_counters(store.export())
+        assert store.statistics() == PortableCatalog.counters(store.export())
         store.set_trashed(path, False)
         assert store.statistics() == expected
         store.add_file(path, "second.txt", 103, 3)

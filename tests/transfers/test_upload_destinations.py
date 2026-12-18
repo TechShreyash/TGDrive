@@ -438,7 +438,7 @@ async def test_receipt_binding_yields_and_preserves_loop_admission(
     loop_thread = threading.get_ident()
     marker = ContextVar("receipt_request_scope", default=False)
     token = marker.set(True)
-    resolve = manager.store.upload_destination
+    resolve = manager.store._tree.upload_destination
     reserve = upload_module.reserve_staging
 
     def lookup(*args, **kwargs):
@@ -452,7 +452,7 @@ async def test_receipt_binding_yields_and_preserves_loop_admission(
         assert threading.get_ident() == loop_thread
         return reserve(*args, **kwargs)
 
-    monkeypatch.setattr(manager.store, "upload_destination", lookup)
+    monkeypatch.setattr(manager.store._tree, "upload_destination", lookup)
     monkeypatch.setattr(upload_module, "reserve_staging", admit)
     task = asyncio.create_task(
         uploads.create_async("one.bin", destination, 3, folder_upload=metadata)

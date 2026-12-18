@@ -13,6 +13,7 @@ from tgdrive.core.errors import (
     UnsupportedSchemaError,
     ValidationError,
 )
+from tgdrive.storage import store as _store_mod
 from tgdrive.storage.deletion_batches import batched_count, validate_batch
 from tgdrive.storage.store import (
     ROOT_ID,
@@ -30,7 +31,6 @@ from tgdrive.storage.store import (
     _share_label,
     _strict_int,
     _tokens,
-    _utc_now,
     _validate_channel_id,
     _validate_id,
     _validate_path,
@@ -120,7 +120,7 @@ class PortableCatalog:
             "kind": kind,
             "group": node_group(name, kind),
             "trashed": False,
-            "upload_date": _utc_now(),
+            "upload_date": _store_mod._utc_now(),
             "size": 0,
             "message_id": None,
             "part_count": 1,
@@ -262,8 +262,9 @@ class PortableCatalog:
         preparations: list[dict[str, Any]],
     ) -> dict[str, Any]:
         """Portable schema-5 catalog from raw rows; also validates their shape."""
+        if metadata is None:
+            raise CorruptStoreError("MongoDB catalog metadata is missing")
         try:
-            assert metadata is not None
             portable: dict[str, dict[str, Any]] = {}
             parents: dict[str, str | None] = {}
             for row in nodes:
@@ -311,7 +312,7 @@ class PortableCatalog:
                     }
                     for row in preparations
                 ]
-        except (AssertionError, KeyError, TypeError, AttributeError) as error:
+        except (KeyError, TypeError, AttributeError) as error:
             raise CorruptStoreError("Catalog contains a malformed record") from error
         cls.validate_payload(result)
         if cls._count(result["root"]) != len(portable):
@@ -673,7 +674,3 @@ class PortableCatalog:
             ids.add(identity)
         _validate_timestamp(record["created_at"])
         return record
-
-
-mongo_nodes = PortableCatalog.mongo_nodes
-catalog_counters = PortableCatalog.counters

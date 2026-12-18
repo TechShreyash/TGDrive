@@ -481,8 +481,8 @@ def remote_bundle(remote, replica, channel=BACKUP):
 def capture_for(replica, store):
     from tgdrive.recovery.mongo_backup import COLLECTIONS
     from tgdrive.recovery.recovery_file import snapshot_catalog
-    from tgdrive.replication.replica_activation import _mongo_nodes
     from tgdrive.replication.replica_settings import credentials_from_snapshot
+    from tgdrive.storage.portable_catalog import PortableCatalog
 
     def capture(*, outstanding_bytes=0):
         from tgdrive.core.encryption import key_record
@@ -501,7 +501,7 @@ def capture_for(replica, store):
                 "generation": 1,
             }
         ]
-        records["nodes"] = _mongo_nodes(catalog)
+        records["nodes"] = PortableCatalog.mongo_nodes(catalog)
         records["shares"] = [
             dict(row, _id=row["id"]) for row in catalog.get("shares", [])
         ]

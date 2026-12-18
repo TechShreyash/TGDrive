@@ -48,7 +48,7 @@ def test_metadata_page_bounds_projection_and_detects_conflicting_owners(
     try:
         identities = iter(f"a{index:03}" for index in range(70))
         monkeypatch.setattr(
-            "tgdrive.storage.mongo_store.secrets.token_urlsafe",
+            "tgdrive.storage.catalog_tree.secrets.token_urlsafe",
             lambda _size: next(identities),
         )
         for index in range(66):
@@ -67,14 +67,14 @@ def test_metadata_page_bounds_projection_and_detects_conflicting_owners(
             dict(index=1, offset=2, message_id=112, size=3, sha256="b" * 64),
         ]
         store.add_file("/", "multipart.mkv", 111, 5, parts=parts)
-        find = store._find
+        find = store._catalog_session.find
         queries = []
 
         def observed(collection, query, projection=None, **kwargs):
             queries.append((query, projection, kwargs))
             return find(collection, query, projection, **kwargs)
 
-        monkeypatch.setattr(store, "_find", observed)
+        monkeypatch.setattr(store._catalog_session, "find", observed)
         after, seen, boundaries = None, {}, []
         while True:
             last, matches = store.cache_metadata_page(

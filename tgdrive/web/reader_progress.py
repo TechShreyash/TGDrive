@@ -16,17 +16,15 @@ from tgdrive.storage.reader_progress import (
     MAX_PDF_PAGES,
     MAX_SEQUENCE,
     MAX_SUMMARY_FILES,
-    PROGRESS_SPECS,
     SAVE_INTERVAL_SECONDS,
     SESSION_PATTERN,
     ReaderKind,
     ReaderProgressError,
     page_record,
     position_record,
+    reader_spec,
 )
 from tgdrive.web.demo_access import is_demo_restricted
-
-_worker = owned_worker
 
 FileId = Annotated[str, Path(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")]
 FileIdValue = Annotated[
@@ -46,51 +44,53 @@ class ProgressSummaries(BaseModel):
     file_ids: list[FileIdValue] = Field(max_length=MAX_SUMMARY_FILES)
 
 
-class SaveVideoProgress(BaseModel):
+class _SaveProgressBase(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
     session_id: str = Field(pattern="^" + SESSION_PATTERN + "$")
     sequence: int = Field(gt=0, le=MAX_SEQUENCE)
+    final: bool = False
+
+
+class SaveVideoProgress(_SaveProgressBase):
     position_seconds: float = Field(ge=0)
     duration_seconds: float = Field(gt=0)
-    final: bool = False
 
     @model_validator(mode="after")
     def within_duration(self) -> SaveVideoProgress:
         position_record(self.position_seconds, self.duration_seconds, 0)
         return self
 
+    def values(self) -> tuple[float, float]:
+        return (self.position_seconds, self.duration_seconds)
 
-class SavePdfProgress(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-    session_id: str = Field(pattern="^" + SESSION_PATTERN + "$")
-    sequence: int = Field(gt=0, le=MAX_SEQUENCE)
+
+class SavePdfProgress(_SaveProgressBase):
     page_number: int = Field(ge=1, le=MAX_PDF_PAGES)
     page_count: int = Field(ge=1, le=MAX_PDF_PAGES)
-    final: bool = False
 
     @model_validator(mode="after")
     def within_document(self) -> SavePdfProgress:
         page_record(self.page_number, self.page_count, 0)
         return self
 
+    def values(self) -> tuple[int, int]:
+        return (self.page_number, self.page_count)
+
+
+def _ensure_owner_progress_access(request: Request, kind: ReaderKind) -> None:
+    if is_demo_restricted(request) or "auth" in request.query_params:
+        spec = reader_spec(kind)
+        raise SettingsProblem(
+            f"{spec.title_label} progress requires owner access; "
+            "share and public-demo views use local progress.",
+            code=f"{spec.code_prefix}_OWNER_ONLY",
+            status=403,
+        )
+
 
 def register_reader_progress_routes(app, *, require_admin, get_store) -> None:
     """Register unified reader progress endpoints parameterized by reader kind."""
-    admin_dependency = Depends(require_admin)
-
-    async def owner(request: Request, _access=admin_dependency) -> None:
-        if is_demo_restricted(request) or "auth" in request.query_params:
-            spec = PROGRESS_SPECS.get(request.query_params.get("kind") or "video")  # type: ignore[arg-type]
-            label = "Video" if spec is None or spec.kind == "video" else "PDF"
-            prefix = spec.code_prefix if spec is not None else "VIDEO_PROGRESS"
-            raise SettingsProblem(
-                f"{label} progress requires owner access; "
-                "share and public-demo views use local progress.",
-                code=f"{prefix}_OWNER_ONLY",
-                status=403,
-            )
-
-    admin = [Depends(owner)]
+    admin = [Depends(require_admin)]
 
     @app.exception_handler(ReaderProgressError)
     async def progress_error(_request: Request, error: ReaderProgressError):
@@ -107,6 +107,7 @@ def register_reader_progress_routes(app, *, require_admin, get_store) -> None:
         kind: Annotated[ReaderKind, Query()],
         request: Request,
     ):
+        _ensure_owner_progress_access(request, kind)
         value = await asyncio.to_thread(
             get_store(request).reader_progress, file_id, kind
         )
@@ -114,8 +115,9 @@ def register_reader_progress_routes(app, *, require_admin, get_store) -> None:
 
     @app.post("/api/v1/progress/summaries", dependencies=admin)
     async def summaries(payload: ProgressSummaries, request: Request):
+        _ensure_owner_progress_access(request, payload.kind)
         values = await asyncio.to_thread(
-            get_store(request).progress_summaries, payload.file_ids, payload.kind
+            get_store(request).reader_progress_summaries, payload.file_ids, payload.kind
         )
         return JSONResponse({"progress": values}, headers={"Cache-Control": "no-store"})
 
@@ -125,6 +127,7 @@ def register_reader_progress_routes(app, *, require_admin, get_store) -> None:
         kind: Annotated[ReaderKind, Query()],
         request: Request,
     ):
+        _ensure_owner_progress_access(request, kind)
         value = await asyncio.to_thread(
             get_store(request).reader_progress_generation, file_id, kind
         )
@@ -139,13 +142,14 @@ def register_reader_progress_routes(app, *, require_admin, get_store) -> None:
         payload: BeginProgress,
         request: Request,
     ):
+        _ensure_owner_progress_access(request, kind)
         if "expected_generation" not in payload.model_fields_set:
-            spec = PROGRESS_SPECS[kind]
+            spec = reader_spec(kind)
             raise ReaderProgressError(
                 "Reopen this file to check for newer progress.",
                 code=f"{spec.code_prefix}_REOPEN_REQUIRED",
             )
-        value = await _worker(
+        value = await owned_worker(
             get_store(request).begin_reader_progress,
             file_id,
             payload.expected_generation,
@@ -163,39 +167,24 @@ def register_reader_progress_routes(app, *, require_admin, get_store) -> None:
         payload: SaveVideoProgress | SavePdfProgress,
         request: Request,
     ):
-        if kind == "video":
-            if not isinstance(payload, SaveVideoProgress):
-                raise RequestValidationError(
-                    [
-                        {
-                            "loc": ("body",),
-                            "msg": "Expected video progress payload",
-                            "type": "value_error",
-                        }
-                    ]
-                )
-            values: tuple[float, float] | tuple[int, int] = (
-                payload.position_seconds,
-                payload.duration_seconds,
+        _ensure_owner_progress_access(request, kind)
+        expected_model = SaveVideoProgress if kind == "video" else SavePdfProgress
+        if not isinstance(payload, expected_model):
+            raise RequestValidationError(
+                [
+                    {
+                        "loc": ("body",),
+                        "msg": f"Expected {reader_spec(kind).label} progress payload",
+                        "type": "value_error",
+                    }
+                ]
             )
-        else:
-            if not isinstance(payload, SavePdfProgress):
-                raise RequestValidationError(
-                    [
-                        {
-                            "loc": ("body",),
-                            "msg": "Expected PDF progress payload",
-                            "type": "value_error",
-                        }
-                    ]
-                )
-            values = (payload.page_number, payload.page_count)
-        value = await _worker(
+        value = await owned_worker(
             get_store(request).save_reader_progress,
             file_id,
             payload.session_id,
             payload.sequence,
-            values,
+            payload.values(),
             kind=kind,
             final=payload.final,
         )

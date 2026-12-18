@@ -5,7 +5,7 @@ from __future__ import annotations
 import base64
 import copy
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from tgdrive.core.errors import (
@@ -16,7 +16,7 @@ from tgdrive.core.errors import (
     ValidationError,
 )
 from tgdrive.storage.catalog_session import CatalogSession
-from tgdrive.storage.demo_files import DEMO_FILES_ID, check_ids
+from tgdrive.storage.demo_files import DEMO_FILES_ID, check_ids, restricted_writes
 from tgdrive.storage.store import (
     MAX_NAME_LENGTH,
     ROOT_ID,
@@ -28,6 +28,7 @@ from tgdrive.storage.store import (
 
 LIGHT_NODE_PROJECTION = {"parts": 0, "poster": 0, "tokens": 0}
 BATCH_SIZE = 1000
+RECORD_RETENTION = timedelta(days=7)
 # 255 characters, up to three case-folded characters each and JSON escapes.
 MAX_CURSOR_LENGTH = 16384
 
@@ -141,9 +142,17 @@ def node_record(
 class CatalogGraph:
     """Ancestry lookups, subtree walks, and mutation guards over MongoDB nodes."""
 
-    def __init__(self, catalog_session: CatalogSession, batch_size: int = BATCH_SIZE):
+    def __init__(self, catalog_session: CatalogSession, batch_size: int | None = None):
         self._session = catalog_session
-        self.batch_size = batch_size
+        self._batch_size = batch_size
+
+    @property
+    def batch_size(self) -> int:
+        return BATCH_SIZE if self._batch_size is None else self._batch_size
+
+    @batch_size.setter
+    def batch_size(self, value: int) -> None:
+        self._batch_size = value
 
     def get(self, identity: str, *, full: bool = False) -> dict[str, Any] | None:
         return self._session.find_one(
@@ -321,8 +330,6 @@ class CatalogGraph:
     def ensure_demo_mutable(
         self, chain: list[dict[str, Any]], *, descendants: bool = False
     ) -> None:
-        from tgdrive.storage.demo_files import restricted_writes
-
         if not restricted_writes.get():
             return
         check_ids(row["_id"] for row in chain)

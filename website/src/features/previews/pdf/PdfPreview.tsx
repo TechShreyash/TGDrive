@@ -48,11 +48,11 @@ import PageJump from "../PageJump";
 import { useMediaQuery } from "@mantine/hooks";
 import {
     createReaderProgress,
-    pdfResumePage,
     type PdfPosition,
     type ReaderProgress,
     type ReaderProgressMode,
 } from "../ReaderProgress";
+import { pdfResumePage } from "./pdfProgressHelpers";
 import "./PdfPreview.css";
 
 GlobalWorkerOptions.workerSrc = workerUrl;
@@ -399,19 +399,16 @@ export default function PdfPreview({
         setSavedPage(null);
         setProgressReady(false);
         setProgressNotice("");
-        const progress =
-            progressMode && progressMode !== "unavailable"
-                ? createReaderProgress({
-                      fileId,
-                      kind: "pdf",
-                      mode: progressMode,
-                      onProblem: setProgressNotice,
-                  })
-                : null;
+        const progress = createReaderProgress({
+            fileId,
+            kind: "pdf",
+            mode: progressMode,
+            onProblem: setProgressNotice,
+        });
         readerProgress.current = progress;
         if (progressMode === "server" && navigated.current) {
             setProgressReady(true);
-        } else if (progressMode === "server" && progress) {
+        } else if (progressMode === "server") {
             void progress
                 .load(controller.signal)
                 .then((saved) => {
@@ -426,10 +423,7 @@ export default function PdfPreview({
                         "Saved PDF page is unavailable. Reading still works; navigate to choose a new saved page.",
                     );
                 });
-        } else if (
-            (progressMode === "share" || progressMode === "demo") &&
-            progress
-        ) {
+        } else if (progressMode === "share" || progressMode === "demo") {
             void progress
                 .load(controller.signal)
                 .then((saved) => {
@@ -467,17 +461,12 @@ export default function PdfPreview({
             return { page_number: page, page_count: count };
         };
         const close = () => {
-            if (!progress) return;
             if (readerProgress.current === progress)
                 readerProgress.current = null;
             progress.close(closingSnapshot());
         };
         const pagehide = (event: PageTransitionEvent) => {
-            if (!progress) return;
-            const snapshot = closingSnapshot();
-            if (!event.persisted && readerProgress.current === progress)
-                readerProgress.current = null;
-            progress.pagehide(event.persisted, snapshot);
+            progress.pagehide(event.persisted, closingSnapshot());
         };
         closeProgress.current = close;
         window.addEventListener("pagehide", pagehide);
@@ -796,17 +785,11 @@ export default function PdfPreview({
         const key = page + ":" + document.numPages;
         if (lastSaved.current === key) return;
         lastSaved.current = key;
-        if (
-            progressMode === "server" ||
-            progressMode === "share" ||
-            progressMode === "demo"
-        ) {
-            void readerProgress.current?.start();
-            void readerProgress.current?.save({
-                page_number: page,
-                page_count: document.numPages,
-            });
-        }
+        void readerProgress.current?.start();
+        void readerProgress.current?.save({
+            page_number: page,
+            page_count: document.numPages,
+        });
     }, [current, document, firstPaint, progressReady, progressMode, fileId]);
     const currentSize = sizes.get(current + 1) ?? firstSize;
     const scale =

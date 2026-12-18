@@ -9,36 +9,19 @@ limit. Writes run in majority transactions fenced by the ownership lease.
 
 from __future__ import annotations
 
-import copy
-import secrets
 import time
-from contextlib import closing, contextmanager
-from itertools import batched
-from typing import Any
+from contextlib import contextmanager
+from typing import Any, Literal
 
-from pymongo import ASCENDING, DESCENDING, UpdateOne
+from pymongo import ASCENDING
 
 from tgdrive.core.errors import CorruptStoreError, ValidationError
-from tgdrive.storage import deletion_batches
+from tgdrive.storage import catalog_schema
 from tgdrive.storage.catalog_common import (
     LIGHT_NODE_PROJECTION as _LIGHT,
 )
-from tgdrive.storage.catalog_common import (
-    MAX_CURSOR_LENGTH as MAX_CURSOR_LENGTH,
-)
-from tgdrive.storage.catalog_common import (
-    CatalogGraph,
-    decode_cursor,
-    encode_cursor,
-    expiry_date,
-)
+from tgdrive.storage.catalog_common import CatalogGraph
 from tgdrive.storage.catalog_deletions import CatalogDeletionDomain
-from tgdrive.storage.catalog_listings import (
-    MARKED_SORT_FIELDS as _MARKED_SORT_FIELDS,
-)
-from tgdrive.storage.catalog_listings import (
-    MAX_SEARCH_MATCHES as MAX_SEARCH_MATCHES,
-)
 from tgdrive.storage.catalog_listings import (
     CatalogListingsDomain,
     MarkedCounts,
@@ -47,52 +30,16 @@ from tgdrive.storage.catalog_listings import (
     MarkedSort,
     MarkedType,
     MarkedView,
-    marked_order,
-)
-from tgdrive.storage.catalog_listings import (
-    StaleMarkedCursor as StaleMarkedCursor,
 )
 from tgdrive.storage.catalog_progress import CatalogProgressDomain
 from tgdrive.storage.catalog_session import CatalogSession
-from tgdrive.storage.catalog_shares import (
-    EXPIRED_SHARE_RETENTION as _EXPIRED_SHARE_RETENTION,
-)
-from tgdrive.storage.catalog_shares import (
-    CatalogShareDomain,
-)
-from tgdrive.storage.catalog_shares import (
-    ShareDenied as ShareDenied,
-)
-from tgdrive.storage.catalog_shares import (
-    SharePasswordRequired as SharePasswordRequired,
-)
-from tgdrive.storage.catalog_tree import RECORD_RETENTION as _RECORD_RETENTION
+from tgdrive.storage.catalog_shares import CatalogShareDomain
 from tgdrive.storage.catalog_tree import CatalogTreeDomain
-from tgdrive.storage.file_parts import validate_parts, validate_poster, validate_sha256
 from tgdrive.storage.mongo import MongoBackend
 from tgdrive.storage.portable_catalog import (
-    CATALOG_TABLES as _TABLES,
-)
-from tgdrive.storage.portable_catalog import (
-    COUNTER_FIELDS as _COUNTERS,
-)
-from tgdrive.storage.portable_catalog import (
-    GROUPS as GROUPS,
-)
-from tgdrive.storage.portable_catalog import (
+    CATALOG_TABLES,
+    COUNTER_FIELDS,
     PortableCatalog,
-)
-from tgdrive.storage.portable_catalog import (
-    catalog_counters as catalog_counters,
-)
-from tgdrive.storage.portable_catalog import (
-    mongo_nodes as mongo_nodes,
-)
-from tgdrive.storage.portable_catalog import (
-    natural_name as _natural_name,
-)
-from tgdrive.storage.portable_catalog import (
-    node_group as _group,
 )
 from tgdrive.storage.store import (
     _SHARE_UNSET,
@@ -100,42 +47,11 @@ from tgdrive.storage.store import (
     ROOT_ID,
     SCHEMA_VERSION,
     _strict_int,
-    _tokens,
     _validate_channel_id,
     _validate_id,
 )
 
-__all__ = [
-    "BUCKET_SIZE",
-    "GROUPS",
-    "MAX_CURSOR_LENGTH",
-    "MAX_SEARCH_MATCHES",
-    "_EXPIRED_SHARE_RETENTION",
-    "_RECORD_RETENTION",
-    "MarkedCounts",
-    "MarkedOrder",
-    "MarkedPage",
-    "MarkedSort",
-    "MarkedType",
-    "MarkedView",
-    "MongoStore",
-    "ShareDenied",
-    "SharePasswordRequired",
-    "StaleMarkedCursor",
-    "_decode_cursor",
-    "_encode_cursor",
-    "_expiry_date",
-    "_marked_order",
-    "catalog_counters",
-    "mongo_nodes",
-]
-
-_BATCH = 1000
-BUCKET_SIZE = deletion_batches.BUCKET_SIZE
-_encode_cursor = encode_cursor
-_decode_cursor = decode_cursor
-_expiry_date = expiry_date
-_marked_order = marked_order
+__all__ = ["MongoStore"]
 
 
 class MongoStore:
@@ -157,19 +73,8 @@ class MongoStore:
                 "check the startup log for the upgrade error."
             )
         self._catalog_session = CatalogSession(backend, metadata)
-        self._catalog_session.find = lambda *args, **kwargs: self._find(*args, **kwargs)
-        self._catalog_session.find_one = lambda *args, **kwargs: self._one(
-            *args, **kwargs
-        )
-        self._graph = CatalogGraph(self._catalog_session, batch_size=_BATCH)
-        self._graph.chains = lambda *args, **kwargs: self._chains(*args, **kwargs)
+        self._graph = CatalogGraph(self._catalog_session)
         self._shares = CatalogShareDomain(self._catalog_session, self._graph)
-        self._shares.authorized_home = lambda *args, **kwargs: self._authorized(
-            *args, **kwargs
-        )
-        self._shares.active_share = lambda *args, **kwargs: self._active_share(
-            *args, **kwargs
-        )
         self._tree = CatalogTreeDomain(self._catalog_session, self._graph)
         self._listings = CatalogListingsDomain(
             self._catalog_session, self._graph, self._shares
@@ -189,13 +94,10 @@ class MongoStore:
         except (KeyError, TypeError, AttributeError) as error:
             raise CorruptStoreError("Catalog contains a malformed record") from error
         if metadata.get("node_fields_version", 0) < 1:
-            self._migrate_node_fields(backend)
+            catalog_schema.migrate_node_fields(backend)
         if metadata.get("node_fields_version", 0) < 2:
-            self._backfill_natural_names(backend)
-        self._indexes(backend)
-
-    def _sync_batch_size(self) -> None:
-        self._graph.batch_size = _BATCH
+            catalog_schema.backfill_natural_names(backend)
+        catalog_schema.ensure_indexes(backend)
 
     # ----------------------------------------------------------- lifecycle
 
@@ -223,197 +125,11 @@ class MongoStore:
         initial_settings: list[dict[str, Any]] | None = None,
     ) -> None:
         """Commit a new catalog. Opening the store ensures its indexes."""
-        backend.ping()
-        if storage_channel is not None:
-            storage_channel = _validate_channel_id(storage_channel)
-        bound = storage_channel is not None
-        metadata = {
-            "_id": "catalog",
-            "schema_version": SCHEMA_VERSION,
-            "node_fields_version": 2,
-            "drive_id": secrets.token_urlsafe(16),
-            "revision": 2 if bound else 1,
-            "backed_up_revision": 2 if bound else 1,
-            "generation": 1 if bound else 0,
-            "storage_channel_id": storage_channel,
-            **dict.fromkeys(_COUNTERS, 0),
-        }
-        root = PortableCatalog.node_document(ROOT_ID, None, "/", "folder")
-
-        def initialize(session):
-            from tgdrive.storage.mongo import database_is_empty
-
-            if initial_settings is not None:
-                backend.fence(session)
-            if backend.db.catalog.find_one({"_id": "catalog"}, session=session):
-                raise FileExistsError("MongoDB already contains a TGDrive catalog")
-            clean = (
-                database_is_empty(backend, session=session)
-                if initial_settings is not None
-                else not any(
-                    backend.db[name].find_one({}, session=session) for name in _TABLES
-                )
-            )
-            if not clean:
-                raise CorruptStoreError("MongoDB contains incomplete catalog state")
-            backend.db.catalog.insert_one(metadata, session=session)
-            backend.db.nodes.insert_one(root, session=session)
-            if initial_settings:
-                backend.db.settings.insert_many(
-                    copy.deepcopy(initial_settings), session=session
-                )
-
-        backend.transaction(initialize)
-        if initial_settings is not None:
-            with backend._settings_lock:
-                backend._settings_cached = False
-                backend._settings_document = None
-
-    @staticmethod
-    def _migrate_node_fields(backend):
-        nodes = backend.db.nodes
-        # Every node used to repeat its ID in "id" and a folded name in "fold";
-        # both are derived on read now. Drop them once to save space.
-        old_fields = {"$or": [{"id": {"$exists": True}}, {"fold": {"$exists": True}}]}
-        if nodes.find_one(old_fields, {"_id": 1}):
-            backend.write(
-                nodes, "update_many", old_fields, {"$unset": {"id": "", "fold": ""}}
-            )
-        # Nodes written before the field existed get it once; later writes set it.
-        missing = nodes.find({"group": {"$exists": False}}, {"name": 1, "kind": 1})
-        with closing(missing):
-            for batch in batched(missing, _BATCH, strict=False):
-                backend.write(
-                    nodes,
-                    "bulk_write",
-                    [
-                        UpdateOne(
-                            {"_id": row["_id"]},
-                            {"$set": {"group": _group(row["name"], row["kind"])}},
-                        )
-                        for row in batch
-                    ],
-                    ordered=False,
-                )
-        # Search used to keep three-letter pieces ("grams") for mid-word matches;
-        # they were most of each file's index space. Drop them once and rebuild
-        # the word list, which now also holds numbers without leading zeros.
-        old = nodes.find({"grams": {"$exists": True}}, {"name": 1, "parent_id": 1})
-        with closing(old):
-            for batch in batched(old, _BATCH, strict=False):
-                backend.write(
-                    nodes,
-                    "bulk_write",
-                    [
-                        UpdateOne(
-                            {"_id": row["_id"]},
-                            {
-                                "$set": {
-                                    "tokens": (
-                                        _tokens(row["name"])
-                                        if row.get("parent_id") is not None
-                                        else []
-                                    )
-                                },
-                                "$unset": {"grams": ""},
-                            },
-                        )
-                        for row in batch
-                    ],
-                    ordered=False,
-                )
-        if "grams_1" in nodes.index_information():
-            nodes.drop_index("grams_1")
-        backend.write(
-            backend.db.catalog,
-            "update_one",
-            {"_id": "catalog"},
-            {"$set": {"node_fields_version": 1}},
+        catalog_schema.initialize_catalog(
+            backend,
+            storage_channel=storage_channel,
+            initial_settings=initial_settings,
         )
-
-    @staticmethod
-    def _backfill_natural_names(backend):
-        nodes = backend.db.nodes
-        missing = nodes.find({"natural_name": {"$exists": False}}, {"name": 1})
-        with closing(missing):
-            for batch in batched(missing, _BATCH, strict=False):
-                backend.write(
-                    nodes,
-                    "bulk_write",
-                    [
-                        UpdateOne(
-                            {"_id": row["_id"], "name": row["name"]},
-                            {"$set": {"natural_name": _natural_name(row["name"])}},
-                        )
-                        for row in batch
-                    ],
-                    ordered=False,
-                )
-        backend.write(
-            backend.db.catalog,
-            "update_one",
-            {"_id": "catalog"},
-            {"$set": {"node_fields_version": 2}},
-        )
-
-    @staticmethod
-    def _indexes(backend):
-        nodes = backend.db.nodes
-        nodes.create_index(
-            [("parent_id", 1), ("name_key", 1)],
-            unique=True,
-            partialFilterExpression={"trashed": False},
-            name="active_sibling_names",
-        )
-        # Listing and every sort order of a folder page; children of a parent.
-        for field in ("name_key", "size", "upload_date"):
-            nodes.create_index(
-                [("parent_id", 1), ("trashed", 1), ("kind", 1), (field, 1), ("_id", 1)]
-            )
-        # Type-filtered pages ("Photos & videos" and so on). Only the default
-        # name order gets its own index: size and date filters reuse the kind
-        # indexes and skip other types, which keeps free-tier index space down.
-        nodes.create_index(
-            [
-                ("parent_id", 1),
-                ("trashed", 1),
-                ("group", 1),
-                ("name_key", 1),
-                ("_id", 1),
-            ]
-        )
-        # Recent: files the owner opened or uploaded, newest activity first.
-        nodes.create_index(
-            [("active_at", -1), ("_id", -1)],
-            partialFilterExpression={"active_at": {"$exists": True}},
-            name="recent_activity",
-        )
-        nodes.create_index("tokens")
-        for flag in ("trashed", "starred"):
-            nodes.create_index(
-                [(flag, 1), ("name_key", 1), ("_id", 1)],
-                partialFilterExpression={flag: True},
-            )
-            for sort in _MARKED_SORT_FIELDS:
-                for direction, suffix in ((ASCENDING, "asc"), (DESCENDING, "desc")):
-                    nodes.create_index(
-                        [(flag, 1), ("kind", 1), *marked_order(sort, direction)],
-                        partialFilterExpression={flag: True},
-                        name=f"marked_{flag}_{sort}_{suffix}",
-                    )
-        backend.db.shares.create_index([("created_at", 1), ("_id", 1)])
-        backend.db.shares.create_index("token_hash", unique=True)
-        backend.db.shares.create_index("node_id")
-        backend.db.shares.create_index("expire_at", expireAfterSeconds=0)
-        backend.db.share_open_events.create_index("expire_at", expireAfterSeconds=0)
-        backend.db.operations.create_index("node_id")
-        backend.db.operations.create_index("expire_at", expireAfterSeconds=0)
-        backend.db.deletions.create_index("root_id")
-        backend.db.deletions.create_index([("intent_id", 1), ("bucket", 1)])
-        backend.db.deletions.create_index("state")
-        backend.db.deletions.create_index("expire_at", expireAfterSeconds=0)
-        backend.db.preparations.create_index("expire_at", expireAfterSeconds=0)
-        backend.db.receipts.create_index("purge_at", expireAfterSeconds=0)
 
     def close(self):
         self._catalog_session.close()
@@ -439,32 +155,6 @@ class MongoStore:
     @property
     def db(self):
         return self.backend.db
-
-    def _find(self, collection, query, projection=None, **options):
-        return CatalogSession.find(
-            self._catalog_session, collection, query, projection, **options
-        )
-
-    def _one(self, collection, query, projection=None) -> dict[str, Any] | None:
-        return CatalogSession.find_one(
-            self._catalog_session, collection, query, projection
-        )
-
-    def _chains(self, identities):
-        self._sync_batch_size()
-        return CatalogGraph.chains(self._graph, identities)
-
-    def _active_share(self, token):
-        return CatalogShareDomain.active_share(self._shares, token)
-
-    def _authorized(self, chain, token, unlock=None):
-        return CatalogShareDomain.authorized_home(self._shares, chain, token, unlock)
-
-    def _remove_nodes(self, identities, deadline):
-        return self._deletions.remove_nodes(identities, deadline)
-
-    def _active_deletion_roots(self):
-        return self._graph.active_deletion_roots()
 
     # --------------------------------------------------------------- reads
 
@@ -516,7 +206,7 @@ class MongoStore:
         last_id = None
         with self._transaction():
             cursor = (
-                self._find(
+                self._catalog_session.find(
                     "nodes",
                     {"_id": {"$gt": after_id}} if after_id is not None else {},
                     projection,
@@ -581,12 +271,16 @@ class MongoStore:
         if message_id is not None:
             message_id = _strict_int(message_id, "message_id", 1)
         with self._transaction():
-            operation = self._one("operations", {"_id": operation_id})
+            operation = self._catalog_session.find_one(
+                "operations", {"_id": operation_id}
+            )
             if operation is None:
                 return False
             if message_id is None:
                 return True
-            node = self._one("nodes", {"_id": operation["node_id"]}, {"message_id": 1})
+            node = self._catalog_session.find_one(
+                "nodes", {"_id": operation["node_id"]}, {"message_id": 1}
+            )
             return node is not None and node.get("message_id") == message_id
 
     def resolve_id(self, item_id):
@@ -598,13 +292,11 @@ class MongoStore:
         return self._tree.ensure_demo_files()
 
     def transfer_location(self, operation_id, destination="/", *, completed=False):
-        self._sync_batch_size()
         return self._tree.transfer_location(
             operation_id, destination, completed=completed
         )
 
     def transfer_locations(self, requests):
-        self._sync_batch_size()
         return self._tree.transfer_locations(requests)
 
     def upload_destination(self, path, *, directory_id=None):
@@ -666,7 +358,6 @@ class MongoStore:
     # -------------------------------------------------------------- writes
 
     def prepare_folder_tree(self, destination, root_name, folders, client_request_id):
-        self._sync_batch_size()
         return self._tree.prepare_folder_tree(
             destination, root_name, folders, client_request_id
         )
@@ -681,11 +372,9 @@ class MongoStore:
         return self._tree.rename(path, new_name)
 
     def set_trashed(self, path, trashed):
-        self._sync_batch_size()
         return self._tree.set_trashed(path, trashed)
 
     def set_trashed_many(self, paths, trashed):
-        self._sync_batch_size()
         return self._tree.set_trashed_many(paths, trashed)
 
     def list_trash(self, query=""):
@@ -736,8 +425,8 @@ class MongoStore:
     def reader_progress(self, item_id, kind="video"):
         return self._progress.reader_progress(item_id, kind=kind)
 
-    def progress_summaries(self, item_ids, kind="video"):
-        return self._progress.progress_summaries(item_ids, kind=kind)
+    def reader_progress_summaries(self, item_ids, kind="video"):
+        return self._progress.reader_progress_summaries(item_ids, kind=kind)
 
     def reader_progress_generation(self, item_id, kind="video"):
         return self._progress.generation(item_id, kind=kind)
@@ -748,7 +437,14 @@ class MongoStore:
         )
 
     def save_reader_progress(
-        self, item_id, session_id, sequence, values, *, kind="video", final=False
+        self,
+        item_id: str,
+        session_id: str,
+        sequence: int,
+        values: tuple[float, float] | tuple[int, int],
+        *,
+        kind: Literal["video", "pdf"] = "video",
+        final: bool = False,
     ):
         return self._progress.save(
             item_id,
@@ -794,11 +490,9 @@ class MongoStore:
     # ------------------------------------------------------ messages/delete
 
     def message_ids(self, path, *, include_trashed=False):
-        self._sync_batch_size()
         return self._deletions.message_ids(path, include_trashed=include_trashed)
 
     def delete(self, path):
-        self._sync_batch_size()
         return self._deletions.delete(path)
 
     def move(self, path, destination, *, conflict="keep_both"):
@@ -888,10 +582,7 @@ class MongoStore:
         return self._deletions.validate_deletion(path)
 
     def begin_deletion(self, path, *, channel_id=None):
-        self._sync_batch_size()
-        return self._deletions.begin_deletion(
-            path, channel_id=channel_id, bucket_size=BUCKET_SIZE
-        )
+        return self._deletions.begin_deletion(path, channel_id=channel_id)
 
     def deletion_intent(self, identity, *, include_completed=False):
         return self._deletions.deletion_intent(
@@ -909,11 +600,8 @@ class MongoStore:
 
     def finish_deletion(self, intent_id, *, return_messages=True):
         """Forget a trashed subtree while retaining its Telegram documents."""
-        self._sync_batch_size()
         return self._deletions.finish_deletion(
-            intent_id,
-            return_messages=return_messages,
-            remove_nodes=self._remove_nodes,
+            intent_id, return_messages=return_messages
         )
 
     # ------------------------------------------------------ export / stats
@@ -924,7 +612,10 @@ class MongoStore:
         def read(session):
             return PortableCatalog.from_records(
                 self.db.catalog.find_one({"_id": "catalog"}, session=session),
-                *(list(self.db[name].find({}, session=session)) for name in _TABLES),
+                *(
+                    list(self.db[name].find({}, session=session))
+                    for name in CATALOG_TABLES
+                ),
             )
 
         if self._session is not None:
@@ -933,13 +624,13 @@ class MongoStore:
 
     def statistics(self):
         metadata = (
-            self._one("catalog", {"_id": "catalog"})
+            self._catalog_session.find_one("catalog", {"_id": "catalog"})
             if self._session is not None
             else self.db.catalog.find_one({"_id": "catalog"})
         )
         if metadata is None:
             raise CorruptStoreError("MongoDB catalog metadata is missing")
-        return {name: metadata.get(name, 0) for name in _COUNTERS}
+        return {name: metadata.get(name, 0) for name in COUNTER_FIELDS}
 
     def add_file(
         self,
@@ -954,25 +645,17 @@ class MongoStore:
         sha256: str | None = None,
         poster: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        if type(keep_both) is not bool:
-            raise ValidationError("keep_both must be a boolean")
-        message_id = _strict_int(message_id, "message_id", 1)
-        size = _strict_int(size, "size")
-        sha256 = validate_sha256(sha256)
-        if parts is not None:
-            parts = validate_parts(parts, size=size, message_id=message_id)
-        poster = validate_poster(poster, message_id=message_id, parts=parts)
-        return self._tree.add(
+        return self._tree.add_file(
             parent_path,
             name,
             message_id,
             size,
-            operation_id,
-            keep_both,
-            parts,
-            sha256,
-            poster,
+            operation_id=operation_id,
+            keep_both=keep_both,
+            parts=parts,
+            sha256=sha256,
+            poster=poster,
         )
 
     def create_folder(self, parent_path: str, name: str) -> dict[str, Any]:
-        return self._tree.add(parent_path, name, None)
+        return self._tree.create_folder(parent_path, name)

@@ -12,7 +12,6 @@ from tests.support.mongo_fixtures import (
     store_from_payload,
 )
 from tgdrive.core.errors import CorruptStoreError, ValidationError
-from tgdrive.replication.replica_activation import _mongo_nodes
 from tgdrive.replication.replica_state import files_in, parts_in, remap_catalog
 from tgdrive.storage.file_parts import MAX_POSTER_BYTES
 from tgdrive.storage.mongo_store import MongoStore
@@ -148,7 +147,7 @@ def test_channel_activation_rebuilds_poster_links_in_valid_mongo_records(store):
     rebuilt = PortableCatalog.validate_snapshot_records(
         {
             "catalog": [metadata],
-            "nodes": _mongo_nodes(catalog),
+            "nodes": PortableCatalog.mongo_nodes(catalog),
             "shares": [],
             "operations": [],
             "deletions": [],

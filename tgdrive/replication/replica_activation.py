@@ -43,11 +43,7 @@ from tgdrive.storage.capacity import (
     require_headroom,
 )
 from tgdrive.storage.mongo import DatabaseUnavailable
-from tgdrive.storage.portable_catalog import (
-    PortableCatalog,
-    catalog_counters,
-    mongo_nodes,
-)
+from tgdrive.storage.portable_catalog import PortableCatalog
 from tgdrive.storage.store import ROOT_ID, SCHEMA_VERSION
 
 MANIFEST = "channel-activation.json"
@@ -776,10 +772,6 @@ def _preserve(settings, value, backend):
     return archive
 
 
-def _mongo_nodes(catalog):
-    return mongo_nodes(catalog)
-
-
 def _inline_nodes(catalog, database):
     # Legacy inline candidates are admission-bounded; keep catalog ID rebasing.
     positions = {
@@ -791,7 +783,7 @@ def _inline_nodes(catalog, database):
         for row in (database or {}).get("nodes", [])
         if "video_progress" in row or "pdf_progress" in row
     }
-    for node in _mongo_nodes(catalog):
+    for node in PortableCatalog.mongo_nodes(catalog):
         if node["_id"] in positions:
             node.update(positions[node["_id"]])
         yield node
@@ -955,7 +947,7 @@ def _apply_mongo(settings, value, backend):
         counters = (
             staged.counters
             if staged is not None
-            else catalog_counters(candidate["catalog"])
+            else PortableCatalog.counters(candidate["catalog"])
         )
         metadata = {
             "_id": "catalog",
