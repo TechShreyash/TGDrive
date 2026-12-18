@@ -1,5 +1,5 @@
 import Preview from "../previews/Preview";
-import type { VideoProgressMode } from "../previews/video/videoWatchProgress";
+import type { ReaderProgressMode } from "../previews/ReaderProgress";
 import { useEffect, useRef, useState } from "react";
 import { NativeSelect, PasswordInput } from "@mantine/core";
 import {
@@ -56,7 +56,7 @@ export default function ActionDialog({
     destination,
     destinationName = "My Files",
     auth,
-    videoProgressMode,
+    progressMode,
     onClose,
     onChanged,
     onMoveComplete,
@@ -68,7 +68,7 @@ export default function ActionDialog({
     destination: string;
     destinationName?: string;
     auth: string;
-    videoProgressMode?: VideoProgressMode;
+    progressMode?: ReaderProgressMode;
     onClose: () => void;
     onChanged: () => void;
     onMoveComplete?: (skipped: string[]) => void;
@@ -272,7 +272,7 @@ export default function ActionDialog({
             <Preview
                 item={dialog.item}
                 auth={auth}
-                videoProgressMode={videoProgressMode}
+                progressMode={progressMode}
                 onClose={onClose}
             />
         );

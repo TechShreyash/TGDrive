@@ -99,7 +99,7 @@ measure live Telegram/MongoDB throughput or certify deployment.
 | Focused area | Where to look |
 | --- | --- |
 | Upload recovery, folder moves, errors and cross-tab cancellation | [`test_browser_transfer_recovery.py`](../tests/browser/test_browser_transfer_recovery.py) and transfer journal/receipt tests; preserve acknowledged offsets and source files after history cleanup. |
-| Video resume and owner/share isolation | `tests/storage/test_video_progress.py`, `tests/web/test_video_progress.py`, `website/src/features/previews/video/videoWatchProgress.test.ts` and `tests/browser/test_browser_player_resume.py`; cover ordered writers, completion, failed saves and recovery. |
+| Video and PDF resume and owner/share isolation | `tests/storage/test_reader_progress.py`, `tests/web/test_reader_progress.py`, `website/src/features/previews/ReaderProgress.test.ts`, `tests/browser/test_browser_player_resume.py` and `tests/browser/test_browser_pdf_resume.py`; cover ordered writers, completion, failed saves and recovery. |
 | Navigation reuse, stale requests and share indicators | [`test_browser_navigation_requests.py`](../tests/browser/test_browser_navigation_requests.py) and [`test_catalog_statistics.py`](../tests/storage/test_catalog_statistics.py). |
 | Idle/hidden polling and thumbnail scroll reuse | `website/src/app/statusPolling.test.ts`, `website/src/features/transfers/jobPolling.test.ts`, `tests/browser/test_browser_file_views.py`; sending/retry correctness stays independent of polling. |
 | Thumbnail regeneration and selective readers | `tests/media/test_thumbnail_rebuild.py`, `test_generated_thumbnails.py`, `test_thumbnails.py`, `test_zip_preview.py`, `test_multipart_previews.py`; synthetic browser flows in `test_browser_thumbnail_rebuild.py` and `test_browser_zip_preview.py`. |
@@ -265,7 +265,7 @@ Emulated touch is separate from physical-device/other-browser validation.
 
 `test_browser_player_resume.py` covers local watch positions across preview close
 and reload, explicit Continue versus normal Play, completion cleanup and separate
-browser profiles. `website/src/features/previews/video/videoWatchProgress.test.ts`
+browser profiles. `website/src/features/previews/ReaderProgress.test.ts`
 covers invalid positions and unavailable/full browser storage.
 
 `test_browser_player_controls.py` covers measured loading feedback, held delivery

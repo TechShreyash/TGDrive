@@ -83,30 +83,32 @@ def path(row):
 def test_progress_handoff_rejects_delayed_activation_and_final_save(
     store, kind, filename, older, newer
 ):
-    from tgdrive.storage.video_progress import VideoProgressError
+    from tgdrive.storage.reader_progress import ReaderProgressError
 
     identity = store.add_file("/", filename, 7, 3)["id"]
-    read_progress = getattr(store, f"{kind}_progress")
-    read_generation = getattr(store, f"{kind}_progress_generation")
-    begin = getattr(store, f"begin_{kind}_progress")
-    save = getattr(store, f"save_{kind}_progress")
-    old_writer = begin(identity, read_generation(identity))["session_id"]
-    save(identity, old_writer, 1, *older)
-    delayed_generation = read_generation(identity)
-    writer = begin(identity, delayed_generation)["session_id"]
-    latest = save(identity, writer, 1, *newer)
+    old_writer = store.begin_reader_progress(
+        identity, store.reader_progress_generation(identity, kind), kind=kind
+    )["session_id"]
+    store.save_reader_progress(identity, old_writer, 1, older, kind=kind)
+    delayed_generation = store.reader_progress_generation(identity, kind)
+    writer = store.begin_reader_progress(identity, delayed_generation, kind=kind)[
+        "session_id"
+    ]
+    latest = store.save_reader_progress(identity, writer, 1, newer, kind=kind)
 
-    with pytest.raises(VideoProgressError) as stale_begin:
-        begin(identity, delayed_generation)
-    with pytest.raises(VideoProgressError) as stale_close:
-        save(identity, old_writer, 2, *older, final=True)
+    with pytest.raises(ReaderProgressError) as stale_begin:
+        store.begin_reader_progress(identity, delayed_generation, kind=kind)
+    with pytest.raises(ReaderProgressError) as stale_close:
+        store.save_reader_progress(
+            identity, old_writer, 2, older, kind=kind, final=True
+        )
 
     assert (
         stale_begin.value.code
         == stale_close.value.code
         == (f"{kind.upper()}_PROGRESS_SESSION_CHANGED")
     )
-    assert read_progress(identity) == latest
+    assert store.reader_progress(identity, kind) == latest
 
 
 async def test_pristine_startup_builds_catalog_indexes_once(

@@ -14,7 +14,6 @@ import copy
 import hashlib
 import hmac
 import json
-import mimetypes
 import re
 import secrets
 import threading
@@ -1949,9 +1948,8 @@ class MongoStore:
 
     # ---------------------------------------------------- reading progress
 
-    def _progress_node(self, item_id, *, pdf=False, write=False):
-        from tgdrive.storage.pdf_progress import validate_pdf_state
-        from tgdrive.storage.video_progress import validate_video_state
+    def _progress_node(self, item_id, *, kind, write=False):
+        from tgdrive.storage.reader_progress import validate_progress_state
 
         _validate_id(item_id)
         node, _path, chain = self._resolve("/" + item_id)
@@ -1960,27 +1958,30 @@ class MongoStore:
         self._visible(chain)
         if write:
             self._mutable(chain)
-        (validate_pdf_state if pdf else validate_video_state)(node)
+        validate_progress_state(node, kind=kind)
         return node
 
-    def video_progress(self, item_id):
-        with self._transaction(snapshot=True):
-            return copy.deepcopy(self._progress_node(item_id).get("video_progress"))
+    def reader_progress(self, item_id, kind="video"):
+        from tgdrive.storage.reader_progress import reader_spec
 
-    def pdf_progress(self, item_id):
+        spec = reader_spec(kind)
         with self._transaction(snapshot=True):
             return copy.deepcopy(
-                self._progress_node(item_id, pdf=True).get("pdf_progress")
+                self._progress_node(item_id, kind=spec.kind).get(spec.field)
             )
 
-    def video_progress_summaries(self, item_ids):
-        from tgdrive.storage.video_progress import (
+    def progress_summaries(self, item_ids, kind="video"):
+        from tgdrive.storage.reader_progress import (
             MAX_SUMMARY_FILES,
-            validate_video_state,
+            reader_spec,
+            validate_progress_state,
         )
 
+        spec = reader_spec(kind)
         if not isinstance(item_ids, list) or len(item_ids) > MAX_SUMMARY_FILES:
-            raise ValidationError("Request at most 128 video progress summaries")
+            raise ValidationError(
+                f"Request at most {MAX_SUMMARY_FILES} {spec.label} progress summaries"
+            )
         for identity in item_ids:
             _validate_id(identity, allow_root=True)
         if not item_ids:
@@ -1993,11 +1994,11 @@ class MongoStore:
                     {
                         "_id": {"$in": sorted(set(item_ids))},
                         "kind": "file",
-                        "video_progress": {"$exists": True},
+                        spec.field: {"$exists": True},
                     },
-                    {"_id": 1, "kind": 1, "name": 1, "video_progress": 1},
+                    {"_id": 1, "kind": 1, "name": 1, spec.field: 1},
                 ).batch_size(MAX_SUMMARY_FILES)
-                if (mimetypes.guess_type(row["name"])[0] or "").startswith("video/")
+                if spec.matches_name(row["name"])
             ]
             chains = self._chains({row["_id"] for row in nodes})
             result = {}
@@ -2005,8 +2006,8 @@ class MongoStore:
                 chain = chains.get(node["_id"])
                 if chain is None or self._hidden(chain):
                     continue
-                validate_video_state(node)
-                result[node["_id"]] = copy.deepcopy(node["video_progress"])
+                validate_progress_state(node, kind=spec.kind)
+                result[node["_id"]] = copy.deepcopy(node[spec.field])
             return result
 
     @staticmethod
@@ -2015,40 +2016,30 @@ class MongoStore:
             hashlib.sha256(writer["id"].encode("ascii")).hexdigest() if writer else None
         )
 
-    def video_progress_generation(self, item_id):
+    def reader_progress_generation(self, item_id, kind="video"):
+        from tgdrive.storage.reader_progress import reader_spec
+
+        spec = reader_spec(kind)
         with self._transaction(snapshot=True):
-            node = self._progress_node(item_id)
-            return self._writer_generation(node.get("video_progress_session"))
+            node = self._progress_node(item_id, kind=spec.kind)
+            return self._writer_generation(node.get(spec.session_field))
 
-    def pdf_progress_generation(self, item_id):
-        with self._transaction(snapshot=True):
-            node = self._progress_node(item_id, pdf=True)
-            return self._writer_generation(node.get("pdf_progress_session"))
-
-    def begin_video_progress(self, item_id, expected_generation):
-        return self._begin_progress(item_id, expected_generation)
-
-    def begin_pdf_progress(self, item_id, expected_generation):
-        return self._begin_progress(item_id, expected_generation, pdf=True)
-
-    def _begin_progress(self, item_id, expected_generation, *, pdf=False):
-        from tgdrive.storage.pdf_progress import PdfProgressError, validate_pdf_state
-        from tgdrive.storage.video_progress import (
-            VideoProgressError,
-            validate_video_state,
+    def begin_reader_progress(self, item_id, expected_generation, *, kind="video"):
+        from tgdrive.storage.reader_progress import (
+            ReaderProgressError,
+            reader_spec,
+            validate_progress_state,
         )
 
-        field = "pdf_progress" if pdf else "video_progress"
-        session_field = field + "_session"
-        label = "PDF" if pdf else "video"
-        error_type = PdfProgressError if pdf else VideoProgressError
+        spec = reader_spec(kind)
         with self._transaction(write=True):
-            node = self._progress_node(item_id, pdf=pdf, write=True)
-            previous = node.get(session_field)
+            node = self._progress_node(item_id, kind=spec.kind, write=True)
+            previous = node.get(spec.session_field)
             if self._writer_generation(previous) != expected_generation:
-                raise error_type(
-                    f"Another {label} reader took over progress. Reopen this file.",
-                    code=f"{label.upper()}_PROGRESS_SESSION_CHANGED",
+                raise ReaderProgressError(
+                    f"Another {spec.label} reader took over progress. "
+                    "Reopen this file.",
+                    code=f"{spec.code_prefix}_SESSION_CHANGED",
                 )
             writer = {
                 "id": secrets.token_urlsafe(24),
@@ -2057,87 +2048,55 @@ class MongoStore:
                 "saved_at": None,
                 "closed": False,
             }
-            (validate_pdf_state if pdf else validate_video_state)(
-                node | {session_field: writer}
-            )
+            validate_progress_state(node | {spec.session_field: writer}, kind=spec.kind)
             self.backend.fence(self._session)
             result = self.db.nodes.update_one(
                 {"_id": item_id, "kind": "file"},
-                {"$set": {session_field: writer}},
+                {"$set": {spec.session_field: writer}},
                 session=self._session,
             )
             if result.matched_count != 1:
-                raise error_type(
-                    f"The {label} file changed; reopen it.",
-                    code=f"{label.upper()}_PROGRESS_SESSION_CHANGED",
+                raise ReaderProgressError(
+                    f"The {spec.label} file changed; reopen it.",
+                    code=f"{spec.code_prefix}_SESSION_CHANGED",
                 )
             return {
                 "session_id": writer["id"],
                 "generation": self._writer_generation(writer),
-                "progress": copy.deepcopy(node.get(field)),
+                "progress": copy.deepcopy(node.get(spec.field)),
             }
 
-    def save_video_progress(
+    def save_reader_progress(
         self,
         item_id,
         session_id,
         sequence,
-        position_seconds,
-        duration_seconds,
+        values,
         *,
+        kind="video",
         final=False,
     ):
-        return self._save_progress(
-            item_id,
-            session_id,
-            sequence,
-            (position_seconds, duration_seconds),
-            final=final,
-        )
-
-    def save_pdf_progress(
-        self, item_id, session_id, sequence, page_number, page_count, *, final=False
-    ):
-        return self._save_progress(
-            item_id,
-            session_id,
-            sequence,
-            (page_number, page_count),
-            pdf=True,
-            final=final,
-        )
-
-    def _save_progress(
-        self, item_id, session_id, sequence, values, *, pdf=False, final=False
-    ):
-        from tgdrive.storage.pdf_progress import PdfProgressError, page_record
-        from tgdrive.storage.video_progress import (
+        from tgdrive.storage.reader_progress import (
             SAVE_INTERVAL_SECONDS,
-            VideoProgressError,
+            ReaderProgressError,
             check_interval,
             check_writer,
-            position_record,
+            reader_spec,
         )
 
-        field = "pdf_progress" if pdf else "video_progress"
-        session_field = field + "_session"
-        label = "PDF" if pdf else "video"
-        activity = "reading" if pdf else "playback"
-        error_type = PdfProgressError if pdf else VideoProgressError
-        check_writer(session_id, sequence, final, label=label)
+        spec = reader_spec(kind)
+        check_writer(session_id, sequence, final, label=spec.label)
         with self._transaction(write=True):
-            node = self._progress_node(item_id, pdf=pdf, write=True)
-            writer = node.get(session_field)
+            node = self._progress_node(item_id, kind=spec.kind, write=True)
+            writer = node.get(spec.session_field)
             if writer is None or writer["id"] != session_id:
-                raise error_type(
-                    f"Another {activity} session is now the writer.",
-                    code=f"{label.upper()}_PROGRESS_SESSION_CHANGED",
+                raise ReaderProgressError(
+                    f"Another {spec.activity} session is now the writer.",
+                    code=f"{spec.code_prefix}_SESSION_CHANGED",
                 )
             now = time.time()
-            progress = (page_record if pdf else position_record)(
-                values[0], values[1], now
-            )
-            previous = node.get(field)
+            progress = spec.build_record(values[0], values[1], now)
+            previous = node.get(spec.field)
             if sequence <= writer["sequence"]:
                 if (
                     sequence == writer["sequence"]
@@ -2150,44 +2109,44 @@ class MongoStore:
                     and writer["closed"] == final
                 ):
                     return copy.deepcopy(previous)
-                raise error_type(
-                    f"A newer {label} position is already saved.",
-                    code=f"{label.upper()}_PROGRESS_SEQUENCE_STALE",
+                raise ReaderProgressError(
+                    f"A newer {spec.label} position is already saved.",
+                    code=f"{spec.code_prefix}_SEQUENCE_STALE",
                 )
             if writer["closed"]:
-                raise error_type(
-                    f"This {activity} writer is closed; start a new session.",
-                    code=f"{label.upper()}_PROGRESS_SESSION_CHANGED",
+                raise ReaderProgressError(
+                    f"This {spec.activity} writer is closed; start a new session.",
+                    code=f"{spec.code_prefix}_SESSION_CHANGED",
                 )
             if not final:
                 check_interval(
                     writer["saved_at"],
                     now,
                     SAVE_INTERVAL_SECONDS,
-                    error_type=error_type,
-                    label=label,
+                    code_prefix=spec.code_prefix,
+                    label=spec.label,
                 )
             self.backend.fence(self._session)
             result = self.db.nodes.update_one(
                 {
                     "_id": item_id,
                     "kind": "file",
-                    session_field + ".id": session_id,
-                    session_field + ".sequence": writer["sequence"],
+                    spec.session_field + ".id": session_id,
+                    spec.session_field + ".sequence": writer["sequence"],
                 },
                 {
                     "$set": {
-                        field: progress,
-                        session_field: writer
+                        spec.field: progress,
+                        spec.session_field: writer
                         | {"sequence": sequence, "saved_at": now, "closed": final},
                     }
                 },
                 session=self._session,
             )
             if result.matched_count != 1:
-                raise error_type(
-                    f"Another {activity} session is now the writer.",
-                    code=f"{label.upper()}_PROGRESS_SESSION_CHANGED",
+                raise ReaderProgressError(
+                    f"Another {spec.activity} session is now the writer.",
+                    code=f"{spec.code_prefix}_SESSION_CHANGED",
                 )
             return progress
 
@@ -3251,11 +3210,9 @@ class MongoStore:
     @staticmethod
     def _portable_node(row):
         """Derive one catalog node for bounded and disk-backed readers."""
-        from tgdrive.storage.pdf_progress import validate_pdf_state
-        from tgdrive.storage.video_progress import validate_video_state
+        from tgdrive.storage.reader_progress import validate_progress_state
 
-        validate_video_state(row)
-        validate_pdf_state(row)
+        validate_progress_state(row)
         identity = row["_id"]
         if row.get("id", identity) != identity or row.get("name_key") != _name_key(
             row["name"]

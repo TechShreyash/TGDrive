@@ -82,9 +82,9 @@ import {
     readLocalVideoPositions,
     videoPositionChange,
     VIDEO_POSITION_CHANGED,
+    type ReaderProgressMode,
     type VideoPosition,
-    type VideoProgressMode,
-} from "../previews/video/videoWatchProgress";
+} from "../previews/ReaderProgress";
 import { thumbnailCandidate } from "./thumbnails";
 import "./FileBrowser.css";
 import { isExtractableArchive } from "./archiveApi";
@@ -340,7 +340,7 @@ export default function FileBrowser({
     refreshing?: boolean;
     error: string;
     isPublic: boolean;
-    progressMode?: VideoProgressMode;
+    progressMode?: ReaderProgressMode;
     thumbnailsPaused: boolean;
     isTrash: boolean;
     isStarred?: boolean;

@@ -1697,7 +1697,7 @@ def test_drive_mode_seam_resolves_precedence_and_consistent_route_admission(
         client.post("/api/v1/transfers/location", json={"destination": "/"}).status_code
         == 200
     )
-    summaries = client.post("/api/v1/video-progress/summaries", json={"file_ids": []})
+    summaries = client.post("/api/v1/progress/summaries", json={"file_ids": []})
     assert summaries.status_code == 200
     assert client.post("/api/v1/preloads", json={"path": "/file"}).status_code == 409
     assert client.post("/api/v1/replica/restore").status_code == 200
@@ -1705,7 +1705,7 @@ def test_drive_mode_seam_resolves_precedence_and_consistent_route_admission(
     runtime.backup = SimpleNamespace(recovery_required=True)
     assert drive_admission(runtime).mode == "recovery_required"
     assert client.post("/api/getDirectory", json={"path": "/"}).status_code == 200
-    summaries = client.post("/api/v1/video-progress/summaries", json={"file_ids": []})
+    summaries = client.post("/api/v1/progress/summaries", json={"file_ids": []})
     assert summaries.status_code == 200
     assert client.post("/api/v1/replica/restore").status_code == 200
     for denied in ("/api/v1/transfers/history/tasks", "/api/v1/preloads"):

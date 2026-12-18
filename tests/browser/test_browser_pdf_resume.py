@@ -40,13 +40,27 @@ def _page(dialog, number):
     expect(field).to_have_value(str(number))
 
 
+def _progress_url(server, identity: str) -> str:
+    return server.url + f"/api/v1/files/{identity}/progress?kind=pdf"
+
+
+def _session_url(server, identity: str) -> str:
+    return server.url + f"/api/v1/files/{identity}/progress/session?kind=pdf"
+
+
+def _is_pdf_progress_url(url: str) -> bool:
+    return "/progress" in url and "kind=pdf" in url and "/progress/session" not in url
+
+
+def _is_pdf_session_url(url: str) -> bool:
+    return "/progress/session" in url and "kind=pdf" in url
+
+
 def _saved(page, server, identity, number):
     deadline = time.monotonic() + 10
     value = None
     while time.monotonic() < deadline:
-        response = page.request.get(
-            server.url + f"/api/v1/files/{identity}/pdf-progress"
-        )
+        response = page.request.get(_progress_url(server, identity))
         assert response.ok, response.text()
         value = response.json()["progress"]
         if value and value["page_number"] == number:
@@ -83,8 +97,7 @@ def test_owner_pdf_page_crosses_contexts_without_device_import(
         other.get_by_role("button", name="Preview samples", exact=True).press("Enter")
         with other.expect_response(
             lambda response: (
-                response.request.method == "GET"
-                and response.url.endswith("/pdf-progress")
+                response.request.method == "GET" and _is_pdf_progress_url(response.url)
             )
         ) as saved_response:
             other_dialog, _ = _open_pdf(other)
@@ -103,7 +116,7 @@ def test_owner_pdf_page_crosses_contexts_without_device_import(
         with page.expect_response(
             lambda response: (
                 response.request.method == "PUT"
-                and response.url.endswith("/pdf-progress")
+                and _is_pdf_progress_url(response.url)
                 and response.request.post_data_json["final"]
             )
         ) as stale:
@@ -138,8 +151,7 @@ def test_foregrounded_passive_pdf_tab_takes_over_on_navigation(server, desktop):
     newer.bring_to_front()
     with newer.expect_response(
         lambda response: (
-            response.request.method == "GET"
-            and response.url.endswith("/pdf-progress/session")
+            response.request.method == "GET" and _is_pdf_session_url(response.url)
         )
     ) as preflight:
         newer.evaluate("window.dispatchEvent(new Event('focus'))")
@@ -149,7 +161,7 @@ def test_foregrounded_passive_pdf_tab_takes_over_on_navigation(server, desktop):
     with older.expect_response(
         lambda response: (
             response.request.method == "PUT"
-            and response.url.endswith("/pdf-progress")
+            and _is_pdf_progress_url(response.url)
             and response.request.post_data_json["final"]
         )
     ) as stale:
@@ -167,8 +179,7 @@ def test_pdf_pointer_and_boundary_scroll_do_not_claim_progress(server, desktop):
         "request",
         lambda request: (
             activations.append(request)
-            if request.method == "POST"
-            and request.url.endswith("/pdf-progress/session")
+            if request.method == "POST" and _is_pdf_session_url(request.url)
             else None
         ),
     )
@@ -179,9 +190,9 @@ def test_pdf_pointer_and_boundary_scroll_do_not_claim_progress(server, desktop):
     region.hover()
     page.mouse.wheel(0, -300)
     expect(dialog.get_by_label("Page", exact=True)).to_have_value("1")
-    assert page.request.get(
-        server.url + f"/api/v1/files/{identity}/pdf-progress"
-    ).json() == {"progress": None}
+    assert page.request.get(_progress_url(server, identity)).json() == {
+        "progress": None
+    }
     assert activations == []
     _page(dialog, 5)
     _saved(page, server, identity, 5)
@@ -274,9 +285,9 @@ def test_anonymous_pdf_tabs_keep_newer_local_position(server, browser, desktop):
             }""")
         new_dialog = preview_dialog(newer)
         expect(new_dialog.get_by_label("Page", exact=True)).to_have_value("11")
-        assert owner.request.get(
-            server.url + f"/api/v1/files/{identity}/pdf-progress"
-        ).json() == {"progress": None}
+        assert owner.request.get(_progress_url(server, identity)).json() == {
+            "progress": None
+        }
     finally:
         context.close()
 
@@ -285,7 +296,7 @@ def test_pdf_manual_navigation_wins_over_late_saved_page(server, desktop):
     _, page = desktop
     page.add_init_script("""{
       const original=window.fetch;
-      window.fetch=(url,options)=>String(url).endsWith('/pdf-progress')
+      window.fetch=(url,options)=>String(url).includes('/progress?kind=pdf')
         && (!options?.method || options.method==='GET')
         ? original(url,{...options,signal:undefined}):original(url,options);
     }""")
@@ -297,7 +308,7 @@ def test_pdf_manual_navigation_wins_over_late_saved_page(server, desktop):
         else:
             route.continue_()
 
-    page.route("**/api/v1/files/*/pdf-progress", delay_read)
+    page.route("**/api/v1/files/*/progress?kind=pdf", delay_read)
     login(page, server.url)
     page.get_by_role("button", name="Preview samples", exact=True).press("Enter")
     dialog, identity = _open_pdf(page)
@@ -321,7 +332,9 @@ def test_pdf_count_mismatch_does_not_restore_or_overwrite_before_navigation(
         "request",
         lambda request: (
             writes.append(request)
-            if "/pdf-progress" in request.url and request.method in {"POST", "PUT"}
+            if "/progress" in request.url
+            and "kind=pdf" in request.url
+            and request.method in {"POST", "PUT"}
             else None
         ),
     )
@@ -334,7 +347,7 @@ def test_pdf_count_mismatch_does_not_restore_or_overwrite_before_navigation(
         else:
             route.continue_()
 
-    page.route("**/api/v1/files/*/pdf-progress", mismatch)
+    page.route("**/api/v1/files/*/progress?kind=pdf", mismatch)
     login(page, server.url)
     page.get_by_role("button", name="Preview samples", exact=True).press("Enter")
     dialog, identity = _open_pdf(page)
@@ -382,7 +395,9 @@ def test_anonymous_pdf_page_stays_local_and_storage_failure_keeps_reader_usable(
         public.on(
             "request",
             lambda request: (
-                requests.append(request.url) if "/pdf-progress" in request.url else None
+                requests.append(request.url)
+                if "/progress" in request.url and "kind=pdf" in request.url
+                else None
             ),
         )
         public.goto(server.url + "/embed?path=/" + identity + "&auth=" + token)
@@ -430,7 +445,7 @@ def test_reopening_pdf_waits_for_its_last_page_to_save(server, desktop):
     dialog, identity = _open_pdf(page)
     _page(dialog, 3)
     _saved(page, server, identity, 3)
-    url = "**/api/v1/files/" + identity + "/pdf-progress"
+    url = "**/api/v1/files/" + identity + "/progress?kind=pdf"
     pending = []
     reads = []
 
@@ -460,7 +475,7 @@ def test_reopening_pdf_waits_for_its_last_page_to_save(server, desktop):
     )
     with page.expect_response(
         lambda response: (
-            response.url.endswith("/pdf-progress") and response.request.method == "GET"
+            _is_pdf_progress_url(response.url) and response.request.method == "GET"
         )
     ):
         pending.pop().continue_()

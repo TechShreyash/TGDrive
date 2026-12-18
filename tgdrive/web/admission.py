@@ -36,7 +36,7 @@ _BACKUP_RECOVERY_READ_POSTS = frozenset(
         "/api/getFileInfoFromUrl",
         "/api/getTransferByRequest",
         "/api/getTransferProgress",
-        "/api/v1/video-progress/summaries",
+        "/api/v1/progress/summaries",
     }
 )
 _CHANNEL_PAUSE_READ_POSTS = _BACKUP_RECOVERY_READ_POSTS | frozenset(
