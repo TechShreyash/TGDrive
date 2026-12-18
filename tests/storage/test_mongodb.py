@@ -931,7 +931,7 @@ def test_share_listing_copyability_expiry_and_move(store, backend, monkeypatch):
     assert record["name"] == "renamed.txt" and record["copyable"]
     assert reopened.authorize_file(record["path"], token)
     monkeypatch.setattr(
-        "tgdrive.storage.mongo_store._utc_now", lambda: "9999-01-01T00:00:00Z"
+        "tgdrive.storage.store._utc_now", lambda: "9999-01-01T00:00:00Z"
     )
     assert reopened.list_shares() == []
     assert len(reopened.list_shares(include_expired=True)) == 1
@@ -1042,7 +1042,7 @@ def test_protected_share_stays_locked_after_mongo_reopen_and_recovery(store, bac
 def test_shared_file_lookup_revalidates_scope_password_and_expiry(
     store, backend, monkeypatch
 ):
-    from tgdrive.storage import mongo_store
+    import tgdrive.storage.store as store_mod
     from tgdrive.storage.mongo_store import ShareDenied
     from tgdrive.web.share_links import share_password_hasher
 
@@ -1075,7 +1075,7 @@ def test_shared_file_lookup_revalidates_scope_password_and_expiry(
 
     store.update_share(share_id, password_hash=None, expires_at="2099-01-01T00:00:00Z")
     with monkeypatch.context() as expired:
-        expired.setattr(mongo_store, "_utc_now", lambda: "2099-01-01T00:00:00Z")
+        expired.setattr(store_mod, "_utc_now", lambda: "2099-01-01T00:00:00Z")
         with pytest.raises(ShareDenied):
             store.get_file(short_path, share_token=token)
     assert store.get_file(short_path, share_token=token)["message_id"] == 42

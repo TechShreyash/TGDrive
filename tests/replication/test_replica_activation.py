@@ -1291,7 +1291,9 @@ def test_pending_activation_memory_exhaustion_is_not_misreported_as_corruption(
     if step == "decode":
         monkeypatch.setattr(module, "read_legacy_value", exhausted)
     else:
-        monkeypatch.setattr(MongoStore, "_validate_payload", exhausted)
+        from tgdrive.storage.portable_catalog import PortableCatalog
+
+        monkeypatch.setattr(PortableCatalog, "validate_payload", exhausted)
     with pytest.raises(ActivationError) as failure:
         effective_settings(settings)
     assert failure.value.code == "ACTIVATION_RESOURCE_LIMIT"

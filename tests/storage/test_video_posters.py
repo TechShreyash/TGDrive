@@ -16,6 +16,7 @@ from tgdrive.replication.replica_activation import _mongo_nodes
 from tgdrive.replication.replica_state import files_in, parts_in, remap_catalog
 from tgdrive.storage.file_parts import MAX_POSTER_BYTES
 from tgdrive.storage.mongo_store import MongoStore
+from tgdrive.storage.portable_catalog import PortableCatalog
 
 POSTER = {"message_id": 201, "size": 1234, "sha256": "ab" * 32, "document_id": -9}
 PARTS = [
@@ -144,7 +145,7 @@ def test_channel_activation_rebuilds_poster_links_in_valid_mongo_records(store):
             )
         },
     }
-    rebuilt = MongoStore.validate_snapshot_records(
+    rebuilt = PortableCatalog.validate_snapshot_records(
         {
             "catalog": [metadata],
             "nodes": _mongo_nodes(catalog),

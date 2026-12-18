@@ -28,12 +28,11 @@ from tgdrive.recovery.recovery_file import (
 )
 from tgdrive.storage.capacity import measure_capacity, require_headroom
 from tgdrive.storage.deletion_batches import batched_count, validate_batch
-from tgdrive.storage.mongo_store import MongoStore
+from tgdrive.storage.portable_catalog import PortableCatalog
 from tgdrive.storage.store import (
     ROOT_ID,
     _FileNode,
     _name_key,
-    _parse_one,
     _strict_int,
     _validate_id,
     _validate_timestamp,
@@ -252,7 +251,7 @@ def _portable_row(row):
 
 
 def _node(db, row, budget):
-    parsed, _ = _parse_one(MongoStore._portable_node(row))
+    parsed = PortableCatalog.validate_node(PortableCatalog.portable_node(row))
     identity = parsed.id
     parent = row["parent_id"]
     if identity == ROOT_ID:
@@ -306,7 +305,7 @@ def _record(db, collection, row, budget):
     elif collection == "nodes":
         _node(db, row, budget)
     elif collection == "shares":
-        share = MongoStore._validate_share_record(_portable_row(row))
+        share = PortableCatalog.validate_share_record(_portable_row(row))
         db.execute(
             "INSERT INTO shares VALUES(?,?,?)",
             (share["id"], share["node_id"], share["token_hash"]),
@@ -335,7 +334,7 @@ def _record(db, collection, row, budget):
             intent = _portable_row(row)
             count = batched_count(intent)
             intent.pop("message_count", None)
-            intent = MongoStore._validate_deletion_record(intent)
+            intent = PortableCatalog.validate_deletion_record(intent)
             intent_id, messages = intent["id"], intent["message_ids"]
             db.execute(
                 "INSERT INTO deletions VALUES(?,?,?,?)",
@@ -353,7 +352,7 @@ def _record(db, collection, row, budget):
             budget,
         )
     elif collection == "preparations":
-        preparation = MongoStore._validate_folder_preparation(_portable_row(row))
+        preparation = PortableCatalog.validate_folder_preparation(_portable_row(row))
         db.execute("INSERT INTO preparations VALUES(?)", (preparation["request_id"],))
 
 
@@ -615,7 +614,7 @@ class StagedSnapshot:
                 size
                 for (size,) in db.execute("SELECT size FROM nodes WHERE kind='file'")
             )
-            self.counters = dict.fromkeys(
+            self.counters: dict[str, int] = dict.fromkeys(
                 ("files", "folders", "total_bytes", "trashed_files", "trashed_bytes"), 0
             )
             for identity, kind, size, hidden in db.execute(
