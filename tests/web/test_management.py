@@ -53,7 +53,16 @@ def managed(tmp_path, monkeypatch):
     runtime = FakeRuntime(store)
     runtime.mongo = backend
 
-    async def verifier(_api_id, _api_hash, row, _channel):
+    async def verifier(
+        _api_id,
+        _api_hash,
+        row,
+        _channel,
+        *,
+        identity_cache=None,
+        require_pin=True,
+    ):
+        del identity_cache, require_pin
         return (
             "storage-bot-" + row.credential.get_secret_value().split(":", 1)[0]
             if row.kind == "bot"
@@ -887,7 +896,16 @@ async def test_disabling_expired_bot_does_not_reverify_disabled_credentials(mana
     row = (await manager.snapshot())["clients"][0]
     verified = []
 
-    async def verifier(_api_id, _api_hash, candidate, _channel):
+    async def verifier(
+        _api_id,
+        _api_hash,
+        candidate,
+        _channel,
+        *,
+        identity_cache=None,
+        require_pin=True,
+    ):
+        del identity_cache, require_pin
         verified.append(candidate.id)
         assert candidate.credential.get_secret_value() == SECOND_TOKEN
         return "storage-bot-654321"
@@ -920,7 +938,12 @@ async def test_concurrent_managers_cas_after_candidate_verification(managed):
     entered = 0
     both = asyncio.Event()
 
-    async def verifier(*_args):
+    async def verifier(
+        *_args,
+        identity_cache=None,
+        require_pin=True,
+    ):
+        del identity_cache, require_pin
         nonlocal entered
         entered += 1
         if entered == 2:
@@ -949,7 +972,12 @@ async def test_cancelled_preflight_drains_all_probe_tasks_and_never_saves(manage
     closed = 0
     both = asyncio.Event()
 
-    async def verifier(*_args):
+    async def verifier(
+        *_args,
+        identity_cache=None,
+        require_pin=True,
+    ):
+        del identity_cache, require_pin
         nonlocal entered, closed
         entered += 1
         if entered == 2:
@@ -1123,7 +1151,75 @@ async def test_stale_completed_receipt_does_not_block_connection_changes(managed
 
 
 @pytest.mark.asyncio
-async def test_cancellation_while_collecting_health_happens_before_session_commit(
+async def test_connection_verifier_port_receives_canonical_options_everywhere(managed):
+    manager, runtime, _, _ = managed
+    runtime.pool = SimpleNamespace(status=AsyncMock(return_value=()))
+    calls = []
+
+    async def verifier(
+        api_id,
+        api_hash,
+        row,
+        channel,
+        *,
+        identity_cache=None,
+        require_pin=True,
+    ):
+        calls.append((api_id, api_hash, row.id, channel, identity_cache, require_pin))
+        return "storage-bot-" + row.credential.get_secret_value().split(":", 1)[0]
+
+    manager.verifier = verifier
+    await manager.save(SettingsChange(expected_revision=0, api_id=456))
+    await manager.refresh_connections()
+    await asyncio.gather(*manager._check_tasks)
+    assert len(calls) == 2
+    for _, _, _, _, cache, pin in calls:
+        assert cache is manager.identity_cache
+        assert pin is False
+
+
+@pytest.mark.asyncio
+async def test_save_propagates_verifier_cancellation_without_converting_to_problem(
+    managed,
+):
+    manager, _, settings, _ = managed
+    manager.verifier = AsyncMock(side_effect=asyncio.CancelledError())
+    with pytest.raises(asyncio.CancelledError):
+        await manager.save(SettingsChange(expected_revision=0, api_id=12))
+    assert read_document(settings.resolved_data_dir) is None
+
+
+@pytest.mark.asyncio
+async def test_save_captures_snapshot_only_after_commit_and_apply(
+    managed, monkeypatch
+):
+    manager, runtime, settings, _ = managed
+    events = []
+    original_save = management_module.save_document
+
+    def record_save(*args):
+        events.append("commit")
+        original_save(*args)
+
+    async def fail_reconfigure(*_args, **_kwargs):
+        events.append("apply")
+        raise RuntimeError("live apply failed")
+
+    async def record_status():
+        events.append("snapshot")
+        return ()
+
+    monkeypatch.setattr(management_module, "save_document", record_save)
+    runtime.pool = SimpleNamespace(reconfigure=fail_reconfigure, status=record_status)
+    result = await manager.save(SettingsChange(expected_revision=0, api_id=789))
+    assert result["revision"] == 1
+    assert result["applied_revision"] == 0
+    assert events == ["commit", "apply", "snapshot"]
+    assert read_document(settings.resolved_data_dir) is not None
+
+
+@pytest.mark.asyncio
+async def test_cancellation_while_collecting_health_after_commit_preserves_saved_session(
     managed,
 ):
     from tests.telegram.test_premium_login import LoginClient
@@ -1142,6 +1238,7 @@ async def test_cancellation_while_collecting_health_happens_before_session_commi
         manager.login_api,
         manager.add_authenticated_session,
         client_factory=lambda *_: client,
+        is_session_saved=manager.session_is_saved,
     )
     task = None
     try:
@@ -1150,12 +1247,12 @@ async def test_cancellation_while_collecting_health_happens_before_session_commi
         ]
         task = asyncio.create_task(service.verify("owner", identity, code="12345"))
         await entered.wait()
-        assert read_document(settings.resolved_data_dir) is None
+        assert read_document(settings.resolved_data_dir) is not None
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-        assert client.logged_out  # Not committed: the disposable login is revoked.
-        assert read_document(settings.resolved_data_dir) is None
+        assert not client.logged_out
+        assert read_document(settings.resolved_data_dir) is not None
     finally:
         await service.close()
 
@@ -1379,7 +1476,16 @@ async def test_refresh_checks_all_enabled_saved_clients_bounded_and_isolates_fai
     peak = 0
     calls = []
 
-    async def verify(_id, _hash, row, _channel):
+    async def verify(
+        _id,
+        _hash,
+        row,
+        _channel,
+        *,
+        identity_cache=None,
+        require_pin=True,
+    ):
+        del identity_cache, require_pin
         nonlocal entered, peak
         calls.append(row.id)
         entered += 1
@@ -1462,7 +1568,12 @@ async def test_refresh_cancels_on_close_and_hides_results_after_configuration_ch
     entered = asyncio.Event()
     cancelled = asyncio.Event()
 
-    async def verify(*_args):
+    async def verify(
+        *_args,
+        identity_cache=None,
+        require_pin=True,
+    ):
+        del identity_cache, require_pin
         entered.set()
         try:
             await asyncio.Event().wait()

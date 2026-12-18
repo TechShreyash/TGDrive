@@ -1,4 +1,9 @@
 import type { MoviElement } from "movi-player/element/slim";
+import {
+    pinnedMoviCore,
+    pinnedMoviElement,
+    type PinnedMoviCore,
+} from "./moviPlayerContracts";
 
 type HorizontalBox = { left: number; right: number; width: number };
 
@@ -15,24 +20,9 @@ export function chapterPreviewInView(
     );
 }
 
-type PreviewCore = {
-    getState(): string;
-    getPreviewFrame(
-        time: number,
-        view?: null,
-        queue?: boolean,
-    ): Promise<Blob | null>;
-    stopPreviewFill(): void;
-    isPreviewGenerating: boolean;
-} & PreviewInitialization;
-type PreviewInitialization = {
-    initPreviewPipeline(): Promise<void>;
-    _tgPreviewBudget?: { remaining: number };
-};
-
 /** Embedded MKV fonts are metadata; do not spend the per-frame read allowance on them. */
 export function installPreviewInitializationBudget(
-    core: PreviewInitialization,
+    core: Pick<PinnedMoviCore, "initPreviewPipeline" | "_tgPreviewBudget">,
 ) {
     const original = core.initPreviewPipeline;
     const initialize = async () => {
@@ -50,16 +40,9 @@ export function installPreviewInitializationBudget(
             core.initPreviewPipeline = original;
     };
 }
-type PreviewPlayer = HTMLElement & {
-    player: PreviewCore | null;
-    isTimelineOpen(): boolean;
-    _currentManualRotation: number;
-    syncThumbnailRotation(degrees: number): void;
-};
-
 /** Use Movi's shared keyframe decoder/cache; chapters yield to playback and hover. */
 export function attachVideoPreviews(element: MoviElement): () => void {
-    const player = element as unknown as PreviewPlayer;
+    const player = pinnedMoviElement(element);
     const document = player.ownerDocument;
     const shadow = player.shadowRoot;
     const panel = shadow?.querySelector<HTMLElement>(".movi-timeline-panel");
@@ -74,12 +57,12 @@ export function attachVideoPreviews(element: MoviElement): () => void {
     shadow.adoptedStyleSheets = [...shadow.adoptedStyleSheets, hoverStyle];
 
     let disposed = false;
-    let budgetCore: PreviewCore | null = null;
+    let budgetCore: PinnedMoviCore | null = null;
     let detachBudget: (() => void) | undefined;
     const prepareCore = () => {
-        if (budgetCore === player.player) return;
+        if (budgetCore === pinnedMoviCore(player.player)) return;
         detachBudget?.();
-        budgetCore = player.player;
+        budgetCore = pinnedMoviCore(player.player);
         detachBudget = budgetCore
             ? installPreviewInitializationBudget(budgetCore)
             : undefined;
@@ -114,7 +97,7 @@ export function attachVideoPreviews(element: MoviElement): () => void {
     };
     const fillNext = async () => {
         timer = undefined;
-        const core = player.player;
+        const core = pinnedMoviCore(player.player);
         if (
             disposed ||
             document.hidden ||
@@ -163,7 +146,7 @@ export function attachVideoPreviews(element: MoviElement): () => void {
             if (
                 disposed ||
                 document.hidden ||
-                player.player !== core ||
+                pinnedMoviCore(player.player) !== core ||
                 !strip.contains(card) ||
                 !player.isTimelineOpen() ||
                 !inView(card)
@@ -231,7 +214,8 @@ export function attachVideoPreviews(element: MoviElement): () => void {
                 hovering = false;
                 hoverPosition = null;
             }
-            if (document.hidden || !hovering) player.player?.stopPreviewFill();
+            if (document.hidden || !hovering)
+                pinnedMoviCore(player.player)?.stopPreviewFill();
         } else {
             hovering = false;
             hoverPosition = null;
@@ -295,7 +279,7 @@ export function attachVideoPreviews(element: MoviElement): () => void {
             player.removeEventListener(event, refresh);
         document.removeEventListener("visibilitychange", refresh);
         player.removeEventListener("loadstart", reset);
-        player.player?.stopPreviewFill();
+        pinnedMoviCore(player.player)?.stopPreviewFill();
         shadow.adoptedStyleSheets = shadow.adoptedStyleSheets.filter(
             (sheet) => sheet !== hoverStyle,
         );

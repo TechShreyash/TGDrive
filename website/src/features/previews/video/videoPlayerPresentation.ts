@@ -1,44 +1,18 @@
 import type { MoviElement } from "movi-player/element/slim";
+import {
+    pinnedMoviCore,
+    pinnedMoviElement,
+    pinnedMoviPrototype,
+    type PinnedMoviElement,
+} from "./moviPlayerContracts";
 
-export function videoFramePeriod(element: MoviElement | null): number {
+export function videoFramePeriod(element: PinnedMoviElement | null): number {
     const fps = element?.player?.trackManager.getActiveVideoTrack()?.frameRate;
     // Bound the grace period if container metadata reports an implausibly low rate.
     return fps && fps > 0 && Number.isFinite(fps) ? Math.min(10, 1 / fps) : 0;
 }
 
-type PresentationPlayer = {
-    shadowRoot: ShadowRoot | null;
-    player?: {
-        isSoftwareDecoding?: () => boolean;
-        getChapters: () => { start: number }[];
-    } | null;
-    buildSettingsRoot(): void;
-    updateAudioTrackMenu(): void;
-    updateSubtitleTrackMenu(): void;
-    updateQualityMenu(): void;
-    generateTimelineStrip(root: ShadowRoot): Promise<void>;
-    updateTimelineCurrent(): void;
-    updateChapterPill(): void;
-    isTimelineOpen(): boolean;
-    toggleTimeline(): void;
-    getMaxAllowedRate?(): number;
-    openSettingsPage(page: string): void;
-    closeSettingsPage(animate?: boolean): void;
-    closeSettingsMenu(): void;
-    _settingsPage: string | null;
-    contextMenuRoot(): ShadowRoot;
-    isAnyMenuOpen(): boolean;
-    isControlAvailable(control: string): boolean;
-    updateAmbientUI(): void;
-    syncTinyLayout(): void;
-    showControls(): void;
-    hideControls(): void;
-    _checkFrozenVideo(now: number): void;
-    _frozenSince: number;
-    _frozenLastFrames: number;
-    closeAllBottomMenus(): void;
-    focus(options?: FocusOptions): void;
-};
+type PresentationPlayer = PinnedMoviElement;
 
 function setText(element: Element | null | undefined, text: string) {
     if (element && element.textContent !== text) element.textContent = text;
@@ -127,7 +101,7 @@ function updateCompactActions(player: PresentationPlayer) {
 }
 
 export function refreshVideoActions(player: MoviElement) {
-    const presentation = player as unknown as PresentationPlayer;
+    const presentation = pinnedMoviElement(player);
     presentation.updateChapterPill();
     updateCompactActions(presentation);
 }
@@ -214,7 +188,7 @@ const installed = new WeakSet<object>();
 /** Keep native Movi surfaces, adding TGDrive accessibility support.
  */
 export function installVideoPresentation(constructor: typeof MoviElement) {
-    const prototype = constructor.prototype as unknown as PresentationPlayer;
+    const prototype = pinnedMoviPrototype(constructor);
     if (installed.has(prototype)) return;
     const buildSettings = prototype.buildSettingsRoot;
     const openSettings = prototype.openSettingsPage;
@@ -226,7 +200,7 @@ export function installVideoPresentation(constructor: typeof MoviElement) {
     const hideControls = prototype.hideControls;
     const checkFrozenVideo = prototype._checkFrozenVideo;
     prototype._checkFrozenVideo = function (now) {
-        const element = this as unknown as MoviElement;
+        const element = this;
         const core = element.player;
         // The pinned engine checks for a freeze after 2.5s even when the next
         // frame normally takes longer. Let it keep its own timers and recovery.
@@ -359,7 +333,7 @@ export function attachVideoPresentation(
     player: MoviElement,
     copyDiagnostics: () => void,
 ): () => void {
-    const presentation = player as unknown as PresentationPlayer;
+    const presentation = pinnedMoviElement(player);
     diagnosticsActions.set(presentation, copyDiagnostics);
     updateCompactActions(presentation);
     let disposed = false;
@@ -478,12 +452,7 @@ export function attachVideoPresentation(
             event.stopPropagation();
     };
     const retainPictureSampling = () => {
-        const engine = player.player as unknown as {
-            videoRenderer?: {
-                enableAmbientMirror?: () => void;
-                disableAmbientMirror?: () => void;
-            };
-        } | null;
+        const engine = pinnedMoviCore(player.player);
         // The two Movi 0.4.1 switches share this renderer resource, but either
         // switch can release it while the other is still on. Reacquire the same
         // mirror without toggling the setting or resetting its current crop.

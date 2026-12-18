@@ -669,15 +669,25 @@ class FixtureLoginClient:
         return SimpleNamespace(id=987654321, bot=False, premium=True)
 
 
-async def fixture_verify_connection(_api_id, _api_hash, row, _channel):
+async def fixture_verify_connection(
+    _api_id,
+    _api_hash,
+    row,
+    _channel,
+    *,
+    identity_cache=None,
+    require_pin=True,
+):
     """Keep the real private persistence/API; replace only Telegram preflight."""
+    del require_pin
     if row.kind == "user":
         return "synthetic-premium-account"
     prefix = row.credential.get_secret_value().split(":", 1)[0]
     if prefix == "123456":
         return FixtureClient.name
     runtime_name = "synthetic-bot-" + prefix
-    runtime.connection_manager.identity_cache.write(
+    cache = identity_cache or runtime.connection_manager.identity_cache
+    cache.write(
         runtime_name,
         {"display_name": "Fixture Archive Bot", "username": "fixture_archive_bot"},
     )
@@ -1185,6 +1195,7 @@ app.state.premium_login_service = PremiumLoginService(
     runtime.connection_manager.login_api,
     runtime.connection_manager.add_authenticated_session,
     client_factory=lambda _api_id, _api_hash: FixtureLoginClient(),
+    is_session_saved=runtime.connection_manager.session_is_saved,
 )
 
 

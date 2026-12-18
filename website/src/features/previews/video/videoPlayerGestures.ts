@@ -1,13 +1,5 @@
 import type { MoviElement } from "movi-player/element/slim";
-
-type GesturePlayer = {
-    isAnyMenuOpen(): boolean;
-    isTimelineOpen(): boolean;
-    toggleTimeline(): void;
-    closeSettingsMenu(): void;
-    closeAllBottomMenus(): void;
-    showControls(): void;
-};
+import { pinnedMoviElement } from "./moviPlayerContracts";
 
 function touchesPicture(event: Event): boolean {
     const path = event.composedPath();
@@ -33,7 +25,7 @@ function touchesPicture(event: Event): boolean {
  * menu can seek behind it. Consume that dismissal and its remaining tap burst.
  */
 export function attachVideoGestures(player: MoviElement): () => void {
-    const gestures = player as unknown as GesturePlayer;
+    const gestures = pinnedMoviElement(player);
     let consuming = false;
     let consumeUntil = 0;
     const start = (event: TouchEvent) => {
