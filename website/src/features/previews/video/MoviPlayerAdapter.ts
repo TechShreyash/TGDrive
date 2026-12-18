@@ -1,4 +1,4 @@
-import type { MoviElement } from "movi-player/element/slim";
+import type { MoviElement, MoviPlayer } from "movi-player/element/slim";
 import wasmUrl from "movi-player/movi.wasm?url";
 import advancedStyles from "./AdvancedVideo.css?inline";
 import MovTextRenderer, { isMovTextCodec } from "./MovTextRenderer";
@@ -9,9 +9,10 @@ import type {
 import { attachVideoGestures } from "./videoPlayerGestures";
 import { installVideoPlayerPip } from "./videoPlayerPip";
 import {
+    attachVideoPresentation,
     installVideoPresentation,
     refreshVideoActions,
-    attachVideoPresentation,
+    videoFramePeriod,
 } from "./videoPlayerPresentation";
 import { attachVideoPreviews } from "./videoPlayerPreviews";
 import {
@@ -20,19 +21,6 @@ import {
     pinnedMoviPrototype,
     type PinnedMoviCore,
     type PinnedMoviSource,
-} from "./moviPlayerContracts";
-
-export {
-    pinnedMoviCore,
-    pinnedMoviElement,
-    pinnedMoviPrototype,
-    type PinnedMoviAudioRenderer,
-    type PinnedMoviCore,
-    type PinnedMoviElement,
-    type PinnedMoviPreviewBudget,
-    type PinnedMoviPrototype,
-    type PinnedMoviSource,
-    type PinnedMoviVideoRenderer,
 } from "./moviPlayerContracts";
 
 const styledPrototypes = new WeakSet<object>();
@@ -128,14 +116,11 @@ export function videoResumeTime(time: number, duration?: number): number {
         : target;
 }
 
-export function videoFramePeriod(element: MoviElement | null): number {
-    const fps = element?.player?.trackManager.getActiveVideoTrack()?.frameRate;
-    // Bound the grace period if container metadata reports an implausibly low rate.
-    return fps && fps > 0 && Number.isFinite(fps) ? Math.min(10, 1 / fps) : 0;
-}
-
 /** Pinned Movi 0.4.1 adapter: a frozen picture must also hold sound and the clock. */
-export function holdVideoForBuffering(core: unknown, now: number): void {
+export function holdVideoForBuffering(
+    core: MoviPlayer | PinnedMoviCore | null | undefined,
+    now: number,
+): void {
     const player = pinnedMoviCore(core);
     if (
         player?.getState() !== "playing" ||
@@ -173,17 +158,10 @@ export function holdVideoForBuffering(core: unknown, now: number): void {
  * That version can announce ready even when its software decoder rejected a codec.
  * Missing adapter fields are inconclusive; never guess from a filename or a timer.
  */
-export function unavailableVideoCodec(core: unknown): string | null {
-    const player = core as {
-        videoDecoder?: { configured?: boolean };
-        getMediaInfo?: () => {
-            tracks?: {
-                type?: string;
-                codec?: string;
-                isAttachedPic?: boolean;
-            }[];
-        } | null;
-    } | null;
+export function unavailableVideoCodec(
+    core: MoviPlayer | PinnedMoviCore | null | undefined,
+): string | null {
+    const player = pinnedMoviCore(core);
     if (player?.videoDecoder?.configured !== false) return null;
     const video = player
         .getMediaInfo?.()
@@ -267,7 +245,7 @@ function bufferTarget(element: MoviElement): BufferSnapshotTarget {
         duration: element.duration,
         currentTime: element.currentTime,
         buffered: element.buffered,
-        player: element.player as unknown as BufferSnapshotTarget["player"],
+        player: pinnedMoviCore(element.player),
     };
 }
 
@@ -314,6 +292,54 @@ export class MoviPlayerAdapter {
     #frameId: number | undefined;
     #subtitleRenderer: MovTextRenderer | null = null;
 
+    static isReconnectEvent(event?: Event): boolean {
+        if (event?.type !== "errordisplay" || !(event instanceof CustomEvent)) {
+            return false;
+        }
+        const detail: unknown = event.detail;
+        return (
+            typeof detail === "object" &&
+            detail !== null &&
+            "title" in detail &&
+            detail.title === "Reconnecting…"
+        );
+    }
+
+    static seekEventTarget(event: Event): number | null {
+        if (!(event instanceof CustomEvent)) return null;
+        const target: unknown = event.detail;
+        return typeof target === "number" && Number.isFinite(target)
+            ? target
+            : null;
+    }
+
+    static stateChangePhase(event: Event): string | undefined {
+        if (!(event instanceof CustomEvent)) return undefined;
+        return typeof event.detail === "string" ? event.detail : undefined;
+    }
+
+    static isSeekIntentEvent(event: Event): boolean {
+        const path = event.composedPath();
+        const timeline = path.some(
+            (node) =>
+                node instanceof Element &&
+                node.matches(".movi-progress-bar, [part~=progress-bar]"),
+        );
+        const key =
+            event instanceof KeyboardEvent &&
+            ["ArrowLeft", "ArrowRight", "Home", "End", "j", "l"].includes(
+                event.key,
+            ) &&
+            !path.some(
+                (node) =>
+                    node instanceof Element &&
+                    node.matches(
+                        "input, textarea, select, [contenteditable], [role=menu]",
+                    ),
+            );
+        return timeline || key;
+    }
+
     get signal(): AbortSignal {
         return this.#controller.signal;
     }
@@ -334,8 +360,66 @@ export class MoviPlayerAdapter {
         return pinnedMoviCore(this.#element?.player)?.getState() ?? null;
     }
 
-    currentTime(): number | undefined {
-        return this.#element?.currentTime;
+    currentTime(): number {
+        return this.#element?.currentTime ?? 0;
+    }
+
+    duration(): number {
+        return this.#element?.duration ?? 0;
+    }
+
+    paused(): boolean {
+        return this.#element?.paused ?? true;
+    }
+
+    seeking(): boolean {
+        return this.#element?.seeking ?? false;
+    }
+
+    ended(): boolean {
+        return this.#element?.ended ?? false;
+    }
+
+    isConnected(): boolean {
+        return this.#element?.isConnected ?? false;
+    }
+
+    isActiveElement(): boolean {
+        return (
+            this.#element !== null && document.activeElement === this.#element
+        );
+    }
+
+    focus(): void {
+        this.#element?.focus({ preventScroll: true });
+    }
+
+    play(): Promise<void> {
+        return this.#element ? this.#element.play() : Promise.resolve();
+    }
+
+    setSrc(url: string): void {
+        if (this.#element) this.#element.src = url;
+    }
+
+    setStartAt(seconds: number): void {
+        this.#element?.setAttribute("startat", String(seconds));
+    }
+
+    clearPosterTime(): void {
+        this.#element?.removeAttribute("postertime");
+    }
+
+    syncFullscreen(
+        hostParent: Element | null | undefined,
+        fullscreenElement: Element | null,
+    ): ShadowRoot | null {
+        const element = this.#element;
+        if (!element) return null;
+        element.setHostFullscreen(fullscreenElement === hostParent);
+        return fullscreenElement === element
+            ? element.shadowRoot || null
+            : null;
     }
 
     waitClockSample(): {
@@ -373,6 +457,47 @@ export class MoviPlayerAdapter {
         return core
             ? core.seek(time)
             : Promise.reject(new Error("Player is not ready."));
+    }
+
+    /** Pinned Movi's representative poster reset must not undo a newer user seek. */
+    guardRepresentativePosterSeek(): () => void {
+        const element = this.#element;
+        const core = pinnedMoviCore(element?.player);
+        if (!element || !core) return () => {};
+        let pending = true;
+        let superseded = false;
+        const reset = core.resetClockToStartForPoster;
+        const guardedReset = () => {
+            pending = false;
+            if (!superseded) reset.call(core);
+        };
+        const complete = () => {
+            pending = false;
+            core.off("seekcomplete", complete);
+        };
+        const seeking = () => {
+            if (!pending) return;
+            superseded = true;
+            element.removeAttribute("postertime");
+        };
+        const play = () => {
+            if (!pending) return;
+            seeking();
+            // Play replaces an unfinished representative seek with the real start.
+            void core.seek(0).catch(() => {});
+        };
+        core.resetClockToStartForPoster = guardedReset;
+        core.on("seekcomplete", complete);
+        element.addEventListener("seeking", seeking);
+        element.addEventListener("play", play);
+        return () => {
+            element.removeEventListener("seeking", seeking);
+            element.removeEventListener("play", play);
+            core.off("seekcomplete", complete);
+            if (core.resetClockToStartForPoster === guardedReset) {
+                core.resetClockToStartForPoster = reset;
+            }
+        };
     }
 
     mount(
@@ -453,12 +578,26 @@ export class MoviPlayerAdapter {
         });
     }
 
-    observeFrames(observe: (now: number, metadata: unknown) => void): void {
+    listenPlayer(type: string, listener: EventListener, capture = false): void {
+        if (!this.#element) return;
+        this.listen(this.#element, type, listener, capture);
+    }
+
+    observeFrames(
+        observe: (now: number, mediaTime: number | undefined) => void,
+    ): void {
         const element = this.#element;
         if (!element) return;
         const next = (now: number, metadata: unknown) => {
             if (this.#disposed) return;
-            observe(now, metadata);
+            const mediaTime =
+                typeof metadata === "object" &&
+                metadata !== null &&
+                "mediaTime" in metadata &&
+                typeof metadata.mediaTime === "number"
+                    ? metadata.mediaTime
+                    : undefined;
+            observe(now, mediaTime);
             if (!this.#disposed) {
                 this.#frameId = element.requestVideoFrameCallback(next);
             }
@@ -550,12 +689,14 @@ export class MoviPlayerAdapter {
     }
 
     framePeriodSeconds(): number {
-        return videoFramePeriod(this.#element);
+        return videoFramePeriod(
+            this.#element ? pinnedMoviElement(this.#element) : null,
+        );
     }
 
     expectedFrameMs(): number {
         return (
-            (1000 * videoFramePeriod(this.#element)) /
+            (1000 * this.framePeriodSeconds()) /
             (this.#element?.playbackRate || 1)
         );
     }
@@ -566,13 +707,13 @@ export class MoviPlayerAdapter {
 
     isExpectingVideo(hidden: boolean): boolean {
         if (this.isHiddenWithoutPiP(hidden)) return false;
-        const core = this.#element?.player;
-        if (!core?.getMediaInfo()) return true;
-        return core.getVideoTracks().some((track) => !track.isAttachedPic);
-    }
-
-    isExpectingPicture(hidden: boolean): boolean {
-        return this.isExpectingVideo(hidden);
+        const core = pinnedMoviCore(this.#element?.player);
+        if (!core?.getMediaInfo()) return false;
+        return (
+            !core.isAudioOnly() &&
+            !core.isPastVideoEnd() &&
+            core.getVideoTracks().some((track) => !track.isAttachedPic)
+        );
     }
 
     dispose(beforeTeardown: () => void = () => {}): void {

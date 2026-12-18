@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MoviElement, SubtitleRenderer } from "movi-player/element/slim";
+import type { PinnedMoviCore } from "./moviPlayerContracts";
 import {
     MoviPlayerAdapter,
     holdVideoForBuffering,
@@ -128,9 +129,9 @@ describe("MoviPlayerAdapter CSP addStyles hook", () => {
 });
 
 describe("MoviPlayerAdapter buffering hold and codec/buffer inspection", () => {
-    function makeEngine(state = "playing") {
+    function makeEngine(state = "playing"): PinnedMoviCore {
         return {
-            getState: () => state,
+            getState: () => state as ReturnType<PinnedMoviCore["getState"]>,
             getBindAV: () => true,
             hasPicture: true,
             isAudioOnly: () => false,
@@ -158,6 +159,27 @@ describe("MoviPlayerAdapter buffering hold and codec/buffer inspection", () => {
             _bufferingSelfInflicted: true,
             _bufferingSupplyIsFine: true,
             _soundCarryingAlone: true,
+            getChapters: () => [],
+            getVideoTracks: () => [],
+            getMediaInfo: () => null,
+            getRenderHealth: () => null,
+            pictureRunwaySeconds: () => 0,
+            deliveryStarved: () => false,
+            isDecodeBound: () => false,
+            isSoftwareDecoding: () => false,
+            trackManager: {
+                getActiveVideoTrack: () => null,
+                getActiveAudioTrack: () => null,
+                getActiveSubtitleTrack: () => null,
+            },
+            seek: vi.fn(async () => {}),
+            on: vi.fn(),
+            off: vi.fn(),
+            resetClockToStartForPoster: vi.fn(),
+            getPreviewFrame: vi.fn(async () => null),
+            stopPreviewFill: vi.fn(),
+            isPreviewGenerating: false,
+            initPreviewPipeline: vi.fn(async () => {}),
         };
     }
 
@@ -176,9 +198,23 @@ describe("MoviPlayerAdapter buffering hold and codec/buffer inspection", () => {
         expect(core._bufferingSupplyIsFine).toBe(false);
     });
 
-    it("does not hold paused, audio-only, backgrounded non-PiP, or fully drained EOF playback", () => {
+    it("does not change paused, seeking, buffering, ended, or error playback intent", () => {
+        for (const state of [
+            "paused",
+            "seeking",
+            "buffering",
+            "ended",
+            "error",
+        ]) {
+            const core = makeEngine(state);
+            holdVideoForBuffering(core, 2000);
+            expect(core.clock.pause).not.toHaveBeenCalled();
+            expect(core.wasPlayingBeforeRebuffer).toBe(false);
+        }
+    });
+
+    it("does not hold hidden, audio-only, un-bound, no-picture, past-end, or fully drained EOF playback", () => {
         for (const overrides of [
-            { getState: () => "paused" },
             { isBackgrounded: true },
             { getBindAV: () => false },
             { hasPicture: false },
@@ -189,6 +225,19 @@ describe("MoviPlayerAdapter buffering hold and codec/buffer inspection", () => {
             const core = { ...makeEngine(), ...overrides };
             holdVideoForBuffering(core, 2000);
             expect(core.clock.pause).not.toHaveBeenCalled();
+        }
+    });
+
+    it("still holds a frozen PiP picture or EOF with pictures left to decode", () => {
+        for (const overrides of [
+            { isBackgrounded: true, isPiPActive: true },
+            { eofReached: true, videoDecoder: { queueSize: 2 } },
+            { eofReached: true, _eofFlushSettledSeq: 0 },
+            { eofReached: true, _eofFlushRequested: false },
+        ]) {
+            const core = { ...makeEngine(), ...overrides };
+            holdVideoForBuffering(core, 2000);
+            expect(core.clock.pause).toHaveBeenCalledOnce();
         }
     });
 
@@ -266,32 +315,181 @@ describe("MoviPlayerAdapter buffering hold and codec/buffer inspection", () => {
     });
 
     it("detects rejected video decoders, bounds memory budget, chapters, and resume time", () => {
+        const tracks = [{ type: "video", codec: "msmpeg4v3" }];
         expect(
             unavailableVideoCodec({
-                videoDecoder: { configured: false },
-                getMediaInfo: () => ({
-                    tracks: [{ type: "video", codec: "msmpeg4v3" }],
-                }),
+                ...makeEngine(),
+                videoDecoder: { queueSize: 0, configured: false },
+                getMediaInfo: () => ({ tracks }),
             }),
         ).toBe("msmpeg4v3");
         expect(
             unavailableVideoCodec({
-                videoDecoder: { configured: false },
-                getMediaInfo: () => ({
-                    tracks: [
-                        { type: "video", codec: "mjpeg", isAttachedPic: true },
-                    ],
-                }),
+                ...makeEngine(),
+                videoDecoder: { queueSize: 0, configured: true },
+                getMediaInfo: () => ({ tracks }),
             }),
         ).toBeNull();
-        expect(videoSourceMemoryBudgetMiB(0.5)).toBe(32);
-        expect(videoSourceMemoryBudgetMiB(4)).toBe(256);
-        expect(videoSourceMemoryBudgetMiB(undefined)).toBe(128);
-        expect(videoHasChapters([{ start: 12.5 }, { start: 40 }], 30)).toBe(
-            true,
+        expect(
+            unavailableVideoCodec({
+                ...makeEngine(),
+                videoDecoder: { queueSize: 0 },
+                getMediaInfo: () => ({ tracks }),
+            }),
+        ).toBeNull();
+        expect(unavailableVideoCodec(null)).toBeNull();
+        for (const mediaTracks of [
+            [{ type: "audio", codec: "aac" }],
+            [{ type: "video", codec: "mjpeg", isAttachedPic: true }],
+        ]) {
+            expect(
+                unavailableVideoCodec({
+                    ...makeEngine(),
+                    videoDecoder: { queueSize: 0, configured: false },
+                    getMediaInfo: () => ({ tracks: mediaTracks }),
+                }),
+            ).toBeNull();
+        }
+
+        for (const [memory, ceiling] of [
+            [0.25, 32],
+            [0.5, 32],
+            [1, 64],
+            [2, 128],
+            [4, 256],
+            [8, 512],
+            [16, 512],
+        ]) {
+            expect(videoSourceMemoryBudgetMiB(memory)).toBe(ceiling);
+        }
+        for (const invalid of [
+            undefined,
+            0,
+            -1,
+            Number.NaN,
+            Number.POSITIVE_INFINITY,
+        ]) {
+            expect(videoSourceMemoryBudgetMiB(invalid)).toBe(128);
+        }
+
+        expect(
+            videoHasChapters(
+                [
+                    { start: 0 },
+                    { start: 12.5 },
+                    { start: Number.NaN },
+                    { start: 40 },
+                ],
+                30,
+            ),
+        ).toBe(true);
+        expect(videoHasChapters([], 30)).toBe(false);
+        expect(videoHasChapters([{ start: -1 }, { start: 40 }], 30)).toBe(
+            false,
         );
-        expect(videoHasChapters([{ start: 40 }], 30)).toBe(false);
+        expect(videoHasChapters([{ start: Number.NaN }], 30)).toBe(false);
+        expect(videoHasChapters([{ start: 12 }], Number.NaN)).toBe(true);
+
+        expect(videoResumeTime(37.5)).toBe(37.5);
+        expect(videoResumeTime(37.5, 0)).toBe(37.5);
+        expect(videoResumeTime(37.5, Number.NaN)).toBe(37.5);
+        expect(videoResumeTime(37.5, 80)).toBe(37.5);
         expect(videoResumeTime(37.5, 30)).toBe(29.9);
+        expect(videoResumeTime(37.5, 0.05)).toBe(0);
+        expect(videoResumeTime(-1, 30)).toBe(0);
+        expect(videoResumeTime(Number.NaN, 30)).toBe(0);
+        expect(videoResumeTime(Number.POSITIVE_INFINITY, 30)).toBe(0);
+    });
+
+    it("evaluates picture expectation across audio-only, video tail, cover art, and hidden PiP", () => {
+        const adapter = new MoviPlayerAdapter();
+        let audioOnly = false;
+        let pastVideoEnd = false;
+        let pip = false;
+        let mediaInfo: { formatName?: string } | null = { formatName: "mp4" };
+        let videoTracks: { isAttachedPic?: boolean }[] = [
+            { isAttachedPic: false },
+        ];
+        adapter.attachElement({
+            player: {
+                getMediaInfo: () => mediaInfo,
+                isAudioOnly: () => audioOnly,
+                isPastVideoEnd: () => pastVideoEnd,
+                get isPiPActive() {
+                    return pip;
+                },
+                getVideoTracks: () => videoTracks,
+            },
+        } as unknown as MoviElement);
+
+        expect(adapter.isExpectingVideo(false)).toBe(true);
+        expect(adapter.isExpectingVideo(true)).toBe(false);
+        pip = true;
+        expect(adapter.isExpectingVideo(true)).toBe(true);
+        audioOnly = true;
+        expect(adapter.isExpectingVideo(false)).toBe(false);
+        audioOnly = false;
+        pastVideoEnd = true;
+        expect(adapter.isExpectingVideo(false)).toBe(false);
+        pastVideoEnd = false;
+        videoTracks = [{ isAttachedPic: true }];
+        expect(adapter.isExpectingVideo(false)).toBe(false);
+        videoTracks = [{ isAttachedPic: false }];
+        mediaInfo = null;
+        expect(adapter.isExpectingVideo(false)).toBe(false);
+    });
+
+    it("merges, clamps, and reports buffer ranges without leaking percentage estimates", () => {
+        const makeSnapshot = (
+            ranges: [number, number][],
+            duration = 100,
+            totalBytes = 4194304,
+            currentSpeed = 524288,
+        ) =>
+            videoBufferSnapshot({
+                duration,
+                currentTime: 45,
+                buffered: {
+                    length: ranges.length,
+                    start: (index) => ranges[index][0],
+                    end: (index) => ranges[index][1],
+                },
+                player: {
+                    getSource: () => ({
+                        getNetworkStats: () => ({ totalBytes, currentSpeed }),
+                    }),
+                },
+            });
+
+        const disjoint = makeSnapshot([
+            [0, 10],
+            [40, 60],
+        ]);
+        expect(disjoint.ranges).toEqual([
+            { start: 0, end: 10 },
+            { start: 40, end: 60 },
+        ]);
+        expect(disjoint).not.toHaveProperty("percent");
+        expect(disjoint).not.toHaveProperty("ahead");
+
+        expect(
+            makeSnapshot([
+                [40, 60],
+                [50, 120],
+                [90, 80],
+                [Number.NaN, 3],
+            ]).ranges,
+        ).toEqual([{ start: 40, end: 100 }]);
+
+        const unknownStats = makeSnapshot(
+            [[0, 100]],
+            100,
+            Number.NaN,
+            Number.POSITIVE_INFINITY,
+        );
+        expect(unknownStats.measured).toBe(false);
+        expect(unknownStats.received).toBe(0);
+        expect(unknownStats.bytesPerSecond).toBe(0);
     });
 });
 
@@ -362,5 +560,84 @@ describe("MoviPlayerAdapter subtitle and attempt lifecycle", () => {
         expect(removed).toHaveBeenCalledOnce();
         expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:poster-1");
         expect(adapter.disposed).toBe(true);
+    });
+
+    it("owns representative poster seek guard, buffer bar sync, and event helpers", () => {
+        const core = {
+            resetClockToStartForPoster: vi.fn(),
+            seek: vi.fn(async () => {}),
+            on: vi.fn(),
+            off: vi.fn(),
+        };
+        const bar = {
+            title: "",
+            style: { left: "", width: "" },
+        };
+        const element = Object.assign(new EventTarget(), {
+            duration: 100,
+            player: core,
+            removeAttribute: vi.fn(),
+            shadowRoot: {
+                querySelector: vi.fn(() => bar),
+            },
+        });
+        const originalReset = core.resetClockToStartForPoster;
+        const adapter = new MoviPlayerAdapter();
+        adapter.attachElement(element as unknown as MoviElement);
+
+        const detach = adapter.guardRepresentativePosterSeek();
+        core.resetClockToStartForPoster();
+        expect(originalReset).toHaveBeenCalledOnce();
+        detach();
+        expect(core.resetClockToStartForPoster).toBe(originalReset);
+
+        const detachSeek = adapter.guardRepresentativePosterSeek();
+        element.dispatchEvent(new Event("seeking"));
+        core.resetClockToStartForPoster();
+        expect(originalReset).toHaveBeenCalledOnce();
+        expect(element.removeAttribute).toHaveBeenCalledWith("postertime");
+        detachSeek();
+
+        const detachPlay = adapter.guardRepresentativePosterSeek();
+        element.dispatchEvent(new Event("play"));
+        expect(core.seek).toHaveBeenCalledExactlyOnceWith(0);
+        detachPlay();
+
+        adapter.syncBufferProgressBar({
+            ranges: [{ start: 20, end: 50 }],
+            received: 1024,
+            bytesPerSecond: 512,
+            measured: true,
+            decodedSeconds: 0,
+            deliveryWaiting: false,
+            decodeBound: false,
+            softwareDecoding: false,
+        });
+        expect(bar.title).toBe("Loaded video (approximate)");
+        expect(bar.style.left).toBe("20%");
+        expect(bar.style.width).toBe("30%");
+
+        expect(
+            MoviPlayerAdapter.isReconnectEvent(
+                new CustomEvent("errordisplay", {
+                    detail: { title: "Reconnecting…" },
+                }),
+            ),
+        ).toBe(true);
+        expect(
+            MoviPlayerAdapter.isReconnectEvent(
+                new CustomEvent("errordisplay", { detail: { title: "Fatal" } }),
+            ),
+        ).toBe(false);
+        expect(
+            MoviPlayerAdapter.seekEventTarget(
+                new CustomEvent("seeking", { detail: 42.5 }),
+            ),
+        ).toBe(42.5);
+        expect(
+            MoviPlayerAdapter.stateChangePhase(
+                new CustomEvent("statechange", { detail: "buffering" }),
+            ),
+        ).toBe("buffering");
     });
 });

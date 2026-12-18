@@ -393,9 +393,11 @@ export function attachVideoPresentation(
             if (buttons.length) {
                 event.preventDefault();
                 event.stopPropagation();
-                const current = buttons.indexOf(
-                    player.shadowRoot?.activeElement as HTMLElement,
-                );
+                const active = player.shadowRoot?.activeElement;
+                const current =
+                    active instanceof HTMLElement
+                        ? buttons.indexOf(active)
+                        : -1;
                 const target =
                     event.key === "Home"
                         ? 0

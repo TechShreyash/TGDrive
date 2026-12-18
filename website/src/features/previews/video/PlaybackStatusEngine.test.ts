@@ -221,7 +221,6 @@ describe("PlaybackStatusEngine wait history and render-stall evidence", () => {
         // Starting a seek moves the buffering wait into previousWait and baselines received bytes.
         nowMs = 3000;
         engine.beginSeek(5000, false, nowMs);
-        engine.incrementSeekAttempt(nowMs);
         nowMs = 3700;
         engine.beginWait("seeking", makeBuffer({ received: 6500 }), {
             positionSeconds: 45,
@@ -243,95 +242,133 @@ describe("PlaybackStatusEngine wait history and render-stall evidence", () => {
         });
         expect(engine.transfer?.received).toBe(1500);
 
-        nowMs = 4500;
+        // A second seek during an active seeking wait preserves its own waitSample and ends the previous wait.
+        nowMs = 4000;
+        engine.beginSeek(6500, true, nowMs);
+        nowMs = 4700;
+        engine.beginWait("seeking", makeBuffer({ received: 7200 }), {
+            positionSeconds: 80,
+            offline: false,
+            delivery: null,
+            expectingVideo: true,
+        });
+        expect(engine.previousWait).toMatchObject({
+            phase: "seeking",
+            startedAtMs: 3700,
+            endedAtMs: 4700,
+            seekAttempt: 1,
+        });
+        expect(engine.lastWait).toMatchObject({
+            phase: "seeking",
+            startedAtMs: 4700,
+            positionSeconds: 80,
+            seekAttempt: 2,
+            buffer: { received: 2200 },
+        });
+
+        nowMs = 5500;
         engine.transition("seeked");
-        expect(engine.lastWait?.endedAtMs).toBe(4500);
+        expect(engine.lastWait?.endedAtMs).toBe(5500);
     });
 
-    it("tracks wait activity, 15s idle vs 60s total retry thresholds, and advancing playback checks", () => {
+    it("tracks wait activity with cumulative bytes without false progress from relative transfer baselines", () => {
         expect(videoIsAdvancing(12, 12.25, false, false)).toBe(true);
+        expect(videoIsAdvancing(12, 12 + 1 / 120, false, false)).toBe(true);
         expect(videoIsAdvancing(12, 12, false, false)).toBe(false);
         expect(videoIsAdvancing(12, 12.25, true, false)).toBe(false);
         expect(videoIsAdvancing(12, 12.25, false, true)).toBe(false);
         expect(videoIsAdvancing(12, 90, false, false)).toBe(false);
+        expect(videoIsAdvancing(Number.NaN, 12, false, false)).toBe(false);
         expect(videoWaitAllowsRetry(1000, 14000)).toBe(false);
         expect(videoWaitAllowsRetry(15000, 15000)).toBe(true);
+        expect(videoWaitAllowsRetry(0, 59999)).toBe(false);
         expect(videoWaitAllowsRetry(0, 60000)).toBe(true);
+        expect(videoWaitAllowsRetry(0, 0)).toBe(false);
 
         let nowMs = 1000;
         const engine = new PlaybackStatusEngine({ now: () => nowMs });
-        engine.reset();
-        engine.transition("engine-loaded", nowMs);
-        engine.resetWaitClock(
-            { received: 100, decodedSeconds: 0, currentTime: 0 },
+        const snapshots: number[] = [];
+        const unsubscribe = engine.subscribe(() =>
+            snapshots.push(engine.getSnapshot().waitSeconds),
+        );
+        engine.reset(nowMs);
+        engine.transition("loadedmetadata", nowMs);
+
+        // Baseline seek at 9000 cumulative bytes, then enter wait at 9000 cumulative bytes.
+        nowMs = 2000;
+        engine.beginSeek(9000, false, nowMs, {
+            received: 9000,
+            decodedSeconds: 0.5,
+            currentTime: 20,
+        });
+        nowMs = 2700;
+        engine.beginWait(
+            "seeking",
+            makeBuffer({ received: 9400, decodedSeconds: 0.5 }),
+            {
+                positionSeconds: 20,
+                offline: false,
+                delivery: null,
+                expectingVideo: true,
+            },
             nowMs,
         );
+        expect(engine.transfer?.received).toBe(400);
 
-        nowMs = 15000;
+        // Sampling at 9400 cumulative bytes (no new data since beginWait) must NOT extend idle activity.
+        nowMs = 17700;
         expect(
             engine.sampleWaitClock(
                 {
-                    received: 200,
-                    decodedSeconds: 0,
-                    currentTime: 0,
+                    received: 9400,
+                    decodedSeconds: 0.5,
+                    currentTime: 20,
                     paused: false,
-                    seeking: false,
-                },
-                nowMs,
-            ),
-        ).toEqual({ waitSeconds: 14, slow: false });
-
-        // Growing bytes keep slow=false until 60s total wait.
-        nowMs = 60000;
-        expect(
-            engine.sampleWaitClock(
-                {
-                    received: 300,
-                    decodedSeconds: 0,
-                    currentTime: 0,
-                    paused: false,
-                    seeking: false,
-                },
-                nowMs,
-            ),
-        ).toEqual({ waitSeconds: 59, slow: false });
-
-        nowMs = 61000;
-        expect(
-            engine.sampleWaitClock(
-                {
-                    received: 400,
-                    decodedSeconds: 0,
-                    currentTime: 0,
-                    paused: false,
-                    seeking: false,
-                },
-                nowMs,
-            ),
-        ).toEqual({ waitSeconds: 60, slow: true });
-
-        // Resetting wait clock on a new seek resets waitSeconds and slow.
-        engine.incrementSeekAttempt(nowMs, {
-            received: 400,
-            decodedSeconds: 0,
-            currentTime: 0,
-        });
-        expect(engine.waitSeconds).toBe(0);
-        expect(engine.slow).toBe(false);
-
-        nowMs = 76000;
-        expect(
-            engine.sampleWaitClock(
-                {
-                    received: 400,
-                    decodedSeconds: 0,
-                    currentTime: 0,
-                    paused: false,
-                    seeking: false,
+                    seeking: true,
                 },
                 nowMs,
             ),
         ).toEqual({ waitSeconds: 15, slow: true });
+
+        // Resetting wait clock on a new seek resets waitSeconds and slow.
+        engine.beginSeek(9400, false, nowMs, {
+            received: 9400,
+            decodedSeconds: 0.5,
+            currentTime: 30,
+        });
+        expect(engine.waitSeconds).toBe(0);
+        expect(engine.slow).toBe(false);
+
+        // Growing cumulative bytes keep slow=false until 60s total wait.
+        nowMs = 32700;
+        expect(
+            engine.sampleWaitClock(
+                {
+                    received: 9600,
+                    decodedSeconds: 0.5,
+                    currentTime: 30,
+                    paused: false,
+                    seeking: true,
+                },
+                nowMs,
+            ),
+        ).toEqual({ waitSeconds: 15, slow: false });
+
+        nowMs = 77700;
+        expect(
+            engine.sampleWaitClock(
+                {
+                    received: 9700,
+                    decodedSeconds: 0.5,
+                    currentTime: 30,
+                    paused: false,
+                    seeking: true,
+                },
+                nowMs,
+            ),
+        ).toEqual({ waitSeconds: 60, slow: true });
+        expect(snapshots.length).toBeGreaterThan(0);
+        unsubscribe();
     });
 });
 
@@ -367,14 +404,89 @@ describe("PlaybackStatusEngine diagnostics and wait copy", () => {
                 retry_after: 0,
             }),
         ).toBeNull();
+        expect(playbackDeliveryStatus({ phase: "receiving" })).toBeNull();
+
+        const buffer = makeBuffer({
+            ranges: [{ start: 2, end: 12 }],
+            decodeBound: true,
+            softwareDecoding: true,
+            renderContended: false,
+        });
+        const wait = {
+            offline: false,
+            delivery: null,
+            bufferingWithoutError: true,
+            buffer,
+        };
+        expect(playbackWaitMessage({ ...wait, position: 1 })).toBeNull();
+        expect(playbackWaitMessage({ ...wait, position: 4 })).toContain(
+            "decoding",
+        );
         expect(
             playbackWaitMessage({
-                offline: true,
-                delivery: null,
-                buffer: null,
-                bufferingWithoutError: false,
+                ...wait,
+                position: 4,
+                buffer: { ...buffer, deliveryWaiting: true },
             }),
+        ).toBeNull();
+        expect(
+            playbackWaitMessage({ ...wait, position: 4, offline: true }),
         ).toContain("offline");
+        expect(
+            playbackWaitMessage({
+                ...wait,
+                position: 4,
+                delivery: "telegram-queue",
+            }),
+        ).toBe("Waiting for a Telegram download slot.");
+        expect(
+            playbackWaitMessage({
+                ...wait,
+                position: 4,
+                buffer: { ...buffer, httpFailure: 503 },
+            }),
+        ).toBe("The server returned an error while delivering video data.");
+        expect(
+            playbackWaitMessage({
+                ...wait,
+                position: 4,
+                buffer: {
+                    ...buffer,
+                    decodeBound: false,
+                    renderContended: true,
+                },
+            }),
+        ).toBe("This browser is taking longer to display video frames.");
+        expect(
+            playbackWaitMessage({
+                ...wait,
+                position: 4,
+                bufferingWithoutError: false,
+                buffer: {
+                    ...buffer,
+                    decodeBound: false,
+                    renderContended: true,
+                },
+            }),
+        ).toBeNull();
+        expect(
+            playbackWaitMessage({
+                ...wait,
+                position: 4,
+                buffer: {
+                    ...buffer,
+                    decodeBound: false,
+                    renderContended: false,
+                },
+            }),
+        ).toBe("Waiting for the next video frame…");
+        expect(
+            playbackWaitMessage({
+                ...wait,
+                position: 4,
+                buffer: { ...buffer, httpFailure: 408 },
+            }),
+        ).toBeNull();
     });
 
     it("formats complete playback diagnostics in-process without DOM access", () => {
@@ -435,7 +547,6 @@ describe("PlaybackStatusEngine diagnostics and wait copy", () => {
         );
         nowMs = 3100;
         engine.beginSeek(4096, false, nowMs);
-        engine.incrementSeekAttempt(nowMs);
         engine.beginWait(
             "seeking",
             makeBuffer({ ranges: [{ start: 20, end: 35 }], received: 5120 }),

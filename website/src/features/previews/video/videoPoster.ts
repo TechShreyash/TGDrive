@@ -1,44 +1,4 @@
 import { readBoundedResponse } from "../previewIO";
-import type { MoviElement } from "movi-player/element/slim";
-
-/** Pinned Movi's representative reset must not undo a newer user seek. */
-export function guardVideoPosterSeek(player: MoviElement): () => void {
-    const core = player.player;
-    if (!core) return () => {};
-    let pending = true;
-    let superseded = false;
-    const reset = core.resetClockToStartForPoster;
-    const guardedReset = () => {
-        pending = false;
-        if (!superseded) reset.call(core);
-    };
-    const complete = () => {
-        pending = false;
-        core.off("seekcomplete", complete);
-    };
-    const seeking = () => {
-        if (!pending) return;
-        superseded = true;
-        player.removeAttribute("postertime");
-    };
-    const play = () => {
-        if (!pending) return;
-        seeking();
-        // Play replaces an unfinished representative seek with the real start.
-        void core.seek(0).catch(() => {});
-    };
-    core.resetClockToStartForPoster = guardedReset;
-    core.on("seekcomplete", complete);
-    player.addEventListener("seeking", seeking);
-    player.addEventListener("play", play);
-    return () => {
-        player.removeEventListener("seeking", seeking);
-        player.removeEventListener("play", play);
-        core.off("seekcomplete", complete);
-        if (core.resetClockToStartForPoster === guardedReset)
-            core.resetClockToStartForPoster = reset;
-    };
-}
 
 export function videoPosterUrl(path: string, auth: string): string {
     return (

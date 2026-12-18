@@ -273,7 +273,7 @@ and decoded audio, frame stalls, retries, source-byte retention and buffered
 forward seeks during simulated network loss. The pinned-player checks in
 `website/scripts/check-movi-player.js` also exercise bitrate scaling, refill
 hysteresis, allocation failure, shared/non-shared buffer growth and hardware EOF
-drain. `website/src/features/previews/video/videoBufferMemory.test.ts` covers device-hint ceilings and the
+drain. `website/src/features/previews/video/MoviPlayerAdapter.test.ts` covers device-hint ceilings and the
 missing-hint fallback. Validate actual HEVC profiles on the
 target browser/OS; browser-native support alone does not validate the custom
 player. Thumbnail repair tests use cached sources and forbid origin payload reads;
@@ -555,7 +555,7 @@ no style/link boxes. Bounds are 128 KiB packets, 16 Ki-character cues, 4096 cues
 Off/source cleanup removes owned DOM/styles. Test visible English/Hindi,
 HTML-looking text, seeking/Off and original bytes; MKV/SRT is a separate regression.
 
-[AdvancedVideo.tsx](../website/src/features/previews/video/AdvancedVideo.tsx) adapts Movi 0.4.1 private
+[MoviPlayerAdapter.ts](../website/src/features/previews/video/MoviPlayerAdapter.ts) adapts Movi 0.4.1 private
 `addStyles` for local fonts and CSP. Upgrades must recheck APIs/styles using the
 real WASM fixture, EAC3 output/track changes, subtitles, seek/close and external-
 request/CSP checks. Inspect worker diagnostics as well as document CSP events.
@@ -589,10 +589,11 @@ holes and partial responses never become invented media, and identity checks,
 byte/entry limits, close cleanup and the per-image requested-range budget hold.
 Reused bytes must not increase network delivery counters or throughput samples.
 
-The duration-rescan correction is an additional in-memory Vite transform of the
-pinned ESM slim entry, shared by development and production builds. It uses the
-unchanged historical `patchMoviSource` recipe, then the separate
-`patchDurationRescan` build overlay, with exact version/source guards. Normal
+The duration-rescan correction is an additional single-pass in-memory Vite
+transform of the pinned ESM slim entry (`website/scripts/movi-player-build.ts`),
+shared by development and production builds. It applies `patchDurationRescan`,
+`patchMoviSeeking`, and `patchPresentationClock` directly with exact
+version/source guards instead of a `patchMoviSource` round-trip. Normal
 commands do not rewrite `node_modules` or change the published viewer archive.
 `movi-player-build.test.ts` runs the build transform on the pinned entry, verifies
 that changed inputs are rejected, and exercises seek and decoded-picture
