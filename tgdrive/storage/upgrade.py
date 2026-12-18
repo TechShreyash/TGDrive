@@ -137,11 +137,8 @@ def _totals(backend) -> dict[str, int]:
 def upgrade(backend, settings) -> str | None:
     """Upgrade a schema-4 drive in place; returns the safety copy's path."""
     from tgdrive.core import encryption
-    from tgdrive.storage.mongo_store import (
-        _EXPIRED_SHARE_RETENTION,
-        _RECORD_RETENTION,
-        _expiry_date,
-    )
+    from tgdrive.storage.catalog_common import RECORD_RETENTION, expiry_date
+    from tgdrive.storage.catalog_shares import EXPIRED_SHARE_RETENTION
     from tgdrive.storage.portable_catalog import PortableCatalog
     from tgdrive.storage.store import SCHEMA_VERSION
 
@@ -171,7 +168,7 @@ def upgrade(backend, settings) -> str | None:
         {"parent_id": None},
         {"$set": {"tokens": [], "group": "folder"}},
     )
-    later = datetime.now(UTC) + _RECORD_RETENTION
+    later = datetime.now(UTC) + RECORD_RETENTION
     _bulk(
         backend,
         backend.db.shares,
@@ -180,8 +177,8 @@ def upgrade(backend, settings) -> str | None:
                 {"_id": row["_id"]},
                 {
                     "$set": {
-                        "expire_at": _expiry_date(row["expires_at"])
-                        + _EXPIRED_SHARE_RETENTION
+                        "expire_at": expiry_date(row["expires_at"])
+                        + EXPIRED_SHARE_RETENTION
                     }
                 },
             )

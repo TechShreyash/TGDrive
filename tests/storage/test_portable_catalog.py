@@ -173,3 +173,6 @@ def test_portable_catalog_validates_snapshot_records_and_portable_node():
     records["catalog"][0]["generation"] = -1
     with pytest.raises(CorruptStoreError, match="Archive catalog metadata is invalid"):
         PortableCatalog.validate_snapshot_records(records)
+
+    with pytest.raises(CorruptStoreError, match="metadata is missing"):
+        PortableCatalog.from_records(None, [], [], [], [], [])

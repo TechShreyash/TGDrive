@@ -171,7 +171,7 @@ def test_mongo_bulk_catalog_copies_do_not_grow_with_selection(
                 catalog_copies.append(value)
             return deepcopy(value, memo)
 
-        monkeypatch.setattr("tgdrive.storage.mongo_store.copy.deepcopy", track)
+        monkeypatch.setattr(copy, "deepcopy", track)
         with store.metadata_batch():
             if action == "move":
                 results = store.move_many(paths, destination)

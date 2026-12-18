@@ -539,16 +539,15 @@ def reopen_store(path):
 
 
 def catalog_counters(payload):
-    from tgdrive.storage.portable_catalog import catalog_counters as counters
+    from tgdrive.storage.portable_catalog import PortableCatalog
 
-    return counters(payload)
+    return PortableCatalog.counters(payload)
 
 
 def store_from_payload(payload, *, revoke_shares=False):
     """Load a validated portable catalog into a fresh synthetic database."""
     from tgdrive.storage.mongo_store import MongoStore
     from tgdrive.storage.portable_catalog import PortableCatalog
-    from tgdrive.storage.portable_catalog import mongo_nodes as _mongo_nodes
     from tgdrive.storage.store import SCHEMA_VERSION
 
     PortableCatalog.validate_payload(payload)
@@ -567,7 +566,7 @@ def store_from_payload(payload, *, revoke_shares=False):
             **catalog_counters(payload),
         }
     )
-    db.nodes.insert_many(_mongo_nodes(payload))
+    db.nodes.insert_many(PortableCatalog.mongo_nodes(payload))
     if not revoke_shares:
         db.shares.insert_many([dict(row, _id=row["id"]) for row in payload["shares"]])
     db.operations.insert_many(

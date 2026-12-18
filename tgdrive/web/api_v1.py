@@ -22,6 +22,15 @@ from tgdrive.observability.log_descriptions import SystemOperation
 from tgdrive.observability.owner_logs_api import log_operation
 from tgdrive.recovery.backup import RecoveryConflict
 from tgdrive.settings.management_api import register_management_routes
+from tgdrive.storage.catalog_common import MAX_CURSOR_LENGTH
+from tgdrive.storage.catalog_listings import (
+    MarkedOrder,
+    MarkedSort,
+    MarkedType,
+    MarkedView,
+    StaleMarkedCursor,
+)
+from tgdrive.storage.catalog_shares import ShareDenied, SharePasswordRequired
 from tgdrive.storage.demo_files import (
     annotate,
     check_path,
@@ -29,16 +38,6 @@ from tgdrive.storage.demo_files import (
     check_transfer,
     restricted_writes,
     write_policy,
-)
-from tgdrive.storage.mongo_store import (
-    MAX_CURSOR_LENGTH,
-    MarkedOrder,
-    MarkedSort,
-    MarkedType,
-    MarkedView,
-    ShareDenied,
-    SharePasswordRequired,
-    StaleMarkedCursor,
 )
 from tgdrive.storage.store import (
     MAX_NAME_LENGTH,

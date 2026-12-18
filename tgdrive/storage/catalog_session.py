@@ -31,6 +31,13 @@ class CatalogSession:
     def close(self) -> None:
         self._closed = True
 
+    def write(self, collection: str, operation: str, *args: Any, **kwargs: Any) -> Any:
+        """Perform an ownership-fenced single write outside a multi-doc transaction."""
+        if self._closed:
+            raise DatabaseUnavailable("The catalog is closed")
+        self.backend.check_owner()
+        return self.backend.write(self.db[collection], operation, *args, **kwargs)
+
     @contextmanager
     def transaction(self, *, write: bool = False, snapshot: bool = False):
         if self._closed:

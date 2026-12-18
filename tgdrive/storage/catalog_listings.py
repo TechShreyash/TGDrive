@@ -19,6 +19,7 @@ from tgdrive.core.errors import (
     NotDirectoryError,
     NotFileError,
     NotFoundError,
+    RootMutationError,
     ValidationError,
 )
 from tgdrive.storage.catalog_common import (
@@ -34,7 +35,6 @@ from tgdrive.storage.catalog_common import (
 )
 from tgdrive.storage.catalog_session import CatalogSession
 from tgdrive.storage.catalog_shares import CatalogShareDomain, ShareDenied
-from tgdrive.storage.mongo import DatabaseUnavailable
 from tgdrive.storage.portable_catalog import GROUPS, natural_name
 from tgdrive.storage.store import (
     MAX_NAME_LENGTH,
@@ -73,6 +73,7 @@ class StaleMarkedCursor(DriveError):
 
 
 MARKED_SORT_FIELDS = {"name": "natural_name", "size": "size", "date": "upload_date"}
+_MARKED_FLAGS = {"starred": "starred", "trash": "trashed"}
 
 
 def marked_order(sort: str, direction: int) -> list[tuple[str, int]]:
@@ -444,7 +445,7 @@ class CatalogListingsDomain:
         limit: int | None = None,
         after: str | None = None,
     ) -> dict[str, Any]:
-        flag = {"starred": "starred", "trash": "trashed"}[view]
+        flag = _MARKED_FLAGS[view]
         if not isinstance(query, str) or len(query) > MAX_NAME_LENGTH:
             raise ValidationError("Invalid listing search")
         if limit is not None and (type(limit) is not int or not 1 <= limit <= 500):
@@ -481,7 +482,7 @@ class CatalogListingsDomain:
         *,
         revision: int | None = None,
     ) -> MarkedCounts:
-        flag = "starred" if view == "starred" else "trashed"
+        flag = _MARKED_FLAGS[view]
         with self._session.transaction(snapshot=True):
             if (
                 revision is not None
@@ -511,7 +512,7 @@ class CatalogListingsDomain:
         limit: int,
         after: str | None,
     ) -> MarkedPage:
-        flag = "starred" if view == "starred" else "trashed"
+        flag = _MARKED_FLAGS[view]
         needle = _fold(query.strip())
         direction = ASCENDING if order == "asc" else DESCENDING
         ordering = marked_order(sort, direction)
@@ -586,8 +587,6 @@ class CatalogListingsDomain:
             return {"contents": contents, "next_cursor": None, "revision": revision}
 
     def set_starred(self, path: str, starred: bool) -> dict[str, Any]:
-        from tgdrive.core.errors import RootMutationError
-
         if type(starred) is not bool:
             raise ValidationError("starred must be a boolean")
         with self._session.transaction(write=True):
@@ -615,11 +614,8 @@ class CatalogListingsDomain:
     def mark_opened(self, item_id: str) -> None:
         """Record that the owner opened a file, for Recent."""
         _validate_id(item_id)
-        if self._session._closed:
-            raise DatabaseUnavailable("The catalog is closed")
-        self._session.backend.check_owner()
-        self._session.backend.write(
-            self._session.db.nodes,
+        self._session.write(
+            "nodes",
             "update_one",
             {"_id": item_id, "kind": "file"},
             {"$set": {"active_at": activity_now()}},

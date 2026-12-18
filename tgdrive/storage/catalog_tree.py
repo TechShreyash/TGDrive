@@ -8,7 +8,7 @@ import hmac
 import re
 import secrets
 from contextlib import closing
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from itertools import batched, chain, islice
 from pathlib import Path
 from typing import Any
@@ -23,7 +23,9 @@ from tgdrive.core.errors import (
     TrashedItemError,
     ValidationError,
 )
+from tgdrive.storage import store as _store_mod
 from tgdrive.storage.catalog_common import (
+    RECORD_RETENTION,
     CatalogGraph,
     activity_now,
     chain_path,
@@ -33,6 +35,7 @@ from tgdrive.storage.catalog_common import (
 )
 from tgdrive.storage.catalog_session import CatalogSession
 from tgdrive.storage.demo_files import DEMO_FILES_ID, DEMO_FILES_NAME
+from tgdrive.storage.file_parts import validate_parts, validate_poster, validate_sha256
 from tgdrive.storage.portable_catalog import PortableCatalog
 from tgdrive.storage.store import (
     MAX_NAME_LENGTH,
@@ -46,12 +49,10 @@ from tgdrive.storage.store import (
     _normalize_name,
     _normalize_path,
     _parent_path,
-    _utc_now,
+    _strict_int,
     _validate_file_rename,
     _validate_id,
 )
-
-RECORD_RETENTION = timedelta(days=7)
 
 
 class CatalogTreeDomain:
@@ -286,7 +287,43 @@ class CatalogTreeDomain:
             self._graph.ensure_mutable(chain_nodes)
             return {"id": node["_id"], "path": resolved_path}
 
-    def add(
+    def add_file(
+        self,
+        parent_path: str,
+        name: str,
+        message_id: int,
+        size: int,
+        *,
+        operation_id: str | None = None,
+        keep_both: bool = False,
+        parts: list[dict[str, Any]] | None = None,
+        sha256: str | None = None,
+        poster: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if type(keep_both) is not bool:
+            raise ValidationError("keep_both must be a boolean")
+        message_id = _strict_int(message_id, "message_id", 1)
+        size = _strict_int(size, "size")
+        sha256 = validate_sha256(sha256)
+        if parts is not None:
+            parts = validate_parts(parts, size=size, message_id=message_id)
+        poster = validate_poster(poster, message_id=message_id, parts=parts)
+        return self._add_node(
+            parent_path,
+            name,
+            message_id,
+            size,
+            operation_id,
+            keep_both,
+            parts,
+            sha256,
+            poster,
+        )
+
+    def create_folder(self, parent_path: str, name: str) -> dict[str, Any]:
+        return self._add_node(parent_path, name, None)
+
+    def _add_node(
         self,
         parent_path: str,
         name: str,
@@ -460,7 +497,7 @@ class CatalogTreeDomain:
                     "fingerprint": fingerprint,
                     "manifest": manifest,
                     "result": result,
-                    "created_at": _utc_now(),
+                    "created_at": _store_mod._utc_now(),
                     "expire_at": datetime.now(UTC) + RECORD_RETENTION,
                 },
                 session=self._session.session,

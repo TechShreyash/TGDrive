@@ -88,7 +88,11 @@ def test_history_locations_batch_current_operations_and_ancestors(
         ]
         expected = [locate_transfer(store, row) for row in jobs]
         operations, ancestors = [], []
-        one, find, aggregate = store._one, store._find, store.db.nodes.aggregate
+        one, find, aggregate = (
+            store._catalog_session.find_one,
+            store._catalog_session.find,
+            store.db.nodes.aggregate,
+        )
 
         def observed_one(collection, *args, **kwargs):
             if collection == "operations":
@@ -104,8 +108,8 @@ def test_history_locations_batch_current_operations_and_ancestors(
             ancestors.append(True)
             return aggregate(*args, **kwargs)
 
-        monkeypatch.setattr(store, "_one", observed_one)
-        monkeypatch.setattr(store, "_find", observed_find)
+        monkeypatch.setattr(store._catalog_session, "find_one", observed_one)
+        monkeypatch.setattr(store._catalog_session, "find", observed_find)
         monkeypatch.setattr(store.db.nodes, "aggregate", observed_ancestors)
         assert enrich_locations(store, jobs) is jobs
         assert [row["location"] for row in jobs] == expected
@@ -128,14 +132,14 @@ def test_empty_location_batch_reads_nothing_and_corrupt_chain_keeps_other_rows(
         store.db.nodes.update_one(
             {"_id": broken["id"]}, {"$set": {"parent_id": "a" * 32}}
         )
-        find = store._find
+        find = store._catalog_session.find
         calls = []
 
         def observed(*args, **kwargs):
             calls.append(True)
             return find(*args, **kwargs)
 
-        monkeypatch.setattr(store, "_find", observed)
+        monkeypatch.setattr(store._catalog_session, "find", observed)
         assert enrich_locations(store, []) == [] and calls == []
         jobs = [
             dict(id="good", destination="/" + healthy["id"]),
@@ -152,19 +156,19 @@ def test_empty_location_batch_reads_nothing_and_corrupt_chain_keeps_other_rows(
 
 
 def test_location_batches_are_bounded_and_keep_order(tmp_path, monkeypatch):
-    import tgdrive.storage.mongo_store as module
+    from tgdrive.storage import catalog_common
 
     store = new_store(tmp_path / "drive")
     try:
-        monkeypatch.setattr(module, "_BATCH", 2)
-        find, batches = store._find, []
+        monkeypatch.setattr(catalog_common, "BATCH_SIZE", 2)
+        find, batches = store._catalog_session.find, []
 
         def observed(collection, query, *args, **kwargs):
             if collection == "operations":
                 batches.append(query["_id"]["$in"])
             return find(collection, query, *args, **kwargs)
 
-        monkeypatch.setattr(store, "_find", observed)
+        monkeypatch.setattr(store._catalog_session, "find", observed)
         jobs = [dict(id=f"job-{index}", destination="/") for index in range(5)]
         result = enrich_locations(store, jobs)
         assert [row["id"] for row in result] == [f"job-{index}" for index in range(5)]

@@ -72,6 +72,7 @@ from tgdrive.media.streaming import (
 )
 from tgdrive.media.thumbnails import ThumbnailBusy, ThumbnailCache, load_thumbnail
 from tgdrive.recovery.backup import RecoveryConflict
+from tgdrive.storage.catalog_shares import ShareDenied
 from tgdrive.storage.demo_files import (
     annotate,
     check_path,
@@ -80,7 +81,7 @@ from tgdrive.storage.demo_files import (
 )
 from tgdrive.storage.file_parts import MAX_POSTER_BYTES
 from tgdrive.storage.mongo import DatabaseUnavailable
-from tgdrive.storage.mongo_store import MongoStore, ShareDenied
+from tgdrive.storage.mongo_store import MongoStore
 from tgdrive.storage.store import ROOT_ID
 from tgdrive.telegram.client_pool import (
     ClientPoolNotRunning,

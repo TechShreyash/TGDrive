@@ -1370,12 +1370,12 @@ def test_mutations_read_current_pending_deletions():
     store.set_trashed("/" + folder["id"], True)
     store.begin_deletion("/" + folder["id"])
     # An unrelated read must not seed shared mutation state.
-    assert store._active_deletion_roots() == [folder["id"]]
+    assert store._graph.active_deletion_roots() == [folder["id"]]
     from tgdrive.core.errors import ValidationError
 
     with pytest.raises(ValidationError, match="pending permanent deletion"):
         store.set_trashed("/" + folder["id"], False)
-    assert store._active_deletion_roots() == [folder["id"]]
+    assert store._graph.active_deletion_roots() == [folder["id"]]
     store.close()
 
 
@@ -1420,10 +1420,10 @@ def test_long_unicode_cursor_round_trips(name):
 )
 def test_cursor_rejects_invalid_query_keys(kind, key, identity):
     from tgdrive.core.errors import ValidationError
-    from tgdrive.storage.mongo_store import _decode_cursor, _encode_cursor
+    from tgdrive.storage.catalog_common import decode_cursor, encode_cursor
 
     with pytest.raises(ValidationError):
-        _decode_cursor(_encode_cursor("size", (kind, key, identity)), "size")
+        decode_cursor(encode_cursor("size", (kind, key, identity)), "size")
 
 
 @pytest.mark.parametrize("operation", ["verify_lineage", "ensure_revision"])

@@ -18,14 +18,16 @@ from tgdrive.core.errors import (
     ValidationError,
 )
 from tgdrive.storage import deletion_batches
+from tgdrive.storage import store as _store_mod
 from tgdrive.storage.catalog_common import (
+    RECORD_RETENTION,
     CatalogGraph,
     ensure_visible,
     is_hidden,
     node_record,
 )
 from tgdrive.storage.catalog_session import CatalogSession
-from tgdrive.storage.catalog_tree import RECORD_RETENTION, CatalogTreeDomain
+from tgdrive.storage.catalog_tree import CatalogTreeDomain
 from tgdrive.storage.deletion_batches import (
     batch_id,
     bucket_messages,
@@ -33,7 +35,7 @@ from tgdrive.storage.deletion_batches import (
     node_messages,
 )
 from tgdrive.storage.portable_catalog import PortableCatalog
-from tgdrive.storage.store import ROOT_ID, _strict_int, _utc_now, _validate_channel_id
+from tgdrive.storage.store import ROOT_ID, _strict_int, _validate_channel_id
 
 
 class CatalogDeletionDomain:
@@ -142,18 +144,16 @@ class CatalogDeletionDomain:
         path: str,
         *,
         channel_id: int | None = None,
-        bucket_size: int | None = None,
     ) -> dict[str, Any]:
         if channel_id is not None:
             _validate_channel_id(channel_id)
-        limit = bucket_size or deletion_batches.BUCKET_SIZE
+        limit = deletion_batches.BUCKET_SIZE
         with self._session.transaction(write=True):
-            node, resolved_path, chain_nodes, prior = self._validate_target(path)
+            node, resolved_path, _, prior = self._validate_target(path)
             if prior:
                 if channel_id is not None and prior["channel_id"] != channel_id:
                     raise ValidationError("Deletion channel does not match")
                 return PortableCatalog.strip_deletion(prior)
-            self._graph.ensure_mutable(chain_nodes, descendants=True)
             identity = secrets.token_urlsafe(16)
             messages = self.iter_messages(node["_id"])
             initial = list(islice(messages, limit + 1))
@@ -165,7 +165,7 @@ class CatalogDeletionDomain:
                 "path": resolved_path,
                 "channel_id": channel_id,
                 "state": "pending",
-                "created_at": _utc_now(),
+                "created_at": _store_mod._utc_now(),
                 "error": None,
                 "message_ids": inline,
                 "pending_message_ids": inline.copy(),
@@ -284,11 +284,10 @@ class CatalogDeletionDomain:
             self._session.bump()
 
     def finish_deletion(
-        self, intent_id: str, *, return_messages: bool = True, remove_nodes=None
+        self, intent_id: str, *, return_messages: bool = True
     ) -> list[int]:
         """Forget a trashed subtree while retaining its Telegram documents."""
         batch_size = self._graph.batch_size
-        remove_fn = remove_nodes or self.remove_nodes
         with self._session.backend.deletion_lock, ExitStack() as scratch:
             plan = None
             messages: list[int] = []
@@ -332,7 +331,7 @@ class CatalogDeletionDomain:
                         raise CorruptStoreError(
                             "Deletion intent changed during cleanup"
                         )
-                    if remove_fn(identities, deadline) != len(identities):
+                    if self.remove_nodes(identities, deadline) != len(identities):
                         raise CorruptStoreError(
                             "Deletion subtree changed during cleanup"
                         )

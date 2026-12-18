@@ -15,7 +15,7 @@ from pathlib import Path
 from bson import BSON, Decimal128, json_util
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from tgdrive.storage.portable_catalog import PortableCatalog, catalog_counters
+from tgdrive.storage.portable_catalog import PortableCatalog
 from tgdrive.storage.store import SCHEMA_VERSION
 
 MAGIC = b"TGDRIVE-BACKUP-2\n"
@@ -125,10 +125,10 @@ def capture_database(backend):
 
 def rebase_database(records, catalog):
     """Rebind safe captured data to verified recovered file locations."""
-    from tgdrive.replication.replica_activation import _database, _mongo_nodes
+    from tgdrive.replication.replica_activation import _database
 
     result = _database(records, catalog)
-    result["nodes"] = _mongo_nodes(catalog)
+    result["nodes"] = PortableCatalog.mongo_nodes(catalog)
     result["shares"] = [dict(row, _id=row["id"]) for row in catalog.get("shares", [])]
     metadata = result["catalog"][0]
     metadata.update(
@@ -137,7 +137,7 @@ def rebase_database(records, catalog):
             "revision": catalog["revision"],
             "backed_up_revision": catalog["revision"],
             "storage_channel_id": catalog["storage_channel_id"],
-            **catalog_counters(catalog),
+            **PortableCatalog.counters(catalog),
         }
     )
     metadata.pop("replica_activation_id", None)

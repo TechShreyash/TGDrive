@@ -336,10 +336,10 @@ class Database(SimpleNamespace):
 
 class Backend:
     def __init__(self, payload):
-        from tgdrive.replication.replica_activation import _mongo_nodes
+        from tgdrive.storage.portable_catalog import PortableCatalog
 
         self.data = {
-            "nodes": _mongo_nodes(payload),
+            "nodes": PortableCatalog.mongo_nodes(payload),
             "shares": [dict(row, _id=row["id"]) for row in payload.get("shares", [])],
             "catalog": [
                 {
