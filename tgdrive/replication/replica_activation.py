@@ -798,12 +798,10 @@ def _inline_nodes(catalog, database):
 
 
 def _database_nodes(rows):
-    from tgdrive.storage.pdf_progress import validate_pdf_state
-    from tgdrive.storage.video_progress import validate_video_state
+    from tgdrive.storage.reader_progress import validate_progress_state
 
     for row in rows:
-        validate_video_state(row)
-        validate_pdf_state(row)
+        validate_progress_state(row)
         # Rebuild derived indexes; saved writer sessions never survive activation.
         values = {key: row[key] for key in ("upload_date", "trashed")}
         if row.get("starred"):

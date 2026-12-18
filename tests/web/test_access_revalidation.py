@@ -122,7 +122,7 @@ def test_cached_zip_listing_requires_current_link_access(
         ).is_success
     else:
         expiry = store.list_shares()[0]["expires_at"]
-        monkeypatch.setattr("tgdrive.storage.mongo_store._utc_now", lambda: expiry)
+        monkeypatch.setattr("tgdrive.storage.store._utc_now", lambda: expiry)
     denied = client.get("/api/v1/books", params=params, headers=headers)
     assert denied.status_code == 403
     assert "entries" not in denied.json()

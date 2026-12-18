@@ -209,7 +209,7 @@ def test_open_count_uses_public_scope_without_exposing_owner_statistics(
     ).is_success
     with monkeypatch.context() as clock:
         expiry = store.list_shares()[0]["expires_at"]
-        clock.setattr("tgdrive.storage.mongo_store._utc_now", lambda: expiry)
+        clock.setattr("tgdrive.storage.store._utc_now", lambda: expiry)
         assert event(identity="c" * 32).status_code == 403
         assert store.list_shares(include_expired=True)[0]["open_count"] == 2
     assert owner.request(

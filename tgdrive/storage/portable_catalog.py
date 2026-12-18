@@ -190,11 +190,9 @@ class PortableCatalog:
     @staticmethod
     def portable_node(row: dict[str, Any]) -> dict[str, Any]:
         """Derive one portable catalog node from a MongoDB node document."""
-        from tgdrive.storage.pdf_progress import validate_pdf_state
-        from tgdrive.storage.video_progress import validate_video_state
+        from tgdrive.storage.reader_progress import validate_progress_state
 
-        validate_video_state(row)
-        validate_pdf_state(row)
+        validate_progress_state(row)
         identity = row["_id"]
         if row.get("id", identity) != identity or row.get("name_key") != _name_key(
             row["name"]

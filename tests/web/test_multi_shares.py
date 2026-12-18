@@ -158,7 +158,7 @@ def test_uncopyable_and_expired_links_never_mint_or_replace_links(
             .isoformat(timespec="seconds")
             .replace("+00:00", "Z")
         )
-        monkeypatch.setattr("tgdrive.storage.mongo_store._utc_now", lambda: later)
+        monkeypatch.setattr("tgdrive.storage.store._utc_now", lambda: later)
 
     before = store.export()
     response = client.post("/api/v1/shares/link", json={"share_id": old_row["id"]})

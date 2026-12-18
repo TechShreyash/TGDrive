@@ -733,57 +733,29 @@ class MongoStore:
 
     # ---------------------------------------------------- reading progress
 
-    def video_progress(self, item_id):
-        return self._progress.video_progress(item_id)
+    def reader_progress(self, item_id, kind="video"):
+        return self._progress.reader_progress(item_id, kind=kind)
 
-    def pdf_progress(self, item_id):
-        return self._progress.pdf_progress(item_id)
+    def progress_summaries(self, item_ids, kind="video"):
+        return self._progress.progress_summaries(item_ids, kind=kind)
 
-    def video_progress_summaries(self, item_ids):
-        return self._progress.video_progress_summaries(item_ids)
+    def reader_progress_generation(self, item_id, kind="video"):
+        return self._progress.generation(item_id, kind=kind)
 
-    def video_progress_generation(self, item_id):
-        return self._progress.generation(item_id)
-
-    def pdf_progress_generation(self, item_id):
-        return self._progress.generation(item_id, pdf=True)
-
-    def begin_video_progress(self, item_id, expected_generation):
-        return self._progress.begin(item_id, expected_generation, now=time.time)
-
-    def begin_pdf_progress(self, item_id, expected_generation):
+    def begin_reader_progress(self, item_id, expected_generation, *, kind="video"):
         return self._progress.begin(
-            item_id, expected_generation, pdf=True, now=time.time
+            item_id, expected_generation, kind=kind, now=time.time
         )
 
-    def save_video_progress(
-        self,
-        item_id,
-        session_id,
-        sequence,
-        position_seconds,
-        duration_seconds,
-        *,
-        final=False,
+    def save_reader_progress(
+        self, item_id, session_id, sequence, values, *, kind="video", final=False
     ):
         return self._progress.save(
             item_id,
             session_id,
             sequence,
-            (position_seconds, duration_seconds),
-            final=final,
-            now=time.time,
-        )
-
-    def save_pdf_progress(
-        self, item_id, session_id, sequence, page_number, page_count, *, final=False
-    ):
-        return self._progress.save(
-            item_id,
-            session_id,
-            sequence,
-            (page_number, page_count),
-            pdf=True,
+            values,
+            kind=kind,
             final=final,
             now=time.time,
         )
