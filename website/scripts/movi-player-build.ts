@@ -3,7 +3,6 @@ import { readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { normalizePath, type Plugin } from "vite";
-import { patchMoviSource, VERSION } from "./patch-movi-player.js";
 import { patchMoviSeeking } from "./movi-player-seeking.ts";
 import { patchDurationRescan } from "./movi-player-duration.ts";
 
@@ -115,9 +114,7 @@ export function moviPlayerBuild() {
                 throw new Error(
                     "The installed Movi slim source differs from the reviewed package. Run npm ci; review any viewer upgrade before building.",
                 );
-            const patched = patchMoviSeeking(
-                patchDurationRescan(patchMoviSource(code, VERSION)),
-            );
+            const patched = patchMoviSeeking(patchDurationRescan(code));
             // A sparse picture can be decoded ahead of the playback clock.
             const audioSchedule =
                 "this.audioRenderer.getMaxScheduledMediaTime() < I3 - 0.1";
