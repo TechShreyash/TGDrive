@@ -1,23 +1,21 @@
 import pipStyles from "./videoPlayerPip.css?inline";
 import subtitleStyles from "./MovTextRenderer.css?inline";
 import { formatVideoTime } from "../ReaderProgress";
+import type { MoviElement } from "movi-player/element/slim";
+import {
+    pinnedMoviElement,
+    type PinnedMoviElement,
+} from "./moviPlayerContracts";
 
 type PipWindow = Window & typeof globalThis;
 type PipOptions = { width?: number; height?: number };
 type PipController = {
     requestWindow(options?: PipOptions): Promise<PipWindow>;
 };
-type PipPlayer = HTMLElement & {
-    togglePiP(): Promise<void>;
-    _pipWindow: PipWindow | null;
-    currentTime: number;
-    duration: number;
-    paused: boolean;
-    ended: boolean;
-    muted: boolean;
-};
-
-function attachPipControls(player: PipPlayer, pip: PipWindow): () => void {
+function attachPipControls(
+    player: PinnedMoviElement,
+    pip: PipWindow,
+): () => void {
     const doc = pip.document;
     const sheet = new pip.CSSStyleSheet();
     sheet.replaceSync(subtitleStyles + pipStyles);
@@ -143,8 +141,8 @@ function attachPipControls(player: PipPlayer, pip: PipWindow): () => void {
 /** Adapt the pinned Movi document-PiP surface to strict CSP and keyboard use.
  * Install on each fresh player and dispose before removing that player.
  */
-export function installVideoPlayerPip(element: HTMLElement): () => void {
-    const player = element as PipPlayer;
+export function installVideoPlayerPip(element: MoviElement): () => void {
+    const player = pinnedMoviElement(element);
     const controller = (
         window as unknown as { documentPictureInPicture?: PipController }
     ).documentPictureInPicture;

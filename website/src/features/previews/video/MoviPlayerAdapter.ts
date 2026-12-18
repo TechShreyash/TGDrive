@@ -1,0 +1,597 @@
+import type { MoviElement } from "movi-player/element/slim";
+import wasmUrl from "movi-player/movi.wasm?url";
+import advancedStyles from "./AdvancedVideo.css?inline";
+import MovTextRenderer, { isMovTextCodec } from "./MovTextRenderer";
+import type {
+    PlaybackDiagnosticsMedia,
+    VideoBufferSnapshot,
+} from "./PlaybackStatusEngine";
+import { attachVideoGestures } from "./videoPlayerGestures";
+import { installVideoPlayerPip } from "./videoPlayerPip";
+import {
+    installVideoPresentation,
+    refreshVideoActions,
+    attachVideoPresentation,
+} from "./videoPlayerPresentation";
+import { attachVideoPreviews } from "./videoPlayerPreviews";
+import {
+    pinnedMoviCore,
+    pinnedMoviElement,
+    pinnedMoviPrototype,
+    type PinnedMoviCore,
+    type PinnedMoviSource,
+} from "./moviPlayerContracts";
+
+export {
+    pinnedMoviCore,
+    pinnedMoviElement,
+    pinnedMoviPrototype,
+    type PinnedMoviAudioRenderer,
+    type PinnedMoviCore,
+    type PinnedMoviElement,
+    type PinnedMoviPreviewBudget,
+    type PinnedMoviPrototype,
+    type PinnedMoviSource,
+    type PinnedMoviVideoRenderer,
+} from "./moviPlayerContracts";
+
+const styledPrototypes = new WeakSet<object>();
+
+/** Compatibility adapter for pinned 0.4.1: retain strict style CSP and local fonts. */
+export function installMoviStyles(
+    constructor: typeof MoviElement,
+    extraStyles = advancedStyles,
+): void {
+    const prototype = pinnedMoviPrototype(constructor);
+    if (styledPrototypes.has(prototype)) return;
+    const original = prototype.addStyles;
+    if (
+        typeof original !== "function" ||
+        typeof ShadowRoot === "undefined" ||
+        !("adoptedStyleSheets" in ShadowRoot.prototype)
+    ) {
+        throw new Error("Enhanced playback is unavailable in this browser.");
+    }
+    prototype.addStyles = function (shadow: ShadowRoot) {
+        const sheets: CSSStyleSheet[] = [];
+        // The library writes its static stylesheet and optional Google-font import
+        // through these two methods. Never insert either inline stylesheet in the DOM.
+        const target = {
+            querySelector(selector: string) {
+                return selector === "style[data-movi-font]"
+                    ? shadow.host
+                    : shadow.querySelector(selector);
+            },
+            appendChild(node: Node) {
+                if (!(node instanceof HTMLStyleElement)) {
+                    throw new Error(
+                        "Unexpected enhanced-player style content.",
+                    );
+                }
+                const sheet = new CSSStyleSheet();
+                sheet.replaceSync(
+                    (node.textContent || "").replace(/@import[^;]+;/g, ""),
+                );
+                sheets.push(sheet);
+                return node;
+            },
+        };
+        original.call(this, target as unknown as ShadowRoot);
+        const focus = new CSSStyleSheet();
+        focus.replaceSync(
+            "button:focus-visible,input:focus-visible,select:focus-visible,[tabindex]:focus-visible{outline:2px solid #b9c6ff!important;outline-offset:3px!important}" +
+                extraStyles,
+        );
+        shadow.adoptedStyleSheets = [
+            ...shadow.adoptedStyleSheets,
+            ...sheets,
+            focus,
+        ];
+    };
+    styledPrototypes.add(prototype);
+}
+
+/** A coarse device hint, not a measurement of currently free browser memory. */
+export function videoSourceMemoryBudgetMiB(deviceMemoryGiB?: number): number {
+    if (
+        deviceMemoryGiB === undefined ||
+        !Number.isFinite(deviceMemoryGiB) ||
+        deviceMemoryGiB <= 0
+    ) {
+        return 128;
+    }
+    // About 1/16 of reported RAM, bounded to 32–512 MiB. Decoders, GPU
+    // surfaces, WASM, transport and the rest of the application need room too.
+    return Math.min(512, Math.max(32, Math.floor(deviceMemoryGiB * 64)));
+}
+
+/** Only real container chapters should expose the player's chapter timeline. */
+export function videoHasChapters(
+    chapters: { start: number }[],
+    duration: number,
+): boolean {
+    return chapters.some(
+        (chapter) =>
+            Number.isFinite(chapter.start) &&
+            chapter.start >= 0 &&
+            (!Number.isFinite(duration) ||
+                duration <= 0 ||
+                chapter.start < duration),
+    );
+}
+
+/** Saved positions can come from a longer rendition; never seek past its end. */
+export function videoResumeTime(time: number, duration?: number): number {
+    const target = Number.isFinite(time) ? Math.max(0, time) : 0;
+    return duration !== undefined && Number.isFinite(duration) && duration > 0
+        ? Math.min(target, Math.max(0, duration - 0.1))
+        : target;
+}
+
+export function videoFramePeriod(element: MoviElement | null): number {
+    const fps = element?.player?.trackManager.getActiveVideoTrack()?.frameRate;
+    // Bound the grace period if container metadata reports an implausibly low rate.
+    return fps && fps > 0 && Number.isFinite(fps) ? Math.min(10, 1 / fps) : 0;
+}
+
+/** Pinned Movi 0.4.1 adapter: a frozen picture must also hold sound and the clock. */
+export function holdVideoForBuffering(core: unknown, now: number): void {
+    const player = pinnedMoviCore(core);
+    if (
+        player?.getState() !== "playing" ||
+        !player.getBindAV() ||
+        !player.hasPicture ||
+        player.isAudioOnly() ||
+        player.isPastVideoEnd() ||
+        (player.isBackgrounded && !player.isPiPActive)
+    ) {
+        return;
+    }
+    // A fully drained video can leave a soundtrack tail with no next picture to await.
+    if (
+        player.eofReached &&
+        player._eofFlushRequested &&
+        player._eofFlushSettledSeq === player._eofFlushSeq &&
+        player.videoDecoder.queueSize === 0 &&
+        player.videoRenderer.getQueueSize() === 0
+    ) {
+        return;
+    }
+    player.cancelBlackFrameWatchdog();
+    player._soundCarryingAlone = false;
+    player.wasPlayingBeforeRebuffer = true;
+    player._bufferingEntryTime = now;
+    player._bufferingSelfInflicted = false;
+    player._bufferingSupplyIsFine = false;
+    player.stateManager.setState("buffering");
+    player.clock.pause();
+    player.audioRenderer.suspendForBuffering();
+    player.videoRenderer.stopPresentationLoop();
+}
+
+/** Read-only adapter for pinned Movi 0.4.1, after decoder initialization settles.
+ * That version can announce ready even when its software decoder rejected a codec.
+ * Missing adapter fields are inconclusive; never guess from a filename or a timer.
+ */
+export function unavailableVideoCodec(core: unknown): string | null {
+    const player = core as {
+        videoDecoder?: { configured?: boolean };
+        getMediaInfo?: () => {
+            tracks?: {
+                type?: string;
+                codec?: string;
+                isAttachedPic?: boolean;
+            }[];
+        } | null;
+    } | null;
+    if (player?.videoDecoder?.configured !== false) return null;
+    const video = player
+        .getMediaInfo?.()
+        ?.tracks?.find(
+            (track) => track.type === "video" && !track.isAttachedPic,
+        );
+    if (!video) return null;
+    return video.codec && /^[a-z0-9_.-]{1,48}$/i.test(video.codec)
+        ? video.codec
+        : "unknown";
+}
+
+export type BufferSnapshotTarget = {
+    duration: number;
+    currentTime: number;
+    buffered: TimeRanges;
+    player?: {
+        getSource?: () => PinnedMoviSource | null;
+        pictureRunwaySeconds?: () => number;
+        deliveryStarved?: () => boolean;
+        isDecodeBound?: () => boolean;
+        getRenderHealth?: () => {
+            hostContended: boolean;
+            presentationDeadlineMissedAtMs?: number;
+        } | null;
+        isSoftwareDecoding?: () => boolean;
+    } | null;
+};
+
+/** Movi's source-window time ranges are estimates, not decoded readiness. */
+export function videoBufferSnapshot(
+    player: BufferSnapshotTarget,
+): VideoBufferSnapshot {
+    const duration = player.duration;
+    const bounded = Number.isFinite(duration) && duration > 0;
+    const ranges: VideoBufferSnapshot["ranges"] = [];
+    for (let index = 0; index < player.buffered.length; index++) {
+        const start = Math.max(0, player.buffered.start(index));
+        const rawEnd = player.buffered.end(index);
+        const end = bounded ? Math.min(duration, rawEnd) : rawEnd;
+        if (Number.isFinite(start) && Number.isFinite(end) && end > start) {
+            ranges.push({ start, end });
+        }
+    }
+    ranges.sort((left, right) => left.start - right.start);
+    const merged: typeof ranges = [];
+    for (const range of ranges) {
+        const last = merged.at(-1);
+        if (last && range.start <= last.end) {
+            last.end = Math.max(last.end, range.end);
+        } else {
+            merged.push({ ...range });
+        }
+    }
+    const source = player.player?.getSource?.() ?? null;
+    const stats = source?.getNetworkStats?.();
+    const positive = (value: number | undefined) =>
+        value !== undefined && Number.isFinite(value) && value > 0 ? value : 0;
+    return {
+        ranges: merged,
+        received: positive(stats?.totalBytes),
+        bytesPerSecond: positive(stats?.currentSpeed),
+        measured:
+            Number.isFinite(stats?.totalBytes) &&
+            (stats?.totalBytes ?? -1) >= 0,
+        decodedSeconds: positive(player.player?.pictureRunwaySeconds?.()),
+        deliveryWaiting: player.player?.deliveryStarved?.() === true,
+        ...(source?.lastRangeHttpStatus
+            ? { httpFailure: source.lastRangeHttpStatus }
+            : {}),
+        ...(source?.invalidRangeResponse ? { invalidRangeResponse: true } : {}),
+        decodeBound: player.player?.isDecodeBound?.() === true,
+        presentationDeadlineMissedAtMs:
+            player.player?.getRenderHealth?.()?.presentationDeadlineMissedAtMs,
+        softwareDecoding: player.player?.isSoftwareDecoding?.() === true,
+    };
+}
+
+function bufferTarget(element: MoviElement): BufferSnapshotTarget {
+    return {
+        duration: element.duration,
+        currentTime: element.currentTime,
+        buffered: element.buffered,
+        player: element.player as unknown as BufferSnapshotTarget["player"],
+    };
+}
+
+export function readMoviDiagnosticsMedia(
+    player: MoviElement | null,
+): PlaybackDiagnosticsMedia | null {
+    if (!player) return null;
+    const core = pinnedMoviCore(player.player);
+    const tracks = core?.trackManager;
+    const video = tracks?.getActiveVideoTrack();
+    const audio = tracks?.getActiveAudioTrack();
+    const health = core?.getRenderHealth();
+    return {
+        formatName: core?.getMediaInfo()?.formatName,
+        videoCodec: video?.codec,
+        videoWidth: video?.width,
+        videoHeight: video?.height,
+        audioCodec: audio?.codec,
+        currentTime: player.currentTime,
+        playbackRate: player.playbackRate,
+        framesPresented: health?.framesPresented,
+        audioContextState: core?.audioRenderer?.audioContext?.state,
+        buffer: videoBufferSnapshot(bufferTarget(player)),
+    };
+}
+
+export type MountMoviPlayerOptions = {
+    name: string;
+    size: number;
+    startAt?: number;
+    posterBlob?: Blob | null;
+    representativePoster?: boolean;
+    openDiagnostics: () => void;
+    deviceMemoryGiB?: number;
+};
+
+/** Runtime session adapter isolating pinned Movi 0.4.1 element internals and lifecycle. */
+export class MoviPlayerAdapter {
+    readonly #controller = new AbortController();
+    readonly #cleanups: (() => void)[] = [];
+    #disposed = false;
+    #element: MoviElement | null = null;
+    #posterUrl: string | undefined;
+    #frameId: number | undefined;
+    #subtitleRenderer: MovTextRenderer | null = null;
+
+    get signal(): AbortSignal {
+        return this.#controller.signal;
+    }
+
+    get disposed(): boolean {
+        return this.#disposed;
+    }
+
+    get hasPoster(): boolean {
+        return this.#posterUrl !== undefined;
+    }
+
+    get element(): MoviElement | null {
+        return this.#element;
+    }
+
+    coreState(): string | null {
+        return pinnedMoviCore(this.#element?.player)?.getState() ?? null;
+    }
+
+    currentTime(): number | undefined {
+        return this.#element?.currentTime;
+    }
+
+    waitClockSample(): {
+        received: number;
+        decodedSeconds: number;
+        currentTime: number;
+        paused: boolean;
+        seeking: boolean;
+    } | null {
+        const element = this.#element;
+        if (!element) return null;
+        return {
+            received: this.bufferSnapshot()?.received ?? 0,
+            decodedSeconds:
+                pinnedMoviCore(element.player)?.pictureRunwaySeconds() ?? 0,
+            currentTime: element.currentTime,
+            paused: element.paused,
+            seeking: element.seeking,
+        };
+    }
+
+    listenForSeek(onSeeked: () => void, onError: () => void): () => void {
+        const core = pinnedMoviCore(this.#element?.player);
+        if (!core) return () => {};
+        core.on("seeked", onSeeked);
+        core.on("error", onError);
+        return () => {
+            core.off("seeked", onSeeked);
+            core.off("error", onError);
+        };
+    }
+
+    seek(time: number): Promise<void> {
+        const core = pinnedMoviCore(this.#element?.player);
+        return core
+            ? core.seek(time)
+            : Promise.reject(new Error("Player is not ready."));
+    }
+
+    mount(
+        constructor: typeof MoviElement,
+        host: HTMLElement,
+        options: MountMoviPlayerOptions,
+    ): MoviElement {
+        installMoviStyles(constructor);
+        installVideoPresentation(constructor);
+        const element = document.createElement("movi-player");
+        this.attachElement(element, options.openDiagnostics);
+        element.setAttribute("wasmurl", wasmUrl);
+        element.setAttribute("engine", "wasm");
+        element.setAttribute("sw", "auto");
+        // This ceiling is separate from decoded pictures. The source allocates
+        // gradually toward its bitrate-aware time goal, rather than reserving
+        // the entire device budget for every video.
+        element.setAttribute(
+            "buffersize",
+            String(videoSourceMemoryBudgetMiB(options.deviceMemoryGiB)),
+        );
+        element.setAttribute("persist", "");
+        element.setAttribute("controls", "");
+        element.setAttribute("subtitlepicker", "");
+        element.setAttribute("playsinline", "");
+        element.setAttribute("preload", "metadata");
+        element.setAttribute("theme", "dark");
+        element.setAttribute("themecolor", "#647dff");
+        element.setAttribute("fastseek", "keys gestures");
+        // Keyframes reuse the player's caches without precise frame walks.
+        element.setAttribute("thumb", "");
+        element.setAttribute("controlslist", "notimeline nospinner");
+        element.setAttribute("role", "group");
+        element.setAttribute(
+            "aria-label",
+            "Enhanced video player for " + options.name,
+        );
+        if (options.startAt !== undefined) {
+            element.setAttribute("startat", String(options.startAt));
+        } else if (options.posterBlob) {
+            this.setPoster(options.posterBlob);
+            element.setAttribute("posterfit", "contain");
+        } else if (options.representativePoster) {
+            element.setAttribute("postertime", "50%");
+        }
+        host.append(element);
+        return element;
+    }
+
+    attachElement(element: MoviElement, openDiagnostics?: () => void): void {
+        this.#element = element;
+        if (openDiagnostics) {
+            this.#cleanups.push(
+                attachVideoPresentation(element, openDiagnostics),
+                installVideoPlayerPip(element),
+                attachVideoGestures(element),
+                attachVideoPreviews(element),
+            );
+        }
+    }
+
+    setPoster(blob: Blob): void {
+        if (!this.#element) return;
+        if (this.#posterUrl) URL.revokeObjectURL(this.#posterUrl);
+        this.#posterUrl = URL.createObjectURL(blob);
+        this.#element.setAttribute("poster", this.#posterUrl);
+    }
+
+    listen(
+        target: EventTarget,
+        type: string,
+        listener: EventListener,
+        capture = false,
+    ): void {
+        target.addEventListener(type, listener, {
+            capture,
+            signal: this.#controller.signal,
+        });
+    }
+
+    observeFrames(observe: (now: number, metadata: unknown) => void): void {
+        const element = this.#element;
+        if (!element) return;
+        const next = (now: number, metadata: unknown) => {
+            if (this.#disposed) return;
+            observe(now, metadata);
+            if (!this.#disposed) {
+                this.#frameId = element.requestVideoFrameCallback(next);
+            }
+        };
+        this.#frameId = element.requestVideoFrameCallback(next);
+    }
+
+    onDispose(cleanup: () => void): void {
+        this.#cleanups.push(cleanup);
+    }
+
+    abortRequests(): void {
+        this.#controller.abort();
+    }
+
+    syncSubtitleRenderer(): void {
+        const element = this.#element;
+        if (!element || this.#disposed) return;
+        const track = element.player?.trackManager.getActiveSubtitleTrack();
+        if (isMovTextCodec(track?.codec)) {
+            if (!this.#subtitleRenderer) {
+                this.#subtitleRenderer = new MovTextRenderer();
+                element.setSubtitleRenderer(this.#subtitleRenderer);
+            }
+        } else {
+            this.clearSubtitleRenderer();
+        }
+    }
+
+    clearSubtitleRenderer(): void {
+        if (!this.#subtitleRenderer) return;
+        this.#element?.setSubtitleRenderer(null);
+        this.#subtitleRenderer.destroy();
+        this.#subtitleRenderer = null;
+    }
+
+    syncChapters(): void {
+        const element = this.#element;
+        if (!element || this.#disposed) return;
+        const hasChapters = videoHasChapters(
+            element.player?.getChapters() || [],
+            element.duration,
+        );
+        // Only real chapters get a strip; their images are filled on demand.
+        const controls = hasChapters ? "nospinner" : "notimeline nospinner";
+        if (element.getAttribute("controlslist") !== controls) {
+            element.setAttribute("controlslist", controls);
+        }
+        refreshVideoActions(element);
+    }
+
+    syncBufferProgressBar(snapshot: VideoBufferSnapshot): void {
+        const element = this.#element;
+        if (!element || this.#disposed) return;
+        // Pinned Movi 0.4.1 can leave this documented CSS part at zero while
+        // paused, even with a ready buffer. Paint its own public TimeRanges,
+        // including the seek origin, instead of converting server byte offsets.
+        const bar = element.shadowRoot?.querySelector<HTMLElement>(
+            '[part~="progress-buffer"]',
+        );
+        const range = snapshot.ranges[0]; // This engine exposes one contiguous source window.
+        if (bar && Number.isFinite(element.duration) && element.duration > 0) {
+            bar.title = "Loaded video (approximate)";
+            bar.style.left =
+                (range ? (range.start / element.duration) * 100 : 0) + "%";
+            bar.style.width =
+                (range
+                    ? ((range.end - range.start) / element.duration) * 100
+                    : 0) + "%";
+        }
+    }
+
+    bufferSnapshot(): VideoBufferSnapshot | undefined {
+        return this.#element
+            ? videoBufferSnapshot(bufferTarget(this.#element))
+            : undefined;
+    }
+
+    diagnosticsMedia(): PlaybackDiagnosticsMedia | null {
+        return readMoviDiagnosticsMedia(this.#element);
+    }
+
+    unavailableVideoCodec(): string | null {
+        return unavailableVideoCodec(this.#element?.player);
+    }
+
+    holdForBuffering(now: number): void {
+        holdVideoForBuffering(this.#element?.player, now);
+    }
+
+    framePeriodSeconds(): number {
+        return videoFramePeriod(this.#element);
+    }
+
+    expectedFrameMs(): number {
+        return (
+            (1000 * videoFramePeriod(this.#element)) /
+            (this.#element?.playbackRate || 1)
+        );
+    }
+
+    isHiddenWithoutPiP(hidden: boolean): boolean {
+        return hidden && !pinnedMoviCore(this.#element?.player)?.isPiPActive;
+    }
+
+    isExpectingVideo(hidden: boolean): boolean {
+        if (this.isHiddenWithoutPiP(hidden)) return false;
+        const core = this.#element?.player;
+        if (!core?.getMediaInfo()) return true;
+        return core.getVideoTracks().some((track) => !track.isAttachedPic);
+    }
+
+    isExpectingPicture(hidden: boolean): boolean {
+        return this.isExpectingVideo(hidden);
+    }
+
+    dispose(beforeTeardown: () => void = () => {}): void {
+        if (this.#disposed) return;
+        this.#disposed = true;
+        this.#controller.abort();
+        if (this.#frameId !== undefined) {
+            this.#element?.cancelVideoFrameCallback(this.#frameId);
+        }
+        try {
+            beforeTeardown();
+        } finally {
+            try {
+                this.clearSubtitleRenderer();
+                for (const cleanup of this.#cleanups) cleanup();
+            } finally {
+                this.#element?.remove();
+                if (this.#posterUrl) URL.revokeObjectURL(this.#posterUrl);
+            }
+        }
+    }
+}

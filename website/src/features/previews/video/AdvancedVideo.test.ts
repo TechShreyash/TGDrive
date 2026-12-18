@@ -1,16 +1,18 @@
 import { describe, expect, it, vi } from "vitest";
 import {
     holdVideoForBuffering,
-    initialVideoLoadState,
     unavailableVideoCodec,
-    videoLoadTransition,
     videoResumeTime,
-    videoIsAdvancing,
     videoHasChapters,
     videoBufferSnapshot,
+} from "./MoviPlayerAdapter";
+import {
+    initialVideoLoadState,
+    videoLoadTransition,
+    videoIsAdvancing,
     videoWaitAllowsRetry,
     type VideoLoadState,
-} from "./AdvancedVideo";
+} from "./PlaybackStatusEngine";
 
 describe("video wait recovery", () => {
     it("waits through growing bytes but offers recovery for a real stall", () => {

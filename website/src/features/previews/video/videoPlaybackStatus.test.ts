@@ -1,0 +1,210 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { VideoLoadState } from "./PlaybackStatusEngine";
+import type { MoviPlayerAdapter } from "./MoviPlayerAdapter";
+
+const watchCallbacks = new Map<string, { stop: ReturnType<typeof vi.fn> }>();
+const watchFileRequestStatusMock = vi.fn((url: string) => {
+    const stop = vi.fn();
+    watchCallbacks.set(url, { stop });
+    return stop;
+});
+
+type HookEffect = {
+    deps?: unknown[];
+    cleanup?: (() => void) | void;
+};
+const hookState = {
+    states: [] as unknown[],
+    memos: [] as { value: unknown; deps?: unknown[] }[],
+    effects: [] as HookEffect[],
+    stateIndex: 0,
+    memoIndex: 0,
+    effectIndex: 0,
+};
+
+vi.mock("../fileRequestStatus", () => ({
+    fileRequestStatusUrl: (
+        path: string,
+        requestId: string,
+        auth?: string | null,
+    ) =>
+        "/api/v1/file-status?" +
+        new URLSearchParams({
+            path,
+            request_id: requestId,
+            ...(auth ? { auth } : {}),
+        }),
+    watchFileRequestStatus: watchFileRequestStatusMock,
+}));
+
+vi.mock("react", () => ({
+    useState<T>(initial: T | (() => T)) {
+        const index = hookState.stateIndex++;
+        if (!(index in hookState.states)) {
+            hookState.states[index] =
+                typeof initial === "function"
+                    ? (initial as () => T)()
+                    : initial;
+        }
+        const setState = (next: T | ((prev: T) => T)) => {
+            hookState.states[index] =
+                typeof next === "function"
+                    ? (next as (prev: T) => T)(hookState.states[index] as T)
+                    : next;
+        };
+        return [hookState.states[index] as T, setState] as const;
+    },
+    useMemo<T>(factory: () => T, deps: unknown[]) {
+        const index = hookState.memoIndex++;
+        const previous = hookState.memos[index];
+        const changed =
+            !previous ||
+            deps.length !== previous.deps?.length ||
+            deps.some((dep, i) => !Object.is(dep, previous.deps?.[i]));
+        if (changed) hookState.memos[index] = { value: factory(), deps };
+        return hookState.memos[index].value as T;
+    },
+    useEffect(effect: () => void | (() => void), deps?: unknown[]) {
+        const index = hookState.effectIndex++;
+        const previous = hookState.effects[index];
+        const changed =
+            !previous ||
+            !deps ||
+            !previous.deps ||
+            deps.length !== previous.deps.length ||
+            deps.some((dep, i) => !Object.is(dep, previous.deps![i]));
+        if (changed) {
+            previous?.cleanup?.();
+            hookState.effects[index] = { deps, cleanup: effect() };
+        }
+    },
+}));
+
+const { initialVideoLoadState, usePlaybackStatus } =
+    await import("./videoPlaybackStatus");
+
+describe("usePlaybackStatus request-status polling stability", () => {
+    beforeEach(() => {
+        vi.useFakeTimers();
+        hookState.states = [];
+        hookState.memos = [];
+        hookState.effects = [];
+        watchCallbacks.clear();
+        watchFileRequestStatusMock.mockClear();
+        vi.stubGlobal(
+            "window",
+            Object.assign(new EventTarget(), {
+                location: { origin: "https://drive.example" },
+                setTimeout: globalThis.setTimeout,
+                clearTimeout: globalThis.clearTimeout,
+                setInterval: globalThis.setInterval,
+                clearInterval: globalThis.clearInterval,
+            }),
+        );
+        vi.stubGlobal(
+            "document",
+            Object.assign(new EventTarget(), { hidden: false, scripts: [] }),
+        );
+        vi.stubGlobal("navigator", { onLine: true });
+    });
+
+    afterEach(() => {
+        for (const effect of hookState.effects) effect.cleanup?.();
+        vi.useRealTimers();
+        vi.unstubAllGlobals();
+    });
+
+    it("keeps polling through internal phases and seek attempts", () => {
+        const source =
+            "https://drive.example/file?path=%2Fclip.mkv&request_id=req-1";
+        const activeAdapter: { current: MoviPlayerAdapter | null } = {
+            current: null,
+        };
+        const render = (
+            phase: VideoLoadState["phase"],
+            seekAttempt: number,
+        ) => {
+            hookState.stateIndex = 0;
+            hookState.memoIndex = 0;
+            hookState.effectIndex = 0;
+            return usePlaybackStatus(
+                source,
+                { phase, ready: phase === "ready" },
+                seekAttempt,
+                activeAdapter,
+            );
+        };
+
+        render("opening", 0);
+        expect(watchFileRequestStatusMock).toHaveBeenCalledTimes(1);
+        const stop = watchCallbacks.get(
+            "/api/v1/file-status?path=%2Fclip.mkv&request_id=req-1",
+        )?.stop;
+        expect(stop).toBeDefined();
+
+        render("preparing", 0);
+        render("buffering", 1);
+        render("seeking", 2);
+        expect(watchFileRequestStatusMock).toHaveBeenCalledTimes(1);
+        expect(stop).not.toHaveBeenCalled();
+
+        render("ready", 2);
+        expect(stop).toHaveBeenCalledOnce();
+        render("buffering", 3);
+        expect(watchFileRequestStatusMock).toHaveBeenCalledTimes(2);
+    });
+
+    it("uses the cumulative byte count as the baseline for a later seek", () => {
+        const source =
+            "https://drive.example/file?path=%2Fclip.mkv&request_id=req-1";
+        const cumulativeBytes = 9000;
+        const activeAdapter = {
+            current: {
+                bufferSnapshot: () => ({
+                    ranges: [],
+                    received: cumulativeBytes,
+                    bytesPerSecond: 0,
+                    measured: true,
+                    decodedSeconds: 0,
+                    deliveryWaiting: false,
+                    decodeBound: false,
+                    softwareDecoding: false,
+                }),
+                currentTime: () => 5,
+                isExpectingPicture: () => true,
+                waitClockSample: () => null,
+                diagnosticsMedia: () => null,
+            } as unknown as MoviPlayerAdapter,
+        };
+        const render = () => {
+            hookState.stateIndex = 0;
+            hookState.memoIndex = 0;
+            hookState.effectIndex = 0;
+            return usePlaybackStatus(
+                source,
+                { phase: "seeking", ready: true },
+                1,
+                activeAdapter,
+            );
+        };
+
+        let status = render();
+        status.recordSeek(false);
+        status.recordWaitStart(
+            {
+                ranges: [],
+                received: cumulativeBytes + 400,
+                bytesPerSecond: 0,
+                measured: true,
+                decodedSeconds: 0,
+                deliveryWaiting: false,
+                decodeBound: false,
+                softwareDecoding: false,
+            },
+            "seeking",
+        );
+        status = render();
+
+        expect(status.transfer?.received).toBe(400);
+    });
+});

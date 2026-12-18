@@ -3,7 +3,7 @@ import {
     playbackDeliveryStatus,
     playbackFileStatusUrl,
     playbackWaitMessage,
-} from "./playbackDiagnostics";
+} from "./PlaybackStatusEngine";
 
 describe("playback wait evidence", () => {
     it("looks up the authorized range request without forwarding unrelated query parameters", () => {
