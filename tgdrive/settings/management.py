@@ -9,7 +9,7 @@ import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import suppress
-from typing import Any, Literal, cast
+from typing import Any, Literal, Protocol, cast
 
 from pydantic import Field, SecretStr, ValidationError
 from telethon import TelegramClient, functions, types, utils
@@ -53,6 +53,19 @@ class ClientChange(PrivateModel):
     kind: Literal["bot", "user"]
     enabled: bool = True
     credential: SecretStr | None = None
+
+
+class ConnectionVerifier(Protocol):
+    def __call__(
+        self,
+        api_id: int,
+        api_hash: str,
+        row: ManagedClient,
+        channel: int,
+        *,
+        identity_cache: IdentityCache | None = None,
+        require_pin: bool = True,
+    ) -> Awaitable[str]: ...
 
 
 class SettingsChange(PrivateModel):
@@ -220,10 +233,16 @@ def _runtime_name(row: ManagedClient) -> str | None:
 
 
 class ConnectionManager:
-    def __init__(self, settings: Any, runtime: Any, *, verifier=verify_connection):
+    def __init__(
+        self,
+        settings: Any,
+        runtime: Any,
+        *,
+        verifier: ConnectionVerifier = verify_connection,
+    ):
         self.settings = settings
         self.runtime = runtime
-        self.verifier = verifier
+        self.verifier: ConnectionVerifier = verifier
         self.lock = asyncio.Lock()
         self.active = initial_clients(settings)
         self._saved_revision = self._applied_revision = settings.managed_revision
@@ -497,22 +516,14 @@ class ConnectionManager:
                     state.update(connection_check="checking", connection_retry_at=None)
                     try:
                         async with asyncio.timeout(30):
-                            if self.verifier is verify_connection:
-                                verified_name = await self.verifier(
-                                    api_id,
-                                    api_hash.get_secret_value(),
-                                    row,
-                                    self.settings.storage_channel,
-                                    identity_cache=self.identity_cache,
-                                    require_pin=False,
-                                )
-                            else:
-                                verified_name = await self.verifier(
-                                    api_id,
-                                    api_hash.get_secret_value(),
-                                    row,
-                                    self.settings.storage_channel,
-                                )
+                            verified_name = await self.verifier(
+                                api_id,
+                                api_hash.get_secret_value(),
+                                row,
+                                self.settings.storage_channel,
+                                identity_cache=self.identity_cache,
+                                require_pin=False,
+                            )
                         if name is not None and verified_name != name:
                             raise SettingsProblem(
                                 "Telegram returned a different account. "
@@ -895,20 +906,13 @@ class ConnectionManager:
                 if repair is not None and row.id not in repair:
                     return row.runtime_name
                 async with gate:
-                    if self.verifier is verify_connection:
-                        return await verify_connection(
-                            document.api_id,
-                            document.api_hash.get_secret_value(),
-                            row,
-                            self.settings.storage_channel,
-                            identity_cache=self.identity_cache,
-                            require_pin=False,
-                        )
                     return await self.verifier(
                         document.api_id,
                         document.api_hash.get_secret_value(),
                         row,
                         self.settings.storage_channel,
+                        identity_cache=self.identity_cache,
+                        require_pin=False,
                     )
 
             try:
@@ -916,11 +920,16 @@ class ConnectionManager:
                     results = await asyncio.gather(
                         *(verify(row) for row in rows), return_exceptions=True
                     )
+                    for result in results:
+                        if isinstance(result, asyncio.CancelledError):
+                            raise result
                     names: list[str | None] = []
                     for result in results:
                         if isinstance(result, SettingsProblem):
                             raise result
                         if isinstance(result, BaseException):
+                            if not isinstance(result, Exception):
+                                raise result
                             raise SettingsProblem(
                                 "Telegram verification failed. No changes were saved.",
                                 code="SETTINGS_PREFLIGHT_FAILED",
@@ -950,29 +959,23 @@ class ConnectionManager:
                         status=409,
                     )
                 row.runtime_name = name
-            # Build every fallible response field before the commit. In
-            # particular, cancellation while collecting pool health must not
-            # make an authenticated login revoke an already persisted session.
-            response = await self._capture_snapshot(
-                document.revision, document.api_id, rows
-            )
             if repair is None:
                 await asyncio.to_thread(self._ensure_idle, include_work=not addition)
 
-            async def commit_and_apply():
+            async def commit_and_apply() -> None:
                 await asyncio.to_thread(
                     save_document, self.settings.resolved_data_dir, document, revision
                 )
                 self._saved_revision = document.revision
                 try:
-                    return await self._apply(document)
+                    await self._apply(document)
                 except Exception:
                     logger.exception("Saved connections could not be applied live")
-                    return response
 
-            return await journalled(commit_and_apply)()
+            await journalled(commit_and_apply)()
+            return await self.snapshot()
 
-    async def _apply(self, document: ManagedDocument) -> dict[str, Any]:
+    async def _apply(self, document: ManagedDocument) -> None:
         """Load saved connections into the running settings and client pool."""
         apply_document(self.settings, document)
         from tgdrive.telegram.clients import client_entries
@@ -999,7 +1002,6 @@ class ConnectionManager:
             )
         elif pool is None:
             publish_applied()
-        return await self.snapshot()
 
     async def add_authenticated_session(
         self, expected_revision: int, label: str, session_string: str
