@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { watchFileRequestStatus } from "../fileRequestStatus";
 import {
     PlaybackStatusEngine,
@@ -52,16 +52,26 @@ export function usePlaybackStatus(
     const statusUrl = playbackFileStatusUrl(source, window.location.origin);
     const statusPolling =
         Boolean(statusUrl) && !offline && state.phase !== "ready";
-    const adapter = activeAdapter.current;
-    const expectingVideo =
-        state.phase === "buffering" &&
-        adapter?.isExpectingPicture(document.hidden);
-    const context = {
-        offline,
-        delivery: statusSample,
-        expectingVideo: expectingVideo === true,
-        positionSeconds: adapter?.currentTime(),
+    const stateRef = useRef(state);
+    stateRef.current = state;
+    const offlineRef = useRef(offline);
+    offlineRef.current = offline;
+    const statusSampleRef = useRef(statusSample);
+    statusSampleRef.current = statusSample;
+    const currentContext = (
+        phase: VideoLoadState["phase"] = stateRef.current.phase,
+    ) => {
+        const adapter = activeAdapter.current;
+        return {
+            offline: offlineRef.current,
+            delivery: statusSampleRef.current,
+            expectingVideo:
+                phase === "buffering" &&
+                adapter?.isExpectingPicture(document.hidden) === true,
+            positionSeconds: adapter?.currentTime(),
+        };
     };
+    const context = currentContext();
 
     useEffect(() => {
         const update = () => setOffline(navigator.onLine === false);
@@ -137,7 +147,7 @@ export function usePlaybackStatus(
         errorMessage: status.errorMessage,
         playbackError: engine.playbackError,
         setPlaybackError(message: string) {
-            engine.setPlaybackError(message, undefined, context);
+            engine.setPlaybackError(message, undefined, currentContext());
             refresh((revision) => revision + 1);
         },
         transfer: engine.transfer,
@@ -150,11 +160,14 @@ export function usePlaybackStatus(
         slow: engine.slow,
         recordWaitStart(
             sample: VideoBufferSnapshot,
-            kind: "buffering" | "seeking" = state.phase === "seeking"
-                ? "seeking"
-                : "buffering",
+            kind?: "buffering" | "seeking",
         ) {
-            engine.beginWait(kind, sample, context);
+            const waitKind =
+                kind ??
+                (stateRef.current.phase === "seeking"
+                    ? "seeking"
+                    : "buffering");
+            engine.beginWait(waitKind, sample, currentContext(waitKind));
             refresh((revision) => revision + 1);
         },
         recordSeek(isContinuing: boolean) {
@@ -169,10 +182,19 @@ export function usePlaybackStatus(
             const changed = engine.recordProgressSample(
                 sample,
                 waitingForVideo,
-                context,
+                currentContext(),
             );
             if (changed) refresh((revision) => revision + 1);
             return changed;
+        },
+        recordRenderDeadline(missedAtMs?: number) {
+            engine.recordRenderDeadline(missedAtMs);
+        },
+        recordPlaybackProgress() {
+            engine.recordPlaybackProgress();
+        },
+        clearPendingWaitIndicators() {
+            engine.clearPendingWaitIndicators();
         },
         markRenderEvidenceBoundary() {
             engine.markRenderEvidenceBoundary();
@@ -189,12 +211,11 @@ export function usePlaybackStatus(
         },
         recordFrame(mediaTime?: number) {
             engine.recordFrame(mediaTime);
-            engine.recordPlaybackProgress();
         },
         captureReport() {
             return engine.formatReport(
                 activeAdapter.current?.diagnosticsMedia() ?? null,
-                context,
+                currentContext(),
             );
         },
     };

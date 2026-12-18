@@ -15,9 +15,11 @@ type HookEffect = {
 };
 const hookState = {
     states: [] as unknown[],
+    refs: [] as { current: unknown }[],
     memos: [] as { value: unknown; deps?: unknown[] }[],
     effects: [] as HookEffect[],
     stateIndex: 0,
+    refIndex: 0,
     memoIndex: 0,
     effectIndex: 0,
 };
@@ -54,6 +56,13 @@ vi.mock("react", () => ({
         };
         return [hookState.states[index] as T, setState] as const;
     },
+    useRef<T>(initial: T) {
+        const index = hookState.refIndex++;
+        if (!(index in hookState.refs)) {
+            hookState.refs[index] = { current: initial };
+        }
+        return hookState.refs[index] as { current: T };
+    },
     useMemo<T>(factory: () => T, deps: unknown[]) {
         const index = hookState.memoIndex++;
         const previous = hookState.memos[index];
@@ -87,6 +96,7 @@ describe("usePlaybackStatus request-status polling stability", () => {
     beforeEach(() => {
         vi.useFakeTimers();
         hookState.states = [];
+        hookState.refs = [];
         hookState.memos = [];
         hookState.effects = [];
         watchCallbacks.clear();
@@ -125,6 +135,7 @@ describe("usePlaybackStatus request-status polling stability", () => {
             seekAttempt: number,
         ) => {
             hookState.stateIndex = 0;
+            hookState.refIndex = 0;
             hookState.memoIndex = 0;
             hookState.effectIndex = 0;
             return usePlaybackStatus(
@@ -178,6 +189,7 @@ describe("usePlaybackStatus request-status polling stability", () => {
         };
         const render = () => {
             hookState.stateIndex = 0;
+            hookState.refIndex = 0;
             hookState.memoIndex = 0;
             hookState.effectIndex = 0;
             return usePlaybackStatus(
@@ -206,5 +218,104 @@ describe("usePlaybackStatus request-status polling stability", () => {
         status = render();
 
         expect(status.transfer?.received).toBe(400);
+    });
+
+    it("reads live adapter position and render-deadline evidence even when called from initial-render closures", () => {
+        const source =
+            "https://drive.example/file?path=%2Fclip.mkv&request_id=req-1";
+        const activeAdapter: { current: MoviPlayerAdapter | null } = {
+            current: null,
+        };
+        let state: VideoLoadState = initialVideoLoadState;
+        let seekAttempt = 0;
+
+        const render = () => {
+            hookState.stateIndex = 0;
+            hookState.refIndex = 0;
+            hookState.memoIndex = 0;
+            hookState.effectIndex = 0;
+            return usePlaybackStatus(source, state, seekAttempt, activeAdapter);
+        };
+
+        // Capture callbacks on initial render while activeAdapter.current is still null.
+        const initialCallbacks = render();
+
+        let currentTime = 2;
+        activeAdapter.current = {
+            bufferSnapshot: () => ({
+                ranges: [{ start: 0, end: 10 }],
+                received: 5000,
+                bytesPerSecond: 1000,
+                measured: true,
+                decodedSeconds: 0.5,
+                deliveryWaiting: false,
+                decodeBound: false,
+                presentationDeadlineMissedAtMs: performance.now(),
+                softwareDecoding: false,
+            }),
+            currentTime: () => currentTime,
+            isExpectingPicture: () => true,
+            waitClockSample: () => null,
+            diagnosticsMedia: () => ({
+                currentTime,
+                playbackRate: 1,
+                buffer: {
+                    ranges: [{ start: 0, end: 10 }],
+                    received: 5000,
+                    bytesPerSecond: 1000,
+                    measured: true,
+                    decodedSeconds: 0.5,
+                    deliveryWaiting: false,
+                    decodeBound: false,
+                    softwareDecoding: false,
+                },
+            }),
+        } as unknown as MoviPlayerAdapter;
+
+        state = { phase: "ready", ready: true };
+        render();
+
+        // Seek wait started via initialCallbacks must capture live currentTime = 2.00 s.
+        seekAttempt = 1;
+        render();
+        initialCallbacks.recordSeek(false);
+        initialCallbacks.recordWaitStart(
+            activeAdapter.current.bufferSnapshot()!,
+            "seeking",
+        );
+        state = { phase: "seeking", ready: true };
+        render();
+
+        currentTime = 2.8;
+        state = { phase: "ready", ready: true };
+        render();
+
+        const seekReport = initialCallbacks.captureReport();
+        expect(seekReport).toContain("Wait started at: 2.00 s");
+
+        // Buffering wait started via initialCallbacks must preserve render-contended wait copy.
+        initialCallbacks.recordRenderDeadline(performance.now());
+        initialCallbacks.recordWaitStart(
+            {
+                ranges: [{ start: 0, end: 10 }],
+                received: 5000,
+                bytesPerSecond: 1000,
+                measured: true,
+                decodedSeconds: 0.5,
+                deliveryWaiting: false,
+                decodeBound: false,
+                presentationDeadlineMissedAtMs: undefined,
+                softwareDecoding: false,
+            },
+            "buffering",
+        );
+        state = { phase: "buffering", ready: true };
+        const bufferingView = render();
+        expect(bufferingView.copy).toBe(
+            "This browser is taking longer to display video frames.",
+        );
+        expect(initialCallbacks.captureReport()).toContain(
+            "Browser rendering delay at wait start: Observed",
+        );
     });
 });

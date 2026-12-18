@@ -119,6 +119,9 @@ export default function AdvancedVideo({
         recordWaitStart,
         recordProgressSample,
         recordSeek,
+        recordRenderDeadline,
+        recordPlaybackProgress,
+        clearPendingWaitIndicators,
         markRenderEvidenceBoundary,
         recordFrame,
         captureReport,
@@ -426,7 +429,7 @@ export default function AdvancedVideo({
         const clearWaiting = () => {
             clearTimeout(waitingTimer);
             waitingTimer = undefined;
-            markRenderEvidenceBoundary();
+            clearPendingWaitIndicators();
         };
         const recover = () => {
             if (!failed || codecRejected) return;
@@ -682,6 +685,7 @@ export default function AdvancedVideo({
             } else {
                 previousTime = Number.NaN;
                 latestProgressAt = performance.now();
+                recordPlaybackProgress();
             }
         };
         playerAdapter.listen(document, "visibilitychange", onVisibilityChange);
@@ -783,6 +787,10 @@ export default function AdvancedVideo({
             }
             if (kind === "waiting" && player) {
                 if (player.paused) return;
+                recordRenderDeadline(
+                    playerAdapter.bufferSnapshot()
+                        ?.presentationDeadlineMissedAtMs,
+                );
             }
             if (kind === "seeking" && player) {
                 recordSeek(pendingSeek);
@@ -846,6 +854,8 @@ export default function AdvancedVideo({
                         playRequested: false,
                     };
                 } else if (!poster && size > 0 && size <= 4 * 1024 * 1024) {
+                    // A small file fits the opening range. A remote midpoint
+                    // outside it can occupy the demuxer while the viewer plays.
                     representativePoster = true;
                 }
                 player = playerAdapter.mount(MoviElement, host.current, {
@@ -860,17 +870,6 @@ export default function AdvancedVideo({
                     ).deviceMemory,
                 });
                 activePlayer.current = player;
-                if (saved) {
-                    // Establish the library's startup position before connection or src.
-                    player.setAttribute("startat", String(resume!.target));
-                } else if (poster) {
-                    player.setAttribute("posterfit", "contain");
-                } else if (size > 0 && size <= 4 * 1024 * 1024) {
-                    // A small file fits the opening range. A remote midpoint
-                    // outside it can occupy the demuxer while the viewer plays.
-                    representativePoster = true;
-                    player.setAttribute("postertime", "50%");
-                }
                 const listen = (type: string, callback: EventListener) => {
                     playerAdapter.listen(player!, type, callback);
                 };
@@ -907,6 +906,7 @@ export default function AdvancedVideo({
                     startWatching(true);
                     // A playing state is an intent; watch actual presented frames below.
                     latestProgressAt = performance.now();
+                    recordPlaybackProgress();
                 });
                 listen("waiting", () => waiting("waiting"));
                 listen("stalled", () => waiting("waiting"));
@@ -996,6 +996,7 @@ export default function AdvancedVideo({
                             recover();
                             pendingSeek = false;
                             latestProgressAt = performance.now();
+                            recordPlaybackProgress();
                             clearWaiting();
                             dispatch("playing");
                         }
@@ -1033,6 +1034,7 @@ export default function AdvancedVideo({
                             // Give the restarted renderer a fresh frame deadline.
                             clearWaiting();
                             latestProgressAt = performance.now();
+                            recordPlaybackProgress();
                         }
                         ready("playing");
                     } else if (phase === "buffering" || phase === "seeking") {
@@ -1043,7 +1045,6 @@ export default function AdvancedVideo({
                 listen("error", fail);
                 listen("errordisplay", fail);
                 dispatch("engine-loaded");
-                host.current.append(player);
                 const seekIntent = (event: Event) => {
                     const path = event.composedPath();
                     const timeline = path.some(
@@ -1098,8 +1099,10 @@ export default function AdvancedVideo({
                         Number.isFinite(mediaTime) &&
                         !player.paused &&
                         !player.seeking
-                    )
+                    ) {
                         latestProgressAt = performance.now();
+                        recordPlaybackProgress();
+                    }
                     // A clock jump or prefetched source range is not proof of moving pictures.
                     // Reset at every seek and require successive presented frames instead.
                     if (
@@ -1119,6 +1122,7 @@ export default function AdvancedVideo({
                         hasPresentedFrame = true;
                         pendingSeek = false;
                         latestProgressAt = performance.now();
+                        recordPlaybackProgress();
                         clearWaiting();
                         dispatch("playing");
                     }
