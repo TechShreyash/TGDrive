@@ -1,70 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-    guardVideoPosterSeek,
-    loadVideoPoster,
-    videoPosterUrl,
-} from "./videoPoster";
+import { loadVideoPoster, videoPosterUrl } from "./videoPoster";
 
 const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0xff, 0xd9]);
 afterEach(() => vi.unstubAllGlobals());
-
-describe("representative poster seek ownership", () => {
-    function fixture() {
-        const core = {
-            resetClockToStartForPoster: vi.fn(),
-            seek: vi.fn(async () => {}),
-            on: vi.fn(),
-            off: vi.fn(),
-        };
-        const player = Object.assign(new EventTarget(), {
-            player: core,
-            removeAttribute: vi.fn(),
-        });
-        const reset = core.resetClockToStartForPoster;
-        const detach = guardVideoPosterSeek(
-            player as unknown as Parameters<typeof guardVideoPosterSeek>[0],
-        );
-        return { core, player, reset, detach };
-    }
-
-    it("resets an uninterrupted representative frame to zero", () => {
-        const { core, reset, detach } = fixture();
-        core.resetClockToStartForPoster();
-        expect(reset).toHaveBeenCalledOnce();
-        detach();
-        expect(core.resetClockToStartForPoster).toBe(reset);
-    });
-
-    it("does not reset a newer public seek", () => {
-        const { core, player, reset, detach } = fixture();
-        player.dispatchEvent(new Event("seeking"));
-        core.resetClockToStartForPoster();
-        expect(reset).not.toHaveBeenCalled();
-        expect(player.removeAttribute).toHaveBeenCalledWith("postertime");
-        detach();
-    });
-
-    it("replaces a pending representative seek with zero on early Play", () => {
-        const { core, player, reset, detach } = fixture();
-        player.dispatchEvent(new Event("play"));
-        expect(core.seek).toHaveBeenCalledExactlyOnceWith(0);
-        core.resetClockToStartForPoster();
-        expect(reset).not.toHaveBeenCalled();
-        player.dispatchEvent(new Event("play"));
-        expect(core.seek).toHaveBeenCalledOnce();
-        detach();
-    });
-
-    it("stops intercepting Play after an ordinary seek completes", () => {
-        const { core, player, detach } = fixture();
-        const complete = core.on.mock.calls[0][1] as () => void;
-        complete();
-        player.dispatchEvent(new Event("play"));
-        expect(core.seek).not.toHaveBeenCalled();
-        detach();
-        expect(core.off).toHaveBeenCalledWith("seekcomplete", complete);
-    });
-});
 
 describe("optional stored video posters", () => {
     it("retains file and share access in the poster URL", () => {

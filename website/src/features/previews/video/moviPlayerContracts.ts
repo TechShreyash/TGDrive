@@ -140,6 +140,8 @@ export function pinnedMoviPrototype(
     return constructor.prototype as unknown as PinnedMoviPrototype;
 }
 
-export function pinnedMoviCore(core: unknown): PinnedMoviCore | null {
+export function pinnedMoviCore(
+    core: MoviPlayer | PinnedMoviCore | null | undefined,
+): PinnedMoviCore | null {
     return (core as PinnedMoviCore | null | undefined) ?? null;
 }

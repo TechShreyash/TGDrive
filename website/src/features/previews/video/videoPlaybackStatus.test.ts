@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { VideoLoadState } from "./PlaybackStatusEngine";
 import type { MoviPlayerAdapter } from "./MoviPlayerAdapter";
 
 const watchCallbacks = new Map<string, { stop: ReturnType<typeof vi.fn> }>();
@@ -87,10 +86,19 @@ vi.mock("react", () => ({
             hookState.effects[index] = { deps, cleanup: effect() };
         }
     },
+    useSyncExternalStore<T>(
+        subscribe: (listener: () => void) => () => void,
+        getSnapshot: () => T,
+    ) {
+        const index = hookState.effectIndex++;
+        if (!hookState.effects[index]) {
+            hookState.effects[index] = { cleanup: subscribe(() => {}) };
+        }
+        return getSnapshot();
+    },
 }));
 
-const { initialVideoLoadState, usePlaybackStatus } =
-    await import("./videoPlaybackStatus");
+const { codecError, usePlaybackStatus } = await import("./videoPlaybackStatus");
 
 describe("usePlaybackStatus request-status polling stability", () => {
     beforeEach(() => {
@@ -124,45 +132,75 @@ describe("usePlaybackStatus request-status polling stability", () => {
         vi.unstubAllGlobals();
     });
 
-    it("keeps polling through internal phases and seek attempts", () => {
+    it("keeps polling through internal phases and seek attempts and polls post-ready errors", () => {
         const source =
             "https://drive.example/file?path=%2Fclip.mkv&request_id=req-1";
         const activeAdapter: { current: MoviPlayerAdapter | null } = {
             current: null,
         };
-        const render = (
-            phase: VideoLoadState["phase"],
-            seekAttempt: number,
-        ) => {
+        const render = () => {
             hookState.stateIndex = 0;
             hookState.refIndex = 0;
             hookState.memoIndex = 0;
             hookState.effectIndex = 0;
-            return usePlaybackStatus(
-                source,
-                { phase, ready: phase === "ready" },
-                seekAttempt,
-                activeAdapter,
-            );
+            return usePlaybackStatus(source, activeAdapter);
         };
 
-        render("opening", 0);
+        let status = render();
+        status.transition("engine-loaded");
+        status = render();
+        // Phase "player" / short startup stays quiet for 500ms before polling.
+        expect(watchFileRequestStatusMock).not.toHaveBeenCalled();
+
+        vi.advanceTimersByTime(500);
+        status = render();
         expect(watchFileRequestStatusMock).toHaveBeenCalledTimes(1);
         const stop = watchCallbacks.get(
             "/api/v1/file-status?path=%2Fclip.mkv&request_id=req-1",
         )?.stop;
         expect(stop).toBeDefined();
 
-        render("preparing", 0);
-        render("buffering", 1);
-        render("seeking", 2);
+        // Transitioning opening -> preparing must NOT restart polling.
+        status.transition("trackschange");
+        status = render();
         expect(watchFileRequestStatusMock).toHaveBeenCalledTimes(1);
         expect(stop).not.toHaveBeenCalled();
 
-        render("ready", 2);
+        // Becoming ready stops polling cleanly.
+        status.transition("loadedmetadata");
+        status = render();
         expect(stop).toHaveBeenCalledOnce();
-        render("buffering", 3);
+
+        // Post-ready error starts polling immediately (except codecError).
+        status.setPlaybackError("The video could not play.");
+        status = render();
         expect(watchFileRequestStatusMock).toHaveBeenCalledTimes(2);
+        status.setPlaybackError(codecError);
+        status = render();
+        expect(stop).toHaveBeenCalledTimes(1);
+
+        // Buffering -> seeking + seekAttempt increments must NOT restart polling.
+        status.setPlaybackError("");
+        const buffer = {
+            ranges: [{ start: 0, end: 10 }],
+            received: 1024,
+            bytesPerSecond: 512,
+            measured: true,
+            decodedSeconds: 0,
+            deliveryWaiting: true,
+            decodeBound: false,
+            softwareDecoding: false,
+        };
+        status.recordWaitStart(buffer, "buffering");
+        status = render();
+        expect(watchFileRequestStatusMock).toHaveBeenCalledTimes(3);
+
+        status.recordSeek(false);
+        status.recordWaitStart(buffer, "seeking");
+        status = render();
+        status.recordSeek(true);
+        status = render();
+        expect(watchFileRequestStatusMock).toHaveBeenCalledTimes(3);
     });
 
     it("uses the cumulative byte count as the baseline for a later seek", () => {
@@ -182,8 +220,14 @@ describe("usePlaybackStatus request-status polling stability", () => {
                     softwareDecoding: false,
                 }),
                 currentTime: () => 5,
-                isExpectingPicture: () => true,
-                waitClockSample: () => null,
+                isExpectingVideo: () => true,
+                waitClockSample: () => ({
+                    received: cumulativeBytes,
+                    decodedSeconds: 0,
+                    currentTime: 5,
+                    paused: false,
+                    seeking: true,
+                }),
                 diagnosticsMedia: () => null,
             } as unknown as MoviPlayerAdapter,
         };
@@ -192,15 +236,12 @@ describe("usePlaybackStatus request-status polling stability", () => {
             hookState.refIndex = 0;
             hookState.memoIndex = 0;
             hookState.effectIndex = 0;
-            return usePlaybackStatus(
-                source,
-                { phase: "seeking", ready: true },
-                1,
-                activeAdapter,
-            );
+            return usePlaybackStatus(source, activeAdapter);
         };
 
         let status = render();
+        status.transition("loadedmetadata");
+        status = render();
         status.recordSeek(false);
         status.recordWaitStart(
             {
@@ -226,15 +267,13 @@ describe("usePlaybackStatus request-status polling stability", () => {
         const activeAdapter: { current: MoviPlayerAdapter | null } = {
             current: null,
         };
-        let state: VideoLoadState = initialVideoLoadState;
-        let seekAttempt = 0;
 
         const render = () => {
             hookState.stateIndex = 0;
             hookState.refIndex = 0;
             hookState.memoIndex = 0;
             hookState.effectIndex = 0;
-            return usePlaybackStatus(source, state, seekAttempt, activeAdapter);
+            return usePlaybackStatus(source, activeAdapter);
         };
 
         // Capture callbacks on initial render while activeAdapter.current is still null.
@@ -254,8 +293,14 @@ describe("usePlaybackStatus request-status polling stability", () => {
                 softwareDecoding: false,
             }),
             currentTime: () => currentTime,
-            isExpectingPicture: () => true,
-            waitClockSample: () => null,
+            isExpectingVideo: () => true,
+            waitClockSample: () => ({
+                received: 5000,
+                decodedSeconds: 0.5,
+                currentTime,
+                paused: false,
+                seeking: false,
+            }),
             diagnosticsMedia: () => ({
                 currentTime,
                 playbackRate: 1,
@@ -272,22 +317,19 @@ describe("usePlaybackStatus request-status polling stability", () => {
             }),
         } as unknown as MoviPlayerAdapter;
 
-        state = { phase: "ready", ready: true };
+        initialCallbacks.transition("loadedmetadata");
         render();
 
         // Seek wait started via initialCallbacks must capture live currentTime = 2.00 s.
-        seekAttempt = 1;
-        render();
         initialCallbacks.recordSeek(false);
         initialCallbacks.recordWaitStart(
             activeAdapter.current.bufferSnapshot()!,
             "seeking",
         );
-        state = { phase: "seeking", ready: true };
         render();
 
         currentTime = 2.8;
-        state = { phase: "ready", ready: true };
+        initialCallbacks.transition("seeked");
         render();
 
         const seekReport = initialCallbacks.captureReport();
@@ -309,7 +351,6 @@ describe("usePlaybackStatus request-status polling stability", () => {
             },
             "buffering",
         );
-        state = { phase: "buffering", ready: true };
         const bufferingView = render();
         expect(bufferingView.copy).toBe(
             "This browser is taking longer to display video frames.",

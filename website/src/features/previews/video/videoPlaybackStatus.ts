@@ -1,25 +1,30 @@
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import {
+    useEffect,
+    useMemo,
+    useRef,
+    useState,
+    useSyncExternalStore,
+    type RefObject,
+} from "react";
 import { watchFileRequestStatus } from "../fileRequestStatus";
 import {
     PlaybackStatusEngine,
+    codecError,
     playbackDeliveryStatus,
     playbackFileStatusUrl,
     type PlaybackDeliveryStatus,
     type VideoBufferSnapshot,
-    type VideoLoadState,
+    type VideoLoadEvent,
+    type VideoLoadPhase,
 } from "./PlaybackStatusEngine";
 import type { MoviPlayerAdapter } from "./MoviPlayerAdapter";
 
 export {
     codecError,
-    initialVideoLoadState,
     videoIsAdvancing,
-    videoLoadTransition,
-    videoWaitAllowsRetry,
     type VideoBufferSnapshot,
     type VideoLoadState,
 } from "./PlaybackStatusEngine";
-export { videoBufferSnapshot } from "./MoviPlayerAdapter";
 
 function currentBuildId(): string | undefined {
     return Array.from(document.scripts)
@@ -36,42 +41,52 @@ function currentBuildId(): string | undefined {
 
 export function usePlaybackStatus(
     source: string,
-    state: VideoLoadState,
-    seekAttempt: number,
     activeAdapter: RefObject<MoviPlayerAdapter | null>,
 ) {
     const engine = useMemo(
         () => new PlaybackStatusEngine({ buildId: currentBuildId() }),
         [],
     );
-    const [, refresh] = useState(0);
-    const [showStatus, setShowStatus] = useState(false);
+    const snapshot = useSyncExternalStore(engine.subscribe, engine.getSnapshot);
+    const [startupShowStatus, setStartupShowStatus] = useState(false);
     const [offline, setOffline] = useState(() => navigator.onLine === false);
     const [statusSample, setStatusSample] =
         useState<PlaybackDeliveryStatus | null>(null);
-    const statusUrl = playbackFileStatusUrl(source, window.location.origin);
-    const statusPolling =
-        Boolean(statusUrl) && !offline && state.phase !== "ready";
-    const stateRef = useRef(state);
-    stateRef.current = state;
+
+    const stateRef = useRef(snapshot.state);
+    stateRef.current = snapshot.state;
     const offlineRef = useRef(offline);
     offlineRef.current = offline;
     const statusSampleRef = useRef(statusSample);
     statusSampleRef.current = statusSample;
-    const currentContext = (
-        phase: VideoLoadState["phase"] = stateRef.current.phase,
-    ) => {
+
+    const currentContext = (phase: VideoLoadPhase = stateRef.current.phase) => {
         const adapter = activeAdapter.current;
         return {
             offline: offlineRef.current,
             delivery: statusSampleRef.current,
             expectingVideo:
                 phase === "buffering" &&
-                adapter?.isExpectingPicture(document.hidden) === true,
+                adapter?.isExpectingVideo(document.hidden) === true,
             positionSeconds: adapter?.currentTime(),
         };
     };
-    const context = currentContext();
+
+    const showStatus =
+        snapshot.state.phase === "ready"
+            ? false
+            : snapshot.state.ready
+              ? true
+              : startupShowStatus;
+    const statusUrl = playbackFileStatusUrl(source, window.location.origin);
+    const statusPolling =
+        Boolean(statusUrl) &&
+        !offline &&
+        ((Boolean(snapshot.playbackError) &&
+            snapshot.playbackError !== codecError) ||
+            (showStatus &&
+                snapshot.state.phase !== "ready" &&
+                snapshot.state.phase !== "player"));
 
     useEffect(() => {
         const update = () => setOffline(navigator.onLine === false);
@@ -85,7 +100,6 @@ export function usePlaybackStatus(
 
     useEffect(() => {
         engine.reset();
-        refresh((revision) => revision + 1);
     }, [engine, source]);
 
     useEffect(() => {
@@ -103,61 +117,56 @@ export function usePlaybackStatus(
     }, [statusUrl, statusPolling]);
 
     useEffect(() => {
-        setShowStatus(false);
-        if (state.phase === "ready") return;
-        const timer = window.setTimeout(
-            () => setShowStatus(true),
-            state.ready ? 0 : 500,
-        );
+        setStartupShowStatus(false);
+        if (snapshot.state.ready) return;
+        // Short startup work stays quiet. Playback waits are already debounced.
+        const timer = window.setTimeout(() => setStartupShowStatus(true), 500);
         return () => clearTimeout(timer);
-    }, [state.phase, state.ready, source]);
+    }, [snapshot.state.ready, source, snapshot.resetGeneration]);
 
     useEffect(() => {
-        const player = activeAdapter.current;
-        engine.syncLoadState({
-            state,
-            seekAttempt,
-            context,
-            initialSample: player
-                ? {
-                      received: engine.transfer?.received ?? 0,
-                      decodedSeconds:
-                          player.waitClockSample()?.decodedSeconds ?? 0,
-                      currentTime: player.currentTime() ?? 0,
-                  }
-                : undefined,
-        });
-        refresh((revision) => revision + 1);
-    }, [engine, state, seekAttempt, offline, statusSample, activeAdapter]);
+        engine.syncExternalContext(currentContext());
+    }, [engine, offline, statusSample]);
 
+    const waitingActive = snapshot.state.phase !== "ready";
     useEffect(() => {
-        if (state.phase === "ready") return;
+        if (!waitingActive) return;
         const timer = window.setInterval(() => {
             engine.sampleWaitClock(
                 activeAdapter.current?.waitClockSample() ?? null,
             );
-            refresh((revision) => revision + 1);
         }, 1000);
         return () => clearInterval(timer);
-    }, [engine, state.phase, source, seekAttempt, activeAdapter]);
+    }, [engine, waitingActive, activeAdapter]);
 
-    const status = engine.statusView(context);
+    const status = engine.statusView(currentContext());
     return {
-        copy: state.phase !== "ready" ? status.copy : null,
+        state: snapshot.state,
+        copy: snapshot.state.phase !== "ready" ? status.copy : null,
         errorMessage: status.errorMessage,
-        playbackError: engine.playbackError,
-        setPlaybackError(message: string) {
-            engine.setPlaybackError(message, undefined, currentContext());
-            refresh((revision) => revision + 1);
+        playbackError: snapshot.playbackError,
+        transfer: snapshot.transfer,
+        showStatus,
+        waitSeconds: snapshot.waitSeconds,
+        slow: snapshot.slow,
+        transition(event: VideoLoadEvent) {
+            return engine.transition(
+                event,
+                undefined,
+                currentContext(),
+                activeAdapter.current?.waitClockSample() ?? undefined,
+            );
         },
-        transfer: engine.transfer,
+        setPlaybackError(message: string) {
+            if (!message) {
+                engine.clearPlaybackError(undefined, currentContext());
+                return;
+            }
+            engine.setPlaybackError(message, undefined, currentContext());
+        },
         setTransfer(sample: VideoBufferSnapshot | null) {
             engine.setTransfer(sample);
-            refresh((revision) => revision + 1);
         },
-        showStatus,
-        waitSeconds: engine.waitSeconds,
-        slow: engine.slow,
         recordWaitStart(
             sample: VideoBufferSnapshot,
             kind?: "buffering" | "seeking",
@@ -168,24 +177,30 @@ export function usePlaybackStatus(
                     ? "seeking"
                     : "buffering");
             engine.beginWait(waitKind, sample, currentContext(waitKind));
-            refresh((revision) => revision + 1);
         },
         recordSeek(isContinuing: boolean) {
+            const sample = activeAdapter.current?.waitClockSample();
             const received =
-                activeAdapter.current?.bufferSnapshot()?.received ?? 0;
-            engine.beginSeek(received, isContinuing);
+                sample?.received ??
+                activeAdapter.current?.bufferSnapshot()?.received ??
+                0;
+            engine.beginSeek(
+                received,
+                isContinuing,
+                undefined,
+                sample ?? undefined,
+            );
         },
-        recordProgressSample(
+        recordBufferProgress(
             sample: VideoBufferSnapshot,
             waitingForVideo: boolean,
         ) {
-            const changed = engine.recordProgressSample(
+            return engine.recordBufferProgress(
                 sample,
                 waitingForVideo,
+                undefined,
                 currentContext(),
             );
-            if (changed) refresh((revision) => revision + 1);
-            return changed;
         },
         recordRenderDeadline(missedAtMs?: number) {
             engine.recordRenderDeadline(missedAtMs);
@@ -201,7 +216,6 @@ export function usePlaybackStatus(
         },
         resetStatus() {
             engine.reset();
-            refresh((revision) => revision + 1);
         },
         recordOpening() {
             engine.recordOpening();

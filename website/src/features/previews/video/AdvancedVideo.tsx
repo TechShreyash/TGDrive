@@ -1,32 +1,16 @@
-import {
-    useEffect,
-    useLayoutEffect,
-    useMemo,
-    useReducer,
-    useRef,
-    useState,
-} from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Copy, LoaderCircle, Play, RefreshCw } from "lucide-react";
 import { Button, Group, Textarea } from "@mantine/core";
-import type { MoviElement } from "movi-player/element/slim";
 import { formatBytes } from "../../../shared/types";
 import { Modal } from "../../../shared/components";
-import {
-    MoviPlayerAdapter,
-    holdVideoForBuffering as holdViaAdapter,
-    unavailableVideoCodec as unavailableViaAdapter,
-    videoHasChapters as chaptersViaAdapter,
-    videoResumeTime as resumeTimeViaAdapter,
-} from "./MoviPlayerAdapter";
+import { MoviPlayerAdapter, videoResumeTime } from "./MoviPlayerAdapter";
 import {
     codecError,
-    initialVideoLoadState,
     usePlaybackStatus,
     videoIsAdvancing,
-    videoLoadTransition,
 } from "./videoPlaybackStatus";
-import { guardVideoPosterSeek, loadVideoPoster } from "./videoPoster";
+import { loadVideoPoster } from "./videoPoster";
 import {
     createReaderProgress,
     formatVideoTime,
@@ -36,37 +20,6 @@ import {
 } from "../ReaderProgress";
 import "./AdvancedVideo.css";
 
-export {
-    initialVideoLoadState,
-    videoBufferSnapshot,
-    videoIsAdvancing,
-    videoLoadTransition,
-    videoWaitAllowsRetry,
-    type VideoLoadState,
-} from "./videoPlaybackStatus";
-
-/** Only real container chapters should expose the player's chapter timeline. */
-export function videoHasChapters(
-    chapters: { start: number }[],
-    duration: number,
-): boolean {
-    return chaptersViaAdapter(chapters, duration);
-}
-/** Pinned Movi 0.4.1 adapter: a frozen picture must also hold sound and the clock. */
-export function holdVideoForBuffering(core: unknown, now: number): void {
-    holdViaAdapter(core, now);
-}
-/** Saved positions can come from a longer rendition; never seek past its end. */
-export function videoResumeTime(time: number, duration?: number): number {
-    return resumeTimeViaAdapter(time, duration);
-}
-/** Read-only adapter for pinned Movi 0.4.1, after decoder initialization settles.
- * That version can announce ready even when its software decoder rejected a codec.
- * Missing adapter fields are inconclusive; never guess from a filename or a timer.
- */
-export function unavailableVideoCodec(core: unknown): string | null {
-    return unavailableViaAdapter(core);
-}
 export default function AdvancedVideo({
     fileId,
     progressMode,
@@ -89,7 +42,6 @@ export default function AdvancedVideo({
     onPlaybackReady?: () => void;
 }) {
     const host = useRef<HTMLDivElement>(null);
-    const activePlayer = useRef<MoviElement | null>(null);
     const activeAdapter = useRef<MoviPlayerAdapter | null>(null);
     const restorePlayerFocus = useRef(false);
     const [attempt, setAttempt] = useState(0);
@@ -99,25 +51,22 @@ export default function AdvancedVideo({
             url.searchParams.set("request_id", crypto.randomUUID());
         return url.href;
     }, [src, attempt]);
-    const [state, dispatch] = useReducer(
-        videoLoadTransition,
-        initialVideoLoadState,
-    );
     const [diagnosticsText, setDiagnosticsText] = useState("");
     const [copyResult, setCopyResult] = useState<
         "copied" | "unavailable" | null
     >(null);
-    const [seekAttempt, setSeekAttempt] = useState(0);
     const {
+        state,
         copy,
         errorMessage,
         playbackError,
         setPlaybackError,
+        transition,
         resetStatus,
         recordOpening,
         recordStartupReconnect,
         recordWaitStart,
-        recordProgressSample,
+        recordBufferProgress,
         recordSeek,
         recordRenderDeadline,
         recordPlaybackProgress,
@@ -130,7 +79,7 @@ export default function AdvancedVideo({
         showStatus,
         waitSeconds,
         slow,
-    } = usePlaybackStatus(source, state, seekAttempt, activeAdapter);
+    } = usePlaybackStatus(source, activeAdapter);
     const openDiagnostics = () => {
         setCopyResult(null);
         setDiagnosticsText(captureReport());
@@ -158,7 +107,7 @@ export default function AdvancedVideo({
     const knownPosition = useRef<number | null>(null);
     const scopeNeedsChoice = useRef(false);
     const previousProgressMode = useRef(progressMode);
-    const resumeAppliedPlayer = useRef<MoviElement | null>(null);
+    const resumeAppliedAdapter = useRef<MoviPlayerAdapter | null>(null);
     const seekSavedPosition = useRef<
         ((time: number, play: boolean) => Promise<boolean>) | null
     >(null);
@@ -220,7 +169,7 @@ export default function AdvancedVideo({
         scopeNeedsChoice.current = false;
         previousProgressMode.current = progressMode;
         knownPosition.current = null;
-        resumeAppliedPlayer.current = null;
+        resumeAppliedAdapter.current = null;
     }, [fileId]);
     useEffect(() => {
         const controller = new AbortController();
@@ -239,7 +188,7 @@ export default function AdvancedVideo({
         scopeNeedsChoice.current ||= changedScope;
         knownPosition.current = null;
         decide("pending");
-        resumeAppliedPlayer.current = null;
+        resumeAppliedAdapter.current = null;
         setContinueTime(null);
         const progress =
             progressMode && progressMode !== "unavailable"
@@ -318,31 +267,32 @@ export default function AdvancedVideo({
         };
     }, [fileId, progressMode, progressAttempt]);
     useEffect(() => {
-        const player = activePlayer.current;
+        const adapter = activeAdapter.current;
+        const duration = adapter?.duration() ?? 0;
         const saved =
             continueTime ??
             (!hasStartedWatching.current ? knownPosition.current : null);
         if (
             saved === null ||
             !state.ready ||
-            !player ||
-            !(player.duration > 0) ||
+            !adapter ||
+            !(duration > 0) ||
             manualPosition.current ||
-            resumeAppliedPlayer.current === player
+            resumeAppliedAdapter.current === adapter
         )
             return;
-        const target = savedVideoResumeTime(saved, player.duration);
+        const target = savedVideoResumeTime(saved, duration);
         if (target === 0) {
             if (scopeNeedsChoice.current) decide("choice");
             else acceptCurrentProgress();
         } else if (hasStartedWatching.current) {
             decide("choice");
         } else {
-            resumeAppliedPlayer.current = player;
+            resumeAppliedAdapter.current = adapter;
             const generation = progressGeneration.current;
             void seekSavedPosition.current?.(target, false).then((applied) => {
                 if (
-                    activePlayer.current !== player ||
+                    activeAdapter.current !== adapter ||
                     progressGeneration.current !== generation ||
                     !applied ||
                     manualPosition.current
@@ -363,13 +313,11 @@ export default function AdvancedVideo({
     }, []);
     useEffect(() => {
         const update = () => {
-            activePlayer.current?.setHostFullscreen(
-                document.fullscreenElement === host.current?.parentElement,
-            );
             setStatusSurface(
-                document.fullscreenElement === activePlayer.current
-                    ? activePlayer.current?.shadowRoot || null
-                    : null,
+                activeAdapter.current?.syncFullscreen(
+                    host.current?.parentElement,
+                    document.fullscreenElement,
+                ) ?? null,
             );
         };
         document.addEventListener("fullscreenchange", update);
@@ -382,7 +330,7 @@ export default function AdvancedVideo({
         let failed = false;
         let codecRejected = false;
         let usable = false;
-        let player: MoviElement | null = null;
+        let mounted = false;
         let lastPlayback: {
             time: number;
             playing: boolean;
@@ -407,11 +355,11 @@ export default function AdvancedVideo({
         const expectsPicture = () =>
             playerAdapter.isExpectingVideo(document.hidden);
         const updateChapters = () => {
-            if (!player || playerAdapter.disposed) return;
+            if (!mounted || playerAdapter.disposed) return;
             playerAdapter.syncChapters();
         };
         const updateSubtitleRenderer = () => {
-            if (!player || playerAdapter.disposed) return;
+            if (!mounted || playerAdapter.disposed) return;
             playerAdapter.syncSubtitleRenderer();
         };
         let resume: {
@@ -424,7 +372,6 @@ export default function AdvancedVideo({
         let pendingSeek = false;
         let pendingWait: "waiting" | "seeking" = "waiting";
         setCopyResult(null);
-        dispatch("reset");
         resetStatus();
         const clearWaiting = () => {
             clearTimeout(waitingTimer);
@@ -440,11 +387,7 @@ export default function AdvancedVideo({
             if (playerAdapter.disposed) return;
             // Movi retries dropped connections itself. A reconnect is a wait, not a
             // permanent error, and playback can recover without the user's help.
-            if (
-                event?.type === "errordisplay" &&
-                (event as CustomEvent<{ title?: string }>).detail?.title ===
-                    "Reconnecting…"
-            ) {
+            if (MoviPlayerAdapter.isReconnectEvent(event)) {
                 recordStartupReconnect();
                 recover();
                 waiting("waiting");
@@ -453,7 +396,8 @@ export default function AdvancedVideo({
             if (!playerAdapter.disposed && !failed) {
                 failed = true;
                 clearWaiting();
-                if (player) setTransfer(playerAdapter.bufferSnapshot()!);
+                const snapshot = playerAdapter.bufferSnapshot();
+                if (snapshot) setTransfer(snapshot);
                 setPlaybackError(
                     "The video could not play. Try again, or download it to watch on your device.",
                 );
@@ -467,15 +411,20 @@ export default function AdvancedVideo({
             }
         };
         const updateStartPosition = () => {
-            if (!resume || !player || resume.positionApplied) return;
-            resume.target = videoResumeTime(resume.target, player.duration);
+            if (!resume || !mounted || resume.positionApplied) return;
+            resume.target = videoResumeTime(
+                resume.target,
+                playerAdapter.duration(),
+            );
             // Movi emits ready/loadEnd before its initializer performs its startup seek.
             // Updating startat here clamps the owned seek without racing a second seek.
-            player.setAttribute("startat", String(resume.target));
+            playerAdapter.setStartAt(resume.target);
         };
         const observeResumePosition = () => {
-            if (!usable || !resume || !player || resume.positionApplied) return;
-            if (Math.abs(player.currentTime - resume.target) > 0.05) return;
+            if (!usable || !resume || !mounted || resume.positionApplied)
+                return;
+            if (Math.abs(playerAdapter.currentTime() - resume.target) > 0.05)
+                return;
             resume.positionApplied = true;
             if (playback.current === resume.source) playback.current = null;
         };
@@ -491,7 +440,8 @@ export default function AdvancedVideo({
                 return;
             const now = performance.now();
             if (!force && now - lastSavedAt < 5000) return;
-            const time = finished || player?.ended ? 0 : lastPlayback.time;
+            const time =
+                finished || playerAdapter.ended() ? 0 : lastPlayback.time;
             const access = progressAccess.current;
             if (access === "server" || access === "share" || access === "demo")
                 void readerProgress.current?.save({
@@ -514,7 +464,7 @@ export default function AdvancedVideo({
                 manualPosition.current &&
                 decision.current === "pending" &&
                 !progressSeek &&
-                !player?.seeking
+                !playerAdapter.seeking()
             )
                 acceptCurrentProgress(true);
             if (!played) {
@@ -539,23 +489,26 @@ export default function AdvancedVideo({
             if (decision.current === "ready") setContinueTime(null);
         };
         const rememberPlayback = () => {
+            const currentTime = playerAdapter.currentTime();
+            const duration = playerAdapter.duration();
             if (
                 ((representativePoster || playerAdapter.hasPoster) &&
                     !watchStarted) ||
                 !usable ||
-                !player ||
+                !mounted ||
                 !playerAdapter.coreState() ||
                 playerAdapter.coreState() === "error" ||
-                !Number.isFinite(player.currentTime) ||
-                player.currentTime < 0
+                !Number.isFinite(currentTime) ||
+                currentTime < 0
             )
                 return;
             lastPlayback = {
-                time: videoResumeTime(player.currentTime, player.duration),
-                playing: !player.paused,
-                duration: player.duration,
+                time: videoResumeTime(currentTime, duration),
+                playing: !playerAdapter.paused(),
+                duration,
             };
-            if (!player.seeking && !player.paused) savePosition();
+            if (!playerAdapter.seeking() && !playerAdapter.paused())
+                savePosition();
         };
         const flushPosition = () => {
             rememberPlayback();
@@ -563,9 +516,8 @@ export default function AdvancedVideo({
         };
         flushProgress.current = flushPosition;
         const seekSaved = async (time: number, play: boolean) => {
-            const target = player;
             if (
-                !target ||
+                !mounted ||
                 !playerAdapter.coreState() ||
                 playerAdapter.disposed ||
                 playerAdapter.signal.aborted
@@ -574,8 +526,8 @@ export default function AdvancedVideo({
             cancelProgressSeek?.();
             progressSeek = true;
             progressSeekTarget = time;
-            if (!watchStarted) target.setAttribute("startat", String(time));
-            target.removeAttribute("postertime");
+            if (!watchStarted) playerAdapter.setStartAt(time);
+            playerAdapter.clearPosterTime();
             const applied = await new Promise<boolean>((resolve) => {
                 let done = false;
                 let removeListeners = () => {};
@@ -594,14 +546,14 @@ export default function AdvancedVideo({
                     resolve(success);
                 };
                 const complete = () => {
-                    if (Math.abs(target.currentTime - time) < 0.05)
+                    if (Math.abs(playerAdapter.currentTime() - time) < 0.05)
                         finish(true);
                 };
                 const failSeek = () => {
                     if (done) return;
                     if (!playerAdapter.disposed) {
                         manualPosition.current = false;
-                        resumeAppliedPlayer.current = null;
+                        resumeAppliedAdapter.current = null;
                         decide("failed");
                         setProgressNotice(
                             "The saved position could not be reached. Seek to choose a position or try again.",
@@ -620,17 +572,17 @@ export default function AdvancedVideo({
                     once: true,
                 });
                 void playerAdapter
-                    .seek(videoResumeTime(time, target.duration))
+                    .seek(videoResumeTime(time, playerAdapter.duration()))
                     .catch(failSeek);
             });
             if (
                 !applied ||
                 playerAdapter.disposed ||
-                activePlayer.current !== target
+                activeAdapter.current !== playerAdapter
             )
                 return false;
             if (time === 0) lastSavedAt = performance.now();
-            if (play) await target.play().catch(() => {});
+            if (play) await playerAdapter.play().catch(() => {});
             return true;
         };
         seekSavedPosition.current = seekSaved;
@@ -642,24 +594,23 @@ export default function AdvancedVideo({
                 (resume && !resume.positionApplied)
             )
                 return null;
+            const currentTime = playerAdapter.currentTime();
+            const duration = playerAdapter.duration();
             if (
                 usable &&
-                player?.isConnected &&
+                playerAdapter.isConnected() &&
                 playerAdapter.coreState() !== null &&
                 playerAdapter.coreState() !== "error" &&
-                Number.isFinite(player.currentTime) &&
-                Number.isFinite(player.duration) &&
-                player.duration > 0
+                Number.isFinite(currentTime) &&
+                Number.isFinite(duration) &&
+                duration > 0
             ) {
                 return {
                     time:
-                        finished || player.ended
+                        finished || playerAdapter.ended()
                             ? 0
-                            : videoResumeTime(
-                                  player.currentTime,
-                                  player.duration,
-                              ),
-                    duration: player.duration,
+                            : videoResumeTime(currentTime, duration),
+                    duration,
                 };
             }
             return lastPlayback
@@ -691,31 +642,13 @@ export default function AdvancedVideo({
         playerAdapter.listen(document, "visibilitychange", onVisibilityChange);
         playerAdapter.listen(window, "pagehide", closeProgress);
         const updateBuffer = () => {
-            if (!player || playerAdapter.disposed || failed) return;
-            const sample = playerAdapter.bufferSnapshot()!;
+            if (!mounted || playerAdapter.disposed || failed) return;
+            const sample = playerAdapter.bufferSnapshot();
+            if (!sample) return;
             // Source counters include repeat/seek reads. They describe delivery to this
             // player, never whole-file completion or how many pictures can be decoded.
-            recordProgressSample(sample, waitingForVideo.current);
-            // Pinned Movi 0.4.1 can leave this documented CSS part at zero while
-            // paused, even with a ready buffer. Paint its own public TimeRanges,
-            // including the seek origin, instead of converting server byte offsets.
-            const bar = player.shadowRoot?.querySelector<HTMLElement>(
-                '[part~="progress-buffer"]',
-            );
-            const range = sample.ranges[0]; // This engine exposes one contiguous source window.
-            if (
-                bar &&
-                Number.isFinite(player.duration) &&
-                player.duration > 0
-            ) {
-                bar.title = "Loaded video (approximate)";
-                bar.style.left =
-                    (range ? (range.start / player.duration) * 100 : 0) + "%";
-                bar.style.width =
-                    (range
-                        ? ((range.end - range.start) / player.duration) * 100
-                        : 0) + "%";
-            }
+            recordBufferProgress(sample, waitingForVideo.current);
+            playerAdapter.syncBufferProgressBar(sample);
         };
         const ready = (
             event:
@@ -756,8 +689,8 @@ export default function AdvancedVideo({
                 return;
             }
             if (
-                player &&
-                !player.paused &&
+                mounted &&
+                !playerAdapter.paused() &&
                 expectsPicture() &&
                 !hasPresentedFrame
             ) {
@@ -767,14 +700,15 @@ export default function AdvancedVideo({
             }
             clearWaiting();
             pendingSeek = false;
-            dispatch(event);
+            transition(event);
 
             updateStartPosition();
-            if (resume && player && !resume.playRequested) {
+            if (resume && mounted && !resume.playRequested) {
                 resume.playRequested = true;
                 // During initialization play() queues intent until Movi's startat seek
                 // completes. Fresh previews and previously paused videos stay paused.
-                if (resume.source.playing) void player.play().catch(() => {});
+                if (resume.source.playing)
+                    void playerAdapter.play().catch(() => {});
             }
             observeResumePosition();
             rememberPlayback();
@@ -782,17 +716,17 @@ export default function AdvancedVideo({
         const waiting = (kind: "waiting" | "seeking") => {
             if (playerAdapter.disposed || failed) return;
             if (!usable) {
-                dispatch("trackschange");
+                transition("trackschange");
                 return;
             }
-            if (kind === "waiting" && player) {
-                if (player.paused) return;
+            if (kind === "waiting" && mounted) {
+                if (playerAdapter.paused()) return;
                 recordRenderDeadline(
                     playerAdapter.bufferSnapshot()
                         ?.presentationDeadlineMissedAtMs,
                 );
             }
-            if (kind === "seeking" && player) {
+            if (kind === "seeking" && mounted) {
                 recordSeek(pendingSeek);
                 pendingSeek = true;
                 previousTime = Number.NaN;
@@ -803,11 +737,11 @@ export default function AdvancedVideo({
             if (waitingTimer !== undefined) return;
             waitingTimer = window.setTimeout(() => {
                 waitingTimer = undefined;
-                if (playerAdapter.disposed || failed || !player) return;
+                if (playerAdapter.disposed || failed || !mounted) return;
                 const now = performance.now();
                 if (pendingWait === "waiting") {
                     if (
-                        player.paused ||
+                        playerAdapter.paused() ||
                         (isHiddenWithoutPiP() &&
                             playerAdapter.coreState() === "playing") ||
                         now - latestProgressAt <
@@ -815,7 +749,8 @@ export default function AdvancedVideo({
                     )
                         return;
                 }
-                const sample = playerAdapter.bufferSnapshot()!;
+                const sample = playerAdapter.bufferSnapshot();
+                if (!sample) return;
                 if (pendingWait === "waiting") {
                     playerAdapter.holdForBuffering(now);
                 }
@@ -824,7 +759,6 @@ export default function AdvancedVideo({
                     pendingWait === "waiting" ? "buffering" : "seeking",
                 );
                 hasPresentedFrame = false;
-                dispatch(pendingWait);
             }, 700);
         };
         const settle = (event: "pause" | "seeked" | "ended") => {
@@ -833,9 +767,9 @@ export default function AdvancedVideo({
             if (event !== "seeked") markRenderEvidenceBoundary();
             clearWaiting();
             if (event !== "seeked") pendingSeek = false;
-            dispatch(event);
+            transition(event);
             rememberPlayback();
-            if (!player?.seeking) savePosition(true);
+            if (!playerAdapter.seeking()) savePosition(true);
         };
         void Promise.all([
             import("movi-player/element/slim"),
@@ -858,7 +792,7 @@ export default function AdvancedVideo({
                     // outside it can occupy the demuxer while the viewer plays.
                     representativePoster = true;
                 }
-                player = playerAdapter.mount(MoviElement, host.current, {
+                playerAdapter.mount(MoviElement, host.current, {
                     name,
                     size,
                     startAt: resume?.target,
@@ -869,9 +803,9 @@ export default function AdvancedVideo({
                         navigator as Navigator & { deviceMemory?: number }
                     ).deviceMemory,
                 });
-                activePlayer.current = player;
+                mounted = true;
                 const listen = (type: string, callback: EventListener) => {
-                    playerAdapter.listen(player!, type, callback);
+                    playerAdapter.listenPlayer(type, callback);
                 };
                 listen("loadstart", () => {
                     codecRejected = false;
@@ -881,11 +815,11 @@ export default function AdvancedVideo({
                     markRenderEvidenceBoundary();
                     clearWaiting();
                     setTransfer(null);
-                    dispatch("loadstart");
+                    transition("loadstart");
                 });
                 listen("trackschange", () => {
                     updateChapters();
-                    dispatch("trackschange");
+                    transition("trackschange");
                 });
                 // TrackManager emits this synchronously before choosing the decoder.
                 // Install the public extension in time to receive raw MP4 text packets.
@@ -893,7 +827,9 @@ export default function AdvancedVideo({
                 listen("loadedmetadata", () => {
                     if (representativePoster && !posterSeekGuarded) {
                         posterSeekGuarded = true;
-                        playerAdapter.onDispose(guardVideoPosterSeek(player!));
+                        playerAdapter.onDispose(
+                            playerAdapter.guardRepresentativePosterSeek(),
+                        );
                     }
                     ready("loadedmetadata");
                 });
@@ -901,8 +837,7 @@ export default function AdvancedVideo({
                 listen("canplay", () => ready("canplay"));
                 listen("playing", () => ready("playing"));
                 listen("play", () => {
-                    if (representativePoster)
-                        player?.removeAttribute("postertime");
+                    if (representativePoster) playerAdapter.clearPosterTime();
                     startWatching(true);
                     // A playing state is an intent; watch actual presented frames below.
                     latestProgressAt = performance.now();
@@ -911,33 +846,33 @@ export default function AdvancedVideo({
                 listen("waiting", () => waiting("waiting"));
                 listen("stalled", () => waiting("waiting"));
                 listen("seeking", (event) => {
-                    const target = (event as CustomEvent<unknown>).detail;
-                    const valid =
-                        typeof target === "number" && Number.isFinite(target);
+                    const target = MoviPlayerAdapter.seekEventTarget(event);
+                    const duration = playerAdapter.duration();
                     const owned =
-                        valid &&
+                        target !== null &&
                         ((progressSeekTarget !== null &&
                             Math.abs(target - progressSeekTarget) < 0.05) ||
                             (resume &&
                                 !resume.positionApplied &&
                                 Math.abs(target - resume.target) < 0.05) ||
                             (!manualPosition.current &&
-                                resumeAppliedPlayer.current === player &&
+                                resumeAppliedAdapter.current ===
+                                    playerAdapter &&
                                 knownPosition.current !== null &&
                                 Math.abs(
                                     target -
                                         savedVideoResumeTime(
                                             knownPosition.current,
-                                            player!.duration,
+                                            duration,
                                         ),
                                 ) < 0.05));
-                    if (valid && (userSeek || !owned)) {
+                    if (target !== null && (userSeek || !owned)) {
                         if (userSeek && playbackHasStarted.current)
                             observeProgressActivation(true);
                         cancelProgressSeek?.();
                         manualPosition.current = true;
                         knownPosition.current = null;
-                        player?.setAttribute("startat", String(target));
+                        playerAdapter.setStartAt(target);
                         if (resume && !resume.positionApplied) {
                             resume.positionApplied = true;
                             resume.playRequested = true;
@@ -945,29 +880,30 @@ export default function AdvancedVideo({
                                 playback.current = null;
                         }
                     }
-                    setSeekAttempt((value) => value + 1);
                     waiting("seeking");
                 });
                 listen("seeked", () => {
+                    const currentTime = playerAdapter.currentTime();
+                    const duration = playerAdapter.duration();
                     const restoring =
                         progressSeek ||
                         (resume && !resume.positionApplied) ||
                         (!manualPosition.current &&
-                            resumeAppliedPlayer.current === player &&
+                            resumeAppliedAdapter.current === playerAdapter &&
                             knownPosition.current !== null &&
                             Math.abs(
-                                player!.currentTime -
+                                currentTime -
                                     savedVideoResumeTime(
                                         knownPosition.current,
-                                        player!.duration,
+                                        duration,
                                     ),
                             ) < 0.05);
                     observeResumePosition();
                     if (
                         !restoring &&
                         usable &&
-                        player &&
-                        (player.currentTime > 0 || watchStarted || userSeek)
+                        mounted &&
+                        (currentTime > 0 || watchStarted || userSeek)
                     )
                         startWatching();
                     userSeek = false;
@@ -980,17 +916,20 @@ export default function AdvancedVideo({
                     else pendingSeek = false;
                 });
                 const observeProgress = () => {
-                    if (!player || playerAdapter.disposed) return;
+                    if (!mounted || playerAdapter.disposed) return;
                     observeResumePosition();
                     rememberPlayback();
                     updateBuffer();
+                    const currentTime = playerAdapter.currentTime();
+                    const paused = playerAdapter.paused();
+                    const seeking = playerAdapter.seeking();
                     if (usable && !expectsPicture()) {
                         if (
                             videoIsAdvancing(
                                 previousTime,
-                                player.currentTime,
-                                player.paused,
-                                player.seeking,
+                                currentTime,
+                                paused,
+                                seeking,
                             )
                         ) {
                             recover();
@@ -998,16 +937,16 @@ export default function AdvancedVideo({
                             latestProgressAt = performance.now();
                             recordPlaybackProgress();
                             clearWaiting();
-                            dispatch("playing");
+                            transition("playing");
                         }
-                        previousTime = player.currentTime;
+                        previousTime = currentTime;
                     }
                     if (
                         usable &&
                         expectsPicture() &&
-                        !player.paused &&
-                        !player.seeking &&
-                        player.currentTime < player.duration - 0.1 &&
+                        !paused &&
+                        !seeking &&
+                        currentTime < playerAdapter.duration() - 0.1 &&
                         latestProgressAt > 0 &&
                         performance.now() - latestProgressAt >
                             Math.max(1250, expectedFrameMs())
@@ -1019,14 +958,14 @@ export default function AdvancedVideo({
                 listen("durationchange", updateStartPosition);
                 listen("pause", () => {
                     // Movi may announce its internal refill pause while play is requested.
-                    if (player?.paused) settle("pause");
+                    if (playerAdapter.paused()) settle("pause");
                 });
                 listen("ended", () => settle("ended"));
                 listen("statechange", (event) => {
-                    const phase = (event as CustomEvent<string>).detail;
+                    const phase = MoviPlayerAdapter.stateChangePhase(event);
                     if (
                         phase === "ready" ||
-                        (phase === "paused" && player!.duration > 0)
+                        (phase === "paused" && playerAdapter.duration() > 0)
                     )
                         ready("ready");
                     else if (phase === "playing") {
@@ -1044,61 +983,36 @@ export default function AdvancedVideo({
                 });
                 listen("error", fail);
                 listen("errordisplay", fail);
-                dispatch("engine-loaded");
+                transition("engine-loaded");
                 const seekIntent = (event: Event) => {
-                    const path = event.composedPath();
-                    const timeline = path.some(
-                        (node) =>
-                            node instanceof Element &&
-                            node.matches(
-                                ".movi-progress-bar, [part~=progress-bar]",
-                            ),
-                    );
-                    const key =
-                        event instanceof KeyboardEvent &&
-                        [
-                            "ArrowLeft",
-                            "ArrowRight",
-                            "Home",
-                            "End",
-                            "j",
-                            "l",
-                        ].includes(event.key) &&
-                        !path.some(
-                            (node) =>
-                                node instanceof Element &&
-                                node.matches(
-                                    "input, textarea, select, [contenteditable], [role=menu]",
-                                ),
-                        );
-                    if (!timeline && !key) return;
+                    if (!MoviPlayerAdapter.isSeekIntentEvent(event)) return;
                     userSeek = true;
                     manualPosition.current = true;
                     cancelProgressSeek?.();
                 };
-                playerAdapter.listen(player, "pointerdown", seekIntent, true);
-                playerAdapter.listen(player, "keydown", seekIntent, true);
-                player.setHostFullscreen(
-                    document.fullscreenElement === host.current.parentElement,
+                playerAdapter.listenPlayer("pointerdown", seekIntent, true);
+                playerAdapter.listenPlayer("keydown", seekIntent, true);
+                playerAdapter.syncFullscreen(
+                    host.current.parentElement,
+                    document.fullscreenElement,
                 );
                 if (restorePlayerFocus.current) {
                     restorePlayerFocus.current = false;
-                    player.focus({ preventScroll: true });
+                    playerAdapter.focus();
                 }
                 recordOpening();
-                player.src = source;
-                const presentedFrame = (_now: number, metadata: unknown) => {
-                    if (!player || playerAdapter.disposed) return;
-                    const mediaTime = (
-                        metadata as { mediaTime?: number } | null
-                    )?.mediaTime;
+                playerAdapter.setSrc(source);
+                playerAdapter.observeFrames((_now, mediaTime) => {
+                    if (!mounted || playerAdapter.disposed) return;
                     recordFrame(mediaTime);
+                    const paused = playerAdapter.paused();
+                    const seeking = playerAdapter.seeking();
                     // The first presented frame starts the next deadline, even after a seek.
                     if (
                         !Number.isFinite(previousTime) &&
                         Number.isFinite(mediaTime) &&
-                        !player.paused &&
-                        !player.seeking
+                        !paused &&
+                        !seeking
                     ) {
                         latestProgressAt = performance.now();
                         recordPlaybackProgress();
@@ -1110,8 +1024,8 @@ export default function AdvancedVideo({
                         videoIsAdvancing(
                             previousTime,
                             mediaTime ?? Number.NaN,
-                            player.paused,
-                            player.seeking,
+                            paused,
+                            seeking,
                             Math.max(
                                 2,
                                 playerAdapter.framePeriodSeconds() * 1.5,
@@ -1124,11 +1038,10 @@ export default function AdvancedVideo({
                         latestProgressAt = performance.now();
                         recordPlaybackProgress();
                         clearWaiting();
-                        dispatch("playing");
+                        transition("playing");
                     }
                     previousTime = mediaTime ?? Number.NaN;
-                };
-                playerAdapter.observeFrames(presentedFrame);
+                });
                 const progressTimer = window.setInterval(observeProgress, 250);
                 playerAdapter.onDispose(() => clearInterval(progressTimer));
             })
@@ -1146,9 +1059,12 @@ export default function AdvancedVideo({
                     seekSavedPosition.current = null;
                 if (closingPosition.current === snapshotClosingPosition)
                     closingPosition.current = null;
-                if (player) {
+                if (mounted) {
                     restorePlayerFocus.current ||=
-                        document.activeElement === player;
+                        playerAdapter.isActiveElement();
+                    const currentTime = playerAdapter.currentTime();
+                    const duration = playerAdapter.duration();
+                    const paused = playerAdapter.paused();
                     if (
                         finished ||
                         ((representativePoster || playerAdapter.hasPoster) &&
@@ -1164,20 +1080,13 @@ export default function AdvancedVideo({
                     else if (resume && !resume.positionApplied)
                         playback.current = {
                             time: resume.target,
-                            playing: usable
-                                ? !player.paused
-                                : resume.source.playing,
+                            playing: usable ? !paused : resume.source.playing,
                         };
-                    else if (usable && Number.isFinite(player.currentTime))
+                    else if (usable && Number.isFinite(currentTime))
                         playback.current = {
-                            time: videoResumeTime(
-                                player.currentTime,
-                                player.duration,
-                            ),
-                            playing: !player.paused,
+                            time: videoResumeTime(currentTime, duration),
+                            playing: !paused,
                         };
-                    if (activePlayer.current === player)
-                        activePlayer.current = null;
                 }
             });
             if (activeAdapter.current === playerAdapter)
@@ -1287,21 +1196,21 @@ export default function AdvancedVideo({
                 {continueTime !== null &&
                     savedVideoResumeTime(
                         continueTime,
-                        activePlayer.current?.duration ?? 0,
+                        activeAdapter.current?.duration() ?? 0,
                     ) > 0 && (
                         <button
                             type="button"
                             onClick={() => {
-                                const player = activePlayer.current;
-                                if (!player) return;
-                                player.focus({ preventScroll: true });
+                                const adapter = activeAdapter.current;
+                                if (!adapter) return;
+                                adapter.focus();
                                 const target = savedVideoResumeTime(
                                     continueTime,
-                                    player.duration,
+                                    adapter.duration(),
                                 );
                                 manualPosition.current = true;
                                 observeProgressActivation(true);
-                                resumeAppliedPlayer.current = player;
+                                resumeAppliedAdapter.current = adapter;
                                 decide("pending");
                                 setContinueTime(null);
                                 const generation = progressGeneration.current;
@@ -1312,7 +1221,7 @@ export default function AdvancedVideo({
                                             applied &&
                                             progressGeneration.current ===
                                                 generation &&
-                                            activePlayer.current === player
+                                            activeAdapter.current === adapter
                                         )
                                             acceptCurrentProgress(true);
                                     });
@@ -1322,7 +1231,7 @@ export default function AdvancedVideo({
                             {formatVideoTime(
                                 savedVideoResumeTime(
                                     continueTime,
-                                    activePlayer.current?.duration ?? 0,
+                                    activeAdapter.current?.duration() ?? 0,
                                 ),
                             )}
                         </button>
@@ -1331,7 +1240,7 @@ export default function AdvancedVideo({
                     type="button"
                     onClick={() => {
                         observeProgressActivation(true);
-                        activePlayer.current?.focus({ preventScroll: true });
+                        activeAdapter.current?.focus();
                         acceptCurrentProgress(true);
                     }}
                 >
@@ -1353,9 +1262,7 @@ export default function AdvancedVideo({
                                 type="button"
                                 className="text-button"
                                 onClick={() => {
-                                    activePlayer.current?.focus({
-                                        preventScroll: true,
-                                    });
+                                    activeAdapter.current?.focus();
                                     setProgressAttempt((value) => value + 1);
                                 }}
                             >
