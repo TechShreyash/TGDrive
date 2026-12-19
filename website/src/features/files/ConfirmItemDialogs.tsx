@@ -1,9 +1,8 @@
-import { useRef, useState } from "react";
 import { ArchiveRestore, Trash2 } from "lucide-react";
-import { errorMessage } from "../../shared/api";
 import type { DriveItem } from "../../shared/types";
 import { ErrorNotice, Modal, Spinner } from "../../shared/components";
 import { PUBLIC_EXPOSURE_RESTORE_MESSAGE } from "./PublicExposureNotice";
+import { useDialogAction } from "./useDialogAction";
 
 export function RestoreConfirmDialog({
     items,
@@ -16,27 +15,7 @@ export function RestoreConfirmDialog({
     onChanged: () => void;
     onRestore: (items: DriveItem[]) => Promise<void>;
 }) {
-    const [busy, setBusy] = useState(false);
-    const running = useRef(false);
-    const [error, setError] = useState("");
-    const close = () => {
-        if (!busy) onClose();
-    };
-    const run = async () => {
-        if (running.current) return;
-        running.current = true;
-        setBusy(true);
-        setError("");
-        try {
-            await onRestore(items);
-            onChanged();
-        } catch (cause) {
-            setError(errorMessage(cause));
-        } finally {
-            running.current = false;
-            setBusy(false);
-        }
-    };
+    const { busy, error, close, run } = useDialogAction(onClose);
     return (
         <Modal
             title="Restore to a Shared Folder?"
@@ -57,7 +36,12 @@ export function RestoreConfirmDialog({
                 <button
                     className="primary-button"
                     disabled={busy}
-                    onClick={() => void run()}
+                    onClick={() =>
+                        void run(async () => {
+                            await onRestore(items);
+                            onChanged();
+                        })
+                    }
                 >
                     {busy ? <Spinner /> : null} Restore and Allow Public Access
                 </button>

@@ -56,6 +56,10 @@ export function useDriveListing(
         query.searchOffset,
         query.scopedQuery,
         query.folderFilter,
+        query.savedPage,
+        query.positionKey,
+        query.highlightId,
+        query.historicalItem,
     ]);
 
     useEffect(() => () => controller.dispose(), [controller]);

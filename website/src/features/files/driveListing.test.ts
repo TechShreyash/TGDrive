@@ -415,4 +415,82 @@ describe("DriveListing controller", () => {
         expect(listing.getSnapshot().selectionReset).toBe(beforeReset + 1);
         listing.dispose();
     });
+
+    it("reloads cleanly after dispose() and remount with the same query (React StrictMode)", async () => {
+        const nodes = vi.fn(async (): Promise<NodePage> => ({
+            items: [makeItem("strict-1", "hello.txt")],
+            total: 1,
+            offset: 0,
+            next_cursor: null,
+            folder: {
+                ...makeItem("root", "My Files", "folder"),
+                breadcrumbs: [],
+            },
+        }));
+        const listing = createDriveListing(fakeTransport({ nodes }));
+        const query = baseQuery();
+        listing.syncQuery(query);
+        await vi.waitFor(() =>
+            expect(listing.getSnapshot().pages.rows[0]?.id).toBe("strict-1"),
+        );
+        expect(nodes).toHaveBeenCalledTimes(1);
+
+        // Simulate StrictMode unmount followed by remount with identical query.
+        listing.dispose();
+        listing.syncQuery(query);
+        await vi.waitFor(() => expect(nodes).toHaveBeenCalledTimes(2));
+        expect(listing.getSnapshot().loading).toBe(false);
+        expect(listing.getSnapshot().pages.rows[0]?.id).toBe("strict-1");
+        listing.dispose();
+    });
+
+    it("leaves marked state untouched when dropItems runs with updateMarked: false and drops search items", async () => {
+        const markedPage = vi.fn<DriveListingTransport["markedPage"]>(
+            async () => ({
+                items: [makeItem("m-1"), makeItem("m-2")],
+                next_cursor: null,
+                revision: 1,
+            }),
+        );
+        const markedCounts = vi.fn<DriveListingTransport["markedCounts"]>(
+            async () => ({ total: 2, type_counts: { other: 2 } }),
+        );
+        const listing = createDriveListing(
+            fakeTransport({ markedPage, markedCounts }),
+        );
+        listing.syncQuery(baseQuery({ view: "starred", path: "/" }));
+        await vi.waitFor(() =>
+            expect(listing.getSnapshot().marked.counts?.total).toBe(2),
+        );
+        listing.dropItems((item) => item.id === "m-1", {
+            updateMarked: false,
+        });
+        expect(listing.getSnapshot().marked.rows.map((r) => r.id)).toEqual([
+            "m-1",
+            "m-2",
+        ]);
+        expect(listing.getSnapshot().marked.counts?.total).toBe(2);
+        expect(listing.getSnapshot().marked.pending).toBeNull();
+        listing.dispose();
+
+        const search = vi.fn<DriveListingTransport["search"]>(async () => ({
+            query: "hit",
+            items: [makeItem("s-1", "hit-1"), makeItem("s-2", "hit-2")],
+            total: 2,
+            has_more: false,
+            next_offset: null,
+        }));
+        const searchListing = createDriveListing(fakeTransport({ search }));
+        searchListing.syncQuery(baseQuery({ path: "/search_hit" }));
+        await vi.waitFor(() =>
+            expect(searchListing.getSnapshot().search.items).toHaveLength(2),
+        );
+        searchListing.dropItems((item) => item.id === "s-1", {
+            updateMarked: false,
+        });
+        expect(
+            searchListing.getSnapshot().search.items.map((r) => r.id),
+        ).toEqual(["s-2"]);
+        searchListing.dispose();
+    });
 });

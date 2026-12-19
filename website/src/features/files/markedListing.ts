@@ -410,5 +410,22 @@ export function createMarkedListing(
         source = null;
     };
 
-    return { load, restoreVisitedPage, next, previous, abort };
+    const drop = (matches: (item: DriveItem) => boolean) => {
+        abort();
+        options.setState((prior) => {
+            if (!prior.pages.length) return prior;
+            const pages = prior.pages.map((page) =>
+                page.filter((item) => !matches(item)),
+            );
+            return {
+                ...prior,
+                pages,
+                rows: pages.flat(),
+                counts: null,
+                pending: "refresh",
+            };
+        });
+    };
+
+    return { load, restoreVisitedPage, next, previous, drop, abort };
 }

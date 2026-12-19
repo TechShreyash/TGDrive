@@ -1,7 +1,15 @@
-import { SORT_OPTIONS, type FileSort } from "../features/files/SortMenu";
-import type { FileFilter } from "../features/files/FileBrowser";
-import type { SortOrder } from "../features/files/fileSorting";
+import {
+    KNOWN_FILE_FILTERS,
+    type FileFilter,
+} from "../features/files/fileFilters";
+import {
+    SORT_OPTIONS,
+    type FileSort,
+    type SortOrder,
+} from "../features/files/fileSorting";
 import { itemLink, type View } from "../shared/types";
+
+export type SettingsSection = "cache" | "transfers" | "regional";
 
 export interface ListingPosition {
     page: number;
@@ -16,7 +24,7 @@ export interface AppLocation {
     path: string;
     auth: string;
     view: View;
-    settingsSection: string;
+    settingsSection: SettingsSection;
     previewId: string;
     previewFromListing: boolean;
     position: ListingPosition;
@@ -26,13 +34,13 @@ export interface AppLocation {
 
 export interface LocationHost {
     readonly href: string;
-    readonly state: Record<string, unknown> | null | undefined;
+    readonly state: unknown;
     pushState(state: Record<string, unknown>, url: string): void;
     replaceState(state: Record<string, unknown>, url: string): void;
     back(): void;
 }
 
-const KNOWN_VIEWS: ReadonlySet<string> = new Set([
+const KNOWN_VIEWS: readonly View[] = [
     "activity",
     "logs",
     "recent",
@@ -43,22 +51,19 @@ const KNOWN_VIEWS: ReadonlySet<string> = new Set([
     "settings",
     "preloads",
     "performance",
-]);
+];
 
-const KNOWN_SETTINGS_SECTIONS: ReadonlySet<string> = new Set([
+const KNOWN_SETTINGS_SECTIONS: readonly SettingsSection[] = [
     "cache",
     "transfers",
     "regional",
-]);
-
-const KNOWN_FILTERS: readonly FileFilter[] = [
-    "all",
-    "folder",
-    "media",
-    "docs",
-    "audio",
-    "other",
 ];
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+    return typeof value === "object" && value !== null
+        ? (value as Record<string, unknown>)
+        : null;
+}
 
 function browserLocationHost(): LocationHost {
     return {
@@ -66,7 +71,7 @@ function browserLocationHost(): LocationHost {
             return window.location.href;
         },
         get state() {
-            return window.history.state as Record<string, unknown> | null;
+            return window.history.state;
         },
         pushState(state, url) {
             window.history.pushState(state, "", url);
@@ -80,39 +85,10 @@ function browserLocationHost(): LocationHost {
     };
 }
 
-export function createMemoryLocationHost(
-    initialHref: string,
-    initialState: Record<string, unknown> = {},
-): LocationHost {
-    let href = initialHref;
-    let state: Record<string, unknown> = initialState;
-    return {
-        get href() {
-            return href;
-        },
-        get state() {
-            return state;
-        },
-        pushState(nextState, url) {
-            href = new URL(url, href).href;
-            state = nextState;
-        },
-        replaceState(nextState, url) {
-            href = new URL(url, href).href;
-            state = nextState;
-        },
-        back() {
-            /* Stubbed by tests when verifying back navigation. */
-        },
-    };
-}
-
 export function listingPosition(
-    historyState: Record<string, unknown> | null | undefined = window.history
-        .state,
+    historyState: unknown = window.history.state,
 ): ListingPosition {
-    const position = historyState?.tgdriveListing as
-        Partial<Record<keyof ListingPosition, unknown>> | undefined;
+    const position = asRecord(asRecord(historyState)?.tgdriveListing);
     return {
         page:
             typeof position?.page === "number" &&
@@ -126,7 +102,7 @@ export function listingPosition(
             position?.order === "asc" || position?.order === "desc"
                 ? position.order
                 : undefined,
-        filter: KNOWN_FILTERS.find((value) => value === position?.filter),
+        filter: KNOWN_FILE_FILTERS.find((value) => value === position?.filter),
         query: typeof position?.query === "string" ? position.query : "",
     };
 }
@@ -145,14 +121,16 @@ export function rememberListing(
     const next = { ...current, ...update };
     if (next.page !== current.page && update.focus === undefined)
         next.focus = "";
-    host.replaceState({ ...host.state, tgdriveListing: next }, host.href);
+    host.replaceState(
+        { ...asRecord(host.state), tgdriveListing: next },
+        host.href,
+    );
 }
 
 export function searchHistoryOffset(
-    historyState: Record<string, unknown> | null | undefined = window.history
-        .state,
+    historyState: unknown = window.history.state,
 ): number {
-    const value = historyState?.tgdriveSearchOffset;
+    const value = asRecord(historyState)?.tgdriveSearchOffset;
     return typeof value === "number" &&
         Number.isSafeInteger(value) &&
         value >= 0 &&
@@ -162,10 +140,9 @@ export function searchHistoryOffset(
 }
 
 export function searchHistoryOrigin(
-    historyState: Record<string, unknown> | null | undefined = window.history
-        .state,
+    historyState: unknown = window.history.state,
 ): string | null {
-    const value = historyState?.tgdriveSearchOrigin;
+    const value = asRecord(historyState)?.tgdriveSearchOrigin;
     return typeof value === "string" ? value : null;
 }
 
@@ -174,7 +151,7 @@ export function writeSearchOffset(
     host: LocationHost = browserLocationHost(),
 ): void {
     host.replaceState(
-        { ...host.state, tgdriveSearchOffset: offset },
+        { ...asRecord(host.state), tgdriveSearchOffset: offset },
         host.href,
     );
 }
@@ -190,16 +167,15 @@ export function readLocation(
         ? "files"
         : path === "/trash"
           ? "trash"
-          : requested && KNOWN_VIEWS.has(requested)
-            ? (requested as View)
-            : "files";
-    const state = host.state;
+          : (KNOWN_VIEWS.find((entry) => entry === requested) ?? "files");
+    const settingsSection: SettingsSection =
+        KNOWN_SETTINGS_SECTIONS.find((entry) => entry === section) ?? "cache";
+    const state = asRecord(host.state);
     return {
         path,
         auth: url.searchParams.get("auth") || "",
         view,
-        settingsSection:
-            section && KNOWN_SETTINGS_SECTIONS.has(section) ? section : "cache",
+        settingsSection,
         previewId: url.searchParams.get("preview") || "",
         previewFromListing: state?.tgdrivePreview === true,
         position: listingPosition(state),
@@ -215,7 +191,7 @@ export function buildAppUrl(
     path: string,
     view: View = "files",
     auth = "",
-    settingsSection = "cache",
+    settingsSection: SettingsSection = "cache",
 ): string {
     const params = new URLSearchParams();
     if (path !== "/")
@@ -233,7 +209,7 @@ export function navigateLocation(
     auth = "",
     replace = false,
     state: Record<string, unknown> = {},
-    settingsSection = "cache",
+    settingsSection: SettingsSection = "cache",
 ): AppLocation {
     const target = buildAppUrl(path, view, auth, settingsSection);
     if (replace) host.replaceState(state, target);
@@ -256,7 +232,7 @@ export function pushPreviewLocation(
     url.searchParams.set("preview", itemId);
     const nextState = isRecent
         ? { tgdrivePreview: true }
-        : { ...host.state, tgdrivePreview: true };
+        : { ...asRecord(host.state), tgdrivePreview: true };
     host.pushState(nextState, url.pathname + url.search);
     return readLocation(host);
 }
@@ -269,7 +245,7 @@ export function pushPreviewLocation(
 export function clearPreviewLocation(
     host: LocationHost = browserLocationHost(),
 ): AppLocation | null {
-    if (host.state?.tgdrivePreview) {
+    if (asRecord(host.state)?.tgdrivePreview) {
         host.back();
         return null;
     }

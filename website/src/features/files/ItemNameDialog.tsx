@@ -1,8 +1,9 @@
 import { useRef, useState } from "react";
 import { FolderPlus, Pencil } from "lucide-react";
-import { api, errorMessage } from "../../shared/api";
+import { api } from "../../shared/api";
 import { itemPath, type DriveItem } from "../../shared/types";
 import { ErrorNotice, Modal, Spinner } from "../../shared/components";
+import { useDialogAction } from "./useDialogAction";
 
 export default function ItemNameDialog({
     type,
@@ -35,28 +36,7 @@ export default function ItemNameDialog({
         extension ? originalName.slice(0, -extension.length) : originalName,
     );
     const renameFocused = useRef(false);
-    const [busy, setBusy] = useState(false);
-    const running = useRef(false);
-    const [error, setError] = useState("");
-
-    const close = () => {
-        if (!busy) onClose();
-    };
-
-    const run = async (task: () => Promise<void>) => {
-        if (running.current) return;
-        running.current = true;
-        setBusy(true);
-        setError("");
-        try {
-            await task();
-        } catch (cause) {
-            setError(errorMessage(cause));
-        } finally {
-            running.current = false;
-            setBusy(false);
-        }
-    };
+    const { busy, error, close, run } = useDialogAction(onClose);
 
     return (
         <Modal

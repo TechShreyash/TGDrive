@@ -179,9 +179,8 @@ async def rename_node(store: Any, path: str, name: str) -> dict[str, str]:
 
 
 async def _enrich_history_jobs(
-    request: Request, get_runtime: Any, get_store: Any, jobs: list[dict[str, Any]]
+    pool: Any, store: Any, jobs: list[dict[str, Any]]
 ) -> None:
-    pool = get_runtime(request).pool
     estimates = getattr(pool, "queue_estimates", None)
     estimate = getattr(pool, "queue_estimate", None)
     if callable(estimates):
@@ -191,7 +190,7 @@ async def _enrich_history_jobs(
     elif callable(estimate):
         for row in jobs:
             row["queue"] = estimate(row["id"])
-    await asyncio.to_thread(enrich_locations, get_store(request), jobs)
+    await asyncio.to_thread(enrich_locations, store, jobs)
 
 
 def register_routes(
@@ -885,7 +884,9 @@ def register_routes(
                 else None,
                 query=q,
             )
-        await _enrich_history_jobs(request, get_runtime, get_store, result["jobs"])
+        await _enrich_history_jobs(
+            get_runtime(request).pool, get_store(request), result["jobs"]
+        )
         return dict(result)
 
     @app.delete("/api/v1/transfers/history", dependencies=admin)
@@ -911,7 +912,9 @@ def register_routes(
             offset=payload.offset,
             exclude_folders=payload.exclude_folders,
         )
-        await _enrich_history_jobs(request, get_runtime, get_store, result["jobs"])
+        await _enrich_history_jobs(
+            get_runtime(request).pool, get_store(request), result["jobs"]
+        )
         return dict(result)
 
     @app.post("/api/v1/transfers/location", dependencies=admin)

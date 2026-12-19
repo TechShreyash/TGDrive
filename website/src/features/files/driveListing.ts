@@ -16,7 +16,7 @@ import type {
     View,
 } from "../../shared/types";
 import { publicShareFailure } from "../shares/shareOutcome";
-import { filterGroup, type FileFilter } from "./FileBrowser";
+import { filterGroup, type FileFilter } from "./fileFilters";
 import {
     applyPage,
     emptyFolderPages,
@@ -38,10 +38,7 @@ import {
     EMPTY_MARKED_STATE,
     type MarkedListingState,
 } from "./markedListing";
-import type { FileSort } from "./SortMenu";
-import type { SortOrder } from "./fileSorting";
-
-export type { MarkedListingState };
+import { apiSort, type FileSort, type SortOrder } from "./fileSorting";
 
 export const LISTING_RETRY_NOTICE =
     "Could not update your files. Retrying automatically.";
@@ -260,6 +257,35 @@ export function computeListingKeys(query: DriveListingQuery): DriveListingKeys {
     };
 }
 
+export interface ListingTransition {
+    listingPending: boolean;
+    changingType: boolean;
+    changingSort: boolean;
+    keepListing: boolean;
+}
+
+export function deriveListingTransition(
+    displayedKey: string,
+    keys: DriveListingKeys,
+): ListingTransition {
+    const listingPending = displayedKey !== keys.listingKey;
+    const changingType =
+        keys.isPaged &&
+        listingPending &&
+        displayedKey.startsWith(keys.listingPrefix);
+    const changingSort =
+        listingPending &&
+        (keys.isPaged || keys.isSearch) &&
+        displayedKey.startsWith(keys.listingScope) &&
+        !displayedKey.startsWith(keys.sortPrefix);
+    return {
+        listingPending,
+        changingType,
+        changingSort,
+        keepListing: changingType || changingSort,
+    };
+}
+
 export function deriveDisplayDirectory(
     snapshot: DriveListingSnapshot,
     keys: DriveListingKeys,
@@ -310,7 +336,7 @@ export interface DriveListingController {
     restoreMarkedPage: (key: string, page: number, focusId: string) => void;
     dropItems: (
         matches: (item: DriveItem) => boolean,
-        options?: { clearSelection?: boolean },
+        options?: { clearSelection?: boolean; updateMarked?: boolean },
     ) => void;
     clearSelection: () => void;
     dispose: () => void;
@@ -368,7 +394,7 @@ export function createDriveListing(
         onClearSelection: clearSelection,
     });
 
-    const teardownActive = () => {
+    const teardownActive = (resetIdentity = true) => {
         clearTimeout(retryTimer);
         retryTimer = undefined;
         controller?.abort();
@@ -377,13 +403,18 @@ export function createDriveListing(
         pageSource = null;
         queue?.dispose();
         queue = null;
+        if (resetIdentity) {
+            activeQuery = null;
+            activeKeys = null;
+            loadedListing = null;
+        }
     };
 
     const startForQuery = (
         query: DriveListingQuery,
         keys: DriveListingKeys,
     ) => {
-        teardownActive();
+        teardownActive(false);
         activeQuery = query;
         activeKeys = keys;
 
@@ -404,16 +435,7 @@ export function createDriveListing(
 
         const localController = new AbortController();
         controller = localController;
-        const {
-            isPublic,
-            isSearch,
-            isRecent,
-            isPaged,
-            listingKey,
-            listingScope,
-            listingPrefix,
-            sortPrefix,
-        } = keys;
+        const { isPublic, isSearch, isRecent, isPaged, listingKey } = keys;
 
         const failed = (error: unknown, background: boolean) => {
             if (
@@ -435,17 +457,10 @@ export function createDriveListing(
             const status = error instanceof ApiError ? error.status : 0;
             const temporary =
                 !status || status === 408 || status === 429 || status >= 500;
-            const listingPending = snapshot.displayedKey !== listingKey;
-            const changingType =
-                isPaged &&
-                listingPending &&
-                snapshot.displayedKey.startsWith(listingPrefix);
-            const changingSort =
-                listingPending &&
-                (isPaged || isSearch) &&
-                snapshot.displayedKey.startsWith(listingScope) &&
-                !snapshot.displayedKey.startsWith(sortPrefix);
-            const keepListing = changingType || changingSort;
+            const { keepListing } = deriveListingTransition(
+                snapshot.displayedKey,
+                keys,
+            );
             if (keepListing && !background && temporary) {
                 patchSnapshot((current) => ({
                     ...current,
@@ -483,10 +498,10 @@ export function createDriveListing(
                 !background && restoredPosition !== query.positionKey
                     ? query.savedPage
                     : 0;
-            const changingType =
-                isPaged &&
-                snapshot.displayedKey !== listingKey &&
-                snapshot.displayedKey.startsWith(listingPrefix);
+            const { changingType } = deriveListingTransition(
+                snapshot.displayedKey,
+                keys,
+            );
             if (!background) loadedListing = null;
             patchSnapshot((current) => ({
                 ...current,
@@ -507,10 +522,7 @@ export function createDriveListing(
                               .filter(Boolean)
                               .at(-1) || "")
                         : query.path,
-                    sort:
-                        query.folderSort === "modified"
-                            ? "date"
-                            : query.folderSort,
+                    sort: apiSort(query.folderSort),
                     order: query.folderOrder,
                     type:
                         query.folderFilter === "all"
@@ -642,10 +654,7 @@ export function createDriveListing(
                         query.view,
                         {
                             q: query.scopedQuery,
-                            sort:
-                                query.markedSort === "modified"
-                                    ? "date"
-                                    : query.markedSort,
+                            sort: apiSort(query.markedSort),
                             order: query.markedOrder,
                             type:
                                 query.folderFilter === "all"
@@ -659,15 +668,13 @@ export function createDriveListing(
                         query.historicalItem,
                     );
                     if (!loaded) return false;
-                    return publish((current) => {
-                        displayedMarkedMutation = mutation;
-                        return current;
-                    });
+                    displayedMarkedMutation = mutation;
+                    return publish((current) => current);
                 }
                 const result = await transport.search(
                     query.path.slice(8),
                     query.searchOffset,
-                    query.searchSort === "modified" ? "date" : query.searchSort,
+                    apiSort(query.searchSort),
                     localController.signal,
                     query.searchOrder,
                 );
@@ -778,9 +785,11 @@ export function createDriveListing(
 
     const dropItems = (
         matches: (item: DriveItem) => boolean,
-        options?: { clearSelection?: boolean },
+        options?: { clearSelection?: boolean; updateMarked?: boolean },
     ) => {
-        marked.abort();
+        if (options?.updateMarked !== false) {
+            marked.drop(matches);
+        }
         patchSnapshot((current) => {
             const nextPages = removeRows(current.pages, matches);
             const nextContents = Object.fromEntries(
@@ -788,10 +797,9 @@ export function createDriveListing(
                     ([, item]) => !matches(item),
                 ),
             );
-            const nextMarkedPages = current.marked.pages.map((page) =>
-                page.filter((item) => !matches(item)),
+            const nextSearchItems = current.search.items.filter(
+                (item) => !matches(item),
             );
-            const markedChanged = current.marked.pages.length > 0;
             return {
                 ...current,
                 pages: nextPages,
@@ -799,15 +807,10 @@ export function createDriveListing(
                     ...current.plainDirectory,
                     contents: nextContents,
                 },
-                marked: markedChanged
-                    ? {
-                          ...current.marked,
-                          pages: nextMarkedPages,
-                          rows: nextMarkedPages.flat(),
-                          counts: null,
-                          pending: "refresh",
-                      }
-                    : current.marked,
+                search:
+                    nextSearchItems.length === current.search.items.length
+                        ? current.search
+                        : { ...current.search, items: nextSearchItems },
                 selectionReset: options?.clearSelection
                     ? current.selectionReset + 1
                     : current.selectionReset,

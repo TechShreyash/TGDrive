@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 import {
     buildAppUrl,
     clearPreviewLocation,
-    createMemoryLocationHost,
     listingPosition,
     navigateLocation,
     pushPreviewLocation,
@@ -11,7 +10,35 @@ import {
     searchHistoryOffset,
     searchHistoryOrigin,
     writeSearchOffset,
+    type LocationHost,
 } from "./location";
+
+function createMemoryLocationHost(
+    initialHref: string,
+    initialState: Record<string, unknown> = {},
+): LocationHost {
+    let href = initialHref;
+    let state: Record<string, unknown> = initialState;
+    return {
+        get href() {
+            return href;
+        },
+        get state() {
+            return state;
+        },
+        pushState(nextState, url) {
+            href = new URL(url, href).href;
+            state = nextState;
+        },
+        replaceState(nextState, url) {
+            href = new URL(url, href).href;
+            state = nextState;
+        },
+        back() {
+            /* Stubbed by tests when verifying back navigation. */
+        },
+    };
+}
 
 describe("Location URL and history.state synchronization", () => {
     it("parses drive views, trash path, shared paths, and settings sections", () => {

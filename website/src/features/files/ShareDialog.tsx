@@ -1,7 +1,7 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { PasswordInput } from "@mantine/core";
 import { Code, Copy, Link } from "lucide-react";
-import { api, errorMessage } from "../../shared/api";
+import { api } from "../../shared/api";
 import {
     dateTimeInputToISO,
     formatTimestamp,
@@ -12,6 +12,7 @@ import {
 import { ErrorNotice, FileIcon, Modal, Spinner } from "../../shared/components";
 import { embedUrl } from "../shares/embedLinks";
 import { shareUrl } from "../shares/SharesView";
+import { useDialogAction } from "./useDialogAction";
 
 export default function ShareDialog({
     item,
@@ -28,29 +29,8 @@ export default function ShareDialog({
     const [customExpiry, setCustomExpiry] = useState("");
     const [link, setLink] = useState("");
     const [expiry, setExpiry] = useState<string | null>(null);
-    const [busy, setBusy] = useState(false);
-    const running = useRef(false);
-    const [error, setError] = useState("");
+    const { busy, error, close, run } = useDialogAction(onClose);
     const isSharedFolder = item.type === "folder";
-
-    const close = () => {
-        if (!busy) onClose();
-    };
-
-    const run = async (task: () => Promise<void>) => {
-        if (running.current) return;
-        running.current = true;
-        setBusy(true);
-        setError("");
-        try {
-            await task();
-        } catch (cause) {
-            setError(errorMessage(cause));
-        } finally {
-            running.current = false;
-            setBusy(false);
-        }
-    };
 
     const copyLink = (url: string, embed = false) =>
         void run(async () => {
@@ -164,6 +144,7 @@ export default function ShareDialog({
                         <button
                             className="secondary-button"
                             type="button"
+                            disabled={busy}
                             onClick={close}
                         >
                             Cancel
@@ -233,7 +214,11 @@ export default function ShareDialog({
                     </p>
                     <ErrorNotice message={error} />
                     <div className="dialog-actions">
-                        <button className="secondary-button" onClick={close}>
+                        <button
+                            className="secondary-button"
+                            disabled={busy}
+                            onClick={close}
+                        >
                             Done
                         </button>
                     </div>

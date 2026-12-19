@@ -1,8 +1,8 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { Globe, Link, Magnet } from "lucide-react";
-import { errorMessage } from "../../shared/api";
 import { ErrorNotice, Modal, Spinner } from "../../shared/components";
 import { transfers } from "../transfers/transfers";
+import { useDialogAction } from "./useDialogAction";
 
 export default function RemoteImportDialog({
     type,
@@ -23,28 +23,7 @@ export default function RemoteImportDialog({
     const [requestId, setRequestId] = useState(() =>
         crypto.randomUUID().replaceAll("-", "_"),
     );
-    const [busy, setBusy] = useState(false);
-    const running = useRef(false);
-    const [error, setError] = useState("");
-
-    const close = () => {
-        if (!busy) onClose();
-    };
-
-    const run = async (task: () => Promise<void>) => {
-        if (running.current) return;
-        running.current = true;
-        setBusy(true);
-        setError("");
-        try {
-            await task();
-        } catch (cause) {
-            setError(errorMessage(cause));
-        } finally {
-            running.current = false;
-            setBusy(false);
-        }
-    };
+    const { busy, error, close, run } = useDialogAction(onClose);
 
     return (
         <Modal

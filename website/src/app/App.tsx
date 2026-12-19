@@ -65,6 +65,7 @@ import { needsDeviceUpload } from "../features/transfers/deviceUploadStatus";
 import {
     computeListingKeys,
     deriveDisplayDirectory,
+    deriveListingTransition,
     deriveLocalTypeRows,
     LISTING_RETRY_NOTICE,
 } from "../features/files/driveListing";
@@ -91,15 +92,16 @@ import {
 import Login from "./Login";
 import SharesView from "../features/shares/SharesView";
 import Preloads from "../features/performance/Preloads";
-import FileBrowser, { type FileFilter } from "../features/files/FileBrowser";
+import FileBrowser from "../features/files/FileBrowser";
+import type { FileFilter } from "../features/files/fileFilters";
 import {
     COMPACT_LAYOUT_QUERY,
     NAVIGATION_DRAWER_QUERY,
 } from "../shared/responsive";
-import { type FileSort } from "../features/files/SortMenu";
 import {
     DEFAULT_FILE_SORT,
     defaultSortOrder,
+    type FileSort,
     type SortOrder,
 } from "../features/files/fileSorting";
 import { isPublicExposureError } from "../features/files/PublicExposureNotice";
@@ -539,24 +541,37 @@ export default function App() {
     // A type filter belongs to the folder it was chosen in.
     const folderFilter =
         folderFilterState.path === folderKey ? folderFilterState.filter : "all";
-    const isRecent = view === "recent";
-    const isMarked = view === "trash" || view === "starred";
-    const isFiles = view === "files" || isMarked || isRecent;
-    const isPaged = (view === "files" && !isSearch) || isRecent;
-    const listingSort = isRecent
-        ? "modified"
-        : isSearch
-          ? searchSort
-          : isMarked
-            ? markedSort
-            : folderSort;
-    const listingOrder = isRecent
-        ? "desc"
-        : isSearch
-          ? searchOrder
-          : isMarked
-            ? markedOrder
-            : folderOrder;
+    const initialListingKeys = computeListingKeys({
+        view,
+        path: currentPath,
+        auth: location.auth,
+        authenticated,
+        recoveryOnly: Boolean(config.recovery_only),
+        publicShareLocked,
+        folderSort,
+        folderOrder,
+        markedSort,
+        markedOrder,
+        searchSort,
+        searchOrder,
+        searchOffset,
+        scopedQuery,
+        folderFilter,
+        savedPage: 0,
+        positionKey: location.position,
+        highlightId: location.highlightId,
+        historicalItem: "",
+    });
+    const {
+        isRecent,
+        isMarked,
+        isFiles,
+        isPaged,
+        listingSort,
+        listingOrder,
+        listingKey,
+        markedSelectionKey,
+    } = initialListingKeys;
     const matchesSavedListing =
         (location.position.sort === undefined ||
             location.position.sort === listingSort) &&
@@ -592,14 +607,7 @@ export default function App() {
         highlightId: location.highlightId,
         historicalItem,
     };
-    const listingKeys = computeListingKeys(listingQuery);
-    const {
-        listingScope,
-        sortPrefix,
-        listingPrefix,
-        listingKey,
-        markedSelectionKey,
-    } = listingKeys;
+    const listingKeys = initialListingKeys;
     const [toast, setToast] = useState<{
         message: string;
         error: boolean;
@@ -654,7 +662,8 @@ export default function App() {
     useLayoutEffect(() => {
         activeMarkedVisit.current = markedVisit;
     }, [markedVisit]);
-    const listingPending = displayedKey !== listingKey;
+    const { listingPending, changingType, changingSort, keepListing } =
+        deriveListingTransition(displayedKey, listingKeys);
     const showingMarked = !listingPending && marked.key === listingKey;
     useEffect(() => {
         if (isMarked && (!location.previewId || location.previewFromListing))
@@ -697,14 +706,6 @@ export default function App() {
         folderFilter,
         scopedQuery,
     ]);
-    const changingType =
-        isPaged && listingPending && displayedKey.startsWith(listingPrefix);
-    const changingSort =
-        listingPending &&
-        (isPaged || isSearch) &&
-        displayedKey.startsWith(listingScope) &&
-        !displayedKey.startsWith(sortPrefix);
-    const keepListing = changingType || changingSort;
     const localTypeRows = useMemo(
         () =>
             deriveLocalTypeRows(
@@ -864,7 +865,7 @@ export default function App() {
             auth = "",
             replace = false,
             state: Record<string, unknown> = {},
-            settingsSection = "cache",
+            settingsSection: "cache" | "transfers" | "regional" = "cache",
         ) => {
             clearTimeout(searchTimer.current);
             setLocation(
@@ -1404,9 +1405,13 @@ export default function App() {
                         .map((result) => result.path),
                 );
                 acceptedDeletion = accepted.size > 0;
-                listing.dropItems((item) => accepted.has(itemPath(item)), {
-                    clearSelection: acceptedDeletion && updateMarkedSelection(),
-                });
+                if (acceptedDeletion) {
+                    const updateMarked = updateMarkedSelection();
+                    listing.dropItems((item) => accepted.has(itemPath(item)), {
+                        clearSelection: updateMarked,
+                        updateMarked,
+                    });
+                }
                 transfers.trackDeletions(
                     (response.results || []).flatMap((result) =>
                         result.id
@@ -1560,7 +1565,7 @@ export default function App() {
         label: string;
         icon: typeof HardDrive;
         path?: string;
-        section?: string;
+        section?: "cache" | "transfers" | "regional";
     }) => {
         if (item.view === "logs" && (!configReady || demoReadOnly)) return null;
         const params = new URLSearchParams();
@@ -2646,15 +2651,7 @@ export default function App() {
                                         <SettingsPage
                                             demoMode={demoReadOnly}
                                             onNotice={notify}
-                                            category={
-                                                location.settingsSection ===
-                                                "transfers"
-                                                    ? "transfers"
-                                                    : location.settingsSection ===
-                                                        "regional"
-                                                      ? "regional"
-                                                      : "cache"
-                                            }
+                                            category={location.settingsSection}
                                             onSaved={(value) => {
                                                 setTimezone(value.timezone);
                                                 void loadConfig();

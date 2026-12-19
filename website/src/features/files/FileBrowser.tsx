@@ -74,8 +74,8 @@ import {
 } from "../../shared/types";
 import { api, MARKED_PAGE_SIZE } from "../../shared/api";
 import { shareExpired } from "../shares/SharesView";
-import { FileIcon, Spinner, fileKind } from "../../shared/components";
-import SortMenu, { type FileSort } from "./SortMenu";
+import { fileKind, FileIcon, Spinner } from "../../shared/components";
+import SortMenu from "./SortMenu";
 import FileThumbnail from "./FileThumbnail";
 import type { ReaderProgressMode } from "../previews/ReaderProgress";
 import {
@@ -93,8 +93,12 @@ import {
     DEFAULT_FILE_SORT,
     defaultSortOrder,
     sortDriveItems,
+    type FileSort,
     type SortOrder,
 } from "./fileSorting";
+import { filterGroup, type FileFilter } from "./fileFilters";
+export type { FileFilter };
+export { filterGroup };
 
 const contextAnchors = new WeakMap<
     HTMLDetailsElement,
@@ -184,7 +188,6 @@ function ItemActions({
     );
 }
 
-export type FileFilter = "all" | NodeType;
 const FILE_FILTERS: [FileFilter, string, typeof Folder | null][] = [
     ["all", "All", null],
     ["folder", "Folders", Folder],
@@ -230,15 +233,6 @@ const fileSelection = definePrimitive({
     slots: (slot) => ({ root: slot({}) }),
 });
 
-export function filterGroup(item: DriveItem): FileFilter {
-    const kind = fileKind(item.name, item.type === "folder");
-    if (kind === "folder") return "folder";
-    if (kind === "image" || kind === "video") return "media";
-    if (["pdf", "document", "book", "sheet", "slides"].includes(kind))
-        return "docs";
-    if (kind === "audio") return "audio";
-    return "other";
-}
 function rowDate(item: DriveItem, recent: boolean) {
     return (recent && item.active_at) || item.upload_date;
 }
@@ -691,12 +685,13 @@ export default function FileBrowser({
             row.scrollIntoView({
                 block: onReturnFocus ? "nearest" : "center",
             });
-            if (!onReturnFocus || !row.contains(document.activeElement))
+            if (!onReturnFocus || !row.contains(document.activeElement)) {
                 row.querySelector<HTMLButtonElement>(
                     ".item-name-button",
                 )?.focus({
                     preventScroll: true,
                 });
+            }
             onReturnFocus?.();
         });
         return () => cancelAnimationFrame(frame);
