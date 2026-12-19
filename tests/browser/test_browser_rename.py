@@ -39,7 +39,7 @@ def rename_dialog(page, name):
 
 def save_name(page, dialog, name):
     dialog.get_by_label("Name", exact=True).fill(name)
-    with page.expect_response("**/api/renameFileFolder") as saved:
+    with page.expect_response("**/api/v1/nodes/rename") as saved:
         dialog.get_by_role("button", name="Save Name", exact=True).click()
     assert saved.value.ok, saved.value.text()
     expect(dialog).not_to_be_visible()

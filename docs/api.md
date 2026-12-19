@@ -215,8 +215,10 @@ match. Match connection rows by `id`.
 | `GET /api/v1/shared/nodes` | Share | `auth` (1–512 characters) plus the same parameters as `/api/v1/nodes` | `{items, total, offset, next_cursor, share_home}` plus `folder` and `index` as above, without `starred`; breadcrumbs start at the shared folder; `private, no-store`. `403` invalid share, folder outside it or `around` item not in the folder; `409` during recovery; `422` bad paging |
 | `GET /api/v1/search` | Owner | `q` (1–255), `offset`, `limit` (`25`, `50` or `100`; default 50), `sort` (`name`, `date`, `size`), `order` | Word-start match, excludes Trash; ranks at most 1,000 candidates, not all global matches. `{items, total, capped, has_more, next_offset}`; `422` for other limits |
 | `GET /api/v1/trash` | Owner | Top-level Trash items, optional `q` | Pending deletions are hidden. See [Starred and Trash pagination](#starred-and-trash-pagination) |
-| `POST /api/createNewFolder` | Owner | `{"path", "name"}` | |
-| `POST /api/renameFileFolder` | Owner | `{"path", "name"}` | |
+| `POST /api/v1/folders` | Owner | `{"path", "name"}` | Creates a folder under `path` |
+| `POST /api/v1/nodes/rename` | Owner | `{"path", "name"}` | Renames a file (preserving extension) or folder |
+| `POST /api/createNewFolder` | Owner | `{"path", "name"}` | Compatibility adapter for `POST /api/v1/folders` |
+| `POST /api/renameFileFolder` | Owner | `{"path", "name"}` | Compatibility adapter for `POST /api/v1/nodes/rename` |
 | `POST /api/trashFileFolder` | Owner | `{"path", "trash": bool}` | No exposure check; prefer the bulk route |
 | `POST /api/deleteFileFolder` | Owner | `{"path"}` of a top-level Trash item | `202` with a deletion job ID |
 
