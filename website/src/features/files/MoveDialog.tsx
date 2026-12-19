@@ -1,0 +1,380 @@
+import { useEffect, useRef, useState } from "react";
+import { NativeSelect } from "@mantine/core";
+import { ArrowUp, ChevronRight, Folder, Move } from "lucide-react";
+import { api, ApiError, errorMessage } from "../../shared/api";
+import { itemPath, type DriveItem } from "../../shared/types";
+import { ErrorNotice, Modal, Spinner } from "../../shared/components";
+import {
+    breadcrumbsFromFolder,
+    initialMoveTrail,
+    initialSourceNames,
+    type BreadcrumbCrumb,
+} from "./dialogBreadcrumbs";
+import {
+    isPublicExposureError,
+    PUBLIC_EXPOSURE_MOVE_MESSAGE,
+    PublicExposureConfirmation,
+} from "./PublicExposureNotice";
+
+export default function MoveDialog({
+    items,
+    onClose,
+    onChanged,
+    onMoveComplete,
+}: {
+    items: DriveItem[];
+    onClose: () => void;
+    onChanged: () => void;
+    onMoveComplete?: (skipped: string[]) => void;
+}) {
+    const sameParent = items.every(
+        (item) => (item.path || "/") === (items[0]?.path || "/"),
+    );
+    const initialPath = sameParent ? items[0]?.path || "/" : "/";
+    const [path, setPath] = useState(initialPath);
+    const [folders, setFolders] = useState<DriveItem[]>([]);
+    const [trail, setTrail] = useState<BreadcrumbCrumb[]>(() =>
+        initialMoveTrail(items, initialPath),
+    );
+    const [source, setSource] = useState<string[]>(() =>
+        initialSourceNames(items, initialPath),
+    );
+    const [loading, setLoading] = useState(true);
+    const [listingFailed, setListingFailed] = useState(false);
+    const [destinationMissing, setDestinationMissing] = useState(false);
+    const [listingAttempt, setListingAttempt] = useState(0);
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState("");
+    const [conflict, setConflict] = useState("keep_both");
+    const [exposure, setExposure] = useState(false);
+    const [allow, setAllow] = useState(false);
+    const parent = trail.at(-2);
+    const atSource = sameParent && initialPath === path;
+    const destinationCrumb = useRef<HTMLButtonElement>(null);
+    const focusDestination = useRef(false);
+
+    const selectDestination = (next: BreadcrumbCrumb[]) => {
+        setLoading(true);
+        setFolders([]);
+        setError("");
+        setAllow(false);
+        setExposure(false);
+        const nextPath = next.at(-1)?.path ?? "/";
+        if (nextPath === path) setListingAttempt((attempt) => attempt + 1);
+        else focusDestination.current = true;
+        setPath(nextPath);
+        setTrail(next);
+    };
+
+    useEffect(() => {
+        if (!focusDestination.current) return;
+        focusDestination.current = false;
+        destinationCrumb.current?.focus({ preventScroll: true });
+    }, [path]);
+
+    useEffect(() => {
+        if (path !== initialPath || initialPath === "/") return;
+        let ignore = false;
+        void api
+            .nodes({ parent_id: initialPath, limit: 1, type: "folder" })
+            .then((result) => {
+                if (!ignore && result.folder?.breadcrumbs) {
+                    const resolved = breadcrumbsFromFolder(
+                        result.folder.breadcrumbs,
+                    );
+                    setSource(resolved.sourceNames);
+                    setTrail(resolved.trail);
+                }
+            })
+            .catch(() => {});
+        return () => {
+            ignore = true;
+        };
+    }, [initialPath, path]);
+
+    useEffect(() => {
+        let ignore = false;
+        setListingFailed(false);
+        setDestinationMissing(false);
+        setExposure(false);
+        setAllow(false);
+        void api
+            .folders(path)
+            .then((result) => {
+                if (!ignore) {
+                    setError("");
+                    setFolders(
+                        result.filter(
+                            (item) =>
+                                !items.some(
+                                    (selected) =>
+                                        itemPath(item) === itemPath(selected) ||
+                                        itemPath(item).startsWith(
+                                            itemPath(selected) + "/",
+                                        ),
+                                ),
+                        ),
+                    );
+                }
+            })
+            .catch((cause) => {
+                if (!ignore) {
+                    setListingFailed(true);
+                    const missing =
+                        cause instanceof ApiError && cause.status === 404;
+                    setDestinationMissing(missing);
+                    setError(
+                        missing
+                            ? "This destination is no longer available."
+                            : errorMessage(cause),
+                    );
+                }
+            })
+            .finally(() => {
+                if (!ignore) setLoading(false);
+            });
+        return () => {
+            ignore = true;
+        };
+    }, [path, items, listingAttempt]);
+
+    const move = async () => {
+        setBusy(true);
+        setError("");
+        try {
+            const result = await api.move(
+                items.map(itemPath),
+                path,
+                conflict,
+                allow,
+            );
+            const failed = result.results?.filter(
+                (entry) => entry.error || entry.status === "error",
+            );
+            if (failed?.length)
+                throw new Error(
+                    failed.length +
+                        " item(s) could not be moved. " +
+                        (failed[0].error || "Refresh and try again."),
+                );
+            if (onMoveComplete) {
+                const names = new Map(
+                    items.map((item) => [itemPath(item), item.name]),
+                );
+                const skipped = (result.results ?? [])
+                    .filter((item) => item.status === "skipped")
+                    .map((item) => names.get(item.path) ?? item.path);
+                if (
+                    skipped.length &&
+                    !result.results?.some((item) => item.status === "moved")
+                ) {
+                    setError(
+                        "Skipped existing items: " + skipped.join(", ") + ".",
+                    );
+                    return;
+                }
+                onMoveComplete(skipped);
+            } else {
+                onChanged();
+            }
+        } catch (cause) {
+            if (isPublicExposureError(cause)) {
+                setExposure(true);
+                setError(PUBLIC_EXPOSURE_MOVE_MESSAGE);
+            } else if (cause instanceof ApiError && cause.status === 404) {
+                try {
+                    await api.nodes({
+                        parent_id: path,
+                        limit: 1,
+                        type: "folder",
+                    });
+                    setError(errorMessage(cause));
+                } catch (checkError) {
+                    if (
+                        checkError instanceof ApiError &&
+                        checkError.status === 404
+                    ) {
+                        setListingFailed(true);
+                        setDestinationMissing(true);
+                        setFolders([]);
+                        setExposure(false);
+                        setAllow(false);
+                        setError("This destination is no longer available.");
+                    } else setError(errorMessage(cause));
+                }
+            } else setError(errorMessage(cause));
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    return (
+        <Modal
+            title={
+                "Move " +
+                (items.length === 1
+                    ? "“" + items[0].name + "”"
+                    : items.length + " items")
+            }
+            initialFocus=".move-up, .move-breadcrumbs [aria-current]"
+            onClose={() => {
+                if (!busy) onClose();
+            }}
+        >
+            <dl className="move-source">
+                <dt>From</dt>
+                <dd>{sameParent ? source.join(" / ") : "Different folders"}</dd>
+            </dl>
+            <div className="move-destination-label">Destination</div>
+            <nav
+                className="move-breadcrumbs"
+                aria-label="Destination breadcrumb"
+            >
+                {trail.map((crumb, index) => (
+                    <button
+                        key={crumb.path}
+                        ref={
+                            index === trail.length - 1
+                                ? destinationCrumb
+                                : undefined
+                        }
+                        className="text-button"
+                        aria-current={
+                            index === trail.length - 1 ? "location" : undefined
+                        }
+                        disabled={busy}
+                        onClick={() => {
+                            if (crumb.path !== path)
+                                selectDestination(trail.slice(0, index + 1));
+                        }}
+                    >
+                        {index > 0 && (
+                            <ChevronRight size={13} aria-hidden="true" />
+                        )}
+                        <span>{crumb.name}</span>
+                    </button>
+                ))}
+            </nav>
+            {parent && (
+                <button
+                    type="button"
+                    className="text-button move-up"
+                    disabled={busy}
+                    onClick={() => selectDestination(trail.slice(0, -1))}
+                >
+                    <ArrowUp size={16} aria-hidden="true" />
+                    <span>Up to {parent.name}</span>
+                </button>
+            )}
+            {atSource && !loading && folders.length > 0 && (
+                <p className="move-folder-status muted">
+                    These items are already here. Choose another folder.
+                </p>
+            )}
+            <div
+                className={
+                    folders.length || loading
+                        ? "folder-picker move-folders"
+                        : "move-folder-status"
+                }
+                aria-busy={loading}
+            >
+                {loading ? (
+                    <p>
+                        <Spinner /> Loading folders…
+                    </p>
+                ) : listingFailed ? (
+                    <ErrorNotice message={error} />
+                ) : folders.length ? (
+                    folders.map((folder) => (
+                        <button
+                            key={folder.id}
+                            disabled={busy}
+                            onClick={() =>
+                                selectDestination([
+                                    ...trail,
+                                    {
+                                        path: itemPath(folder),
+                                        name: folder.name,
+                                    },
+                                ])
+                            }
+                        >
+                            <Folder size={19} />
+                            <span>{folder.name}</span>
+                            <ChevronRight size={17} />
+                        </button>
+                    ))
+                ) : (
+                    <p className="muted">
+                        {atSource
+                            ? "These items are already here. Choose another folder."
+                            : "This folder has no subfolders."}
+                    </p>
+                )}
+            </div>
+            {!listingFailed && (
+                <NativeSelect
+                    className="move-conflict"
+                    label="If a name already exists"
+                    value={conflict}
+                    disabled={busy}
+                    data={[
+                        { value: "keep_both", label: "Keep both" },
+                        { value: "skip", label: "Skip existing" },
+                    ]}
+                    description={
+                        conflict === "keep_both"
+                            ? "Add a number to the moved item’s name."
+                            : "Leave matching items in their original folder."
+                    }
+                    onChange={(event) => setConflict(event.currentTarget.value)}
+                />
+            )}
+            {!listingFailed && <ErrorNotice message={error} />}
+            {exposure && (
+                <PublicExposureConfirmation
+                    checked={allow}
+                    label="I understand that files moved here may become public."
+                    onChange={setAllow}
+                />
+            )}
+            <div className="dialog-actions">
+                <button
+                    className="secondary-button"
+                    onClick={onClose}
+                    disabled={busy}
+                >
+                    Cancel
+                </button>
+                {listingFailed && !loading ? (
+                    <button
+                        type="button"
+                        className="primary-button"
+                        onClick={() => {
+                            selectDestination(
+                                destinationMissing ? trail.slice(0, 1) : trail,
+                            );
+                            if (!destinationMissing)
+                                destinationCrumb.current?.focus();
+                        }}
+                    >
+                        {destinationMissing && path !== "/"
+                            ? "Choose another folder"
+                            : "Try again"}
+                    </button>
+                ) : (
+                    <button
+                        className="primary-button"
+                        disabled={
+                            busy || loading || atSource || (exposure && !allow)
+                        }
+                        onClick={() => void move()}
+                    >
+                        {busy ? <Spinner /> : <Move size={16} />} Move Here
+                    </button>
+                )}
+            </div>
+        </Modal>
+    );
+}

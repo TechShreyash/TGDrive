@@ -691,9 +691,12 @@ export default function FileBrowser({
             row.scrollIntoView({
                 block: onReturnFocus ? "nearest" : "center",
             });
-            row.querySelector<HTMLButtonElement>(".item-name-button")?.focus({
-                preventScroll: true,
-            });
+            if (!onReturnFocus || !row.contains(document.activeElement))
+                row.querySelector<HTMLButtonElement>(
+                    ".item-name-button",
+                )?.focus({
+                    preventScroll: true,
+                });
             onReturnFocus?.();
         });
         return () => cancelAnimationFrame(frame);

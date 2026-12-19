@@ -1,0 +1,418 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+    ApiError,
+    type MarkedCounts,
+    type MarkedQuery,
+    type MarkedView,
+} from "../../shared/api";
+import type {
+    DriveItem,
+    NodePage,
+    NodeQuery,
+    SearchResults,
+} from "../../shared/types";
+import {
+    computeListingKeys,
+    createDriveListing,
+    deriveDisplayDirectory,
+    type DriveListingQuery,
+    type DriveListingTransport,
+} from "./driveListing";
+
+function makeItem(
+    id: string,
+    name = id,
+    type: "file" | "folder" = "file",
+): DriveItem {
+    return {
+        id,
+        name,
+        path: "/",
+        type,
+        size: type === "file" ? 10 : undefined,
+    };
+}
+
+function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+    });
+    return { promise, resolve, reject };
+}
+
+function baseQuery(
+    overrides: Partial<DriveListingQuery> = {},
+): DriveListingQuery {
+    return {
+        view: "files",
+        path: "/",
+        auth: "",
+        authenticated: true,
+        recoveryOnly: false,
+        publicShareLocked: false,
+        folderSort: "name",
+        folderOrder: "asc",
+        markedSort: "name",
+        markedOrder: "asc",
+        searchSort: "name",
+        searchOrder: "asc",
+        searchOffset: 0,
+        scopedQuery: "",
+        folderFilter: "all",
+        savedPage: 0,
+        positionKey: { page: 0 },
+        highlightId: "",
+        historicalItem: "",
+        ...overrides,
+    };
+}
+
+function fakeTransport(
+    overrides: Partial<DriveListingTransport> = {},
+): DriveListingTransport {
+    return {
+        nodes: vi.fn(async (): Promise<NodePage> => ({
+            items: [],
+            total: 0,
+            offset: 0,
+            next_cursor: null,
+            folder: {
+                ...makeItem("root", "My Files", "folder"),
+                breadcrumbs: [],
+            },
+        })),
+        recent: vi.fn(async () => ({ items: [], next_cursor: null })),
+        sharedNodes: vi.fn(async (): Promise<NodePage> => ({
+            items: [],
+            total: 0,
+            offset: 0,
+            next_cursor: null,
+        })),
+        search: vi.fn(async (): Promise<SearchResults> => ({
+            query: "",
+            items: [],
+            total: 0,
+            has_more: false,
+            next_offset: null,
+        })),
+        markedPage: vi.fn(async () => ({
+            items: [],
+            next_cursor: null,
+            revision: 1,
+        })),
+        markedCounts: vi.fn(async (): Promise<MarkedCounts> => ({
+            total: 0,
+            type_counts: {},
+        })),
+        ...overrides,
+    };
+}
+
+describe("DriveListing controller", () => {
+    it("loads folder pages, fetches sparse pages on demand, and looks up around/preview items", async () => {
+        const items = Array.from({ length: 250 }, (_, index) =>
+            makeItem(`f-${index}`, `file-${index}.txt`),
+        );
+        const nodes = vi.fn(async (query: NodeQuery): Promise<NodePage> => {
+            if (query.around) {
+                const idx = items.findIndex((row) => row.id === query.around);
+                return {
+                    items: idx >= 0 ? [items[idx]] : [],
+                    index: idx >= 0 ? idx : undefined,
+                    total: items.length,
+                    offset: 0,
+                    next_cursor: null,
+                };
+            }
+            const start = query.cursor
+                ? Number(query.cursor)
+                : (query.offset ?? 0);
+            const end = Math.min(items.length, start + query.limit);
+            return {
+                items: items.slice(start, end),
+                total: items.length,
+                offset: query.offset ?? 0,
+                next_cursor: end < items.length ? String(end) : null,
+                folder: {
+                    ...makeItem("root", "My Files", "folder"),
+                    breadcrumbs: [],
+                },
+            };
+        });
+        const listing = createDriveListing(fakeTransport({ nodes }));
+        listing.syncQuery(baseQuery());
+        await vi.waitFor(() =>
+            expect(listing.getSnapshot().loading).toBe(false),
+        );
+        const snap = listing.getSnapshot();
+        const dir = deriveDisplayDirectory(
+            snap,
+            computeListingKeys(baseQuery()),
+            false,
+        );
+        expect(snap.pages.total).toBe(250);
+        expect(snap.pages.loaded).toBe(200);
+        expect(snap.pages.cursor).toBe("200");
+        expect(dir.contents["f-0"]?.name).toBe("file-0.txt");
+
+        await listing.ensurePage(2);
+        expect(listing.getSnapshot().pages.rows[249]?.id).toBe("f-249");
+        expect(listing.getSnapshot().pages.loaded).toBe(250);
+
+        expect(await listing.fetchAround("f-210")).toBe(210);
+        expect((await listing.lookupItem("f-215"))?.id).toBe("f-215");
+        listing.dispose();
+    });
+
+    it("loads search results and resets offset when a later page is empty", async () => {
+        const onSearchOffsetReset = vi.fn();
+        const search = vi
+            .fn<DriveListingTransport["search"]>()
+            .mockResolvedValueOnce({
+                query: "report",
+                items: [],
+                total: 0,
+                has_more: false,
+                capped: true,
+                next_offset: null,
+            });
+        const listing = createDriveListing(fakeTransport({ search }), {
+            onSearchOffsetReset,
+        });
+        listing.syncQuery(
+            baseQuery({
+                path: "/search_report",
+                searchOffset: 100,
+                searchSort: "size",
+                searchOrder: "desc",
+            }),
+        );
+        await vi.waitFor(() =>
+            expect(listing.getSnapshot().loading).toBe(false),
+        );
+        expect(search).toHaveBeenCalledWith(
+            "report",
+            100,
+            "size",
+            expect.any(AbortSignal),
+            "desc",
+        );
+        expect(listing.getSnapshot().search.capped).toBe(true);
+        expect(onSearchOffsetReset).toHaveBeenCalledOnce();
+        listing.dispose();
+    });
+
+    it("pages Starred in server order, loads exact counts, and leaves visited pages intact on background refresh", async () => {
+        const page1 = [makeItem("s-1"), makeItem("s-2")];
+        const page2 = [makeItem("s-3")];
+        const markedPage = vi.fn<DriveListingTransport["markedPage"]>(
+            async (
+                _view: MarkedView,
+                query: MarkedQuery & { cursor?: string },
+            ) =>
+                query.cursor === "c2"
+                    ? { items: page2, next_cursor: null, revision: 7 }
+                    : { items: page1, next_cursor: "c2", revision: 7 },
+        );
+        const markedCounts = vi.fn<DriveListingTransport["markedCounts"]>(
+            async () => ({
+                total: 3,
+                type_counts: { other: 3 },
+            }),
+        );
+        const listing = createDriveListing(
+            fakeTransport({ markedPage, markedCounts }),
+        );
+        listing.syncQuery(
+            baseQuery({
+                view: "starred",
+                path: "/",
+                markedSort: "modified",
+                markedOrder: "desc",
+                scopedQuery: "foo",
+            }),
+        );
+        await vi.waitFor(() =>
+            expect(listing.getSnapshot().marked.counts?.total).toBe(3),
+        );
+        expect(markedPage).toHaveBeenCalledWith(
+            "starred",
+            { q: "foo", sort: "date", order: "desc", type: undefined },
+            expect.any(AbortSignal),
+        );
+        expect(markedCounts).toHaveBeenCalledWith(
+            "starred",
+            { q: "foo", type: undefined, revision: 7 },
+            expect.any(AbortSignal),
+        );
+        await listing.nextMarkedPage();
+        expect(listing.getSnapshot().marked.page).toBe(1);
+        expect(listing.getSnapshot().marked.pages).toHaveLength(2);
+
+        // Ordinary background reload keeps visited pages in place (ADR 0001).
+        markedPage.mockClear();
+        const bgOk = await listing.reload();
+        expect(bgOk).toBe(true);
+        expect(markedPage).not.toHaveBeenCalled();
+        expect(listing.getSnapshot().marked.page).toBe(1);
+
+        // Confirmed catalog change refreshes page 1 automatically without external markedMutation hooks.
+        const changedOk = await listing.reload({ catalogChanged: true });
+        expect(changedOk).toBe(true);
+        expect(markedPage).toHaveBeenCalledTimes(1);
+        expect(markedPage.mock.calls[0][1]).not.toHaveProperty("cursor");
+        expect(listing.getSnapshot().marked.page).toBe(0);
+        listing.dispose();
+    });
+
+    it("refreshes page one automatically on MARKED_CURSOR_STALE and clears selection on success", async () => {
+        const firstPage1 = [makeItem("t-1")];
+        const refreshedPage1 = [makeItem("t-99")];
+        const markedPage = vi
+            .fn<DriveListingTransport["markedPage"]>()
+            .mockResolvedValueOnce({
+                items: firstPage1,
+                next_cursor: "c2",
+                revision: 1,
+            })
+            .mockRejectedValueOnce(
+                new ApiError("Stale cursor", 409, "MARKED_CURSOR_STALE"),
+            )
+            .mockResolvedValueOnce({
+                items: refreshedPage1,
+                next_cursor: null,
+                revision: 2,
+            });
+        const listing = createDriveListing(fakeTransport({ markedPage }));
+        listing.syncQuery(baseQuery({ view: "trash", path: "/trash" }));
+        await vi.waitFor(() =>
+            expect(listing.getSnapshot().marked.pages[0]?.[0]?.id).toBe("t-1"),
+        );
+        const beforeReset = listing.getSnapshot().selectionReset;
+
+        await listing.nextMarkedPage();
+        expect(listing.getSnapshot().marked.pages[0]?.[0]?.id).toBe("t-99");
+        expect(listing.getSnapshot().marked.page).toBe(0);
+        expect(listing.getSnapshot().marked.retryRefresh).toBe(false);
+        expect(listing.getSnapshot().selectionReset).toBe(beforeReset + 1);
+        listing.dispose();
+    });
+
+    it("retains current page and offers retry if stale page-one refresh fails", async () => {
+        const markedPage = vi
+            .fn<DriveListingTransport["markedPage"]>()
+            .mockResolvedValueOnce({
+                items: [makeItem("t-1")],
+                next_cursor: "c2",
+                revision: 1,
+            })
+            .mockRejectedValueOnce(
+                new ApiError("Stale cursor", 409, "MARKED_CURSOR_STALE"),
+            )
+            .mockRejectedValueOnce(new ApiError("Server unavailable", 503))
+            .mockResolvedValueOnce({
+                items: [makeItem("t-2")],
+                next_cursor: null,
+                revision: 2,
+            });
+        const listing = createDriveListing(fakeTransport({ markedPage }));
+        listing.syncQuery(baseQuery({ view: "trash", path: "/trash" }));
+        await vi.waitFor(() =>
+            expect(listing.getSnapshot().marked.pages[0]?.[0]?.id).toBe("t-1"),
+        );
+        const beforeReset = listing.getSnapshot().selectionReset;
+
+        await listing.nextMarkedPage();
+        expect(listing.getSnapshot().marked.pages[0]?.[0]?.id).toBe("t-1");
+        expect(listing.getSnapshot().marked.retryRefresh).toBe(true);
+        expect(listing.getSnapshot().marked.error).toContain(
+            "Server unavailable",
+        );
+        expect(listing.getSnapshot().selectionReset).toBe(beforeReset);
+
+        // Clicking Next retries the refresh and clears selection when the new page 1 arrives.
+        await listing.nextMarkedPage();
+        expect(listing.getSnapshot().marked.pages[0]?.[0]?.id).toBe("t-2");
+        expect(listing.getSnapshot().marked.retryRefresh).toBe(false);
+        expect(listing.getSnapshot().marked.error).toBe("");
+        expect(listing.getSnapshot().selectionReset).toBe(beforeReset + 1);
+        listing.dispose();
+    });
+
+    it("cancels pending Next when going back to a cached previous page", async () => {
+        const pendingPage3 = deferred<
+            Pick<NodePage, "items" | "next_cursor"> & { revision: number }
+        >();
+        let page3Signal: AbortSignal | undefined;
+        const markedPage = vi.fn<DriveListingTransport["markedPage"]>(
+            async (_view, query, signal) => {
+                if (!query.cursor)
+                    return {
+                        items: [makeItem("p1")],
+                        next_cursor: "c2",
+                        revision: 1,
+                    };
+                if (query.cursor === "c2")
+                    return {
+                        items: [makeItem("p2")],
+                        next_cursor: "c3",
+                        revision: 1,
+                    };
+                page3Signal = signal;
+                return pendingPage3.promise;
+            },
+        );
+        const listing = createDriveListing(fakeTransport({ markedPage }));
+        listing.syncQuery(baseQuery({ view: "starred", path: "/" }));
+        await vi.waitFor(() =>
+            expect(listing.getSnapshot().marked.pages).toHaveLength(1),
+        );
+        await listing.nextMarkedPage();
+        expect(listing.getSnapshot().marked.page).toBe(1);
+
+        const nextPromise = listing.nextMarkedPage();
+        await vi.waitFor(() => expect(page3Signal).toBeDefined());
+        listing.previousMarkedPage();
+        expect(page3Signal?.aborted).toBe(true);
+        expect(listing.getSnapshot().marked.page).toBe(0);
+        expect(listing.getSnapshot().marked.pending).toBeNull();
+        pendingPage3.resolve({
+            items: [makeItem("p3")],
+            next_cursor: null,
+            revision: 1,
+        });
+        await nextPromise;
+        expect(listing.getSnapshot().marked.page).toBe(0);
+        expect(listing.getSnapshot().marked.pages).toHaveLength(2);
+        listing.dispose();
+    });
+
+    it("drops items across marked and folder listings and clears selection when requested", async () => {
+        const markedPage = vi.fn<DriveListingTransport["markedPage"]>(
+            async () => ({
+                items: [makeItem("a"), makeItem("b")],
+                next_cursor: null,
+                revision: 1,
+            }),
+        );
+        const listing = createDriveListing(fakeTransport({ markedPage }));
+        listing.syncQuery(baseQuery({ view: "starred", path: "/" }));
+        await vi.waitFor(() =>
+            expect(listing.getSnapshot().marked.rows.map((r) => r.id)).toEqual([
+                "a",
+                "b",
+            ]),
+        );
+        const beforeReset = listing.getSnapshot().selectionReset;
+        listing.dropItems((item) => item.id === "a", { clearSelection: true });
+        expect(listing.getSnapshot().marked.rows.map((r) => r.id)).toEqual([
+            "b",
+        ]);
+        expect(listing.getSnapshot().marked.counts).toBeNull();
+        expect(listing.getSnapshot().selectionReset).toBe(beforeReset + 1);
+        listing.dispose();
+    });
+});

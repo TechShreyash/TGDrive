@@ -272,3 +272,27 @@ describe("transfer task API", () => {
         );
     });
 });
+
+describe("folder mutation API", () => {
+    it("uses /api/v1/folders and /api/v1/nodes/rename", async () => {
+        const fetcher = vi.fn(async () => Response.json({ status: "ok" }));
+        vi.stubGlobal("fetch", fetcher);
+
+        await api.folder("/", "Projects");
+        await api.rename("/abc", "Archive");
+
+        const calls = fetcher.mock.calls as unknown as [string, RequestInit][];
+        expect(calls[0][0]).toBe("/api/v1/folders");
+        expect(calls[0][1].method).toBe("POST");
+        expect(JSON.parse(calls[0][1].body as string)).toEqual({
+            path: "/",
+            name: "Projects",
+        });
+        expect(calls[1][0]).toBe("/api/v1/nodes/rename");
+        expect(calls[1][1].method).toBe("POST");
+        expect(JSON.parse(calls[1][1].body as string)).toEqual({
+            path: "/abc",
+            name: "Archive",
+        });
+    });
+});

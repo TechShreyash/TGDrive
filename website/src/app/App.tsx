@@ -50,15 +50,10 @@ import {
 import { api, ApiError, errorMessage } from "../shared/api";
 import { useShareOpen } from "../features/shares/useShareOpen";
 import SharedUnlock from "../features/shares/SharedUnlock";
-import { publicShareFailure } from "../features/shares/shareOutcome";
 import {
-    itemLink,
     itemPath,
-    formatBytes,
     setTimezone,
     type DriveItem,
-    type Directory,
-    type NodeQuery,
     type View,
 } from "../shared/types";
 import { transfers, type Transfer } from "../features/transfers/transfers";
@@ -68,22 +63,25 @@ import {
 } from "../features/transfers/transferTasks";
 import { needsDeviceUpload } from "../features/transfers/deviceUploadStatus";
 import {
-    createListingRefreshQueue,
-    reconcileDirectory,
-    reconcileDriveItems,
-} from "../features/files/listingUpdates";
+    computeListingKeys,
+    deriveDisplayDirectory,
+    deriveLocalTypeRows,
+    LISTING_RETRY_NOTICE,
+} from "../features/files/driveListing";
+import { useDriveListing } from "../features/files/useDriveListing";
+import { folderComplete } from "../features/files/folderPages";
 import {
-    applyPage,
-    emptyFolderPages,
-    folderComplete,
-    loadPrefix,
-    pageRequest,
-    reconcilePages,
-    removeRows,
-    type FetchPage,
-    type FolderPages,
-} from "../features/files/folderPages";
-import { useMarkedListing } from "../features/files/useMarkedListing";
+    browserLocation,
+    clearPreviewLocation,
+    defaultLocationHost,
+    listingPosition,
+    navigateLocation,
+    pushPreviewLocation,
+    rememberListing,
+    searchHistoryOffset,
+    searchHistoryOrigin,
+    writeSearchOffset,
+} from "./location";
 import {
     ErrorNotice,
     Modal,
@@ -93,20 +91,18 @@ import {
 import Login from "./Login";
 import SharesView from "../features/shares/SharesView";
 import Preloads from "../features/performance/Preloads";
-import FileBrowser, {
-    filterGroup,
-    type FileFilter,
-} from "../features/files/FileBrowser";
+import FileBrowser, { type FileFilter } from "../features/files/FileBrowser";
 import {
     COMPACT_LAYOUT_QUERY,
     NAVIGATION_DRAWER_QUERY,
 } from "../shared/responsive";
-import { SORT_OPTIONS, type FileSort } from "../features/files/SortMenu";
+import { type FileSort } from "../features/files/SortMenu";
 import {
     DEFAULT_FILE_SORT,
     defaultSortOrder,
     type SortOrder,
 } from "../features/files/fileSorting";
+import { isPublicExposureError } from "../features/files/PublicExposureNotice";
 import ActionDialog, {
     type ActionDialogState,
 } from "../features/files/ActionDialog";
@@ -163,94 +159,6 @@ const ChannelBackup = lazy(() =>
     import("../features/backup/ChannelBackup").catch(ownerPageUnavailable),
 );
 
-interface ListingPosition {
-    page: number;
-    focus: string;
-    sort?: FileSort;
-    order?: SortOrder;
-    filter?: FileFilter;
-    query: string;
-}
-
-function listingPosition(): ListingPosition {
-    const position = window.history.state?.tgdriveListing;
-    return {
-        page:
-            Number.isSafeInteger(position?.page) && position.page >= 0
-                ? position.page
-                : 0,
-        focus: typeof position?.focus === "string" ? position.focus : "",
-        sort: SORT_OPTIONS.find(({ value }) => value === position?.sort)?.value,
-        order:
-            position?.order === "asc" || position?.order === "desc"
-                ? position.order
-                : undefined,
-        filter: ["all", "folder", "media", "docs", "audio", "other"].find(
-            (value): value is FileFilter => value === position?.filter,
-        ),
-        query: typeof position?.query === "string" ? position.query : "",
-    };
-}
-
-function rememberListing(update: Partial<ListingPosition>) {
-    const current = listingPosition();
-    if (
-        Object.entries(update).every(
-            ([key, value]) => current[key as keyof ListingPosition] === value,
-        )
-    )
-        return;
-    const next = { ...current, ...update };
-    if (next.page !== current.page && update.focus === undefined)
-        next.focus = "";
-    window.history.replaceState(
-        { ...window.history.state, tgdriveListing: next },
-        "",
-    );
-}
-
-function getLocation() {
-    const url = new URL(window.location.href);
-    const path = url.searchParams.get("path") || "/";
-    const requested = url.searchParams.get("view");
-    const section = url.searchParams.get("section");
-    const view: View = path.startsWith("/share_")
-        ? "files"
-        : path === "/trash"
-          ? "trash"
-          : [
-                  "activity",
-                  "logs",
-                  "recent",
-                  "starred",
-                  "shares",
-                  "connections",
-                  "storage",
-                  "settings",
-                  "preloads",
-                  "performance",
-              ].includes(requested || "")
-            ? (requested as View)
-            : "files";
-    return {
-        path,
-        auth: url.searchParams.get("auth") || "",
-        view,
-        settingsSection: ["cache", "transfers", "regional"].includes(
-            section || "",
-        )
-            ? section!
-            : "cache",
-        previewId: url.searchParams.get("preview") || "",
-        previewFromListing: window.history.state?.tgdrivePreview === true,
-        position: listingPosition(),
-        returningToListing: false,
-        highlightId:
-            typeof window.history.state?.tgdriveHighlight === "string"
-                ? window.history.state.tgdriveHighlight
-                : "",
-    };
-}
 const TOOLS_NAVIGATION = {
     label: "Tools and settings",
     links: [
@@ -290,28 +198,11 @@ const DRIVE_NAVIGATION = [
     TOOLS_NAVIGATION,
 ] as const;
 const ROOT_CRUMB = { path: "/", name: "My Files" };
-function folderDirectory(pages: FolderPages): Directory {
-    const folder = pages.folder;
-    return {
-        name: folder?.name,
-        read_only: folder?.read_only,
-        breadcrumbs: folder?.breadcrumbs,
-        contents: Object.fromEntries(
-            pages.rows.flatMap((item) => (item ? [[item.id, item]] : [])),
-        ),
-    };
-}
 const SETTINGS_SECTIONS = [
     { section: "cache", label: "Cache", icon: Database },
     { section: "transfers", label: "Transfer limits", icon: Gauge },
     { section: "regional", label: "Timezone", icon: Globe },
 ] as const;
-function searchHistoryOffset() {
-    const value = window.history.state?.tgdriveSearchOffset;
-    return Number.isSafeInteger(value) && value >= 0 && value % 100 === 0
-        ? value
-        : 0;
-}
 function handleLocalLink(event: MouseEvent<HTMLAnchorElement>) {
     if (
         event.defaultPrevented ||
@@ -328,7 +219,7 @@ function handleLocalLink(event: MouseEvent<HTMLAnchorElement>) {
 }
 
 export default function App() {
-    const [location, setLocation] = useState(getLocation);
+    const [location, setLocation] = useState(browserLocation);
     const [authenticated, setAuthenticated] = useState<boolean | null>(null);
     const [admissionPaused, setAdmissionPaused] = useState(false);
     const [telegramWarning, setTelegramWarning] = useState<{
@@ -368,26 +259,6 @@ export default function App() {
             setConfigLoad("error");
         }
     }, []);
-    const [plainDirectory, setDirectory] = useState<Directory>({
-        contents: {},
-    });
-    const [pages, setPages] = useState<FolderPages>(emptyFolderPages);
-    // Rows and errors are displayed only under the listing that produced them.
-    const [displayedKey, setDisplayedKey] = useState("");
-    const [filterFailure, setFilterFailure] = useState("");
-    const [pageError, setPageError] = useState("");
-    const pagesRef = useRef(pages);
-    pagesRef.current = pages;
-    // The current folder listing's page fetcher; null while it first loads.
-    const pageSource = useRef<{
-        fetch: FetchPage;
-        pending: Set<string>;
-        onError: (error: unknown) => void;
-    } | null>(null);
-    const folderPage = useRef(0);
-    const marked = useMarkedListing();
-    const loadMarked = marked.load;
-    const restoreVisitedMarkedPage = marked.restoreVisitedPage;
     const [[markedSort, markedOrder], setMarkedSort] = useState<
         [FileSort, SortOrder]
     >(() => [
@@ -407,11 +278,6 @@ export default function App() {
         path: location.view + location.path + location.auth,
         filter: location.position.filter ?? "all",
     }));
-    const [loading, setLoading] = useState(true);
-    const [loadFailure, setLoadFailure] = useState<{
-        message: string;
-        unavailable?: boolean;
-    } | null>(null);
     const [lockedShare, setLockedShare] = useState("");
     const [refresh, setRefresh] = useState(0);
     const [metadataRefresh, setMetadataRefresh] = useState(0);
@@ -428,19 +294,14 @@ export default function App() {
     });
     const scopedQuery =
         scopedSearch.view === location.view ? scopedSearch.query : "";
-    const [searchOffset, setSearchOffset] = useState(searchHistoryOffset);
+    const [searchOffset, setSearchOffset] = useState(() =>
+        searchHistoryOffset(),
+    );
     const [searchSort, setSearchSort] = useState<FileSort>(
         location.position.sort ?? DEFAULT_FILE_SORT,
     );
     const [searchOrder, setSearchOrder] = useState<SortOrder>(
         location.position.order ?? defaultSortOrder(DEFAULT_FILE_SORT),
-    );
-    const [displayedSearchOffset, setDisplayedSearchOffset] = useState(0);
-    const [searchMore, setSearchMore] = useState(false);
-    const [searchCapped, setSearchCapped] = useState(false);
-    const [searchItems, setSearchItems] = useState<DriveItem[]>([]);
-    const [nextSearchOffset, setNextSearchOffset] = useState<number | null>(
-        null,
     );
     const searchInput = useRef<HTMLInputElement>(null);
     const searchTrigger = useRef<HTMLButtonElement>(null);
@@ -460,16 +321,8 @@ export default function App() {
     const searchComposing = useRef(false);
     const pendingRemovals = useRef(new Set<string>());
     const ownSearchNavigation = useRef<string | null>(null);
-    const searchOrigin = useRef<string | null>(
-        typeof window.history.state?.tgdriveSearchOrigin === "string"
-            ? window.history.state.tgdriveSearchOrigin
-            : null,
-    );
+    const searchOrigin = useRef<string | null>(searchHistoryOrigin());
     const lastFolder = useRef("/");
-    const [toast, setToast] = useState<{
-        message: string;
-        error: boolean;
-    } | null>(null);
     const [newOpen, setNewOpen] = useState(false);
     const newInvoker = useRef<HTMLButtonElement | null>(null);
     const closeNewMenu = useCallback(() => {
@@ -682,68 +535,14 @@ export default function App() {
         input.focus();
         if (requested.select) input.select();
     }, [searchExpanded, mobile, query, searchLabel]);
-    const isRecent = view === "recent";
-    const isMarked = view === "trash" || view === "starred";
-    const isFiles = view === "files" || isMarked || isRecent;
-    const isPaged = (view === "files" && !isSearch) || isRecent;
     const folderKey = view + currentPath + location.auth;
     // A type filter belongs to the folder it was chosen in.
     const folderFilter =
         folderFilterState.path === folderKey ? folderFilterState.filter : "all";
-    const listingScope =
-        JSON.stringify([
-            authenticated,
-            view,
-            currentPath,
-            location.auth,
-            isMarked ? scopedQuery : "",
-        ]) + "\n";
-    const sortPrefix =
-        listingScope +
-        JSON.stringify(
-            isSearch
-                ? [searchSort, searchOrder]
-                : isMarked
-                  ? [markedSort, markedOrder]
-                  : isPaged && !isRecent
-                    ? [folderSort, folderOrder]
-                    : [],
-        ) +
-        "\n";
-    const listingPrefix = sortPrefix + (isSearch ? searchOffset : 0) + "\n";
-    const listingKey =
-        listingPrefix + (isPaged || isMarked ? folderFilter : "");
-    const markedSelectionKey = isMarked
-        ? listingScope + folderFilter
-        : undefined;
-    const markedVisit = useMemo(
-        () => ({ key: markedSelectionKey, view: isMarked ? view : undefined }),
-        [isMarked, markedSelectionKey, view],
-    );
-    const activeMarkedVisit = useRef(markedVisit);
-    useLayoutEffect(() => {
-        activeMarkedVisit.current = markedVisit;
-    }, [markedVisit]);
-    const listingPending = displayedKey !== listingKey;
-    const showingMarked = !listingPending && marked.key === listingKey;
-    const historicalItem = location.previewFromListing
-        ? location.previewId
-        : location.returningToListing
-          ? location.highlightId
-          : "";
-    useEffect(() => {
-        if (isMarked && (!location.previewId || location.previewFromListing))
-            restoreVisitedMarkedPage(
-                listingKey,
-                location.position.page,
-                historicalItem,
-            );
-        // Restore the entry once, using the current listing key.
-    }, [location.position, location.previewId]);
-    useEffect(() => {
-        if (showingMarked && !location.previewId)
-            rememberListing({ page: marked.page });
-    }, [showingMarked, marked.page, location.previewId]);
+    const isRecent = view === "recent";
+    const isMarked = view === "trash" || view === "starred";
+    const isFiles = view === "files" || isMarked || isRecent;
+    const isPaged = (view === "files" && !isSearch) || isRecent;
     const listingSort = isRecent
         ? "modified"
         : isSearch
@@ -767,6 +566,109 @@ export default function App() {
             location.position.filter === folderFilter) &&
         (!isMarked || location.position.query === scopedQuery);
     const restoredPage = matchesSavedListing ? location.position.page : 0;
+    const historicalItem = location.previewFromListing
+        ? location.previewId
+        : location.returningToListing
+          ? location.highlightId
+          : "";
+    const listingQuery = {
+        view,
+        path: currentPath,
+        auth: location.auth,
+        authenticated,
+        recoveryOnly: Boolean(config.recovery_only),
+        publicShareLocked,
+        folderSort,
+        folderOrder,
+        markedSort,
+        markedOrder,
+        searchSort,
+        searchOrder,
+        searchOffset,
+        scopedQuery,
+        folderFilter,
+        savedPage: restoredPage,
+        positionKey: location.position,
+        highlightId: location.highlightId,
+        historicalItem,
+    };
+    const listingKeys = computeListingKeys(listingQuery);
+    const {
+        listingScope,
+        sortPrefix,
+        listingPrefix,
+        listingKey,
+        markedSelectionKey,
+    } = listingKeys;
+    const [toast, setToast] = useState<{
+        message: string;
+        error: boolean;
+    } | null>(null);
+    const notify = useCallback(
+        (message: string, error = false) => setToast({ message, error }),
+        [],
+    );
+    const { controller: listing, snapshot: listingSnapshot } = useDriveListing(
+        listingQuery,
+        {
+            onShareAuthFailure: (auth, kind) => {
+                setDialog(null);
+                if (kind === "password") setLockedShare(auth);
+            },
+            onBackgroundRetryNotice: (message) => {
+                if (message) notify(message, true);
+                else
+                    setToast((current) =>
+                        current?.message === LISTING_RETRY_NOTICE
+                            ? null
+                            : current,
+                    );
+            },
+            onPageSelected: (page) => {
+                if (!browserLocation().previewId) rememberListing({ page });
+            },
+            onSearchOffsetReset: () => setSearchOffset(0),
+        },
+    );
+    const {
+        displayedKey,
+        loading,
+        loadFailure,
+        filterFailure,
+        pageError,
+        pages,
+        marked,
+        search,
+        selectionReset,
+    } = listingSnapshot;
+    const searchItems = search.items;
+    const displayedSearchOffset = search.displayedOffset;
+    const searchMore = search.hasMore;
+    const searchCapped = search.capped;
+    const nextSearchOffset = search.nextOffset;
+    const markedVisit = useMemo(
+        () => ({ key: markedSelectionKey, view: isMarked ? view : undefined }),
+        [isMarked, markedSelectionKey, view],
+    );
+    const activeMarkedVisit = useRef(markedVisit);
+    useLayoutEffect(() => {
+        activeMarkedVisit.current = markedVisit;
+    }, [markedVisit]);
+    const listingPending = displayedKey !== listingKey;
+    const showingMarked = !listingPending && marked.key === listingKey;
+    useEffect(() => {
+        if (isMarked && (!location.previewId || location.previewFromListing))
+            listing.restoreMarkedPage(
+                listingKey,
+                location.position.page,
+                historicalItem,
+            );
+        // Restore the entry once, using the current listing key.
+    }, [location.position, location.previewId]);
+    useEffect(() => {
+        if (showingMarked && !location.previewId)
+            rememberListing({ page: marked.page });
+    }, [showingMarked, marked.page, location.previewId]);
     useEffect(() => {
         if (!isFiles || location.previewId) return;
         const current = listingPosition();
@@ -805,22 +707,18 @@ export default function App() {
     const keepListing = changingType || changingSort;
     const localTypeRows = useMemo(
         () =>
-            changingType &&
-            !isRecent &&
-            displayedKey === listingPrefix + "all" &&
-            folderComplete(pages)
-                ? pages.rows.filter(
-                      (item): item is DriveItem =>
-                          !!item && filterGroup(item) === folderFilter,
-                  )
-                : null,
+            deriveLocalTypeRows(
+                listingSnapshot,
+                listingKeys,
+                folderFilter,
+                changingType,
+            ),
         [
             changingType,
-            displayedKey,
+            listingSnapshot,
+            listingKeys.isRecent,
+            listingKeys.listingPrefix,
             folderFilter,
-            isRecent,
-            listingPrefix,
-            pages,
         ],
     );
     useShareOpen(
@@ -834,19 +732,17 @@ export default function App() {
         currentPath,
     );
     const directory = useMemo(
-        () =>
-            isMarked || (listingPending && !keepListing)
-                ? { contents: {} }
-                : isPaged
-                  ? folderDirectory(pages)
-                  : plainDirectory,
-        [isMarked, listingPending, keepListing, isPaged, pages, plainDirectory],
+        () => deriveDisplayDirectory(listingSnapshot, listingKeys, keepListing),
+        [
+            listingSnapshot.displayedKey,
+            listingSnapshot.pages,
+            listingSnapshot.plainDirectory,
+            listingKeys.isMarked,
+            listingKeys.isPaged,
+            listingKeys.listingKey,
+            keepListing,
+        ],
     );
-    const loadedListing = useRef<string | null>(null);
-    const restoredPosition = useRef<ListingPosition | null>(null);
-    const listingRefresh = useRef<ReturnType<
-        typeof createListingRefreshQueue
-    > | null>(null);
     const workspace = useRef<HTMLElement>(null);
     useLayoutEffect(() => {
         if (workspace.current) workspace.current.scrollTop = 0;
@@ -908,10 +804,6 @@ export default function App() {
         window.addEventListener("beforeunload", beforeUnload);
         return () => window.removeEventListener("beforeunload", beforeUnload);
     }, [deviceUploadPending]);
-    const notify = useCallback(
-        (message: string, error = false) => setToast({ message, error }),
-        [],
-    );
     const endSession = useCallback(() => {
         setConfig((value) => ({
             ...value,
@@ -950,13 +842,14 @@ export default function App() {
         // Acknowledge the result once so later polls and page changes cannot replay it.
         transfers.dismissDeletionResult();
     }, [deletionProgress, notify]);
-    const reload = useCallback(() => setRefresh((value) => value + 1), []);
-    const markedMutation = useRef(0);
-    const displayedMarkedMutation = useRef(0);
+    const reload = useCallback(() => {
+        setRefresh((value) => value + 1);
+        void listing.reload();
+    }, [listing]);
     const reloadAfterChange = useCallback(() => {
-        markedMutation.current++;
-        reload();
-    }, [reload]);
+        setRefresh((value) => value + 1);
+        void listing.reload({ catalogChanged: true });
+    }, [listing]);
     const invalidateMetadata = useCallback(() => {
         setMetadataRefresh((value) => value + 1);
     }, []);
@@ -974,19 +867,17 @@ export default function App() {
             settingsSection = "cache",
         ) => {
             clearTimeout(searchTimer.current);
-            const params = new URLSearchParams();
-            if (path !== "/")
-                params.set(
-                    "path",
-                    path.startsWith("/search_") ? path : itemLink(path),
-                );
-            if (view !== "files" && view !== "trash") params.set("view", view);
-            if (view === "settings") params.set("section", settingsSection);
-            if (auth) params.set("auth", auth);
-            const target = "/" + (params.size ? "?" + params.toString() : "");
-            if (replace) window.history.replaceState(state, "", target);
-            else window.history.pushState(state, "", target);
-            setLocation(getLocation());
+            setLocation(
+                navigateLocation(
+                    defaultLocationHost,
+                    path,
+                    view,
+                    auth,
+                    replace,
+                    state,
+                    settingsSection,
+                ),
+            );
             setDialog(null);
             setNewOpen(false);
             navigationReturn.current = document.getElementById("main-content");
@@ -998,12 +889,9 @@ export default function App() {
         const pop = () => {
             clearTimeout(searchTimer.current);
             ownSearchNavigation.current = null;
-            searchOrigin.current =
-                typeof window.history.state?.tgdriveSearchOrigin === "string"
-                    ? window.history.state.tgdriveSearchOrigin
-                    : null;
+            searchOrigin.current = searchHistoryOrigin();
             setSearchOffset(searchHistoryOffset());
-            const next = getLocation();
+            const next = browserLocation();
             const { sort, order, filter, query } = next.position;
             if (next.view === "starred" || next.view === "trash") {
                 if (sort && order) setMarkedSort([sort, order]);
@@ -1154,11 +1042,7 @@ export default function App() {
     }, [isSearch, currentPath, isPublic, view]);
     useEffect(() => {
         if (!isSearch) return;
-        window.history.replaceState(
-            { ...window.history.state, tgdriveSearchOffset: searchOffset },
-            "",
-            window.location.href,
-        );
+        writeSearchOffset(searchOffset);
     }, [isSearch, searchOffset]);
     useEffect(() => {
         const shortcut = (event: KeyboardEvent) => {
@@ -1196,379 +1080,49 @@ export default function App() {
             window.removeEventListener("keydown", shortcut);
         };
     }, [authenticated, isPublic, searchLabel, revealSearch]);
-    useEffect(() => {
-        listingRefresh.current?.request();
-    }, [refresh]);
-    useEffect(() => {
-        if (
-            config.recovery_only ||
-            (!authenticated && !isPublic) ||
-            !isFiles ||
-            publicShareLocked
-        ) {
-            loadedListing.current = null;
-            setDisplayedKey("");
-            setLoading(false);
-            return;
-        }
-        const controller = new AbortController();
-        // Keep the current table mounted when uploads update the same listing.
-        let retryTimer: ReturnType<typeof setTimeout> | undefined;
-        const retryNotice =
-            "Could not update your files. Retrying automatically.";
-        const queue = createListingRefreshQueue(async () => {
-            if (controller.signal.aborted) return false;
-            clearTimeout(retryTimer);
-            const background = loadedListing.current === listingKey;
-            const savedPage =
-                !background && restoredPosition.current !== location.position
-                    ? restoredPage
-                    : 0;
-            setFilterFailure("");
-            if (!background) loadedListing.current = null;
-            setLoading(!background);
-            setLoadFailure(null);
-            setPageError("");
-            if (isPaged) {
-                pageSource.current = background ? pageSource.current : null;
-                const base = {
-                    parent_id: isPublic
-                        ? "/" +
-                          (currentPath
-                              .slice(7)
-                              .split("/")
-                              .filter(Boolean)
-                              .at(-1) || "")
-                        : currentPath,
-                    sort: folderSort === "modified" ? "date" : folderSort,
-                    order: folderOrder,
-                    type: folderFilter === "all" ? undefined : folderFilter,
-                } satisfies Omit<NodeQuery, "limit">;
-                // shortcut: Recent ignores offset and around (it has neither);
-                // its pages are only ever reached by continuing the cursor.
-                const fetchPage: FetchPage = (request) =>
-                    isRecent
-                        ? api.recent(
-                              {
-                                  type: base.type,
-                                  cursor: request.cursor,
-                                  limit: 100,
-                              },
-                              controller.signal,
-                          )
-                        : isPublic
-                          ? api.sharedNodes(
-                                { ...base, ...request },
-                                location.auth,
-                                controller.signal,
-                            )
-                          : api.nodes(
-                                { ...base, ...request },
-                                controller.signal,
-                            );
-                const loadFolder = async () => {
-                    let next = await loadPrefix(
-                        background ? pagesRef.current : emptyFolderPages,
-                        fetchPage,
-                        isRecent ? (savedPage + 1) * 100 : undefined,
-                    );
-                    const target = location.highlightId;
-                    // Recent has no item lookup. Check the adjoining page when an
-                    // insertion has shifted the row just beyond the saved page.
-                    if (
-                        !background &&
-                        isRecent &&
-                        target &&
-                        next.cursor &&
-                        !next.rows.some((row) => row?.id === target)
-                    ) {
-                        const request = { cursor: next.cursor, limit: 100 };
-                        const adjacent = await fetchPage(request).catch(
-                            () => null,
-                        );
-                        if (adjacent) next = applyPage(next, request, adjacent);
-                    }
-                    let wanted = Math.min(
-                        background ? folderPage.current : savedPage,
-                        Math.max(0, Math.ceil(next.total / 100) - 1),
-                    );
-                    if (
-                        !background &&
-                        !changingType &&
-                        !isRecent &&
-                        target &&
-                        !next.rows.some((item) => item?.id === target)
-                    ) {
-                        // "Show in folder" for an item beyond the first rows.
-                        const found = await fetchPage({
-                            around: target,
-                            limit: 1,
-                        }).catch(() => null);
-                        if (found?.index !== undefined)
-                            wanted = Math.floor(found.index / 100);
-                    }
-                    const request = pageRequest(next, wanted);
-                    if (request)
-                        next = applyPage(
-                            next,
-                            request,
-                            await fetchPage(request),
-                        );
-                    return next;
-                };
-                return await loadFolder()
-                    .then((next) => {
-                        if (controller.signal.aborted) return false;
-                        loadedListing.current = listingKey;
-                        restoredPosition.current = location.position;
-                        setToast((current) =>
-                            current?.message === retryNotice ? null : current,
-                        );
-                        const merged = reconcilePages(pagesRef.current, next);
-                        pagesRef.current = merged;
-                        setPages(merged);
-                        setDisplayedKey(listingKey);
-                        pageSource.current = {
-                            fetch: fetchPage,
-                            pending: new Set(),
-                            onError(error) {
-                                const shareFailure = isPublic
-                                    ? publicShareFailure(error)
-                                    : null;
-                                if (
-                                    shareFailure &&
-                                    shareFailure.kind !== "retry"
-                                ) {
-                                    failed(error, false);
-                                } else {
-                                    setPageError(
-                                        shareFailure?.message ??
-                                            errorMessage(error),
-                                    );
-                                }
-                            },
-                        };
-                        return true;
-                    })
-                    .catch((error) => failed(error, background))
-                    .finally(() => {
-                        if (!controller.signal.aborted) setLoading(false);
-                    });
-            }
-            const publish = (update: () => void) => {
-                if (controller.signal.aborted) return false;
-                update();
-                loadedListing.current = listingKey;
-                restoredPosition.current = location.position;
-                setDisplayedKey(listingKey);
-                setToast((current) =>
-                    current?.message === retryNotice ? null : current,
-                );
-                return true;
-            };
-            const loadResults = async () => {
-                if (view === "starred" || view === "trash") {
-                    const mutation = markedMutation.current;
-                    const loaded = await loadMarked(
-                        listingKey,
-                        view,
-                        {
-                            q: scopedQuery,
-                            sort:
-                                markedSort === "modified" ? "date" : markedSort,
-                            order: markedOrder,
-                            type:
-                                folderFilter === "all"
-                                    ? undefined
-                                    : folderFilter,
-                        },
-                        controller.signal,
-                        background &&
-                            mutation === displayedMarkedMutation.current,
-                        false,
-                        savedPage,
-                        historicalItem,
-                    );
-                    return (
-                        loaded &&
-                        publish(() => {
-                            displayedMarkedMutation.current = mutation;
-                        })
-                    );
-                }
-                const result = await api.search(
-                    currentPath.slice(8),
-                    searchOffset,
-                    searchSort === "modified" ? "date" : searchSort,
-                    controller.signal,
-                    searchOrder,
-                );
-                return publish(() => {
-                    setDisplayedSearchOffset(searchOffset);
-                    setSearchMore(result.has_more);
-                    setSearchCapped(Boolean(result.capped));
-                    setNextSearchOffset(result.next_offset);
-                    setSearchItems((previous) =>
-                        reconcileDriveItems(previous, result.items),
-                    );
-                    if (!result.items.length && searchOffset > 0)
-                        setSearchOffset(0);
-                    setDirectory((previous) =>
-                        reconcileDirectory(previous, {
-                            name: "Search Results",
-                            contents: Object.fromEntries(
-                                result.items.map((item) => [item.id, item]),
-                            ),
-                        }),
-                    );
-                });
-            };
-            return await loadResults()
-                .catch((error) => failed(error, background))
-                .finally(() => {
-                    if (!controller.signal.aborted) setLoading(false);
-                });
-        });
-        const failed = (error: unknown, background: boolean) => {
-            if (
-                controller.signal.aborted ||
-                (error instanceof Error && error.name === "AbortError")
-            )
-                return false;
-            const shareFailure = isPublic ? publicShareFailure(error) : null;
-            if (shareFailure && shareFailure.kind !== "retry") {
-                // Reject any other page still loading with the old access.
-                controller.abort();
-                pageSource.current = null;
-                setLoading(false);
-                setDialog(null);
-                if (shareFailure.kind === "password")
-                    setLockedShare(location.auth);
-            }
-            const status = error instanceof ApiError ? error.status : 0;
-            const temporary =
-                !status || status === 408 || status === 429 || status >= 500;
-            if (keepListing && !background && temporary) {
-                setFilterFailure(shareFailure?.message ?? errorMessage(error));
-                return false;
-            }
-            if (background && temporary) {
-                notify(retryNotice, true);
-                retryTimer = setTimeout(reload, 3000);
-                return false;
-            }
-            loadedListing.current = null;
-            setDisplayedKey(listingKey);
-            if (isSearch) {
-                setSearchItems([]);
-                setSearchMore(false);
-                setSearchCapped(false);
-                setNextSearchOffset(null);
-            }
-            setLoadFailure({
-                unavailable: shareFailure?.kind === "unavailable",
-                message: shareFailure?.message ?? errorMessage(error),
-            });
-            setDirectory({ contents: {} });
-            pagesRef.current = emptyFolderPages;
-            setPages(emptyFolderPages);
-            return false;
-        };
-        listingRefresh.current = queue;
-        queue.request();
-        return () => {
-            clearTimeout(retryTimer);
-            controller.abort();
-            pageSource.current = null;
-            queue.dispose();
-            if (listingRefresh.current === queue) listingRefresh.current = null;
-        };
-    }, [
-        authenticated,
-        isPublic,
-        isFiles,
-        isSearch,
-        currentPath,
-        location.auth,
-        searchOffset,
-        searchSort,
-        searchOrder,
-        scopedQuery,
-        listingKey,
-        notify,
-        config.recovery_only,
-        publicShareLocked,
-        reload,
-        isPaged,
-        folderSort,
-        markedSort,
-        markedOrder,
-        loadMarked,
-        folderOrder,
-        folderFilter,
-    ]);
-    const ensurePage = useCallback((page: number) => {
-        folderPage.current = page;
-        if (!getLocation().previewId) rememberListing({ page });
-        const source = pageSource.current;
-        const request = source && pageRequest(pagesRef.current, page);
-        if (!source || !request) return;
-        const key = JSON.stringify(request);
-        if (source.pending.has(key)) return;
-        source.pending.add(key);
-        setPageError("");
-        void source
-            .fetch(request)
-            .then((result) => {
-                if (pageSource.current === source)
-                    setPages((current) => applyPage(current, request, result));
-            })
-            .catch((error) => {
-                if (pageSource.current === source) source.onError(error);
-            })
-            .finally(() => source.pending.delete(key));
-    }, []);
-    const highlightLookup = useRef<{
-        source: NonNullable<typeof pageSource.current>;
-    } | null>(null);
+    const ensurePage = useCallback(
+        (page: number) => {
+            void listing.ensurePage(page);
+        },
+        [listing],
+    );
+    const highlightLookup = useRef("");
     useLayoutEffect(() => {
-        highlightLookup.current = null;
+        highlightLookup.current = "";
     }, [listingKey, location.highlightId]);
     useEffect(() => {
-        // Same-folder reveal doesn't trigger a listing reload. Follow the
-        // currently owned fetcher if a refresh replaces it mid-lookup.
+        // Same-folder reveal doesn't trigger a listing reload.
         const target = location.highlightId;
         if (
             !target ||
             loading ||
+            listingPending ||
             !isPaged ||
             isRecent ||
             pages.rows.some((item) => item?.id === target)
         )
             return;
-        const lookup = () => {
-            const source = pageSource.current;
-            if (!source || highlightLookup.current?.source === source) return;
-            const request = { source };
-            highlightLookup.current = request;
-            void source
-                .fetch({ around: target, limit: 1 })
-                .catch(() => null)
-                .then((found) => {
-                    if (highlightLookup.current !== request) return;
-                    if (pageSource.current !== source) lookup();
-                    else if (found?.index !== undefined)
-                        ensurePage(Math.floor(found.index / 100));
-                });
+        const lookupKey = listingKey + target;
+        if (highlightLookup.current === lookupKey) return;
+        highlightLookup.current = lookupKey;
+        let active = true;
+        void listing.fetchAround(target).then((index) => {
+            if (active && index !== null) ensurePage(Math.floor(index / 100));
+        });
+        return () => {
+            active = false;
+            if (highlightLookup.current === lookupKey)
+                highlightLookup.current = "";
         };
-        lookup();
     }, [
         location.highlightId,
         listingKey,
+        listingPending,
         loading,
         isPaged,
         isRecent,
         pages,
+        listing,
         ensurePage,
     ]);
     const previewLookup = useRef("");
@@ -1607,27 +1161,15 @@ export default function App() {
             ? marked.rows.find((row) => row.id === location.previewId)
             : directory.contents[location.previewId];
         if (item?.type === "file") setDialog({ type: "preview", item });
-        const source = pageSource.current;
         const lookup = listingKey + location.previewId;
-        if (item || !isPaged || !source || previewLookup.current === lookup)
-            return;
+        if (item || !isPaged || previewLookup.current === lookup) return;
         // A preview link to an item beyond the loaded rows.
         previewLookup.current = lookup;
         let active = true;
-        void source
-            .fetch({ around: location.previewId, limit: 1 })
-            .then((page) => {
-                const found = page.items[0];
-                // A refresh replaces the page source, so match the request instead.
-                if (
-                    active &&
-                    previewLookup.current === lookup &&
-                    found?.id === location.previewId &&
-                    found.type === "file"
-                )
-                    setDialog({ type: "preview", item: found });
-            })
-            .catch(() => {});
+        void listing.lookupItem(location.previewId).then((found) => {
+            if (active && previewLookup.current === lookup && found)
+                setDialog({ type: "preview", item: found });
+        });
         return () => {
             active = false;
             if (previewLookup.current === lookup) previewLookup.current = "";
@@ -1643,6 +1185,7 @@ export default function App() {
         listingPending,
         isPaged,
         listingKey,
+        listing,
     ]);
     const closeDialog = () => {
         if (dialog?.type !== "preview") {
@@ -1658,14 +1201,8 @@ export default function App() {
             return;
         }
         setDialog(null);
-        if (window.history.state?.tgdrivePreview) {
-            window.history.back();
-        } else {
-            const url = new URL(window.location.href);
-            url.searchParams.delete("preview");
-            window.history.replaceState({}, "", url.pathname + url.search);
-            setLocation(getLocation());
-        }
+        const next = clearPreviewLocation(defaultLocationHost);
+        if (next) setLocation(next);
     };
     const title =
         view === "starred" || view === "logs"
@@ -1811,21 +1348,14 @@ export default function App() {
                 location.auth,
             );
         } else {
-            const url = new URL(window.location.href);
-            if (isRecent) {
-                url.search = new URLSearchParams({
-                    path: itemLink(item.path),
-                }).toString();
-            }
-            url.searchParams.set("preview", item.id);
-            window.history.pushState(
-                isRecent
-                    ? { tgdrivePreview: true }
-                    : { ...window.history.state, tgdrivePreview: true },
-                "",
-                url.pathname + url.search,
+            setLocation(
+                pushPreviewLocation(
+                    defaultLocationHost,
+                    item.id,
+                    item.path,
+                    isRecent,
+                ),
             );
-            setLocation(getLocation());
             setDialog({ type: "preview", item });
         }
     };
@@ -1874,23 +1404,9 @@ export default function App() {
                         .map((result) => result.path),
                 );
                 acceptedDeletion = accepted.size > 0;
-                if (acceptedDeletion && updateMarkedSelection()) {
-                    marked.drop((item) => accepted.has(itemPath(item)));
-                    marked.clearSelection();
-                }
-                const next = removeRows(pagesRef.current, (item) =>
-                    accepted.has(itemPath(item)),
-                );
-                pagesRef.current = next;
-                setPages(next);
-                setDirectory((current) => ({
-                    ...current,
-                    contents: Object.fromEntries(
-                        Object.entries(current.contents).filter(
-                            ([, item]) => !accepted.has(itemPath(item)),
-                        ),
-                    ),
-                }));
+                listing.dropItems((item) => accepted.has(itemPath(item)), {
+                    clearSelection: acceptedDeletion && updateMarkedSelection(),
+                });
                 transfers.trackDeletions(
                     (response.results || []).flatMap((result) =>
                         result.id
@@ -1933,14 +1449,18 @@ export default function App() {
                               .filter((item) => item.type === "folder")
                               .map((item) => itemPath(item) + "/")
                         : [];
-                marked.drop((item) => {
-                    const path = itemPath(item);
-                    return (
-                        accepted.has(path) ||
-                        trashedFolders.some((folder) => path.startsWith(folder))
-                    );
-                });
-                marked.clearSelection();
+                listing.dropItems(
+                    (item) => {
+                        const path = itemPath(item);
+                        return (
+                            accepted.has(path) ||
+                            trashedFolders.some((folder) =>
+                                path.startsWith(folder),
+                            )
+                        );
+                    },
+                    { clearSelection: true },
+                );
             }
             notify(
                 type === "trash"
@@ -1951,11 +1471,7 @@ export default function App() {
             );
             refreshAfterAction();
         } catch (error) {
-            if (
-                type === "restore" &&
-                error instanceof ApiError &&
-                error.code.includes("PUBLIC_EXPOSURE")
-            ) {
+            if (type === "restore" && isPublicExposureError(error)) {
                 if (!allowPublic) {
                     if (activeDialog.current)
                         notify(
@@ -2791,7 +2307,7 @@ export default function App() {
                             listingKey={listingKey}
                             selectionKey={markedSelectionKey}
                             selectionReset={
-                                isMarked ? marked.selectionReset : undefined
+                                isMarked ? selectionReset : undefined
                             }
                             shareRefreshKey={String(metadataRefresh)}
                             highlightId={location.highlightId}
@@ -2817,9 +2333,7 @@ export default function App() {
                                     !displayedKey.endsWith("\n" + folderFilter))
                             }
                             typeError={keepListing ? filterFailure : ""}
-                            onRetryType={() =>
-                                void listingRefresh.current?.request()
-                            }
+                            onRetryType={() => void listing.reload()}
                             refreshing={listingRefreshAction.refreshing}
                             error={
                                 listingPending ? "" : loadFailure?.message || ""
@@ -2863,10 +2377,10 @@ export default function App() {
                                             activeMarkedVisit.current ===
                                                 markedVisit
                                         ) {
-                                            marked.drop(
+                                            listing.dropItems(
                                                 (row) => row.id === item.id,
+                                                { clearSelection: true },
                                             );
-                                            marked.clearSelection();
                                         }
                                         notify(
                                             item.starred
@@ -2893,10 +2407,7 @@ export default function App() {
                                           void listingRefreshAction.run(
                                               async () => {
                                                   invalidateMetadata();
-                                                  return (
-                                                      listingRefresh.current?.request() ??
-                                                      false
-                                                  );
+                                                  return listing.reload();
                                               },
                                               view === "trash"
                                                   ? "Trash refreshed."
@@ -2997,8 +2508,10 @@ export default function App() {
                                                   (marked.page + 1 <
                                                       marked.pages.length ||
                                                       !!marked.cursor),
-                                              onPrevious: marked.previous,
-                                              onNext: () => void marked.next(),
+                                              onPrevious: () =>
+                                                  listing.previousMarkedPage(),
+                                              onNext: () =>
+                                                  void listing.nextMarkedPage(),
                                           },
                                       }
                                     : isPaged
@@ -3111,41 +2624,47 @@ export default function App() {
                                     disabled={configLoad !== "ready"}
                                     inert={configLoad !== "ready"}
                                 >
-                                    <Suspense fallback={<OwnerPageLoading />}>
-                                        {view === "connections" ? (
+                                    {view === "connections" ? (
+                                        <Suspense
+                                            fallback={<OwnerPageLoading />}
+                                        >
                                             <SettingsManagement
                                                 demoMode={demoReadOnly}
                                                 onNotice={notify}
                                             />
-                                        ) : view === "storage" ? (
+                                        </Suspense>
+                                    ) : view === "storage" ? (
+                                        <Suspense
+                                            fallback={<OwnerPageLoading />}
+                                        >
                                             <StorageView
                                                 demoMode={demoReadOnly}
                                                 onNotice={notify}
                                             />
-                                        ) : view === "settings" ? (
-                                            <SettingsPage
-                                                demoMode={demoReadOnly}
-                                                onNotice={notify}
-                                                category={
-                                                    location.settingsSection ===
-                                                    "transfers"
-                                                        ? "transfers"
-                                                        : location.settingsSection ===
-                                                            "regional"
-                                                          ? "regional"
-                                                          : "cache"
-                                                }
-                                                onSaved={(value) => {
-                                                    setTimezone(value.timezone);
-                                                    void loadConfig();
-                                                    notify(
-                                                        "Performance settings saved.",
-                                                    );
-                                                    reload();
-                                                }}
-                                            />
-                                        ) : null}
-                                    </Suspense>
+                                        </Suspense>
+                                    ) : view === "settings" ? (
+                                        <SettingsPage
+                                            demoMode={demoReadOnly}
+                                            onNotice={notify}
+                                            category={
+                                                location.settingsSection ===
+                                                "transfers"
+                                                    ? "transfers"
+                                                    : location.settingsSection ===
+                                                        "regional"
+                                                      ? "regional"
+                                                      : "cache"
+                                            }
+                                            onSaved={(value) => {
+                                                setTimezone(value.timezone);
+                                                void loadConfig();
+                                                notify(
+                                                    "Performance settings saved.",
+                                                );
+                                                reload();
+                                            }}
+                                        />
+                                    ) : null}
                                 </fieldset>
                             </>
                         )
@@ -3421,7 +2940,7 @@ export default function App() {
                                   if (
                                       activeMarkedVisit.current === markedVisit
                                   ) {
-                                      marked.clearSelection();
+                                      listing.clearSelection();
                                       setDialog((current) =>
                                           current === dialog ? null : current,
                                       );

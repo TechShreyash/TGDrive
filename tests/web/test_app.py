@@ -236,6 +236,43 @@ def test_folder_lifecycle_search_trash_and_permanent_delete(
     assert store.list_directory("/") == {}
 
 
+def test_v1_folder_create_and_rename_with_legacy_adapters(
+    app_client: tuple[Any, ...],
+) -> None:
+    client, store, _, _ = app_client
+    login(client)
+
+    created = client.post("/api/v1/folders", json={"path": "/", "name": "Alpha"})
+    assert created.status_code == 200
+    assert created.json() == {"status": "ok"}
+    folder = next(iter(store.list_directory("/").values()))
+    folder_path = f"/{folder['id']}"
+
+    renamed = client.post(
+        "/api/v1/nodes/rename", json={"path": folder_path, "name": "Beta"}
+    )
+    assert renamed.status_code == 200
+    assert renamed.json() == {"status": "ok"}
+    assert store.get_directory(folder_path)["name"] == "Beta"
+
+    # Legacy documented routes remain working thin adapters.
+    legacy_created = client.post(
+        "/api/createNewFolder", json={"path": "/", "name": "Gamma"}
+    )
+    assert legacy_created.status_code == 200
+    assert legacy_created.json() == {"status": "ok"}
+    legacy_folder = next(
+        item for item in store.list_directory("/").values() if item["name"] == "Gamma"
+    )
+    legacy_renamed = client.post(
+        "/api/renameFileFolder",
+        json={"path": f"/{legacy_folder['id']}", "name": "Delta"},
+    )
+    assert legacy_renamed.status_code == 200
+    assert legacy_renamed.json() == {"status": "ok"}
+    assert store.get_directory(f"/{legacy_folder['id']}")["name"] == "Delta"
+
+
 def test_legacy_delete_accepts_hidden_pending_intent(
     app_client: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch
 ) -> None:
