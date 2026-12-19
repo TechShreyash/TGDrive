@@ -19,6 +19,10 @@ from tgdrive.core.concurrency import owned_worker
 from tgdrive.observability.log_descriptions import SystemOperation
 from tgdrive.observability.owner_logs_api import log_operation
 from tgdrive.recovery.recovery_file import MAX_STAGED_RECOVERY_BYTES, LegacyRecoveryFile
+from tgdrive.replication.replica_activation import (
+    is_legacy_inline_candidate,
+    legacy_recovery_record_error,
+)
 from tgdrive.settings.managed_settings import PrivateModel, SettingsProblem
 from tgdrive.storage.capacity import (
     CapacityUnavailable,
@@ -304,6 +308,8 @@ def register_replica_routes(app, settings, require_admin, get_runtime):
                     candidate = await asyncio.to_thread(
                         current.journal.get, "candidate"
                     )
+                    if is_legacy_inline_candidate(candidate):
+                        raise legacy_recovery_record_error()
                     if candidate and candidate.get("complete"):
                         catalog = candidate.get("catalog")
                         destination = (

@@ -489,15 +489,11 @@ class ReplicaTransport:
 
     @staticmethod
     def _require_channel_permissions(chat, *, writable: bool) -> None:
-        if writable:
-            problem = storage_bot_rights_problem(chat, require_pin=True)
-        elif (
-            getattr(chat, "creator", False)
-            or getattr(chat, "admin_rights", None) is not None
-        ):
-            problem = None
-        else:
-            problem = ("CHANNEL_RIGHTS", "")
+        problem = storage_bot_rights_problem(
+            chat,
+            require_pin=writable,
+            required_rights=None if writable else (),
+        )
         if problem is not None:
             raise ReplicaTransportError(
                 "Add the backup bot as an administrator in both private "

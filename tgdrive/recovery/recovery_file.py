@@ -123,68 +123,6 @@ def capture_database(backend):
     return records
 
 
-def rebase_database(records, catalog):
-    """Rebind safe captured data to verified recovered file locations."""
-    from tgdrive.replication.replica_activation import _history
-    from tgdrive.replication.replica_state import files_in, parts_in, remap_catalog
-
-    result = sanitize_database(records)
-    source = snapshot_catalog(result)
-    if (source["drive_id"], source["revision"]) != (
-        catalog["drive_id"],
-        catalog["revision"],
-    ):
-        raise ValueError(
-            "Recovery database and catalog describe different restore points"
-        )
-    originals = {node["id"]: node for node in files_in(source)}
-    restored = {node["id"]: node for node in files_in(catalog)}
-    if set(originals) != set(restored):
-        raise ValueError("Recovery database and catalog contain different files")
-    mapping = {}
-    for identity, node in originals.items():
-        for before, after in zip(
-            parts_in(node), parts_in(restored[identity]), strict=True
-        ):
-            message, replacement = str(before["message_id"]), after["message_id"]
-            if message in mapping and mapping[message] != replacement:
-                raise ValueError("Conflicting recovery database location")
-            mapping[message] = replacement
-    if len(set(mapping.values())) != len(mapping):
-        raise ValueError("Duplicate recovery database destination")
-    expected = remap_catalog(source, catalog["storage_channel_id"], mapping)
-    expected.pop("folder_preparations", None)
-    if expected != catalog:
-        raise ValueError("Recovery database and catalog contain different metadata")
-    for name in (
-        "sessions",
-        "identities",
-        "operations",
-        "deletions",
-        "preparations",
-        "receipts",
-        "backups",
-    ):
-        result[name] = []
-    result["jobs"] = _history(result["jobs"])
-    result["nodes"] = PortableCatalog.mongo_nodes(catalog)
-    result["shares"] = [dict(row, _id=row["id"]) for row in catalog.get("shares", [])]
-    metadata = result["catalog"][0]
-    metadata.update(
-        {
-            "drive_id": catalog["drive_id"],
-            "revision": catalog["revision"],
-            "backed_up_revision": catalog["revision"],
-            "storage_channel_id": catalog["storage_channel_id"],
-            **PortableCatalog.counters(catalog),
-        }
-    )
-    metadata.pop("replica_activation_id", None)
-    if snapshot_catalog(result) != catalog:
-        raise ValueError("Rebased database and recovery catalog do not match")
-    return result
-
-
 def _credentials(value):
     from tgdrive.replication.replica_settings import validate_recovery_settings
 

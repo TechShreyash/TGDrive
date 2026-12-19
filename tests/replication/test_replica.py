@@ -19,10 +19,15 @@ from tests.support.mongo_fixtures import (
     register_test_backend,
 )
 from tests.support.recovery_fixtures import settings
+from tgdrive.recovery.recovery_file import (
+    decode_recovery_file as decode_bundle,
+)
+from tgdrive.recovery.recovery_file import (
+    encode_recovery_file as encode_bundle,
+)
 from tgdrive.replication.replica import ChannelReplica
 from tgdrive.replication.replica_state import (
     ReplicaJournal,
-    decode_bundle,
     files_in,
     parts_in,
 )
@@ -1187,7 +1192,6 @@ async def test_staged_inspection_preserves_file_key_refusal_before_remote_probes
 ):
     from tgdrive.core.encryption import key_record
     from tgdrive.replication.replica_activation import ActivationError
-    from tgdrive.replication.replica_state import encode_bundle
 
     _configured, store, remote, replica, config = setup(tmp_path)
     try:
@@ -3176,7 +3180,15 @@ async def test_obsolete_v1_inline_candidate_rejected_across_replica_entry_points
             inline["database"] = {
                 name: [] for name in ("catalog", "nodes", "shares", "settings", "jobs")
             }
-        replica.journal.set("candidate", inline)
+        replica.journal.set_many(
+            {
+                "candidate": inline,
+                "status": {
+                    "phase": "paused",
+                    "error": {"code": "STALE", "detail": "old"},
+                },
+            }
+        )
 
         status = replica.status()
         assert status["phase"] == "error"
@@ -3188,7 +3200,12 @@ async def test_obsolete_v1_inline_candidate_rejected_across_replica_entry_points
             await replica.recover_to(NEW, TOKEN, str(NEW))
         assert rec_err.value.code == "LEGACY_RECOVERY_RECORD"
 
-        replica.journal.set("recovery", {"target": NEW, "target_token": TOKEN})
+        replica.journal.set_many(
+            {
+                "recovery": {"target": NEW, "target_token": TOKEN},
+                "status": {"phase": "recovering"},
+            }
+        )
         with pytest.raises(ActivationError) as copy_err:
             await replica._recover_copy({"target": NEW, "target_token": TOKEN})
         assert copy_err.value.code == "LEGACY_RECOVERY_RECORD"

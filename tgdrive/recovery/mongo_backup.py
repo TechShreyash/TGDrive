@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING
 from tgdrive.core.concurrency import await_owned, owned_worker
 from tgdrive.recovery.backup import BackupError, RecoveryConflict
 from tgdrive.recovery.recovery_file import write_recovery_snapshot
+from tgdrive.settings.managed_settings import SettingsProblem
 from tgdrive.storage.mongo import DatabaseUnavailable
 from tgdrive.storage.mongo_store import MongoStore
 from tgdrive.storage.store import ROOT_ID, SCHEMA_VERSION
@@ -290,9 +291,7 @@ class MongoProtection:
 
     async def verify_lineage(self, store):
         replica = self.replica
-        if replica is not None and await owned_worker(lambda: replica.blocked):
-            from tgdrive.settings.managed_settings import SettingsProblem
-
+        if replica is not None and await _worker(lambda: replica.blocked):
             raise SettingsProblem(
                 "Channel recovery has paused Telegram changes.", status=409
             )

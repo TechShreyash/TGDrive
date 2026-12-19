@@ -92,9 +92,10 @@ and test layout is described in the
 ## Authoritative data and identity
 
 **MongoDB holds the catalog and answers catalog queries.** Normal folder browsing
-reads pages rather than retaining a whole-drive catalog. Current V2 recovery
-keeps staged records and validation/mapping indexes on disk; legacy inline
-compatibility and migration still need memory for admitted values and worklists.
+reads pages rather than retaining a whole-drive catalog. **Channel Replica** and
+**Recovery Activation** run exclusively on V2 SQLite-staged snapshots on disk,
+while bounded manifest compatibility decoding remains only to reject obsolete
+V1 inline records and schema-4-to-5 MongoDB startup upgrades remain supported.
 MongoDB also caches frequently used data in its own memory. Collections hold nodes (with
 ordered file parts), shares, operation IDs, jobs and receipts, deletion intents, private settings and
 sessions, backup records and the runtime ownership lease.
@@ -877,13 +878,15 @@ accepted record can exceed the normal batch target. Media and recovered
 mappings must verify before activation, with deployment-key checks before
 replacement and schema/identity checks retained.
 
-New activation manifests reference validated staged data. Their internal
-staged-index descriptor path must fit **4,096 UTF-8 bytes**, checked before path
-expansion. This is not a catalog path-length or folder-depth limit. Retained version-1
-inline manifests and journal values use bounded compatibility decoding; new
-writes are preflighted for readability. A resource rejection preserves the
-input and stops initialization. See the exact limits and intact-archive
-procedure in [recovery guidance](backup-recovery.md#restore-after-losing-mongodb).
+New **Recovery Activation** manifests reference validated V2 staged data exclusively.
+Their internal staged-index descriptor path must fit **4,096 UTF-8 bytes**,
+checked before path expansion; this is not a catalog path-length or folder-depth
+limit. Journal and manifest readers use bounded decoding to verify manifest
+integrity, and reject any obsolete V1 inline `candidate` or activation manifest
+with explicit instructions to re-inspect or re-import a V2 recovery snapshot.
+Write paths are preflighted for readability, and a resource rejection preserves
+the input and stops initialization (see [recovery guidance](backup-recovery.md#restore-after-losing-mongodb)).
+Schema-4-to-5 MongoDB startup upgrades remain supported.
 Cleanup preserves indexes referenced by the durable activation manifest,
 including applied manifests, independently of its separate journal flag. An
 unreadable manifest prevents that cleanup.

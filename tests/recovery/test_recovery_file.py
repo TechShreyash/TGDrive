@@ -16,11 +16,15 @@ from tests.support.mongo_fixtures import FakeMongoBackend
 from tests.support.recovery_fixtures import settings as recovery_settings
 from tgdrive.recovery import recovery_file, staged_snapshot
 from tgdrive.recovery.mongo_backup import COLLECTIONS
+from tgdrive.recovery.recovery_file import (
+    decode_recovery_file as decode_bundle,
+)
+from tgdrive.recovery.recovery_file import (
+    encode_recovery_file as encode_bundle,
+)
 from tgdrive.replication.replica_settings import credentials_from_snapshot
 from tgdrive.replication.replica_state import (
     ReplicaJournal,
-    decode_bundle,
-    encode_bundle,
     files_in,
     parts_in,
     remap_catalog,
@@ -227,24 +231,6 @@ def test_newer_live_catalog_cannot_be_mixed_with_captured_database(source):
     value["catalog"] = source[2].export()
     with pytest.raises(ValueError, match="different restore points"):
         encode_bundle(value, KEY)
-
-
-def test_rebased_recovery_file_uses_replacement_channel_and_retains_safe_history(
-    source,
-):
-    value = bundle(source)
-    replacement = value["replica_catalog"]
-    original_database = value["database"]
-    rebased = recovery_file.rebase_database(original_database, replacement)
-    assert recovery_file.snapshot_catalog(rebased) == replacement
-    assert rebased["jobs"] == original_database["jobs"]
-    assert rebased["sessions"] == rebased["operations"] == rebased["deletions"] == []
-    assert rebased["preparations"] == rebased["receipts"] == []
-    assert recovery_file.snapshot_catalog(original_database) == value["catalog"]
-    value.update(database=rebased, catalog=replacement, replica_catalog=None)
-    restored = decode_bundle(encode_bundle(value, KEY), KEY)
-    assert restored["catalog"]["storage_channel_id"] == BACKUP
-    assert restored["database"]["jobs"] == original_database["jobs"]
 
 
 @pytest.mark.parametrize(

@@ -26,6 +26,9 @@ from tgdrive.recovery.recovery_file import (
     LegacyRecoveryFile,
 )
 from tgdrive.replication.replica_activation import (
+    LEGACY_RECOVERY_RECORD_ACTION,
+    LEGACY_RECOVERY_RECORD_CODE,
+    LEGACY_RECOVERY_RECORD_DETAIL,
     is_legacy_inline_candidate,
     legacy_recovery_record_error,
 )
@@ -295,18 +298,13 @@ class ChannelReplica:
             return result
         candidate = saved["candidate"]
         if is_legacy_inline_candidate(candidate):
-            if not problem:
-                result["phase"] = "error"
-                if not result["error"]:
-                    result["error"] = {
-                        "code": "LEGACY_RECOVERY_RECORD",
-                        "detail": str(legacy_recovery_record_error()),
-                        "action": (
-                            "Re-inspect the recovery channel or re-import a V2 "
-                            "recovery snapshot before continuing."
-                        ),
-                        "retry_at": 0,
-                    }
+            result["phase"] = "error"
+            result["error"] = {
+                "code": LEGACY_RECOVERY_RECORD_CODE,
+                "detail": LEGACY_RECOVERY_RECORD_DETAIL,
+                "action": LEGACY_RECOVERY_RECORD_ACTION,
+                "retry_at": 0,
+            }
         elif candidate:
             catalog = candidate["catalog"]
             result["recovery_candidate"] = {
@@ -743,11 +741,8 @@ class ChannelReplica:
                 "Preserve the original archive and key. Restore with tagged v2.2 "
                 "into isolated MongoDB, then upgrade that restored database."
             )
-        elif code == "LEGACY_RECOVERY_RECORD":
-            action = (
-                "Re-inspect the recovery channel or re-import a V2 "
-                "recovery snapshot before continuing."
-            )
+        elif code == LEGACY_RECOVERY_RECORD_CODE:
+            action = LEGACY_RECOVERY_RECORD_ACTION
         elif code == "REPLICA_FAILED":
             action = (
                 "Preserve the backup journal and recovery keys. Review the server "
@@ -997,7 +992,7 @@ class ChannelReplica:
             except TimeoutError:
                 return True
             try:
-                if await self._stopped(True):
+                if await self._stopped(recovery=True):
                     return True
                 await _worker(
                     self.activate, outstanding_bytes=self._remaining_staging_bytes()
@@ -1088,14 +1083,16 @@ class ChannelReplica:
             if node["kind"] == "file":
                 yield node
 
-    async def _stopped(self, recovery=False):
-        def read_stopped():
-            meta = self.journal.metadata(("status", "recovery"))
-            if meta["status"].get("phase") in {"paused", "disabled"}:
-                return True
-            return bool(recovery and not meta["recovery"]["present"])
+    def _is_stopped(self, *, recovery: bool = False) -> bool:
+        meta = self.journal.metadata(
+            ("status", "recovery") if recovery else ("status",)
+        )
+        if meta["status"].get("phase") in {"paused", "disabled"}:
+            return True
+        return bool(recovery and not meta["recovery"]["present"])
 
-        return await _worker(read_stopped)
+    async def _stopped(self, *, recovery: bool = False) -> bool:
+        return await _worker(self._is_stopped, recovery=recovery)
 
     async def _copy_staged(self, transport, value, destination, *, recovery=False):
         from tgdrive.replication.replica_transport import MAX_VERIFY_BATCH
@@ -1152,7 +1149,7 @@ class ChannelReplica:
 
                 async for node in self._staged_files(staged, source):
                     for part in parts_in(node):
-                        if await self._stopped(recovery):
+                        if await self._stopped(recovery=recovery):
                             return None
                         identity = (
                             f"{value['catalog']['drive_id']}:{source}:{destination}:"
@@ -1169,7 +1166,13 @@ class ChannelReplica:
             next_progress = 0
             async for node in self._staged_files(staged, source):
                 for part in parts_in(node):
-                    if await self._stopped(recovery):
+                    if await self._stopped(recovery=recovery):
+                        await _worker(
+                            self.update,
+                            done_files=done_files,
+                            done_parts=done_parts,
+                            done_bytes=done_bytes,
+                        )
                         return None
                     identity = (
                         f"{value['catalog']['drive_id']}:{source}:{destination}:"
@@ -1214,14 +1217,24 @@ class ChannelReplica:
                     await asyncio.sleep(0)
                 done_files += 1
             complete = True
-            return mapping
-        finally:
             await _worker(
                 self.update,
                 done_files=done_files,
                 done_parts=done_parts,
                 done_bytes=done_bytes,
             )
+            return mapping
+        except Exception:
+            if done_parts:
+                with suppress(Exception):
+                    await _worker(
+                        self.update,
+                        done_files=done_files,
+                        done_parts=done_parts,
+                        done_bytes=done_bytes,
+                    )
+            raise
+        finally:
             if not complete and created:
                 await _worker(created[0].close)
 
@@ -1403,6 +1416,8 @@ class ChannelReplica:
         credentials_digest = hashlib.sha256(
             json.dumps(credentials, sort_keys=True).encode()
         ).hexdigest()
+        # Re-encrypt with a fresh nonce and ciphertext digest if the local bundle was
+        # lost so replays never reuse an upload intent for different AES-GCM bytes.
         if saved.get("digest") == digest and path.exists():
             with path.open("rb") as source:
                 ciphertext_digest = hashlib.file_digest(source, "sha256").hexdigest()
@@ -1476,10 +1491,7 @@ class ChannelReplica:
                 retry_after=error["retry_at"] - time.time(),
             )
         current_credentials = await asyncio.to_thread(self._credentials)
-        if (await _worker(self.journal.get, "status", {})).get("phase") in {
-            "paused",
-            "disabled",
-        }:
+        if await self._stopped():
             return
         credentials_digest = hashlib.sha256(
             json.dumps(current_credentials, sort_keys=True).encode()
@@ -1508,6 +1520,7 @@ class ChannelReplica:
         job = await _worker(self.journal.get, "job")
         if job is not None and not check_only:
             if "staged" not in job:
+                logger.warning("Clearing obsolete non-staged backup job")
                 await _worker(self.journal.set, "job", None)
                 job = None
             else:
@@ -1671,7 +1684,7 @@ class ChannelReplica:
                     "token": token,
                     "key": key.strip(),
                     "complete": False,
-                    **self._database_fields(bundle),
+                    **self._staged_fields(bundle),
                     "source_is_backup": source
                     != bundle["catalog"]["storage_channel_id"],
                     "inspection": {
@@ -1797,7 +1810,7 @@ class ChannelReplica:
                 "token": token,
                 "key": key,
                 "complete": False,
-                **self._database_fields(bundle),
+                **self._staged_fields(bundle),
                 "source_is_backup": channel != bundle["catalog"]["storage_channel_id"],
                 "discovered": True,
                 "inspection": {
@@ -1924,7 +1937,7 @@ class ChannelReplica:
                 "created_at": now(),
             },
         }
-        self._attach_database(candidate, bundle)
+        candidate.update(self._staged_fields(bundle))
         backup = bundle.get("replica_catalog")
         backup_token = bundle.get("recovery_token")
         if (
@@ -1957,12 +1970,8 @@ class ChannelReplica:
         return await _worker(self.status)
 
     @staticmethod
-    def _database_fields(bundle):
+    def _staged_fields(bundle):
         return {name: bundle[name] for name in ("staged", "file_count", "total_bytes")}
-
-    @classmethod
-    def _attach_database(cls, candidate, bundle):
-        candidate.update(cls._database_fields(bundle))
 
     def _remember_staged_mapping(self, value, source, destination):
         staged = self._open_staged(value)
@@ -1971,10 +1980,7 @@ class ChannelReplica:
                 if node["kind"] != "file":
                     continue
                 for part in parts_in(node):
-                    if self.journal.get("status", {}).get("phase") in {
-                        "paused",
-                        "disabled",
-                    }:
+                    if self._is_stopped():
                         return
                     identity = (
                         f"{source['drive_id']}:{source['storage_channel_id']}:"
@@ -2093,7 +2099,7 @@ class ChannelReplica:
         return await _worker(self.status)
 
     async def _recover_copy(self, recovery):
-        if await self._stopped(True):
+        if await self._stopped(recovery=True):
             return
         candidate = await _worker(self.journal.get, "candidate")
         if is_legacy_inline_candidate(candidate):
@@ -2114,7 +2120,7 @@ class ChannelReplica:
             if recovery["target"] != source:
                 await transport.inspect(recovery["target"])
             target_pin = await transport.pinned_message(recovery["target"])
-            if await self._stopped(True):
+            if await self._stopped(recovery=True):
                 return
             reservation = {
                 "drive_id": candidate["catalog"]["drive_id"],
@@ -2144,7 +2150,7 @@ class ChannelReplica:
                     await probe.inspect(recovery["target"])
                 finally:
                     await probe.close()
-            if await self._stopped(True):
+            if await self._stopped(recovery=True):
                 return
             await _worker(self.update, phase="recovering", error=None)
             await self._recover_staged(transport, candidate, recovery, target_pin)
@@ -2210,7 +2216,7 @@ class ChannelReplica:
             if recovery.get("catalog_only"):
                 async for node in self._staged_files(staged, source):
                     for part in parts_in(node):
-                        if await self._stopped(True):
+                        if await self._stopped(recovery=True):
                             return
                         await transport.verify(source, part["message_id"], part["size"])
             else:
@@ -2219,7 +2225,7 @@ class ChannelReplica:
                 )
                 if mapping is None:
                     return
-            if await self._stopped(True):
+            if await self._stopped(recovery=True):
                 return
             if (
                 target_pin is not None
@@ -2271,7 +2277,7 @@ class ChannelReplica:
                 options,
                 outstanding_bytes=self._remaining_staging_bytes(),
             )
-            if await self._stopped(True):
+            if await self._stopped(recovery=True):
                 return
             if mapping is not None:
                 await _worker(
@@ -2280,7 +2286,7 @@ class ChannelReplica:
                     derived["catalog"],
                     candidate["catalog"],
                 )
-                if await self._stopped(True):
+                if await self._stopped(recovery=True):
                     return
             if recovery.get("catalog_only"):
                 await _worker(

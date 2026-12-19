@@ -66,23 +66,31 @@ class ActivationError(SettingsProblem):
         super().__init__(detail, code=code, status=409)
 
 
+LEGACY_RECOVERY_RECORD_CODE = "LEGACY_RECOVERY_RECORD"
+LEGACY_RECOVERY_RECORD_DETAIL = (
+    "This pending recovery record uses an obsolete V1 inline format. "
+    "Re-inspect the recovery channel or re-import a V2 recovery snapshot "
+    "before activating."
+)
+LEGACY_RECOVERY_RECORD_ACTION = (
+    "Re-inspect the recovery channel or re-import a V2 "
+    "recovery snapshot before continuing."
+)
+
+
 def legacy_recovery_record_error() -> ActivationError:
     return ActivationError(
-        "This pending recovery record uses an obsolete V1 inline format. "
-        "Re-inspect the recovery channel or re-import a V2 recovery snapshot "
-        "before activating.",
-        code="LEGACY_RECOVERY_RECORD",
+        LEGACY_RECOVERY_RECORD_DETAIL,
+        code=LEGACY_RECOVERY_RECORD_CODE,
     )
 
 
 def is_legacy_inline_candidate(candidate: object) -> bool:
     """Return True when a recovery candidate uses the removed V1 inline format."""
-    return isinstance(candidate, dict) and (
-        "database" in candidate
-        or (
-            "staged" not in candidate
-            and ("catalog" in candidate or "complete" in candidate)
-        )
+    return (
+        isinstance(candidate, dict)
+        and "staged" not in candidate
+        and ("database" in candidate or "catalog" in candidate)
     )
 
 
@@ -306,7 +314,7 @@ def _candidate(settings, candidate):
             raise ValueError
         if is_legacy_inline_candidate(candidate):
             raise legacy_recovery_record_error()
-        if candidate.get("complete") is not True:
+        if "database" in candidate or candidate.get("complete") is not True:
             raise ValueError
         catalog = candidate["catalog"]
         if (

@@ -491,10 +491,6 @@ def parts_in(node):
     return [*parts, node["poster"]] if node.get("poster") else parts
 
 
-def validate_catalog(catalog):
-    PortableCatalog.validate_payload(catalog)
-
-
 def remap_catalog(catalog, channel, mapping):
     result = copy.deepcopy(catalog)
     for node in files_in(result):
@@ -511,17 +507,5 @@ def remap_catalog(catalog, channel, mapping):
     result.pop("folder_preparations", None)
     result["storage_channel_id"] = channel
     result["backed_up_revision"] = result["revision"]
-    validate_catalog(result)
+    PortableCatalog.validate_payload(result)
     return result
-
-
-def encode_bundle(payload, key):
-    from tgdrive.recovery.recovery_file import encode_recovery_file
-
-    return encode_recovery_file(payload, key)
-
-
-def decode_bundle(content, key):
-    from tgdrive.recovery.recovery_file import decode_recovery_file
-
-    return decode_recovery_file(content, key)

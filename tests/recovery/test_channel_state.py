@@ -128,6 +128,24 @@ async def test_shared_channel_state_helper_checks_protection_membership_and_fetc
     assert left is not None and left[0] == "CHANNEL_LEFT"
 
 
+@pytest.mark.asyncio
+async def test_fetch_channel_state_rejects_non_channel_peer_with_value_error(
+    monkeypatch,
+):
+    from telethon import utils
+
+    from tgdrive.telegram.channel_state import fetch_channel_state
+
+    monkeypatch.setattr(utils, "get_input_channel", lambda _peer: None)
+    with pytest.raises(ValueError, match="Telegram peer is not a channel"):
+        await fetch_channel_state(
+            None,
+            CHANNEL,
+            get_peer=AsyncMock(return_value=SimpleNamespace()),
+            call=AsyncMock(),
+        )
+
+
 class ChannelPool(FakePool):
     def __init__(self, *problems):
         super().__init__()

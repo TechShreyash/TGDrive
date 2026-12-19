@@ -754,6 +754,10 @@ class FixtureReplica:
                             "channel"
                         ]
                     },
+                    "staged": {
+                        "path": "recovery-staging/fake.sqlite",
+                        "sha256": "0" * 64,
+                    },
                 }
                 if self.state.get("recovery_candidate")
                 else None,

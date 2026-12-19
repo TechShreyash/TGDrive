@@ -20,7 +20,8 @@ async def fetch_channel_state(
         get_peer(channel) if get_peer is not None else client.get_input_entity(channel)
     )
     input_channel = utils.get_input_channel(peer)
-    assert input_channel is not None
+    if input_channel is None:
+        raise ValueError("Resolved Telegram peer is not a channel.")
     request = functions.channels.GetFullChannelRequest(input_channel)
     result = await (call(request) if call is not None else client(request))
     chat = next(

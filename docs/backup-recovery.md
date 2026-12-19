@@ -107,8 +107,10 @@ and 16 MiB expanded-metadata caps do not apply to this staged path.
 | Total records and expanded metadata | No fixed aggregate count/byte cap; physical disk admission still applies |
 
 The V2 byte figures are conservative buffered bounds; exact acceptance depends
-on chunk alignment and the other record guards. They are separate from the
-strict 32 MiB serialized-input ceiling for legacy inline values described below.
+on chunk alignment and the other record guards. Activation and recovery run
+exclusively on V2 staged snapshots; obsolete V1 inline recovery records are
+rejected with instructions to re-inspect or re-import a V2 snapshot, while
+bounded decoding still guards preserved manifests against excessive allocation.
 
 Recovery verifies the complete authentication tag before decompressing or
 parsing records. It still needs room for the encrypted file, compressed

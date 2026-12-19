@@ -264,6 +264,24 @@ def test_matching_destination_cannot_activate_incomplete_recovery(owner):
     assert not (replica.settings.resolved_data_dir / "channel-activation.json").exists()
 
 
+def test_activate_route_rejects_obsolete_v1_inline_candidate_before_confirmation(
+    owner,
+):
+    from tests.replication.test_replica_activation import inline_candidate
+
+    client, runtime, replica = owner
+    inline = inline_candidate(runtime.store.export())
+    replica.journal.set("candidate", inline)
+    login(client)
+    response = client.post(
+        "/api/v1/replica/recover",
+        json={"activate": True, "confirm_channel": "wrong-channel"},
+    )
+    assert response.status_code == 409
+    assert "V2" in response.json()["detail"]
+    assert not replica.journal.get("activation")
+
+
 def test_missing_catalog_starts_authenticated_recovery_shell_without_telegram_writes(
     tmp_path, mongo_backend
 ):

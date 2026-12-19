@@ -1619,3 +1619,17 @@ def test_removed_activation_phases_are_rejected_and_never_written(
     module.atomic_private(manifest_path, module._raw(manifest))
     with pytest.raises(ActivationError):
         effective_settings(settings)
+
+
+def test_corrupt_dual_source_or_empty_candidates_are_not_misclassified_as_v1(
+    settings,
+):
+    import tgdrive.replication.replica_activation as module
+
+    dual_source, _ = staged_candidate(settings)
+    dual_source["database"] = database_snapshot(settings)
+    for corrupt in (dual_source, {"complete": False}, {}):
+        assert module.is_legacy_inline_candidate(corrupt) is False
+        with pytest.raises(ActivationError) as error:
+            prepare_activation(settings, corrupt)
+        assert error.value.code == "RECOVERY_ACTIVATION_FAILED"
