@@ -6,7 +6,8 @@ import time
 import pytest
 
 from tgdrive.media.media_scheduler import MediaPriority, MediaScheduler, media_priority
-from tgdrive.telegram.client_pool import ClientPool, MediaQueueFull
+from tgdrive.media.port import MediaQueueFull
+from tgdrive.telegram.client_pool import ClientPool
 
 
 class Account:
@@ -184,7 +185,7 @@ async def test_batch_queue_estimates_keep_priority_counts_and_active_only_fields
                     await wait_until(
                         lambda: pool.performance_snapshot()["queued"] == len(tasks)
                     )
-                pool._origin_durations.append(2)
+                pool._origin._durations.append(2)
                 before = pool.performance_snapshot()
                 estimates = pool.queue_estimates(
                     ["shared", "other", "preload", "active-only", "missing", "shared"]
@@ -347,7 +348,7 @@ async def test_channel_upload_cooldown_does_not_strand_ready_read_lane():
 async def test_upload_queue_estimate_includes_known_channel_cooldown():
     pool = ClientPool([Account()], media_per_bot=3)
     await pool.start()
-    pool._origin_durations.append(2.0)
+    pool._origin._durations.append(2.0)
     await pool.defer_channel(time.time() + 60)
 
     async def upload():

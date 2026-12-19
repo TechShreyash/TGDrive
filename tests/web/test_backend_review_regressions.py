@@ -15,9 +15,9 @@ from tests.media.test_streaming import response_body
 from tests.support.app_fixtures import FakeRuntime, login, make_settings
 from tests.support.app_fixtures import app_client as app_client
 from tests.support.mongo_fixtures import new_store
-from tgdrive.media.media_reader import BLOCK
-from tgdrive.media.streaming import stream_telegram_file
+from tgdrive.media.media_reader import BLOCK, media_cache_for
 from tgdrive.telegram.client_pool import ClientPool
+from tgdrive.web.media_streaming import stream_telegram_file
 
 
 @pytest.mark.parametrize("first_fails", [False, True])
@@ -221,12 +221,12 @@ async def test_range_adds_one_catalog_authorization_per_extra_block(
         remote_reads = sum(telegram.native.requests.values())
         monkeypatch.setattr(store.db.nodes, "aggregate", count)
         if cache_state == "cold":
-            await pool._media_read_cache.clear()
+            await media_cache_for(pool).clear()
         await range_request(4)
         smaller = len(reads)
         reads.clear()
         if cache_state == "cold":
-            await pool._media_read_cache.clear()
+            await media_cache_for(pool).clear()
         await range_request(8)
         assert len(reads) - smaller == 4
         if cache_state == "warm":
@@ -234,7 +234,7 @@ async def test_range_adds_one_catalog_authorization_per_extra_block(
         else:
             assert sum(telegram.native.requests.values()) > remote_reads
     finally:
-        await pool._media_read_cache.close()
+        await media_cache_for(pool).close()
         await pool.stop()
         app.state.sessions.close()
         runtime.transfers.registry.close()

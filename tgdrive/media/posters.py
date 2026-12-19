@@ -7,15 +7,16 @@ import hashlib
 from contextlib import suppress
 from typing import TypeGuard
 
-from telethon.errors import RPCError
-
 from tgdrive.media import file_range
 from tgdrive.media.generated_thumbnails import read, save
 from tgdrive.media.media_reader import media_capacity_options
-from tgdrive.media.streaming import TelegramFileNotFound
+from tgdrive.media.port import (
+    MediaError,
+    TelegramFileNotFound,
+    is_retryable_media_error,
+)
 from tgdrive.media.thumbnails import Thumbnail, ThumbnailBusy
 from tgdrive.storage.file_parts import MAX_POSTER_BYTES, validate_poster
-from tgdrive.telegram.client_pool import ClientPoolError
 
 
 def poster_identity(data):
@@ -62,8 +63,10 @@ async def load_poster(*, pool, channel_id, poster, directory, authorize, name=""
         )
     except TelegramFileNotFound:
         return None
-    except (OSError, RPCError, ClientPoolError, ValueError) as exc:
-        raise ThumbnailBusy from exc
+    except Exception as exc:
+        if isinstance(exc, MediaError) or is_retryable_media_error(pool, exc):
+            raise ThumbnailBusy from exc
+        raise
     await authorize()
     if not valid(content):
         return None

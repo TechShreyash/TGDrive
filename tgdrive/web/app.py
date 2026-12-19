@@ -59,17 +59,16 @@ from tgdrive.core.security import (
     demo_admin_session_key,
     verify_password,
 )
-from tgdrive.media.file_requests import FileRequests
-from tgdrive.media.posters import load_poster, poster_identity
-from tgdrive.media.previews import describe_media, describe_preview
-from tgdrive.media.streaming import (
+from tgdrive.media.port import (
+    MediaConflictError,
+    MediaInvalidError,
+    MediaQueueFull,
+    MediaUnsupportedError,
     TelegramFileNotFound,
     TelegramVariantNotFound,
-    _is_playback_request,
-    _not_modified,
-    _record_request_error,
-    stream_telegram_file,
 )
+from tgdrive.media.posters import load_poster, poster_identity
+from tgdrive.media.previews import describe_media, describe_preview
 from tgdrive.media.thumbnails import ThumbnailBusy, ThumbnailCache, load_thumbnail
 from tgdrive.recovery.backup import RecoveryConflict
 from tgdrive.storage.catalog_shares import ShareDenied
@@ -102,11 +101,18 @@ from tgdrive.web.admission import enforce_route_admission
 from tgdrive.web.api_v1 import register_routes
 from tgdrive.web.demo_access import session_access
 from tgdrive.web.file_bandwidth import FILE_DELIVERY_CHECK
+from tgdrive.web.file_requests import FileRequests
 from tgdrive.web.http_guard import (
     ApiBodyGuardMiddleware,
     SameOriginMiddleware,
     SecurityHeadersMiddleware,
     UploadGuardMiddleware,
+)
+from tgdrive.web.media_streaming import (
+    _is_playback_request,
+    _not_modified,
+    _record_request_error,
+    stream_telegram_file,
 )
 from tgdrive.web.request_ids import (
     RequestCapacityError,
@@ -384,16 +390,16 @@ def create_app(
     from tgdrive.media.generated_thumbnails import CachedThumbnailRepair
 
     def remaining_staging_bytes():
-        pool = getattr(app.state.runtime, "pool", None)
-        remaining = getattr(pool, "remaining_staging_bytes", None)
-        return remaining() if remaining else 0
+        runtime = app.state.runtime
+        remaining = getattr(runtime, "_remaining_staging_bytes", None)
+        return remaining() if callable(remaining) else 0
 
     app.state.thumbnail_repair = CachedThumbnailRepair(
         settings.resolved_cache_dir / "thumbnails",
         storage_settings=settings,
         remaining_staging_bytes=remaining_staging_bytes,
     )
-    from tgdrive.media.thumbnail_rebuild import register_thumbnail_routes
+    from tgdrive.web.thumbnail_api import register_thumbnail_routes
 
     register_thumbnail_routes(app, settings, require_admin)
     starts = TransferStarts(ttl_seconds=settings.transfer_ttl_seconds)
@@ -460,6 +466,7 @@ def create_app(
 
     @app.exception_handler(ClientPoolNotRunning)
     @app.exception_handler(NoClientAvailable)
+    @app.exception_handler(MediaQueueFull)
     async def telegram_unavailable(_request: Request, _exc: Exception) -> JSONResponse:
         if getattr(_exc, "code", None) == "TELEGRAM_QUEUE_FULL":
             return JSONResponse(
@@ -1159,8 +1166,9 @@ def create_app(
             record_opened(_store(request), file_data["id"])
         recheck = file_access_check(request, path, auth)
         try:
+            runtime = _runtime(request)
             result = await describe_preview(
-                pool=_runtime(request).pool,
+                pool=runtime.pool,
                 channel_id=settings.storage_channel,
                 message_id=file_data["message_id"],
                 parts=file_data.get("parts"),
@@ -1168,6 +1176,7 @@ def create_app(
                 size=file_data["size"],
                 path=path,
                 auth=auth,
+                cache=getattr(runtime, "media_cache", None),
             )
         except TelegramFileNotFound as exc:
             await recheck()
@@ -1214,13 +1223,15 @@ def create_app(
         acquired = False
 
         async def fetch(start, count):
+            runtime = _runtime(request)
             return await read_range(
-                _runtime(request).pool,
+                runtime.pool,
                 settings.storage_channel,
                 data,
                 start,
                 count,
                 authorize,
+                cache=getattr(runtime, "media_cache", None),
             )
 
         def response(payload):
@@ -1257,6 +1268,15 @@ def create_app(
                 await authorize()
                 try:
                     result = await parse_archive(data, fetch, entry)
+                except MediaUnsupportedError as exc:
+                    await authorize()
+                    raise HTTPException(415, str(exc)) from exc
+                except MediaInvalidError as exc:
+                    await authorize()
+                    raise HTTPException(422, str(exc)) from exc
+                except MediaConflictError as exc:
+                    await authorize()
+                    raise HTTPException(409, str(exc)) from exc
                 except HTTPException, TelegramFileNotFound:
                     await authorize()
                     raise
@@ -1296,8 +1316,11 @@ def create_app(
 
         identity = file_identity(file_data)
         key = (settings.storage_channel, *identity)
-        pool = _runtime(request).pool
-        cache = getattr(pool, "_media_read_cache", None)
+        from tgdrive.media.media_reader import peek_media_cache
+
+        runtime = _runtime(request)
+        pool = runtime.pool
+        cache = getattr(runtime, "media_cache", None) or peek_media_cache(pool)
         source = {
             "channel_id": settings.storage_channel,
             "message_id": file_data["message_id"],
@@ -1553,7 +1576,7 @@ def create_app(
                 RangeNotSatisfiable,
                 parse_byte_range,
             )
-            from tgdrive.media.streaming import (
+            from tgdrive.web.media_streaming import (
                 _content_disposition,
                 _request_range,
                 media_etag,
@@ -1596,8 +1619,9 @@ def create_app(
                 media_type=mime,
             )
         try:
+            runtime = _runtime(request)
             response = await stream_telegram_file(
-                pool=_runtime(request).pool,
+                pool=runtime.pool,
                 channel_id=settings.storage_channel,
                 message_id=file_data["message_id"],
                 parts=file_data.get("parts"),
@@ -1610,6 +1634,8 @@ def create_app(
                 authorize=authorize,
                 request_id=request_id,
                 request_status=progress,
+                cache=getattr(runtime, "media_cache", None),
+                preloads=getattr(runtime, "preloads", None),
             )
             if progress is not None and progress["phase"] == "checking_file":
                 progress["phase"] = None

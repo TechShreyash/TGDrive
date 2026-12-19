@@ -8,7 +8,12 @@ from pydantic import ValidationError
 
 from tests.support.app_fixtures import FakeRuntime, login, make_settings
 from tests.support.mongo_fixtures import new_store, register_test_backend
-from tests.telegram.test_bot_mode import FakeBotClient, FakeMessage, settings
+from tests.telegram.test_bot_mode import (
+    FakeBotClient,
+    FakeMessage,
+    run_bot_import,
+    settings,
+)
 from tgdrive.settings.bot_settings import (
     DEFAULT_FOLDER_NAME,
     SETTINGS_LOCATION,
@@ -63,7 +68,7 @@ async def test_forwarding_creates_dedicated_default_once_for_all_admins(bot_setu
     assert store.list_directory("/") == {}  # Viewing settings is read-only.
     await asyncio.gather(
         *(
-            bot._execute_file(bot.client, file_message(user_id, identity=100 + user_id))
+            run_bot_import(bot, file_message(user_id, identity=100 + user_id))
             for user_id in (1, 2)
         )
     )
@@ -84,7 +89,7 @@ async def test_website_change_applies_to_next_import_without_restart(bot_setup):
         BotUploadPreferences(folder_path=path, site_url="https://drive.example")
     )
     message = file_message()
-    await bot._execute_file(bot.client, message)
+    await run_bot_import(bot, message)
     assert len(store.list_directory(path)) == 1
     assert "Incoming" in message.status.edit_text.calls[-1][0][0]
     link_message = FakeMessage(2, text="/set_folder")
@@ -98,7 +103,7 @@ async def test_website_change_applies_to_next_import_without_restart(bot_setup):
     assert (await service.snapshot())[
         "settings_url"
     ] == "https://drive.example" + SETTINGS_LOCATION
-    await bot._execute_file(bot.client, message)
+    await run_bot_import(bot, message)
     assert any(item["type"] == "file" for item in store.list_directory("/").values())
 
 
@@ -111,7 +116,7 @@ async def test_missing_destination_blocks_import_and_save_rejects_files_and_tras
     await service.save(BotUploadPreferences(folder_path=path))
     store.set_trashed(path, True)
     message = file_message()
-    await bot._execute_file(bot.client, message)
+    await run_bot_import(bot, message)
     assert "/set_folder" in message.replies[-1][0]
     assert store.list_directory("/") == {}
     assert not bot.client.deleted
@@ -152,7 +157,7 @@ async def test_folder_change_during_copy_keeps_inflight_file_in_its_original_fol
         return message.copied
 
     message.copy = copy
-    task = asyncio.create_task(bot._execute_file(bot.client, message))
+    task = asyncio.create_task(run_bot_import(bot, message))
     try:
         await asyncio.wait_for(entered.wait(), 2)
         await service.save(BotUploadPreferences(folder_path=second_path))
@@ -160,7 +165,7 @@ async def test_folder_change_during_copy_keeps_inflight_file_in_its_original_fol
         await task
         assert len(store.list_directory(first_path)) == 1
         assert store.list_directory(second_path) == {}
-        await bot._execute_file(bot.client, file_message(2, identity=120))
+        await run_bot_import(bot, file_message(2, identity=120))
         assert len(store.list_directory(second_path)) == 1
     finally:
         resume.set()
@@ -174,7 +179,7 @@ async def test_blocked_upload_does_not_create_default_folder(bot_setup):
         raise SettingsProblem("Drive protection needs attention")
 
     bot.before_write = block
-    await bot._execute_file(bot.client, file_message())
+    await run_bot_import(bot, file_message())
     assert not store.list_directory("/")
 
 

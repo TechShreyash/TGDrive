@@ -1,90 +1,75 @@
-"""Read an authorized range from a Telegram-backed file."""
+"""Read an authorized range from a 1..N part Telegram-backed file."""
+
+from __future__ import annotations
 
 from contextlib import aclosing
-
-from fastapi import HTTPException
+from typing import Any
 
 from tgdrive.media.logical_media import part_ranges, read_logical_range
-from tgdrive.media.media_reader import media_cache_for, stream_pooled_media
-from tgdrive.media.previews import lease_media
-from tgdrive.media.ranges import ByteRange, plan_telegram_chunks
+from tgdrive.media.media_reader import media_cache_for
+from tgdrive.media.port import MediaConflictError
+from tgdrive.media.ranges import ByteRange
 from tgdrive.storage.file_parts import validate_parts
 
 
-async def read_range(pool, channel, data, start, count, authorize, *, background=False):
-    await authorize()
+def normalize_parts(data: dict[str, Any]) -> list[dict[str, Any]]:
+    """Represent both single-part and multipart files as a 1..N part list."""
+    if data.get("parts") is not None:
+        return validate_parts(
+            data["parts"], size=data["size"], message_id=data["message_id"]
+        )
+    return [
+        {
+            "index": 0,
+            "offset": 0,
+            "size": data["size"],
+            "message_id": data["message_id"],
+        }
+    ]
 
-    def register(parts=None):
-        if not callable(getattr(pool, "download_capacity", None)):
-            return
-        media_cache_for(pool)
-        pool._media_read_cache.register_file(
+
+async def read_range(
+    pool,
+    channel,
+    data,
+    start,
+    count,
+    authorize,
+    *,
+    background: bool = False,
+    cache: Any = None,
+):
+    await authorize()
+    parts = normalize_parts(data)
+    active_cache = cache
+    if active_cache is None and callable(getattr(pool, "download_capacity", None)):
+        active_cache = media_cache_for(pool)
+    if active_cache is not None:
+        active_cache.register_file(
             channel_id=channel,
             message_id=data["message_id"],
             size=data["size"],
             name=data.get("name", ""),
-            parts=parts,
+            parts=parts if data.get("parts") is not None else None,
             purpose=data.get("purpose", "original" if data.get("name") else "unknown"),
         )
-
     selection = ByteRange(start, start + count - 1, data["size"], is_partial=True)
     result = bytearray()
-    if data.get("parts") is not None:
-        parts = validate_parts(
-            data["parts"], size=data["size"], message_id=data["message_id"]
+    async with aclosing(
+        read_logical_range(
+            pool,
+            channel,
+            part_ranges(parts, selection),
+            authorize=authorize,
+            background=background,
+            cache=active_cache,
         )
-        register(parts)
-        async with aclosing(
-            read_logical_range(
-                pool,
-                channel,
-                part_ranges(parts, selection),
-                authorize=authorize,
-                background=background,
-            )
-        ) as stream:
-            async for block in stream:
-                result.extend(block)
-    else:
-        async with lease_media(
-            pool, channel, data["message_id"], background=background
-        ) as (
-            client,
-            message,
-            media,
-        ):
-            if media.file_size != data["size"]:
-                raise HTTPException(409, "The stored file changed. Reopen it.")
-            register()
-            plan = plan_telegram_chunks(selection)
-            stream = stream_pooled_media(
-                pool,
-                client,
-                message,
-                channel=channel,
-                offset=plan.offset // plan.chunk_size,
-                limit=plan.part_count,
-                authorize=authorize,
-                background=background,
-            )
-            try:
-                index = 0
-                async for block in stream:
-                    first = plan.first_part_cut if index == 0 else 0
-                    last = (
-                        plan.last_part_cut
-                        if index == plan.part_count - 1
-                        else len(block)
-                    )
-                    result.extend(block[first:last])
-                    index += 1
-                    if index >= plan.part_count:
-                        break
-            finally:
-                await stream.aclose()
+    ) as stream:
+        async for block in stream:
+            result.extend(block)
     if len(result) != count:
-        raise HTTPException(
-            409, "The file ended early. Reopen it or download the original."
+        raise MediaConflictError(
+            "The file ended early. Reopen it or download the original."
         )
     await authorize()
     return bytes(result)

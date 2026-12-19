@@ -12,6 +12,7 @@ from tgdrive.media.media_reader import (
     BLOCK,
     MediaReadCache,
     _AdaptiveReadAhead,
+    set_media_cache_for,
     stream_pooled_media,
 )
 from tgdrive.telegram.client_pool import ClientPool
@@ -33,7 +34,7 @@ async def test_download_turn_rotates_read_ahead_behind_other_requests(priority):
         async with pool.lease(download=True):
             for request_id, block in [("a", 0), ("a", 1), ("b", 0), ("c", 0)]:
                 tasks.append(asyncio.create_task(read(request_id, block)))
-                await wait_until(lambda: len(pool._origin_waiters) == len(tasks))
+                await wait_until(lambda: len(pool._origin._waiters) == len(tasks))
         await asyncio.wait_for(asyncio.gather(*tasks), 2)
         assert order == [("a", 0), ("b", 0), ("c", 0), ("a", 1)]
         assert pool.performance_snapshot()["active"] == 0
@@ -61,10 +62,11 @@ async def test_one_bot_serves_distinct_anonymous_files_and_drops_cancelled_waite
     )
     client = account("only-bot", b"")
     pool = ClientPool([client])  # The default three media operations serve four files.
-    cache = pool._media_read_cache = MediaReadCache(
+    cache = MediaReadCache(
         tmp_path,
         MediaCachePolicy(memory_max_bytes=0, disk_max_bytes=0, min_free_bytes=0),
     )
+    set_media_cache_for(pool, cache)
     release = asyncio.Event()
     calls, tasks = [], []
     active = peak = 0
@@ -103,24 +105,24 @@ async def test_one_bot_serves_distinct_anonymous_files_and_drops_cancelled_waite
     await pool.start()
     try:
         tasks.append(asyncio.create_task(read(1, 6)))
-        await wait_until(lambda: len(pool._origin_waiters) == 3 and active == 3)
-        first_ids = {row["request_id"] for row in pool._origin_waiters}
+        await wait_until(lambda: len(pool._origin._waiters) == 3 and active == 3)
+        first_ids = {row["request_id"] for row in pool._origin._waiters}
         assert len(first_ids) == 1  # Every block of an anonymous stream shares a turn.
         for document in (2, 3, 4):
             tasks.append(asyncio.create_task(read(document, 2)))
             await wait_until(
-                lambda: len(pool._origin_waiters) == 3 + 2 * (len(tasks) - 1)
+                lambda: len(pool._origin._waiters) == 3 + 2 * (len(tasks) - 1)
             )
-        queued_ids = {row["request_id"] for row in pool._origin_waiters}
+        queued_ids = {row["request_id"] for row in pool._origin._waiters}
         assert len(queued_ids) == 4  # Distinct streams never collapse into one turn.
-        cancelled_ids = {row["request_id"] for row in pool._origin_waiters[-2:]}
+        cancelled_ids = {row["request_id"] for row in pool._origin._waiters[-2:]}
         tasks[-1].cancel()
         with pytest.raises(asyncio.CancelledError):
             await tasks[-1]
         assert not cancelled_ids.intersection(
-            row["request_id"] for row in pool._origin_waiters
+            row["request_id"] for row in pool._origin._waiters
         )
-        assert len(pool._origin_waiters) == 7
+        assert len(pool._origin._waiters) == 7
         release.set()
         results = await asyncio.wait_for(asyncio.gather(*tasks[:-1]), 3)
         assert results == [
@@ -137,7 +139,7 @@ async def test_one_bot_serves_distinct_anonymous_files_and_drops_cancelled_waite
         assert peak == 3 and active == 0
         assert cache.scratch.used == cache._active_streams == 0
         assert not cache.memory.flights
-        assert not pool._origin_waiters and not pool._origin_active
+        assert not pool._origin._waiters and not pool._origin._active
     finally:
         release.set()
         for task in tasks:

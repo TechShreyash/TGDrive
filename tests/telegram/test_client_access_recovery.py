@@ -24,11 +24,11 @@ from tests.transfers.test_multipart_transfers import (
     staged,
     stored,
 )
-from tgdrive.media.streaming import stream_telegram_file
 from tgdrive.telegram.client_pool import ClientPool
 from tgdrive.telegram.connection_errors import TelegramConnectionError
 from tgdrive.transfers.multipart_transfer import fingerprint
 from tgdrive.transfers.tasks import TransferStatus
+from tgdrive.web.media_streaming import stream_telegram_file
 
 
 @pytest.fixture(autouse=True)

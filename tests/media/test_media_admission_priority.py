@@ -11,7 +11,7 @@ from tests.media.test_pooled_media import account
 from tests.media.test_preloading import CHANNEL, finish, manager_for
 from tests.media.test_telegram_cache import Native
 from tgdrive.media.media_metadata import get_message
-from tgdrive.media.media_reader import BLOCK, stream_pooled_media
+from tgdrive.media.media_reader import BLOCK, media_cache_for, stream_pooled_media
 from tgdrive.media.media_scheduler import (
     MediaPriority,
     MediaPriorityScope,
@@ -58,15 +58,15 @@ async def test_shared_background_fill_inherits_demand_without_overtaking_older_d
     try:
         async with pool.lease(download=True, request_id="occupied"):
             tasks.append(asyncio.create_task(read(0, "shared", background=True)))
-            await wait_until(lambda: len(pool._origin_waiters) == 1)
+            await wait_until(lambda: len(pool._origin._waiters) == 1)
             tasks.append(asyncio.create_task(read(1, "background", background=True)))
-            await wait_until(lambda: len(pool._origin_waiters) == 2)
+            await wait_until(lambda: len(pool._origin._waiters) == 2)
             tasks.append(asyncio.create_task(read(2, "first-demand")))
-            await wait_until(lambda: len(pool._origin_waiters) == 3)
+            await wait_until(lambda: len(pool._origin._waiters) == 3)
             tasks.append(asyncio.create_task(read(0, "joined-demand")))
-            await wait_until(lambda: pool._origin_waiters[-1]["priority"] == "demand")
+            await wait_until(lambda: pool._origin._waiters[-1]["priority"] == "demand")
             tasks.append(asyncio.create_task(read(3, "later-demand")))
-            await wait_until(lambda: len(pool._origin_waiters) == 4)
+            await wait_until(lambda: len(pool._origin._waiters) == 4)
             queue = pool.performance_snapshot()["queue"]
             assert [row["request_id"] for row in queue] == [
                 "first-demand",
@@ -85,7 +85,7 @@ async def test_shared_background_fill_inherits_demand_without_overtaking_older_d
         assert isinstance(client.native, OrderedNative)
         assert [offset // BLOCK for offset in client.native.order] == [2, 0, 3, 1]
         assert sum(client.native.requests.values()) == 8  # Two RPCs/MiB, no duplicate.
-        cache = pool._media_read_cache
+        cache = media_cache_for(pool)
         assert not cache.memory.flights and not cache._fill_priorities
         assert not cache._foreground and not cache._active_keys
         assert pool.performance_snapshot()["active"] == 0
@@ -152,7 +152,7 @@ async def test_manual_preload_yields_next_origin_slot_to_new_demand(tmp_path):
             channel_id=CHANNEL, message_id=77, size=len(payload)
         )
         await wait_until(
-            lambda: client.native.active > 0 and len(pool._origin_waiters) > 0
+            lambda: client.native.active > 0 and len(pool._origin._waiters) > 0
         )
         message = await client.get_messages(CHANNEL, message_ids=77)
 
@@ -171,7 +171,7 @@ async def test_manual_preload_yields_next_origin_slot_to_new_demand(tmp_path):
         demand = asyncio.create_task(read())
         await wait_until(
             lambda: any(
-                row["request_id"] == "playback-seek" for row in pool._origin_waiters
+                row["request_id"] == "playback-seek" for row in pool._origin._waiters
             )
         )
         gate.set()
@@ -249,12 +249,12 @@ async def test_cancelled_promoted_pool_waiter_detaches_priority_notifications():
     try:
         async with pool.lease(download=True):
             task = asyncio.create_task(wait())
-            await wait_until(lambda: len(pool._origin_waiters) == 1)
+            await wait_until(lambda: len(pool._origin._waiters) == 1)
             await scope.promote()
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task
-            assert not pool._origin_waiters
+            assert not pool._origin._waiters
             assert not scope._conditions and not scope._updates
     finally:
         if task is not None:

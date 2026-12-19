@@ -9,13 +9,14 @@ import secrets
 import signal
 import stat
 import sys
-import tempfile
 import time
 import weakref
 from collections import OrderedDict
 from contextlib import suppress
 from pathlib import Path
 
+from tgdrive.core.concurrency import await_owned, finish_owned, owned_worker
+from tgdrive.media.media_cache import write_checked_atomic
 from tgdrive.media.thumbnail_worker import (
     MAX_POSTER_BYTES,
     VIDEO_FORMATS,
@@ -72,35 +73,9 @@ class ThumbnailRendererBusy(Exception):
     """No native renderer was admitted; the source has not failed to decode."""
 
 
-async def _finish_owned(task):
-    interrupted = False
-    while not task.done():
-        try:
-            await asyncio.shield(task)
-        except asyncio.CancelledError:
-            interrupted = True
-        except BaseException:
-            break
-    if interrupted:
-        # Opening a source can create an fd/path even after cancellation. Return
-        # its result to the owner so it can clean up before propagating the stop.
-        with suppress(BaseException):
-            return task.result(), True
-        return None, True
-    return task.result(), False
-
-
-async def _owned_task(task):
-    result, interrupted = await _finish_owned(task)
-    if interrupted:
-        raise asyncio.CancelledError
-    return result
-
-
-async def _owned_disk_call(function, *args, **kwargs):
-    return await _owned_task(
-        asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
-    )
+_finish_owned = finish_owned
+_owned_task = await_owned
+_owned_disk_call = owned_worker
 
 
 class CachedThumbnailRepair:
@@ -617,29 +592,18 @@ def save(
 ) -> None:
     if not 0 < len(data) <= maximum or not data.startswith(b"\xff\xd8\xff"):
         return
-    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     try:
-        probe = (
-            probe_for_directory(storage_settings, directory)
-            if storage_settings is not None
-            else backing_capacity_dir
-        )
-        require_headroom(
-            measure_capacity(directory, probe_directory=probe),
-            len(data),
-            reserve_bytes=max(64 * 1024**2, min_free_bytes),
+        write_checked_atomic(
+            location(directory, channel, message, version=version),
+            data,
+            storage_settings=storage_settings,
+            backing_capacity_dir=backing_capacity_dir,
+            min_free_bytes=max(64 * 1024**2, min_free_bytes),
             outstanding_bytes=outstanding_bytes,
+            prefix=".thumbnail-",
         )
     except OSError:
         return
-    descriptor, temporary = tempfile.mkstemp(dir=directory, prefix=".thumbnail-")
-    try:
-        with os.fdopen(descriptor, "wb") as output:
-            output.write(data)
-        os.replace(temporary, location(directory, channel, message, version=version))
-    finally:
-        with suppress(FileNotFoundError):
-            os.unlink(temporary)
     # Disposable cache: bounded independently of original media budgets.
     entries = []
     for path in directory.glob("*.jpg"):

@@ -12,11 +12,9 @@ import math
 import mimetypes
 import secrets
 import time
-import weakref
-from collections import OrderedDict, deque
-from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine
+from collections import deque
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import nullcontext, suppress
-from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -36,6 +34,7 @@ from telethon.sessions import StringSession
 from tgdrive.core import encryption
 from tgdrive.core.concurrency import journalled, owned_worker
 from tgdrive.core.config import Settings
+from tgdrive.media.block_cache import BlockCache, client_block_cache
 from tgdrive.media.media_scheduler import (
     MediaPriorityScope,
     MediaScheduler,
@@ -44,6 +43,7 @@ from tgdrive.media.media_scheduler import (
     media_priority,
     read_alternative,
 )
+from tgdrive.media.port import MediaErrorInfo
 from tgdrive.settings.managed_settings import connection_key
 from tgdrive.telegram.client_identity import IdentityCache, account_identity
 from tgdrive.telegram.client_pool import ClientPool
@@ -62,24 +62,17 @@ _DOWNLOAD_BLOCK = 1024**2
 _DOWNLOAD_REQUEST = 512 * 1024
 _DOWNLOAD_PREFETCH = 4
 
-_BLOCK_CACHE_BYTES = 24 * 1024**2
-_BLOCK_CACHE_ENTRIES = 128
-_BLOCK_CACHE_TTL = 30.0
-_BLOCK_CACHE_READS = 8
+_BlockCache = BlockCache
+_client_block_cache = client_block_cache
 
 
-@dataclass(slots=True)
-class _BlockFlight:
-    task: asyncio.Task[bytes] | None = None
-    waiters: int = 0
-    abandoned: bool = False
-    done: asyncio.Event = field(default_factory=asyncio.Event)
-
-
-class _ReadSlots(Protocol):
-    async def acquire(self) -> object: ...
-
-    def release(self) -> None: ...
+def classify_telethon_error(error: BaseException) -> MediaErrorInfo | None:
+    """Translate Telethon errors into transport-neutral MediaErrorInfo."""
+    if isinstance(error, (FloodWaitError, FloodPremiumWaitError)):
+        return MediaErrorInfo("flood_wait", seconds=max(1, int(error.seconds)))
+    if isinstance(error, RPCError):
+        return MediaErrorInfo("rpc")
+    return None
 
 
 class _UploadSource(Protocol):
@@ -90,166 +83,6 @@ class _UploadSource(Protocol):
 
 class _CaptionOptions(TypedDict, total=False):
     caption: str
-
-
-class _BlockCache:
-    """Bounded payload LRU and shared reads; never an authorization cache."""
-
-    def __init__(
-        self,
-        *,
-        max_bytes: int = _BLOCK_CACHE_BYTES,
-        max_entries: int = _BLOCK_CACHE_ENTRIES,
-        ttl: float = _BLOCK_CACHE_TTL,
-        read_slots: int = _BLOCK_CACHE_READS,
-        clock: Callable[[], float] = time.monotonic,
-    ) -> None:
-        if min(max_bytes, max_entries, ttl, read_slots) <= 0:
-            raise ValueError("Block-cache bounds must be positive")
-        self.max_bytes = max_bytes
-        self.max_entries = max_entries
-        self.ttl = ttl
-        self.clock = clock
-        self.bytes_used = 0
-        self.entries: OrderedDict[tuple[Any, ...], tuple[float, bytes]] = OrderedDict()
-        self.flights: dict[tuple[Any, ...], _BlockFlight] = {}
-        self._slots: _ReadSlots = asyncio.Semaphore(read_slots)
-
-    def _drop(self, key: tuple[Any, ...]) -> None:
-        _, data = self.entries.pop(key)
-        self.bytes_used -= len(data)
-
-    def _hit(self, key: tuple[Any, ...]) -> bytes | None:
-        now = self.clock()
-        # Hits and puts move entries to the end with a fresh deadline, so the
-        # front holds the oldest deadlines; stop at the first live one. A TTL
-        # change can break that order, so the hit entry is checked itself too.
-        while self.entries:
-            oldest = next(iter(self.entries))
-            if self.entries[oldest][0] > now:
-                break
-            self._drop(oldest)
-        item = self.entries.get(key)
-        if item is None:
-            return None
-        if item[0] <= now:
-            self._drop(key)
-            return None
-        self.entries.move_to_end(key)
-        return item[1]
-
-    def _put(self, key: tuple[Any, ...], data: bytes) -> None:
-        if not data or len(data) > self.max_bytes:
-            return
-        self._hit(key)
-        old = self.entries.pop(key, None)
-        if old is not None:
-            self.bytes_used -= len(old[1])
-        while self.entries and (
-            self.bytes_used + len(data) > self.max_bytes
-            or len(self.entries) >= self.max_entries
-        ):
-            self._drop(next(iter(self.entries)))
-        self.entries[key] = (self.clock() + self.ttl, data)
-        self.bytes_used += len(data)
-
-    async def get(
-        self,
-        key: tuple[Any, ...],
-        expected: int,
-        load: Callable[[], Coroutine[object, object, bytes]],
-    ) -> bytes:
-        while True:
-            hit = self._hit(key)
-            if hit is not None:
-                return hit
-            flight = self.flights.get(key)
-            if flight is not None and flight.abandoned:
-                # Do not join another request's cancelled read or hedge it.
-                await flight.done.wait()
-                continue
-            if flight is None:
-                await self._slots.acquire()
-                hit = self._hit(key)
-                if hit is not None:
-                    self._slots.release()
-                    return hit
-                flight = self.flights.get(key)
-                if flight is not None:
-                    self._slots.release()
-                    if flight.abandoned:
-                        await flight.done.wait()
-                        continue
-                else:
-                    flight = _BlockFlight()
-                    self.flights[key] = flight
-                    try:
-                        task = asyncio.create_task(load())
-                    except BaseException:
-                        del self.flights[key]
-                        self._slots.release()
-                        flight.done.set()
-                        raise
-                    flight.task = task
-
-                    def complete(
-                        done: asyncio.Task[bytes],
-                        owner: _BlockFlight = flight,
-                    ) -> None:
-                        try:
-                            data = done.result()
-                        except BaseException:
-                            # The awaiting consumers receive the original error.
-                            return
-                        else:
-                            if not owner.abandoned and len(data) == expected:
-                                self._put(key, data)
-                        finally:
-                            if self.flights.get(key) is owner:
-                                del self.flights[key]
-                            self._slots.release()
-                            owner.done.set()
-
-                    task.add_done_callback(complete)
-            assert flight.task is not None
-            task = flight.task
-            flight.waiters += 1
-            try:
-                return await asyncio.shield(task)
-            finally:
-                flight.waiters -= 1
-                if flight.waiters == 0 and not task.done():
-                    flight.abandoned = True
-                    task.cancel()
-                    # Keep iterator cleanup owned by the last consumer even if
-                    # its surrounding cancellation scope issues repeated cancels.
-                    while not task.done():
-                        try:
-                            await asyncio.shield(task)
-                        except asyncio.CancelledError:
-                            continue
-                        except Exception:
-                            break
-
-
-# Both keys and values are weak: a semaphore can retain its owning loop after
-# contention, so a strong cache value here would keep a closed loop alive.
-_LOOP_BLOCK_CACHES: weakref.WeakKeyDictionary[
-    asyncio.AbstractEventLoop, weakref.ReferenceType[_BlockCache]
-] = weakref.WeakKeyDictionary()
-
-
-def _client_block_cache(client: Any) -> _BlockCache:
-    loop = asyncio.get_running_loop()
-    reference = _LOOP_BLOCK_CACHES.get(loop)
-    cache = reference() if reference is not None else None
-    if cache is None:
-        cache = _BlockCache()
-        _LOOP_BLOCK_CACHES[loop] = weakref.ref(cache)
-    # Live transport clients retain their loop's cache. Finished payloads hold
-    # no clients, sessions, tokens or authorization decisions.
-    client._download_block_cache = cache
-    return cache
 
 
 def _block_identity(message: Any, index: int) -> tuple[tuple[Any, ...], int] | None:
@@ -963,10 +796,18 @@ class Client:
         self._send_gate = gate
         self._defer_channel = defer_channel
 
-    async def _publish(self, channel: int, request: Any) -> Any:
+    async def _publish(
+        self,
+        channel: int,
+        request: Any,
+        *,
+        before_dispatch: Callable[[], Awaitable[None]] | None = None,
+    ) -> Any:
         gate = getattr(self, "_send_gate", None)
         if gate is not None:
             await gate(channel)
+        if before_dispatch is not None:
+            await before_dispatch()
         try:
             return await self.native(request)
         except FloodWaitError as exc:
@@ -1046,28 +887,17 @@ class Client:
             force_file=True,
         )
         peer = await self.native.get_input_entity(channel)
-        gate = getattr(self, "_send_gate", None)
-        if gate is not None:
-            await gate(channel)
-        if before_dispatch is not None:
-            await before_dispatch()
-        # Gate was consumed above so the durable boundary is immediately before RPC.
+        request = functions.messages.SendMediaRequest(
+            peer=peer,
+            media=media,
+            message=caption,
+            random_id=random_id,
+            silent=True,
+        )
         try:
-            result = await self.native(
-                functions.messages.SendMediaRequest(
-                    peer=peer,
-                    media=media,
-                    message=caption,
-                    random_id=random_id,
-                    silent=True,
-                )
+            result = await self._publish(
+                channel, request, before_dispatch=before_dispatch
             )
-        except FloodWaitError as exc:
-            setattr(exc, "tgdrive_channel_flood", True)  # noqa: B010 - third-party error metadata.
-            defer = getattr(self, "_defer_channel", None)
-            if defer is not None:
-                await defer(time.time() + exc.seconds + 0.25)
-            raise
         except RPCError as exc:
             if uploaded_thumbnail is None or "THUMB" not in str(exc).upper():
                 raise
@@ -1701,7 +1531,6 @@ def build_client_pool(settings: Settings) -> ClientPool:
         media_send_interval=1.0,
         uploads_per_bot=settings.telegram_uploads_per_bot,
         media_cache_dir=settings.resolved_data_dir / "media-cache",
-        storage_settings=settings,
         media_per_bot=getattr(settings, "telegram_media_per_bot", 3),
         max_media_queue=getattr(settings, "telegram_max_queue", 256),
     )

@@ -18,10 +18,15 @@ from tests.media.test_streaming import response_body
 from tests.media.test_telegram_cache import message
 from tests.support.media_fixtures import build_parts
 from tgdrive.media.media_policy import MediaCachePolicy
-from tgdrive.media.media_reader import BLOCK, MediaReadCache
-from tgdrive.media.streaming import stream_telegram_file
+from tgdrive.media.media_reader import (
+    BLOCK,
+    MediaReadCache,
+    media_cache_for,
+    set_media_cache_for,
+)
 from tgdrive.telegram.client_pool import ClientPool
 from tgdrive.telegram.clients import TelegramMessage
+from tgdrive.web.media_streaming import stream_telegram_file
 
 CHANNEL = -1000000000123
 ASGI_SCOPE = {"type": "http", "asgi": {"spec_version": "2.4"}}
@@ -48,7 +53,7 @@ async def stream(pool, payload, header=None, *, method="GET", **options):
 
 
 async def assert_clean(pool):
-    cache = pool._media_read_cache
+    cache = media_cache_for(pool)
     state = await cache.snapshot()
     assert state["scratch"]["bytes"] == 0
     assert state["scratch"]["active_streams"] == 0
@@ -78,7 +83,7 @@ async def test_fully_cached_http_seeks_tail_and_download_pass_a_stalled_full_res
         scratch_max_bytes=32 * BLOCK,
     )
     pool = ClientPool(clients, media_cache_dir=tmp_path)
-    pool._media_read_cache = MediaReadCache(tmp_path, policy)
+    set_media_cache_for(pool, MediaReadCache(tmp_path, policy))
     await pool.start()
     stalled = None
     release_send = asyncio.Event()
@@ -88,11 +93,11 @@ async def test_fully_cached_http_seeks_tail_and_download_pass_a_stalled_full_res
         initial = await stream(pool, payload)
         etag = initial.headers["etag"]
         assert await response_body(initial) == payload
-        await pool._media_read_cache.flush()
+        await media_cache_for(pool).flush()
         if tier == "persisted-disk":
-            await pool._media_read_cache.close()
-            pool._media_read_cache = MediaReadCache(tmp_path, policy)
-        cache = pool._media_read_cache
+            await media_cache_for(pool).close()
+            set_media_cache_for(pool, MediaReadCache(tmp_path, policy))
+        cache = media_cache_for(pool)
         ready = (await cache.snapshot())["files"]
         assert len(ready) == 1 and ready[0]["complete"]
         reads = sum(sum(client.native.requests.values()) for client in clients)
@@ -185,7 +190,7 @@ async def test_fully_cached_http_seeks_tail_and_download_pass_a_stalled_full_res
             stalled.cancel()
             await asyncio.gather(stalled, return_exceptions=True)
         release_send.set()
-        await pool._media_read_cache.close()
+        await media_cache_for(pool).close()
         await pool.stop()
 
 
@@ -199,10 +204,13 @@ async def test_cached_http_disconnect_resumes_exactly_with_strong_validator(
     payload = b"".join(bytes([index]) * BLOCK for index in range(6)) + b"last"
     client = account("bot", payload)
     pool = ClientPool([client], media_cache_dir=tmp_path)
-    pool._media_read_cache = MediaReadCache(
-        tmp_path,
-        MediaCachePolicy(
-            memory_max_bytes=16 * BLOCK, disk_max_bytes=0, min_free_bytes=0
+    set_media_cache_for(
+        pool,
+        MediaReadCache(
+            tmp_path,
+            MediaCachePolicy(
+                memory_max_bytes=16 * BLOCK, disk_max_bytes=0, min_free_bytes=0
+            ),
         ),
     )
     await pool.start()
@@ -238,7 +246,7 @@ async def test_cached_http_disconnect_resumes_exactly_with_strong_validator(
         assert sum(client.native.requests.values()) == reads
         await assert_clean(pool)
     finally:
-        await pool._media_read_cache.close()
+        await media_cache_for(pool).close()
         await pool.stop()
 
 
@@ -271,7 +279,7 @@ async def test_cached_multipart_http_head_boundaries_and_resume_are_byte_exact(
         disk_max_bytes=16 * BLOCK if tier == "persisted-disk" else 0,
         min_free_bytes=0,
     )
-    pool._media_read_cache = MediaReadCache(tmp_path, policy)
+    set_media_cache_for(pool, MediaReadCache(tmp_path, policy))
     await pool.start()
 
     async def get(header=None, *, method="GET", **headers):
@@ -291,10 +299,10 @@ async def test_cached_multipart_http_head_boundaries_and_resume_are_byte_exact(
         first = await get()
         etag = first.headers["etag"]
         assert await response_body(first) == payload
-        await pool._media_read_cache.flush()
+        await media_cache_for(pool).flush()
         if tier == "persisted-disk":
-            await pool._media_read_cache.close()
-            pool._media_read_cache = MediaReadCache(tmp_path, policy)
+            await media_cache_for(pool).close()
+            set_media_cache_for(pool, MediaReadCache(tmp_path, policy))
         reads = sum(client.native.requests.values())
         metadata = client.get_messages.call_count
         head = await get(method="HEAD")
@@ -328,7 +336,7 @@ async def test_cached_multipart_http_head_boundaries_and_resume_are_byte_exact(
         assert sum(client.native.requests.values()) == reads
         await assert_clean(pool)
     finally:
-        await pool._media_read_cache.close()
+        await media_cache_for(pool).close()
         await pool.stop()
 
 
@@ -356,17 +364,20 @@ async def test_tcp_stalled_cached_download_does_not_block_a_different_video(
 
         client.get_messages = AsyncMock(side_effect=fetch)
     pool = ClientPool(clients, media_cache_dir=tmp_path)
-    pool._media_read_cache = MediaReadCache(
-        tmp_path,
-        MediaCachePolicy(
-            memory_max_bytes=256 * BLOCK,
-            disk_max_bytes=0,
-            min_free_bytes=0,
-            scratch_max_bytes=32 * BLOCK,
+    set_media_cache_for(
+        pool,
+        MediaReadCache(
+            tmp_path,
+            MediaCachePolicy(
+                memory_max_bytes=256 * BLOCK,
+                disk_max_bytes=0,
+                min_free_bytes=0,
+                scratch_max_bytes=32 * BLOCK,
+            ),
         ),
     )
     await pool.start()
-    cache = pool._media_read_cache
+    cache = media_cache_for(pool)
     app = FastAPI()
 
     @app.api_route("/media/{kind}", methods=["GET", "HEAD"])
@@ -476,7 +487,7 @@ async def test_browser_fixture_uses_the_real_pooled_cache_and_closes_it():
     runtime = FixtureRuntime()
     recovery_directory = runtime.replica.directory
     await runtime.start()
-    cache = runtime.pool._media_read_cache
+    cache = media_cache_for(runtime.pool)
     try:
         async with runtime.pool.lease() as client:
             assert isinstance(client, FixtureClient)

@@ -121,3 +121,143 @@ def test_transfer_tasks_reexports_core_concurrency_primitives():
 
     assert tasks._journalled is journalled
     assert tasks._owned_worker is owned_worker
+
+
+async def test_finish_owned_returns_result_and_interrupted_flag():
+    from tgdrive.core.concurrency import finish_owned
+
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def open_resource():
+        entered.set()
+        await release.wait()
+        return "fd-handle"
+
+    work = asyncio.create_task(open_resource())
+
+    async def runner():
+        return await finish_owned(work)
+
+    outer = asyncio.create_task(runner())
+    await entered.wait()
+    outer.cancel()
+    await asyncio.sleep(0)
+    outer.cancel()
+    await asyncio.sleep(0)
+    assert not outer.done()
+    release.set()
+    result, interrupted = await outer
+    assert result == "fd-handle"
+    assert interrupted is True
+
+
+async def test_single_flight_coalesces_and_drains_abandoned_flight():
+    from tgdrive.core.concurrency import SingleFlight
+
+    flight: SingleFlight[str, bytes] = SingleFlight()
+    calls = 0
+    started = asyncio.Event()
+    release = asyncio.Event()
+    cleaned = asyncio.Event()
+
+    async def load():
+        nonlocal calls
+        calls += 1
+        started.set()
+        try:
+            await release.wait()
+            return b"payload"
+        finally:
+            await asyncio.sleep(0)
+            cleaned.set()
+
+    first = asyncio.create_task(flight.run("k", load))
+    second = asyncio.create_task(flight.run("k", load))
+    await started.wait()
+    assert calls == 1
+    release.set()
+    assert await asyncio.gather(first, second) == [b"payload", b"payload"]
+
+    # Abandonment cancels and drains before a fresh flight may start.
+    started.clear()
+    release.clear()
+    cleaned.clear()
+    abandoned = asyncio.create_task(flight.run("k", load))
+    await started.wait()
+    abandoned.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await abandoned
+    assert cleaned.is_set()
+    assert not flight.flights
+
+    release.set()
+    assert await flight.run("k", load) == b"payload"
+    assert calls == 3
+
+
+async def test_single_flight_enforces_max_pending_and_on_complete():
+    from tgdrive.core.concurrency import SingleFlight
+
+    stored: dict[str, str] = {}
+    flight: SingleFlight[str, str] = SingleFlight(max_pending=1)
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow(value: str) -> str:
+        started.set()
+        await release.wait()
+        return value
+
+    def on_full() -> Exception:
+        return RuntimeError("queue full")
+
+    first = asyncio.create_task(
+        flight.run(
+            "a",
+            lambda: slow("A"),
+            on_complete=lambda val, abandoned: (
+                stored.__setitem__("a", val) if not abandoned else None
+            ),
+        )
+    )
+    await started.wait()
+    with pytest.raises(RuntimeError, match="queue full"):
+        await flight.run("b", lambda: slow("B"), on_full=on_full)
+    release.set()
+    assert await first == "A"
+    assert stored == {"a": "A"}
+
+
+def test_fair_admission_queue_balances_playback_demand_and_groups():
+    from tgdrive.core.concurrency import FairAdmissionQueue
+
+    queue: FairAdmissionQueue[str] = FairAdmissionQueue()
+    t1 = queue.enqueue("playback", "g1")
+    t2 = queue.enqueue("demand", "g2")
+    t3 = queue.enqueue("ahead", "g3")
+    t4 = queue.enqueue("preload", None)
+
+    assert [t.key for t in queue.ordered()] == [t1.key, t2.key, t3.key, t4.key]
+    assert queue.preview_waiting is True
+
+    # After 8 consecutive playback admissions, demand takes precedence.
+    for _ in range(8):
+        queue.admitted("playback", "g1")
+    assert queue.ordered()[0] is t2
+    queue.admitted("demand", "g2")
+    assert queue.ordered()[0] is t1
+
+    # Round-robin across equal-priority groups rotates after last admitted group.
+    queue.remove(t1)
+    queue.remove(t2)
+    queue.remove(t3)
+    queue.remove(t4)
+    a1 = queue.enqueue("demand", "alpha")
+    b1 = queue.enqueue("demand", "beta")
+    queue.admitted("demand", "alpha")
+    queue.released("alpha")
+    assert queue.ordered()[0] is b1
+    queue.remove(a1)
+    queue.remove(b1)
+    assert queue.preview_waiting is False

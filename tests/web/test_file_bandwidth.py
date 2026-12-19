@@ -5,7 +5,6 @@ from contextlib import suppress
 import pytest
 from starlette.responses import Response
 
-from tgdrive.media.streaming import _LeasedStreamingResponse
 from tgdrive.observability.traffic import TrafficCounters, TrafficMiddleware
 from tgdrive.transfers.bandwidth import FileBandwidth
 from tgdrive.web.file_bandwidth import (
@@ -14,6 +13,7 @@ from tgdrive.web.file_bandwidth import (
     FileBandwidthMiddleware,
     PacedReceive,
 )
+from tgdrive.web.media_streaming import _LeasedStreamingResponse
 
 
 def scope(path="/file", *, method="GET", spec="2.4"):

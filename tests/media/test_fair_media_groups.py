@@ -47,7 +47,7 @@ async def test_parallel_request_ids_for_one_file_do_not_gain_pool_turns():
                 tasks.append(
                     asyncio.create_task(grouped(group, lambda label=label: read(label)))
                 )
-                await wait_until(lambda: len(pool._origin_waiters) == len(tasks))
+                await wait_until(lambda: len(pool._origin._waiters) == len(tasks))
             tasks[1].cancel()
             with pytest.raises(asyncio.CancelledError):
                 await tasks[1]
@@ -56,7 +56,7 @@ async def test_parallel_request_ids_for_one_file_do_not_gain_pool_turns():
             assert "a1" in snapshot and "b" in snapshot
         await asyncio.wait_for(asyncio.gather(tasks[0], tasks[2], tasks[3]), 2)
         assert order == ["b", "a1", "a3"]
-        assert not pool._origin_waiters and not pool._origin_active
+        assert not pool._origin._waiters and not pool._origin._active
     finally:
         media_fair_scope.reset(token)
         for task in tasks:
@@ -183,7 +183,7 @@ async def test_group_cancel_preserves_account_cooldown_and_compatible_lane_bypas
                     lambda: pool.lease(premium=True, download=True).__aenter__(),
                 )
             )
-            await wait_until(lambda: len(pool._origin_waiters) == 1)
+            await wait_until(lambda: len(pool._origin._waiters) == 1)
 
             async def ready_bot():
                 async with pool.lease(download=True) as ready:
@@ -197,11 +197,11 @@ async def test_group_cancel_preserves_account_cooldown_and_compatible_lane_bypas
         blocked = asyncio.create_task(
             grouped("cancelled-viewer", lambda: pool.lease(download=True).__aenter__())
         )
-        await wait_until(lambda: len(pool._origin_waiters) == 1)
+        await wait_until(lambda: len(pool._origin._waiters) == 1)
         blocked.cancel()
         with pytest.raises(asyncio.CancelledError):
             await blocked
-        assert not pool._origin_waiters and not pool._origin_active
+        assert not pool._origin._waiters and not pool._origin._active
         assert (
             next(slot for slot in pool._slots if slot.name == "bot").cooldown_until
             > time.time() + 59

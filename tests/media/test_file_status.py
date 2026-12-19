@@ -10,8 +10,8 @@ import pytest
 from fastapi.responses import Response
 
 import tests.support.app_fixtures as fixtures
-from tgdrive.media.streaming import _prime_response
-from tgdrive.telegram.client_pool import MediaQueueFull
+from tgdrive.media.port import MediaQueueFull
+from tgdrive.web.media_streaming import _prime_response
 
 app_client = fixtures.app_client
 

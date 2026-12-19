@@ -118,6 +118,167 @@ def _async_recorder():
     return AsyncMock(side_effect=record, calls=calls)
 
 
+async def run_bot_import(
+    mode: BotMode,
+    message: Any,
+    *,
+    expect_failure: bool = False,
+) -> Any:
+    """Exercise BotMode._execute_file through the real queued TransferRecord path."""
+    from tgdrive.telegram.bot_mode import _ImportFailed
+    from tgdrive.transfers.tasks import TransferStatus
+
+    created_stub = mode.transfers is None
+    if created_stub:
+
+        async def resolve_destination(_record: Any, path: str) -> str:
+            return path
+
+        async def persist(_record: Any) -> None:
+            return None
+
+        async def update_stub(
+            _record_id: str,
+            *,
+            status: Any = None,
+            phase: Any = None,
+            current: Any = None,
+            total: Any = None,
+            error: Any = None,
+        ) -> None:
+            if status is not None:
+                record.status = status
+            if phase is not None:
+                record.phase = phase
+            if current is not None:
+                record.current = current
+            if total is not None:
+                record.total = total
+            if error is not None:
+                record.error = error
+
+        mode.transfers = SimpleNamespace(
+            registry=SimpleNamespace(
+                list=lambda: [],
+                staging_records=lambda: (),
+                persist=persist,
+                update=update_stub,
+            ),
+            _resolve_upload_destination=resolve_destination,
+            _stub_users=0,
+        )
+    if getattr(mode.transfers, "_stub_users", None) is not None:
+        mode.transfers._stub_users += 1
+    elif not hasattr(mode.transfers, "_resolve_upload_destination"):
+
+        async def resolve_destination(_record: Any, path: str) -> str:
+            return path
+
+        async def receive_queued(rec: Any, download: Any) -> None:
+            created = await mode.transfers.receive_telegram_file(
+                download,
+                Path(rec.context["local_path"]),
+                rec.context["destination"],
+                rec.context["name"],
+                rec.total,
+                transfer_id=rec.id,
+            )
+            if created.task is not None:
+                await created.task
+            rec.status = (
+                TransferStatus.COMPLETED
+                if created.status.value == "completed"
+                else TransferStatus.ERROR
+            )
+            rec.error = created.error
+
+        async def persist(_record: Any) -> None:
+            return None
+
+        async def update(_record_id: str, **_kwargs: Any) -> None:
+            return None
+
+        mode.transfers._resolve_upload_destination = resolve_destination
+        mode.transfers._receive_telegram_file = receive_queued
+        mode.transfers.registry.staging_records = lambda: ()
+        mode.transfers.registry.persist = persist
+        mode.transfers.registry.update = update
+        mode.transfers.settings = mode.settings
+
+    encrypted = await mode.folder_settings.encrypt()
+    explicit_path = mode.folder_settings.value.folder_path
+    if explicit_path is not None:
+        try:
+            path, label = await mode.folder_settings.destination()
+        except SettingsProblem as error:
+            await mode._feedback(
+                message,
+                None,
+                f"<b>Upload paused</b>\n{error}\n"
+                "Open TGDrive to resolve this before resending.",
+            )
+            if getattr(mode.transfers, "_stub_users", None) is not None:
+                mode.transfers._stub_users -= 1
+                if mode.transfers._stub_users == 0:
+                    mode.transfers = None
+            return None
+    else:
+        # Defer default-folder creation until before_write() passes in _import_file.
+        path, label = "", "My Files / TGDriveBotModeFiles"
+        original_resolve = mode.transfers._resolve_upload_destination
+
+        async def resolve_lazy(rec: Any, dest: str) -> str:
+            resolved_path, resolved_label = await mode.folder_settings.destination()
+            if resolved_path is None:
+                raise RuntimeError("The upload destination is unavailable")
+            rec.context["destination"] = resolved_path
+            rec.context["bot_folder_label"] = resolved_label
+            return await original_resolve(rec, resolved_path)
+
+        mode.transfers._resolve_upload_destination = resolve_lazy
+    operation = mode._operation_id(message)
+    media = mode._media(message)
+    size = getattr(media, "file_size", 0) or 0
+    name = mode._media_name(media, message) if media is not None else "file.bin"
+    local_path = (
+        mode.settings.resolved_cache_dir / "bot-imports" / (operation + ".part")
+    )
+    record = SimpleNamespace(
+        id=operation[:32],
+        total=size,
+        current=0,
+        phase="queued",
+        status=TransferStatus.QUEUED,
+        error=None,
+        bot_intake_copy_uncertain=False,
+        cancel_event=asyncio.Event(),
+        context={
+            "kind": "receiving",
+            "source_kind": "telegram",
+            "destination": path,
+            "name": name,
+            "local_path": str(local_path),
+            "staging_size": 0,
+            "staging_written": 0,
+            "bot_encrypt": encrypted,
+            "bot_operation_id": operation,
+            "bot_folder_label": label,
+        },
+        committed=SimpleNamespace(context={}),
+    )
+    try:
+        await mode._execute_file(mode.client, message, record)
+    except _ImportFailed:
+        if expect_failure:
+            raise
+    finally:
+        if getattr(mode.transfers, "_stub_users", None) is not None:
+            mode.transfers._stub_users -= 1
+            if mode.transfers._stub_users == 0:
+                mode.transfers = None
+    return record
+
+
 def root_mode(**kwargs):
     mode = BotMode(**kwargs)
     mode.folder_settings.value = BotUploadPreferences(folder_path="/", encrypt=False)
@@ -137,7 +298,7 @@ async def test_photo_upload_gets_fallback_name_and_metadata(tmp_path: Path) -> N
     )
     message = FakeMessage(1, copied=copied)
 
-    await mode._execute_file(cast(Client, client), message)
+    await run_bot_import(mode, message)
 
     item = next(iter(store.list_directory("/").values()))
     assert item["name"].startswith("photo-")
@@ -165,7 +326,7 @@ async def test_bot_upload_preserves_copy_when_metadata_fails(
         raise RuntimeError("disk full")
 
     monkeypatch.setattr(store, "add_file", fail)
-    await mode._execute_file(cast(Client, client), message)
+    await run_bot_import(mode, message)
 
     assert client.deleted == []
     assert not store.list_directory("/")
@@ -223,7 +384,7 @@ async def test_bot_import_guard_before_copy_and_after_copy_preserves_metadata(
         before_delete=verify_delete,
     )
     try:
-        await mode._execute_file(cast(Client, client), FakeMessage(1, copied=copied))
+        await run_bot_import(mode, FakeMessage(1, copied=copied))
         assert checks == 2 and verified == [True] and client.deleted == [57]
         assert not store.list_directory("/")
         assert mode.active_imports == 0
@@ -250,7 +411,7 @@ async def test_bot_rollback_does_not_delete_after_lineage_conflict(tmp_path):
         before_delete=verify_delete,
     )
     try:
-        await mode._execute_file(cast(Client, client), FakeMessage(1, copied=copied))
+        await run_bot_import(mode, FakeMessage(1, copied=copied))
         assert client.deleted == []
         assert not store.list_directory("/")
         assert mode.active_imports == 0
@@ -272,7 +433,7 @@ async def test_bot_active_import_counter_covers_copy_and_cancellation(tmp_path):
         await asyncio.Event().wait()
 
     message.copy = copy
-    task = asyncio.create_task(mode._execute_file(cast(Client, client), message))
+    task = asyncio.create_task(run_bot_import(mode, message))
     try:
         await entered.wait()
         assert mode.active_imports == 1
@@ -303,7 +464,7 @@ async def test_success_feedback_names_actual_file_when_a_duplicate_is_renamed(bo
         id=59, document=SimpleNamespace(file_name="report.txt", file_size=3)
     )
     message = FakeMessage(1, copied=copied)
-    await bot._execute_file(bot.client, message)
+    await run_bot_import(bot, message)
     names = {item["name"] for item in bot.store.list_directory("/").values()}
     actual = next(name for name in names if name != "report.txt")
     assert actual in message.status.edit_text.calls[-1][0][0]
@@ -319,7 +480,7 @@ async def test_failed_success_message_edit_does_not_roll_back_committed_upload(b
         raise RuntimeError("message cannot be edited")
 
     message.status.edit_text = fail
-    await bot._execute_file(bot.client, message)
+    await run_bot_import(bot, message)
     assert len(bot.store.list_directory("/")) == 1
     assert not bot.client.deleted
     assert message.replies[-1][0].startswith("<b>Saved ✓</b>")
@@ -334,7 +495,7 @@ async def test_paused_upload_explains_how_to_resume_without_copying(bot):
 
     bot.before_write = guard
     message = FakeMessage(1)
-    await bot._execute_file(bot.client, message)
+    await run_bot_import(bot, message)
     assert "Connection restart required" in message.replies[-1][0]
     assert "Open TGDrive" in message.replies[-1][0]
     assert not bot.store.list_directory("/")
@@ -348,7 +509,7 @@ async def test_copy_failures_give_specific_recovery_instructions(bot, failure):
     from tgdrive.recovery.backup import BackupError
 
     errors = {
-        "flood": (FloodWaitError(request=None, capture=15), "Wait 15 seconds"),
+        "flood": (FloodWaitError(request=None, capture=15), "Waiting for Telegram"),
         "protected": (ChatForwardsRestrictedError(request=None), "new attachment"),
         "backup": (BackupError("synthetic backup failure"), "Storage and Backups"),
     }
@@ -358,9 +519,17 @@ async def test_copy_failures_give_specific_recovery_instructions(bot, failure):
     async def fail(*args, **kwargs):
         raise error
 
-    message.copy = fail
-    await bot._execute_file(bot.client, message)
-    assert expected in message.status.edit_text.calls[-1][0][0]
+    if failure == "backup":
+        bot.before_write = fail
+    else:
+        message.copy = fail
+    await run_bot_import(bot, message)
+    feedback = (
+        message.replies[-1][0]
+        if failure == "backup"
+        else message.status.edit_text.calls[-1][0][0]
+    )
+    assert expected in feedback
     assert not bot.store.list_directory("/")
     assert bot.active_imports == 0
 
@@ -374,7 +543,7 @@ async def test_uncertain_rollback_asks_user_to_check_drive_before_resending(bot)
 
     bot.before_delete = block_delete
     message = FakeMessage(1, copied=SimpleNamespace(id=61))  # No usable media.
-    await bot._execute_file(bot.client, message)
+    await run_bot_import(bot, message)
     feedback = message.status.edit_text.calls[-1][0][0]
     assert "could not be confirmed" in feedback
     assert "before resending" in feedback
@@ -411,7 +580,7 @@ async def test_bot_preserves_saved_media_after_lost_commit_acknowledgement(
         ),
     )
     try:
-        await mode._execute_file(cast(Client, client), message)
+        await run_bot_import(mode, message)
         assert mongo_backend.db.nodes.find_one({"message_id": 62}) is not None
         assert client.deleted == []
         assert "could not be confirmed" in message.status.edit_text.calls[-1][0][0]
@@ -433,7 +602,7 @@ async def test_bot_repeated_file_forwards_and_same_message_replay(bot, same_mess
             ),
         )
         message.id = incoming_id
-        await bot._execute_file(bot.client, message)
+        await run_bot_import(bot, message)
         assert message.status.edit_text.calls[-1][0][0].startswith("<b>Saved ✓</b>")
 
     names = {item["name"] for item in bot.store.list_directory("/").values()}
@@ -456,7 +625,7 @@ async def test_bot_operation_identity_survives_token_rotation_and_bot_replacemen
             id=80, document=SimpleNamespace(file_name="report.txt", file_size=3)
         ),
     )
-    await bot._execute_file(bot.client, message)
+    await run_bot_import(bot, message)
     bot_id = "123456" if same_account else "654321"
     configured = bot.settings.model_copy(
         update={"main_bot_token": SecretStr(bot_id + ":" + "z" * 30)}
@@ -470,7 +639,7 @@ async def test_bot_operation_identity_survives_token_rotation_and_bot_replacemen
     )
     try:
         replay = FakeMessage(1, copied=copied)
-        await replacement._execute_file(replacement.client, replay)
+        await run_bot_import(replacement, replay)
         assert len(bot.store.list_directory("/")) == (1 if same_account else 2)
         assert replay.status.edit_text.calls[-1][0][0].startswith("<b>Saved ✓</b>")
         assert cast(FakeBotClient, replacement.client).deleted == []
@@ -488,7 +657,7 @@ async def test_bot_replay_preserves_saved_media_when_write_guard_pauses(bot):
             id=92, document=SimpleNamespace(file_name="saved.txt", file_size=3)
         ),
     )
-    await bot._execute_file(bot.client, message)
+    await run_bot_import(bot, message)
     checks = 0
 
     def pause():
@@ -498,7 +667,7 @@ async def test_bot_replay_preserves_saved_media_when_write_guard_pauses(bot):
             raise SettingsProblem("Connection restart required")
 
     bot.before_write = pause
-    await bot._execute_file(bot.client, message)
+    await run_bot_import(bot, message)
 
     assert checks == 2
     assert len(bot.store.list_directory("/")) == 1
@@ -598,8 +767,9 @@ class FakeTransfers:
 
 
 class FakeDownloadClient(FakeBotClient):
-    async def download_media(self, _message, *, file_name, progress):
-        Path(file_name).write_bytes(b"abc")
+    async def download_media(self, message, *, file_name, progress):
+        size = getattr(getattr(message, "document", None), "file_size", 3)
+        Path(file_name).write_bytes(b"a" * size)
 
 
 def encrypted_bot(tmp_path, transfers, site_url=None):
@@ -624,7 +794,7 @@ async def test_encrypted_import_reports_saved_file_with_open_button(tmp_path):
     message = FakeMessage(1)
     message.document = SimpleNamespace(file_name="movie.mkv", file_size=3 * 1024**2)
     try:
-        await mode._execute_file(mode.client, message)
+        await run_bot_import(mode, message)
         assert message.replies[0] == (
             "<b>Saving…</b>\nFolder · <code>My Files / Inbox</code>",
             None,
@@ -652,7 +822,7 @@ async def test_encrypted_import_failure_explains_where_to_retry(tmp_path):
     message = FakeMessage(1)
     message.document = SimpleNamespace(file_name="movie.mkv", file_size=3)
     try:
-        await mode._execute_file(mode.client, message)
+        await run_bot_import(mode, message)
         text = message.status.edit_text.calls[-1][0][0]
         assert "Telegram rejected it" in text and "Transfers in TGDrive" in text
     finally:
@@ -682,10 +852,10 @@ async def test_bot_encryption_unavailable_never_falls_back_to_plaintext(bot):
         return_value=SimpleNamespace(id=333, document=message.document)
     )
 
-    await bot._execute_file(bot.client, message)
+    await bot._queue_file(bot.client, message)
 
     message.copy.assert_not_awaited()
-    assert "encrypted" in message.replies[-1][0].lower()
+    assert "paused" in message.replies[-1][0].lower()
     assert not bot.store.list_directory("/")
     assert bot.active_imports == 0
 
@@ -869,7 +1039,7 @@ async def test_paused_copy_escapes_error_details_without_copying(bot):
     bot.before_write = pause
     message = FakeMessage(1)
     message.copy = AsyncMock()
-    await bot._execute_file(bot.client, message)
+    await run_bot_import(bot, message)
     text = message.replies[-1][0]
     plain, entities = telegram_html.parse(text)
     assert detail in plain and "Upload paused" in plain

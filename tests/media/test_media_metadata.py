@@ -92,7 +92,7 @@ async def test_distinct_metadata_work_is_bounded_without_rejecting_shared_waiter
     )
     tasks = [asyncio.create_task(get_message(client, 1, i)) for i in (1, 2)]
     await asyncio.sleep(0.01)
-    from tgdrive.telegram.client_pool import MediaQueueFull
+    from tgdrive.media.port import MediaQueueFull
 
     with pytest.raises(MediaQueueFull):
         await get_message(client, 1, 3)

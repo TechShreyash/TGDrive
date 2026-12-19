@@ -14,6 +14,8 @@ from tgdrive.media.media_reader import (
     BLOCK,
     MediaReadCache,
     _AdaptiveReadAhead,
+    media_cache_for,
+    set_media_cache_for,
     stream_pooled_media,
 )
 from tgdrive.telegram.client_pool import ClientPool
@@ -63,13 +65,16 @@ async def test_twenty_slow_distinct_readers_share_bounded_scratch_and_release_on
 
         client.get_messages = AsyncMock(side_effect=fetch)
     pool = ClientPool(accounts, media_cache_dir=tmp_path)
-    pool._media_read_cache = MediaReadCache(
-        tmp_path,
-        MediaCachePolicy(
-            memory_max_bytes=0,
-            disk_max_bytes=0,
-            scratch_max_bytes=4 * BLOCK,
-            min_free_bytes=0,
+    set_media_cache_for(
+        pool,
+        MediaReadCache(
+            tmp_path,
+            MediaCachePolicy(
+                memory_max_bytes=0,
+                disk_max_bytes=0,
+                scratch_max_bytes=4 * BLOCK,
+                min_free_bytes=0,
+            ),
         ),
     )
     await pool.start()
@@ -82,7 +87,7 @@ async def test_twenty_slow_distinct_readers_share_bounded_scratch_and_release_on
             )
             iterators.append(iterator)
             readers.append(asyncio.create_task(anext(iterator)))
-        cache = pool._media_read_cache
+        cache = media_cache_for(pool)
         await wait_until(lambda: any(task.done() for task in readers))
         await wait_until(lambda: cache._active_streams == 20)
         await wait_until(lambda: sum(task.done() for task in readers) == 4)
@@ -104,11 +109,11 @@ async def test_twenty_slow_distinct_readers_share_bounded_scratch_and_release_on
         await asyncio.gather(*readers, return_exceptions=True)
         for iterator in iterators:
             await iterator.aclose()
-        assert pool._media_read_cache.scratch.used == 0
-        assert pool._media_read_cache._active_streams == 0
-        assert not pool._media_read_cache.memory.flights
+        assert media_cache_for(pool).scratch.used == 0
+        assert media_cache_for(pool)._active_streams == 0
+        assert not media_cache_for(pool).memory.flights
         assert all(row.active_leases == 0 for row in await pool.status())
-        await pool._media_read_cache.close()
+        await media_cache_for(pool).close()
         await pool.stop()
 
 
@@ -117,13 +122,16 @@ async def test_repeated_cancellation_drains_inflight_scratch_reservations(tmp_pa
     gate = asyncio.Event()
     client = account("bot", b"x" * (8 * BLOCK), gate)
     pool = ClientPool([client], media_cache_dir=tmp_path)
-    pool._media_read_cache = MediaReadCache(
-        tmp_path,
-        MediaCachePolicy(
-            memory_max_bytes=0,
-            disk_max_bytes=0,
-            scratch_max_bytes=8 * BLOCK,
-            min_free_bytes=0,
+    set_media_cache_for(
+        pool,
+        MediaReadCache(
+            tmp_path,
+            MediaCachePolicy(
+                memory_max_bytes=0,
+                disk_max_bytes=0,
+                scratch_max_bytes=8 * BLOCK,
+                min_free_bytes=0,
+            ),
         ),
     )
     await pool.start()
@@ -139,14 +147,14 @@ async def test_repeated_cancellation_drains_inflight_scratch_reservations(tmp_pa
         reader.cancel()
         with pytest.raises(asyncio.CancelledError):
             await reader
-        assert pool._media_read_cache.scratch.used == 0
-        assert pool._media_read_cache._active_streams == 0
-        assert not pool._media_read_cache.memory.flights
+        assert media_cache_for(pool).scratch.used == 0
+        assert media_cache_for(pool)._active_streams == 0
+        assert not media_cache_for(pool).memory.flights
         assert all(row.active_leases == 0 for row in await pool.status())
     finally:
         gate.set()
         await iterator.aclose()
-        await pool._media_read_cache.close()
+        await media_cache_for(pool).close()
         await pool.stop()
 
 
@@ -186,7 +194,7 @@ async def test_repeated_cancellation_does_not_interrupt_uncached_transport_clean
             await asyncio.wait_for(reader, 2)
         assert closed.is_set()
         assert (await pool.health()).active_leases == 0
-        assert pool._media_read_cache.activity_snapshot()["scratch"]["bytes"] == 0
+        assert media_cache_for(pool).activity_snapshot()["scratch"]["bytes"] == 0
     finally:
         release.set()
         reader.cancel()
@@ -206,13 +214,16 @@ async def test_sustained_reader_can_use_full_scratch_and_many_origin_fills(
     payload = b"x" * (64 * BLOCK)
     accounts = [account(str(index), payload, gate) for index in range(20)]
     pool = ClientPool(accounts, media_cache_dir=tmp_path)
-    pool._media_read_cache = MediaReadCache(
-        tmp_path,
-        MediaCachePolicy(
-            memory_max_bytes=0,
-            disk_max_bytes=0,
-            scratch_max_bytes=32 * BLOCK,
-            min_free_bytes=0,
+    set_media_cache_for(
+        pool,
+        MediaReadCache(
+            tmp_path,
+            MediaCachePolicy(
+                memory_max_bytes=0,
+                disk_max_bytes=0,
+                scratch_max_bytes=32 * BLOCK,
+                min_free_bytes=0,
+            ),
         ),
     )
     await pool.start()
@@ -223,7 +234,7 @@ async def test_sustained_reader_can_use_full_scratch_and_many_origin_fills(
     reader = asyncio.create_task(anext(iterator))
     try:
         await wait_until(lambda: sum(client.native.active for client in accounts) == 32)
-        state = await pool._media_read_cache.snapshot()
+        state = await media_cache_for(pool).snapshot()
         assert state["scratch"]["bytes"] == 32 * BLOCK
         assert state["memory"]["active_fills"] == 32
         assert state["memory"]["max_fills"] == 32
@@ -233,9 +244,9 @@ async def test_sustained_reader_can_use_full_scratch_and_many_origin_fills(
         await asyncio.gather(reader, return_exceptions=True)
         gate.set()
         await iterator.aclose()
-        assert pool._media_read_cache.scratch.used == 0
+        assert media_cache_for(pool).scratch.used == 0
         assert all(client.native.active == 0 for client in accounts)
-        await pool._media_read_cache.close()
+        await media_cache_for(pool).close()
         await pool.stop()
 
 
@@ -250,7 +261,7 @@ async def test_paused_warm_reader_relinquishes_ahead_to_new_heads_and_resumes_in
     payload = b"".join(bytes([index]) * BLOCK for index in range(24)) + b"tail"
     client = account("bot", payload)
     pool = ClientPool([client], media_cache_dir=tmp_path)
-    cache = pool._media_read_cache = MediaReadCache(
+    cache = MediaReadCache(
         tmp_path,
         MediaCachePolicy(
             memory_max_bytes=64 * BLOCK if tier == "ram" else 0,
@@ -259,6 +270,7 @@ async def test_paused_warm_reader_relinquishes_ahead_to_new_heads_and_resumes_in
             min_free_bytes=0,
         ),
     )
+    set_media_cache_for(pool, cache)
     await pool.start()
     source = await client.get_messages(CHANNEL, message_ids=77)
 
@@ -343,7 +355,7 @@ async def test_cold_ahead_reclamation_keeps_payload_reserved_until_remote_cleanu
 
     client.stream_media = remote
     pool = ClientPool([client], media_cache_dir=tmp_path, media_per_bot=16)
-    cache = pool._media_read_cache = MediaReadCache(
+    cache = MediaReadCache(
         tmp_path,
         MediaCachePolicy(
             memory_max_bytes=0,
@@ -352,6 +364,7 @@ async def test_cold_ahead_reclamation_keeps_payload_reserved_until_remote_cleanu
             min_free_bytes=0,
         ),
     )
+    set_media_cache_for(pool, cache)
     await pool.start()
     source = await client.get_messages(CHANNEL, message_ids=77)
 
@@ -429,7 +442,7 @@ async def test_reclaiming_shared_ahead_keeps_another_viewers_origin_fill_alive(
 
     client.stream_media = remote
     pool = ClientPool([client], media_cache_dir=tmp_path, media_per_bot=16)
-    cache = pool._media_read_cache = MediaReadCache(
+    cache = MediaReadCache(
         tmp_path,
         MediaCachePolicy(
             memory_max_bytes=64 * BLOCK,
@@ -439,6 +452,7 @@ async def test_reclaiming_shared_ahead_keeps_another_viewers_origin_fill_alive(
             min_free_bytes=0,
         ),
     )
+    set_media_cache_for(pool, cache)
     await pool.start()
     source = await client.get_messages(CHANNEL, message_ids=77)
 

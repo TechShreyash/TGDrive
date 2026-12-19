@@ -579,8 +579,12 @@ async def test_lazy_media_cache_factory_injects_probe_and_event_loop_reservation
     probe = tmp_path / "probe"
     probe.mkdir()
     (probe / "unexpected").write_bytes(b"x")
-    pool = SimpleNamespace(
-        _media_read_cache=None,
+
+    class FakePool:
+        def __init__(self, **kwargs):
+            self.__dict__.update(kwargs)
+
+    pool = FakePool(
         media_cache_dir=tmp_path / "media",
         storage_settings=SimpleNamespace(data_backing_capacity_dir=probe),
         remaining_staging_bytes=lambda: 17,
@@ -642,8 +646,12 @@ async def test_payload_cache_resolves_actual_target_probe_and_preserves_cached_b
     inventory = target / "inventory.json"
     previous = b'{"files":[],"blocks":[]}'
     inventory.write_bytes(previous)
-    pool = SimpleNamespace(
-        _media_read_cache=None,
+
+    class FakePool:
+        def __init__(self, **kwargs):
+            self.__dict__.update(kwargs)
+
+    pool = FakePool(
         media_cache_dir=target,
         storage_settings=settings,
         remaining_staging_bytes=lambda: 0,

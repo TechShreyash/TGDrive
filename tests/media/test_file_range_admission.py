@@ -48,7 +48,7 @@ async def test_cold_file_range_uses_single_account_slot_without_nested_reservati
         assert priorities == ["preload" if background else "demand"]
         assert media_priority.get() == "demand"
         assert client.native.requests and client.native.peak == 1
-        assert not pool._origin_waiters and not pool._origin_active
+        assert not pool._origin._waiters and not pool._origin._active
         assert all(row.active_leases == 0 for row in await pool.status())
     finally:
         await pool.stop()
@@ -73,7 +73,7 @@ async def test_background_metadata_failure_releases_lease_and_priority(error):
             async with lease_media(pool, -1000000000123, 77, background=True):
                 pytest.fail("Failed metadata cannot yield a media lease")
         assert media_priority.get() == "demand"
-        assert not pool._origin_waiters and not pool._origin_active
+        assert not pool._origin._waiters and not pool._origin._active
         assert all(row.active_leases == 0 for row in await pool.status())
     finally:
         await pool.stop()

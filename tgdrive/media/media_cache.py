@@ -6,6 +6,7 @@ import hashlib
 import math
 import os
 import secrets
+import tempfile
 import threading
 import time
 from collections import OrderedDict
@@ -20,6 +21,40 @@ from tgdrive.storage.capacity import (
     require_headroom,
     usable_headroom,
 )
+
+
+def write_checked_atomic(
+    path: Path,
+    payload: bytes,
+    *,
+    storage_settings=None,
+    backing_capacity_dir=None,
+    min_free_bytes: int = 0,
+    outstanding_bytes: int = 0,
+    prefix: str = ".media-",
+) -> None:
+    """Verify disk headroom, then write and replace ``path`` atomically."""
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    probe = (
+        probe_for_directory(storage_settings, path.parent)
+        if storage_settings is not None
+        else backing_capacity_dir
+    )
+    require_headroom(
+        measure_capacity(path.parent, probe_directory=probe),
+        len(payload),
+        reserve_bytes=min_free_bytes,
+        outstanding_bytes=outstanding_bytes,
+    )
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=prefix)
+    try:
+        os.fchmod(descriptor, 0o600)
+        with os.fdopen(descriptor, "wb") as output:
+            output.write(payload)
+        os.replace(temporary, path)
+    finally:
+        with suppress(FileNotFoundError):
+            os.unlink(temporary)
 
 
 class DiskMediaCache:

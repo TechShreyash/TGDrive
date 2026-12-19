@@ -31,7 +31,7 @@ from tests.support.stream_memory_probe import cgroup_value
 from tests.transfers.test_multipart_transfers import Account, Ledger
 from tgdrive.core.security import SESSION_COOKIE
 from tgdrive.media.media_policy import MediaCachePolicy
-from tgdrive.media.media_reader import MediaReadCache
+from tgdrive.media.media_reader import MediaReadCache, set_media_cache_for
 from tgdrive.media.media_scheduler import MediaScheduler
 from tgdrive.media.preloading import PreloadManager
 from tgdrive.storage.mongo_store import MongoStore
@@ -387,8 +387,10 @@ async def run(profile, directory, seconds, commands):
         policy = MediaCachePolicy(
             memory_max_bytes=32 * MIB, disk_max_bytes=64 * MIB, min_free_bytes=0
         )
-        pool._media_read_cache = MediaReadCache(directory / "stream", policy)
-        runtime.preloads = PreloadManager(pool, policy=policy)
+        cache = MediaReadCache(directory / "stream", policy)
+        set_media_cache_for(pool, cache)
+        runtime.media_cache = cache
+        runtime.preloads = PreloadManager(pool, cache=cache, policy=policy)
         result, uploaded = {}, []
         try:
             app = create_app(settings, runtime=runtime)

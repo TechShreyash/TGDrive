@@ -72,7 +72,7 @@ async def run(args, directory):
             )
         )
     pool = ClientPool(clients, media_cache_dir=directory, media_per_bot=3)
-    cache = pool._media_read_cache = media_reader.MediaReadCache(
+    cache = media_reader.MediaReadCache(
         directory,
         MediaCachePolicy(
             memory_max_bytes=64 * BLOCK,
@@ -81,6 +81,7 @@ async def run(args, directory):
             min_free_bytes=0,
         ),
     )
+    media_reader.set_media_cache_for(pool, cache)
     results = []
     await pool.start()
     stop = asyncio.Event()

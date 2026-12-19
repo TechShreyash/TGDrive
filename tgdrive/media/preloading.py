@@ -18,9 +18,15 @@ from contextlib import AsyncExitStack
 
 from tgdrive.core import encryption
 from tgdrive.media.media_policy import MediaCachePolicy
-from tgdrive.media.media_reader import BLOCK, media_cache_for, stream_pooled_media
+from tgdrive.media.media_reader import (
+    BLOCK,
+    MediaReadCache,
+    media_cache_for,
+    set_media_cache_for,
+    stream_pooled_media,
+)
+from tgdrive.media.port import block_identity_for
 from tgdrive.storage.file_parts import validate_parts
-from tgdrive.telegram.clients import _block_identity
 
 PLAYBACK_RANGE_GRACE_SECONDS = 5.0
 
@@ -45,11 +51,21 @@ def _cache_footprint(size, parts, start, end):
 
 
 class PreloadManager:
-    def __init__(self, pool, *, policy=None, clock=None):
+    def __init__(
+        self,
+        pool,
+        *,
+        cache: MediaReadCache | None = None,
+        policy=None,
+        clock=None,
+    ):
         self.pool = pool
         self.policy = policy or MediaCachePolicy()
-        media_cache_for(pool, self.policy)
-        self.cache = pool._media_read_cache
+        if cache is not None:
+            self.cache = cache
+            set_media_cache_for(pool, cache)
+        else:
+            self.cache = media_cache_for(pool, self.policy)
         self._jobs = OrderedDict()
         self._tasks = {}
         self._observed = OrderedDict()
@@ -60,7 +76,6 @@ class PreloadManager:
         self._admission_lock = asyncio.Lock()
         self._active = 0
         self._clock = clock or time.monotonic
-        pool._preload_manager = self
 
     def register_file(self, **kwargs):
         kwargs.setdefault("purpose", "original")
@@ -597,7 +612,11 @@ class PreloadManager:
                         )
                     finally:
                         media_priority.reset(token)
-                identity = _block_identity(message, 0) if message is not None else None
+                identity = (
+                    block_identity_for(self.pool, message, 0)
+                    if message is not None
+                    else None
+                )
                 if identity is None or identity[0][-2] != part["size"]:
                     raise OSError("Stored Telegram media is missing or changed")
                 if "document_id" in part and identity[0][-3] != part["document_id"]:
@@ -614,6 +633,7 @@ class PreloadManager:
                     background=True,
                     authorize=authorize,
                     retain_hot=row["mode"] == "manual",
+                    cache=self.cache,
                 )
                 digest = (
                     hashlib.sha256()

@@ -12,12 +12,12 @@ from starlette.responses import StreamingResponse
 
 from tests.media.test_streaming import make_request, response_body
 from tests.support.media_fixtures import build_parts
-from tgdrive.media.streaming import (
+from tgdrive.telegram.client_pool import ClientPool, NoClientAvailable
+from tgdrive.web.media_streaming import (
     TelegramFileNotFound,
     TelegramVariantNotFound,
     stream_telegram_file,
 )
-from tgdrive.telegram.client_pool import ClientPool, NoClientAvailable
 
 CHUNK = 1024**2
 
@@ -436,7 +436,7 @@ async def test_full_part_checksum_withholds_final_block_after_prior_blocks_were_
 async def test_multipart_pdf_cap_is_preview_only_and_head_never_reads_payload(download):
     contents = [b"first", b"last"]
     parts = build_parts(contents)
-    from tgdrive.media.streaming import PDF_PREVIEW_BYTES
+    from tgdrive.web.media_streaming import PDF_PREVIEW_BYTES
 
     cap_chunks = PDF_PREVIEW_BYTES // CHUNK
     parts[0]["size"] = cap_chunks * CHUNK

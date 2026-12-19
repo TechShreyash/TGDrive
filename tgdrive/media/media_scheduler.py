@@ -15,8 +15,15 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Literal
 
-MediaPriority = Literal["playback", "demand", "ahead", "preload"]
+from tgdrive.core.concurrency import (
+    AdmissionPriority,
+    FairAdmissionTurns,
+    fair_group_ranks,
+)
+
+MediaPriority = AdmissionPriority
 MediaTransfer = Literal["playback", "preview", "download", "intake"]
+MediaAdmissionTurns = FairAdmissionTurns
 _PRIORITY_ORDER = {"playback": 0, "demand": 1, "ahead": 2, "preload": 3}
 
 
@@ -29,22 +36,6 @@ class ReassignMediaRead(TimeoutError):
 read_alternative: ContextVar[Callable[[object, float], bool] | None] = ContextVar(
     "read_alternative", default=None
 )
-
-
-class MediaAdmissionTurns:
-    """Give playback first turn while keeping other foreground work moving."""
-
-    def __init__(self):
-        self.playback_streak = 0
-
-    def rank(self, priority: MediaPriority) -> int:
-        if priority in ("ahead", "preload"):
-            return _PRIORITY_ORDER[priority]
-        prefer_playback = self.playback_streak < 8
-        return int((priority == "playback") != prefer_playback)
-
-    def admitted(self, priority: MediaPriority):
-        self.playback_streak = self.playback_streak + 1 if priority == "playback" else 0
 
 
 class MediaPriorityScope:
@@ -104,14 +95,6 @@ def current_fair_group() -> str | None:
         if scope is not None and effective_priority(media_priority.get()) != "preload"
         else None
     )
-
-
-def fair_group_ranks(groups, last):
-    order = list(dict.fromkeys(groups))
-    if last in order:
-        start = order.index(last) + 1
-        order = order[start:] + order[:start]
-    return {group: index for index, group in enumerate(order)}
 
 
 @dataclass(slots=True)

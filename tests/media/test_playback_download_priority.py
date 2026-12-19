@@ -8,7 +8,12 @@ from starlette.responses import StreamingResponse
 
 from tests.media.test_adaptive_read_ahead import Clock
 from tests.media.test_media_scheduler import Account, wait_until
-from tgdrive.media.media_reader import BLOCK, _AdaptiveReadAhead
+from tgdrive.media.media_reader import (
+    BLOCK,
+    _AdaptiveReadAhead,
+    media_cache_for,
+    set_media_cache_for,
+)
 from tgdrive.media.media_scheduler import (
     MediaPriorityScope,
     MediaScheduler,
@@ -61,7 +66,7 @@ async def test_playback_promotes_a_queued_fill_and_leaves_bulk_a_turn(gate):
                 await wait_until(
                     lambda: (
                         len(
-                            pool._origin_waiters
+                            pool._origin._waiters
                             if gate == "origin"
                             else scheduler._waiting
                         )
@@ -111,8 +116,8 @@ async def test_player_joins_an_ordinary_attachment_fill_at_playback_priority(mul
     from tests.media.test_streaming import make_request, response_body
     from tests.media.test_telegram_cache import message
     from tests.support.media_fixtures import build_parts
-    from tgdrive.media.streaming import stream_telegram_file
     from tgdrive.telegram.clients import TelegramMessage
+    from tgdrive.web.media_streaming import stream_telegram_file
 
     body = bytes(range(256)) * 4096
     client = account("only", body)
@@ -144,14 +149,14 @@ async def test_player_joins_an_ordinary_attachment_fill_at_playback_priority(mul
     try:
         async with pool.lease(download=True):
             tasks.append(asyncio.create_task(read(download=True)))
-            await wait_until(lambda: len(pool._origin_waiters) == 1)
-            assert pool._origin_waiters[0]["priority"] == "demand"
+            await wait_until(lambda: len(pool._origin._waiters) == 1)
+            assert pool._origin._waiters[0]["priority"] == "demand"
             tasks.append(asyncio.create_task(read(download=False)))
-            await wait_until(lambda: pool._origin_waiters[0]["priority"] == "playback")
-            assert len(pool._origin_waiters) == 1
+            await wait_until(lambda: pool._origin._waiters[0]["priority"] == "playback")
+            assert len(pool._origin._waiters) == 1
         assert await asyncio.gather(*tasks) == [body[20:2500]] * 2
         assert sum(client.native.requests.values()) == 2
-        assert pool._media_read_cache.scratch.used == 0
+        assert media_cache_for(pool).scratch.used == 0
     finally:
         for task in tasks:
             task.cancel()
@@ -162,7 +167,7 @@ async def test_player_joins_an_ordinary_attachment_fill_at_playback_priority(mul
 async def test_declined_read_ahead_retries_in_order_and_leaves_room_for_a_seek():
     from tests.media.test_pooled_media import account
     from tgdrive.media.media_reader import stream_pooled_media
-    from tgdrive.telegram.client_pool import MediaQueueFull
+    from tgdrive.media.port import MediaQueueFull
 
     data = b"a" * BLOCK + b"b" * BLOCK + b"c" * BLOCK
     client = account("only", data)
@@ -189,13 +194,13 @@ async def test_declined_read_ahead_retries_in_order_and_leaves_room_for_a_seek()
     try:
         async with pool.lease(download=True):
             tasks.append(asyncio.create_task(read(0, 3, "download")))
-            await wait_until(lambda: len(pool._origin_waiters) == 1)
-            cache = pool._media_read_cache
+            await wait_until(lambda: len(pool._origin._waiters) == 1)
+            cache = media_cache_for(pool)
             frames = next(iter(cache.scratch._streams)).frames
             await wait_until(lambda: frames[1].task.done())
             assert isinstance(frames[1].task.exception(), MediaQueueFull)
             tasks.append(asyncio.create_task(read(2, 1, "playback")))
-            await wait_until(lambda: len(pool._origin_waiters) == 2)
+            await wait_until(lambda: len(pool._origin._waiters) == 2)
             assert pool.performance_snapshot()["queue"][0]["priority"] == "playback"
         assert await asyncio.gather(*tasks) == [data, data[2 * BLOCK :]]
         assert not cache.memory.flights
@@ -211,7 +216,7 @@ async def test_declined_read_ahead_retries_in_order_and_leaves_room_for_a_seek()
     "file_name", ["clip.m2ts", "clip.TS", "clip.VOB", "audio.weba"]
 )
 def test_player_formats_without_a_platform_media_mime_get_playback_turns(file_name):
-    from tgdrive.media.streaming import _response_transfer
+    from tgdrive.web.media_streaming import _response_transfer
 
     assert (
         _response_transfer(
@@ -235,8 +240,8 @@ async def test_normal_download_can_fill_fifty_healthy_accounts_with_headroom(
     from tests.media.test_telegram_cache import message
     from tgdrive.media.media_policy import MediaCachePolicy
     from tgdrive.media.media_reader import MediaReadCache
-    from tgdrive.media.streaming import stream_telegram_file
     from tgdrive.telegram.clients import TelegramMessage
+    from tgdrive.web.media_streaming import stream_telegram_file
 
     clock = Clock()
     cache = MediaReadCache(
@@ -264,7 +269,7 @@ async def test_normal_download_can_fill_fifty_healthy_accounts_with_headroom(
     monkeypatch.setattr("tgdrive.media.media_reader._AdaptiveReadAhead", SampledWindow)
     clients = [account(f"bot-{i}", b"") for i in range(50)]
     pool = ClientPool(clients, media_per_bot=3)
-    pool._media_read_cache = cache
+    set_media_cache_for(pool, cache)
     payload = b"x" * BLOCK
     blocks = 256
     release = asyncio.Event()
@@ -333,8 +338,8 @@ async def test_overdue_head_moves_only_when_a_proven_spare_bot_can_read(
 ):
     from tests.media.test_pooled_media import account
     from tests.media.test_streaming import make_request, response_body
-    from tgdrive.media.streaming import stream_telegram_file
     from tgdrive.telegram.clients import Client
+    from tgdrive.web.media_streaming import stream_telegram_file
 
     monkeypatch.setattr(Client, "_download_reassignment_interval", 0.03)
     release = asyncio.Event()

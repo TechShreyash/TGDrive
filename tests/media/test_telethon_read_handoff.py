@@ -12,10 +12,11 @@ from tests.media.test_pooled_media import account
 from tests.media.test_streaming import make_request
 from tests.media.test_telegram_cache import MIB, Native, message
 from tests.support.media_fixtures import build_parts
-from tgdrive.media.streaming import stream_telegram_file
+from tgdrive.media.media_reader import media_cache_for
 from tgdrive.telegram.client_pool import ClientPool
 from tgdrive.telegram.clients import Client, TelegramMessage
 from tgdrive.telegram.telethon_client import MediaTelegramClient
+from tgdrive.web.media_streaming import stream_telegram_file
 
 
 @pytest.mark.parametrize("download", [True, False], ids=["attachment", "video-range"])
@@ -137,7 +138,7 @@ async def test_cross_dc_handoff_completes_started_response(
         spare = next(bot for bot in bots if bot.native is not stalled)
         assert spare.native.requests[document_id, MIB] == 1
         assert all(row.active_leases == 0 for row in await pool.status())
-        assert pool._media_read_cache.activity_snapshot()["scratch"]["bytes"] == 0
+        assert media_cache_for(pool).activity_snapshot()["scratch"]["bytes"] == 0
         if stall == "import_authorization":
             sender.disconnect.assert_awaited_once()
             assert not native._borrowed_senders

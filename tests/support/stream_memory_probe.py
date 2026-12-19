@@ -26,7 +26,7 @@ from tests.support.resource_utilization_probe import DelayedIterator
 from tgdrive.core.security import SESSION_COOKIE
 from tgdrive.core.system_resources import memory_snapshot
 from tgdrive.media.media_policy import MediaCachePolicy
-from tgdrive.media.media_reader import BLOCK, MediaReadCache
+from tgdrive.media.media_reader import BLOCK, MediaReadCache, set_media_cache_for
 from tgdrive.media.media_scheduler import MediaScheduler
 from tgdrive.media.preloading import PreloadManager
 from tgdrive.telegram.client_pool import ClientPool
@@ -48,6 +48,7 @@ async def until(predicate, seconds=5):
 
 class ProbeRuntime(FakeRuntime):
     bandwidth: FileBandwidth
+    media_cache: MediaReadCache
 
 
 async def scenario(
@@ -115,8 +116,10 @@ async def scenario(
         min_free_bytes=0,
         scratch_max_bytes=(256 if adaptive else 32) * BLOCK,
     )
-    cache = pool._media_read_cache = MediaReadCache(directory / "media", policy)
-    runtime.preloads = PreloadManager(pool, policy=policy)
+    cache = MediaReadCache(directory / "media", policy)
+    set_media_cache_for(pool, cache)
+    runtime.media_cache = cache
+    runtime.preloads = PreloadManager(pool, cache=cache, policy=policy)
     app = create_app(settings, runtime=runtime)
     owner_a, owner_b = app.state.sessions.create(), app.state.sessions.create()
     await pool.start()

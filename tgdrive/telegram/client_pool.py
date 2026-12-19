@@ -6,7 +6,6 @@ import asyncio
 import inspect
 import logging
 import time
-from collections import Counter, deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
@@ -14,22 +13,21 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 
 from tgdrive.media.media_scheduler import (
-    MediaAdmissionTurns,
     MediaPriority,
     MediaPriorityScope,
     current_fair_group,
     effective_priority,
-    fair_group_ranks,
 )
+from tgdrive.media.port import MediaErrorInfo
 from tgdrive.telegram.connection_errors import (
     TelegramConnectionError,
     connection_problem,
     removed_sender,
 )
+from tgdrive.telegram.origin_admission import OriginAdmissionQueue
 
 if TYPE_CHECKING:
     from tgdrive.core.config import Settings
-    from tgdrive.media.preloading import PreloadManager
     from tgdrive.transfers.background import BackgroundAdmission
     from tgdrive.transfers.bandwidth import FileBandwidth
 
@@ -73,16 +71,6 @@ class ClientPoolNotRunning(ClientPoolError):
 
 class NoClientAvailable(ClientPoolError):
     """No started, healthy client satisfies a lease request."""
-
-
-class MediaQueueFull(NoClientAvailable):
-    """Retryable origin overload; cached delivery does not enter this queue."""
-
-    code = "TELEGRAM_QUEUE_FULL"
-
-    def __init__(self, retry_after: int = 1) -> None:
-        self.retry_after = max(1, retry_after)
-        super().__init__("Telegram origin queue is full; retry shortly")
 
 
 class DuplicateClientIdentity(ClientPoolError):
@@ -192,7 +180,6 @@ class ClientPool:
     idempotent; clients start and stop concurrently.
     """
 
-    _preload_manager: PreloadManager
     bandwidth: FileBandwidth | None = None
     background: BackgroundAdmission | None = None
 
@@ -205,29 +192,18 @@ class ClientPool:
         media_send_interval: float = 0.0,
         uploads_per_bot: int = 1,
         media_cache_dir: Any = None,
-        storage_settings: Any = None,
         media_per_bot: int = 3,
         max_media_queue: int = 256,
     ) -> None:
         self._allow_partial_start = allow_partial_start
         self.media_cache_dir = media_cache_dir
-        self.storage_settings = storage_settings
-        self.remaining_staging_bytes: Callable[[], int] | None = None
-        self._media_read_cache: Any = None
         self._validate_upload_limit(uploads_per_bot)
         self._uploads_per_bot = uploads_per_bot
         self._validate_media_limit(media_per_bot)
         self._media_per_bot = media_per_bot
         self._validate_queue_limit(max_media_queue)
         self._max_media_queue = max_media_queue
-        self._origin_waiters: list[dict[str, Any]] = []
-        self._origin_active: dict[object, dict[str, Any]] = {}
-        self._origin_sequence = 0
-        self._origin_turns = MediaAdmissionTurns()
-        self._origin_last_group = object()
-        self._origin_durations: deque[float] = deque(maxlen=128)
-        self._load_history: deque[dict[str, Any]] = deque(maxlen=120)
-        self._last_load_sample = 0.0
+        self._origin = OriginAdmissionQueue(max_queue=max_media_queue)
         self._slots: list[_ClientSlot] = []
         # Removed clients finish their leases here, then disconnect.
         self._retiring: list[_ClientSlot] = []
@@ -302,7 +278,24 @@ class ClientPool:
         self._validate_queue_limit(value)
         async with self._leases:
             self._max_media_queue = value
+            self._origin.max_queue = value
             self._leases.notify_all()
+
+    @staticmethod
+    def classify_error(error: BaseException) -> MediaErrorInfo | None:
+        """Translate Telethon errors behind the TelegramMediaPort boundary."""
+        from tgdrive.telegram.clients import classify_telethon_error
+
+        return classify_telethon_error(error)
+
+    @staticmethod
+    def block_identity(
+        message: Any, index: int = 0
+    ) -> tuple[tuple[Any, ...], int] | None:
+        """Resolve an immutable Telegram block identity behind TelegramMediaPort."""
+        from tgdrive.telegram.clients import _block_identity
+
+        return _block_identity(message, index)
 
     async def set_uploads_per_bot(self, value: int) -> None:
         """Change admission without cancelling leases already in progress."""
@@ -687,39 +680,21 @@ class ClientPool:
             ticket = object()
             unsubscribe = None
             if media or download:
-                queue_limit = self._max_media_queue
-                if effective_priority(priority) in ("ahead", "preload"):
-                    # Leave admission space for new seeks and awaited heads.
-                    queue_limit = max(1, queue_limit - min(8, (queue_limit + 7) // 8))
-                if len(self._origin_waiters) >= queue_limit:
-                    mean = (
-                        sum(self._origin_durations) / len(self._origin_durations)
-                        if self._origin_durations
-                        else 1.0
-                    )
-                    raise MediaQueueFull(retry_after=int(mean) + 1)
-                self._origin_sequence += 1
-                self._origin_waiters.append(
-                    dict(
-                        ticket=ticket,
-                        kind=None if allow_users and not premium else kind,
-                        name=client_name,
-                        priority=effective_priority(priority),
-                        download=download,
-                        queued_at=time.monotonic(),
-                        request_id=request_id or f"media-{self._origin_sequence}",
-                        fair_group=current_fair_group(),
-                    )
+                own = self._origin.enqueue(
+                    ticket=ticket,
+                    kind=None if allow_users and not premium else kind,
+                    name=client_name,
+                    priority=effective_priority(priority),
+                    download=download,
+                    request_id=request_id,
+                    fair_group=current_fair_group(),
                 )
                 if isinstance(priority, MediaPriorityScope):
-                    own = self._origin_waiters[-1]
 
                     def promote_waiter():
                         # Its demand arrival is now, not when background work
                         # originally queued. Keep existing demand ahead of it.
-                        own["priority"] = priority.priority
-                        self._origin_waiters.remove(own)
-                        self._origin_waiters.append(own)
+                        self._origin.promote(own, priority.priority)
 
                     unsubscribe = priority.subscribe(
                         self._leases,
@@ -809,7 +784,14 @@ class ClientPool:
                     now = time.time()
 
                     earlier_origin_for = (
-                        self._origin_turn(ticket, now) if media or download else None
+                        self._origin.turn_checker(
+                            ticket,
+                            now,
+                            uploads_per_bot=self._uploads_per_bot,
+                            channel_cooldown_until=self._channel_cooldown_until,
+                        )
+                        if media or download
+                        else None
                     )
                     eligible = [
                         slot
@@ -866,30 +848,12 @@ class ClientPool:
                             slot.media_active += 1
                         client = cast(TelegramClientLifecycle, slot.client)
                         if media or download:
-                            own = next(
-                                row
-                                for row in self._origin_waiters
-                                if row["ticket"] is ticket
-                            )
-                            self._origin_active[ticket] = dict(
-                                request_id=own["request_id"],
-                                fair_group=own["fair_group"],
-                                name=slot.name,
+                            self._origin.admitted(
+                                ticket,
+                                client_name=slot.name,
                                 priority=effective_priority(priority),
-                                operation="download" if download else "upload",
-                                started_at=time.monotonic(),
+                                download=download,
                             )
-                            self._origin_turns.admitted(own["priority"])
-                            self._origin_last_group = own["fair_group"]
-                            if download and own["fair_group"] is None:
-                                # Rotate read-ahead behind other waiting requests.
-                                self._origin_waiters.sort(
-                                    key=lambda row: (
-                                        row["download"]
-                                        and row["request_id"] == own["request_id"]
-                                        and row["priority"] == own["priority"]
-                                    )
-                                )
                         break
                     deadlines = [
                         max(
@@ -915,11 +879,7 @@ class ClientPool:
                 if unsubscribe is not None:
                     unsubscribe()
                 if media or download:
-                    self._origin_waiters = [
-                        row
-                        for row in self._origin_waiters
-                        if row["ticket"] is not ticket
-                    ]
+                    self._origin.remove(ticket)
                     self._leases.notify_all()
 
         started = time.monotonic()
@@ -941,62 +901,8 @@ class ClientPool:
             if media:
                 slot.media_active -= 1
             if media or download:
-                self._origin_active.pop(ticket, None)
-                if not self._origin_active and not self._origin_waiters:
-                    self._origin_last_group = object()
-                self._origin_durations.append(time.monotonic() - started)
+                self._origin.released(ticket, time.monotonic() - started)
             await asyncio.shield(self._notify_leases())
-
-    def _origin_turn(self, ticket, now):
-        """Cache the winner per interchangeable lane for this admission attempt."""
-        active_groups = Counter(
-            row["fair_group"] for row in self._origin_active.values()
-        )
-        named_waiters = any(row["name"] for row in self._origin_waiters)
-        first_by_lane = {}
-
-        def earlier_origin_for(candidate: _ClientSlot) -> bool:
-            if len(self._origin_waiters) <= 1:
-                return False
-            can_read = candidate.cooldown_until <= now
-            can_upload = (
-                candidate.media_active
-                < (self._uploads_per_bot if candidate.kind == "bot" else 1)
-                and max(candidate.cooldown_until, self._channel_cooldown_until) <= now
-            )
-            lane = (
-                candidate.kind,
-                candidate.name if named_waiters else None,
-                can_read,
-                can_upload,
-            )
-            if lane in first_by_lane:
-                return first_by_lane[lane] is not ticket
-            ready = [
-                row
-                for row in self._origin_waiters
-                if row["kind"] in (None, candidate.kind)
-                and row["name"] in (None, candidate.name)
-                and (can_read if row["download"] else can_upload)
-            ]
-            if not ready:
-                return False
-            ranks = fair_group_ranks(
-                (row["fair_group"] for row in ready),
-                self._origin_last_group,
-            )
-            first = min(
-                ready,
-                key=lambda row: (
-                    self._origin_turns.rank(row["priority"]),
-                    active_groups[row["fair_group"]],
-                    ranks[row["fair_group"]],
-                ),
-            )
-            first_by_lane[lane] = first["ticket"]
-            return first["ticket"] is not ticket
-
-        return earlier_origin_for
 
     @staticmethod
     def _select_slot(
@@ -1067,25 +973,9 @@ class ClientPool:
                 if slot.started and self._slot_is_healthy(slot)
             )
 
-    def _ordered_origin_waiters(self):
-        ranks = fair_group_ranks(
-            (row["fair_group"] for row in self._origin_waiters), self._origin_last_group
-        )
-        active = Counter(row["fair_group"] for row in self._origin_active.values())
-        return sorted(
-            self._origin_waiters,
-            key=lambda row: (
-                self._origin_turns.rank(row["priority"]),
-                active[row["fair_group"]],
-                ranks[row["fair_group"]],
-            ),
-        )
-
     @property
     def preview_waiting(self) -> bool:
-        return any(
-            row["priority"] == "playback" for row in self._origin_waiters
-        ) or any(
+        return self._origin.preview_waiting or any(
             getattr(
                 getattr(slot.client, "_media_scheduler", None), "preview_waiting", False
             )
@@ -1095,12 +985,8 @@ class ClientPool:
     def performance_snapshot(self) -> dict[str, Any]:
         """Event-loop-local, bounded observations; queue ETAs are estimates."""
         now = time.monotonic()
-        mean = (
-            sum(self._origin_durations) / len(self._origin_durations)
-            if self._origin_durations
-            else None
-        )
-        queue = self._ordered_origin_waiters()
+        mean = self._origin.mean_duration
+        queue = self._origin.ordered()
         accounts = []
         for slot in self._slots:
             scheduler = getattr(slot.client, "_media_scheduler", None)
@@ -1115,25 +1001,10 @@ class ClientPool:
                     requests=scheduler.snapshot() if scheduler is not None else None,
                 )
             )
-        sample = dict(
-            at=time.time(),
-            queued=len(queue),
-            active=sum(
-                slot.media_active + slot.download_active for slot in self._slots
-            ),
+        active_count = sum(
+            slot.media_active + slot.download_active for slot in self._slots
         )
-        wall_now = sample["at"]
-        if (
-            self._load_history
-            and not 0 <= wall_now - self._load_history[-1]["at"] <= 30
-        ):
-            self._load_history.clear()
-            self._last_load_sample = 0
-        while self._load_history and self._load_history[0]["at"] < wall_now - 300:
-            self._load_history.popleft()
-        if now - self._last_load_sample >= 1:
-            self._load_history.append(sample)
-            self._last_load_sample = now
+        sample = self._origin.record_sample(active_count)
         return dict(
             **sample,
             max_queue=self._max_media_queue,
@@ -1147,7 +1018,15 @@ class ClientPool:
                     operation="download" if row["download"] else "upload",
                     client_name=row["name"],
                     waiting_seconds=round(now - row["queued_at"], 3),
-                    estimated_wait_seconds=self._estimate_origin_wait(row, index, mean),
+                    estimated_wait_seconds=self._origin.estimate_wait(
+                        row,
+                        index,
+                        mean,
+                        slots=self._slots,
+                        slot_is_healthy=self._slot_is_healthy,
+                        media_per_bot=self._media_per_bot,
+                        channel_cooldown_until=self._channel_cooldown_until,
+                    ),
                 )
                 for index, row in enumerate(queue[:128])
             ],
@@ -1160,37 +1039,10 @@ class ClientPool:
                     operation=row["operation"],
                     elapsed_seconds=round(now - row["started_at"], 3),
                 )
-                for row in list(self._origin_active.values())[:128]
+                for row in list(self._origin.active.values())[:128]
             ],
-            history=list(self._load_history),
+            history=self._origin.history(),
             history_window_seconds=300,
-        )
-
-    def _estimate_origin_wait(self, row, index, mean):
-        candidates = [
-            slot
-            for slot in self._slots
-            if slot.started
-            and self._slot_is_healthy(slot)
-            and row["kind"] in (None, slot.kind)
-            and row["name"] in (None, slot.name)
-        ]
-        capacity = max(1, len(candidates) * self._media_per_bot)
-        occupancy = sum(slot.media_active + slot.download_active for slot in candidates)
-        channel_deadline = 0 if row["download"] else self._channel_cooldown_until
-        cooldown = min(
-            (
-                max(
-                    0, slot.cooldown_until - time.time(), channel_deadline - time.time()
-                )
-                for slot in candidates
-            ),
-            default=0.0,
-        )
-        return (
-            cooldown + ((occupancy + index) // capacity) * mean
-            if mean is not None
-            else None
         )
 
     def queue_estimate(self, request_id: str) -> dict[str, Any] | None:
@@ -1199,46 +1051,13 @@ class ClientPool:
 
     def queue_estimates(self, request_ids: Iterable[str]) -> dict[str, dict[str, Any]]:
         """Share one queue observation across a batch of owner transfer snapshots."""
-        now = time.monotonic()
-        requested = set(request_ids)
-        active = Counter(row["request_id"] for row in self._origin_active.values())
-        queue = self._ordered_origin_waiters()
-        matches = {}
-        counts = Counter()
-        for index, row in enumerate(queue):
-            identity = row["request_id"]
-            if identity in requested:
-                matches.setdefault(identity, (index, row))
-                counts[identity] += 1
-        mean = (
-            sum(self._origin_durations) / len(self._origin_durations)
-            if self._origin_durations
-            else None
+        return self._origin.queue_estimates(
+            request_ids,
+            slots=self._slots,
+            slot_is_healthy=self._slot_is_healthy,
+            media_per_bot=self._media_per_bot,
+            channel_cooldown_until=self._channel_cooldown_until,
         )
-        result = {}
-        for identity in requested:
-            if identity in matches:
-                index, row = matches[identity]
-                result[identity] = dict(
-                    request_id=identity,
-                    position=index + 1,
-                    priority=row["priority"],
-                    estimated_wait_seconds=self._estimate_origin_wait(row, index, mean),
-                    waiting_seconds=round(now - row["queued_at"], 3),
-                    active_operations=active.get(identity, 0),
-                    queued_operations=counts[identity],
-                    estimates=True,
-                )
-            elif identity in active:
-                result[identity] = dict(
-                    request_id=identity,
-                    position=0,
-                    estimated_wait_seconds=0.0,
-                    active_operations=active[identity],
-                    queued_operations=0,
-                    estimates=True,
-                )
-        return result
 
     async def media_capacity(self, *, premium=False, allow_users=False) -> int:
         """Potential media slots; leases enforce occupancy, fairness and cooldowns.

@@ -10,8 +10,8 @@ from tests.media.test_multipart_streaming import MultipartClient
 from tests.media.test_streaming import FakeStreamClient, make_request, response_body
 from tests.support.media_fixtures import build_parts
 from tgdrive.media.preloading import PreloadManager
-from tgdrive.media.streaming import stream_telegram_file
 from tgdrive.telegram.client_pool import ClientPool
+from tgdrive.web.media_streaming import stream_telegram_file
 
 
 @pytest.mark.asyncio
@@ -32,7 +32,6 @@ async def test_pdf_preview_and_download_do_not_start_extra_preloading(
         delivered=Mock(),
         finished=Mock(),
     )
-    pool._preload_manager = cast(PreloadManager, manager)
     await pool.start()
     try:
         response = await stream_telegram_file(
@@ -45,6 +44,7 @@ async def test_pdf_preview_and_download_do_not_start_extra_preloading(
             preview=True,
             download=download,
             parts=build_parts(contents) if multipart else None,
+            preloads=cast(PreloadManager, manager),
         )
         assert response.status_code == 206
         assert await response_body(response) == b"".join(contents)[: 4 * 1024**2]

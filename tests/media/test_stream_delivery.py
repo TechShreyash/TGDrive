@@ -15,9 +15,12 @@ from tests.media.test_streaming import make_request, response_body
 from tests.media.test_telegram_cache import document, message
 from tests.support.media_fixtures import build_parts
 from tgdrive.media.media_policy import MediaCachePolicy
-from tgdrive.media.media_reader import BLOCK
+from tgdrive.media.media_reader import BLOCK, media_cache_for, peek_media_cache
+from tgdrive.media.port import MediaQueueFull
 from tgdrive.media.preloading import PreloadManager
-from tgdrive.media.streaming import (
+from tgdrive.telegram.client_pool import ClientPool
+from tgdrive.telegram.clients import TelegramMessage
+from tgdrive.web.media_streaming import (
     TelegramVariantNotFound,
     _ActivityBody,
     _not_modified,
@@ -25,8 +28,6 @@ from tgdrive.media.streaming import (
     media_etag,
     stream_telegram_file,
 )
-from tgdrive.telegram.client_pool import ClientPool, MediaQueueFull
-from tgdrive.telegram.clients import TelegramMessage
 
 CHANNEL = -1000000000123
 
@@ -147,7 +148,7 @@ async def test_origin_overload_returns_retryable_503_before_stream_headers(tmp_p
         assert json.loads(bytes(overloaded.body))["code"] == "TELEGRAM_QUEUE_FULL"
         assert not client.native.requests
         assert all(row.active_leases == 0 for row in await pool.status())
-        assert not pool._media_read_cache.memory.flights
+        assert not media_cache_for(pool).memory.flights
     finally:
         await pool.stop()
 
@@ -197,7 +198,7 @@ async def test_revocation_before_headers_closes_primed_iterator(tmp_path):
                 {"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send
             )
         assert not sent
-        assert not pool._media_read_cache.memory.flights
+        assert not media_cache_for(pool).memory.flights
         assert all(row.active_leases == 0 for row in await pool.status())
     finally:
         await pool.stop()
@@ -270,7 +271,7 @@ async def test_revocation_mid_response_stops_body_and_cancels_pending_reads(tmp_
                 {"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send
             )
         assert bytes(delivered) == payload[:BLOCK]
-        assert not pool._media_read_cache.memory.flights
+        assert not media_cache_for(pool).memory.flights
         assert all(row.active_leases == 0 for row in await pool.status())
     finally:
         await pool.stop()
@@ -340,13 +341,14 @@ async def test_multipart_demand_cache_inventory_is_one_logical_file(tmp_path):
             request=request(f"bytes={BLOCK - 10}-{BLOCK + 9}"),
         )
         assert await response_body(selected) == b"a" * 10 + b"b" * 10
-        files = (await pool._media_read_cache.snapshot())["files"]
+        files = (await media_cache_for(pool).snapshot())["files"]
         assert len(files) == 1
         assert files[0]["name"] == "movie.mp4" and files[0]["complete"]
         assert files[0]["ready_ranges"] == [[0, 2 * BLOCK]]
     finally:
-        if pool._media_read_cache is not None:
-            await pool._media_read_cache.close()
+        cache = peek_media_cache(pool)
+        if cache is not None:
+            await cache.close()
         await pool.stop()
 
 
@@ -370,6 +372,7 @@ async def test_tiny_http_range_probes_do_not_count_whole_telegram_blocks_as_play
                 request(f"bytes={offset}-{offset}"),
                 request_id="same-video",
                 preview=True,
+                preloads=manager,
             )
             assert await response_body(probe) == b"x"
         assert not manager._jobs and not manager._auto_tasks
@@ -408,7 +411,7 @@ async def test_video_alternate_is_hidden_and_rejected_before_fetching_payload(tm
         )
         assert description["variants"] == []
         with pytest.raises(TelegramVariantNotFound):
-            await response(pool, original, quality=quality)
+            await response(pool, original, quality=quality, preloads=manager)
         assert not manager._observed and not manager._jobs and not manager._auto_tasks
         assert not client.native.requests
     finally:
@@ -451,7 +454,7 @@ async def test_only_identified_playback_uses_media_duration_for_background_warmi
     )
     try:
         selected = await response(
-            pool, payload, req, preview=preview, download=download
+            pool, payload, req, preview=preview, download=download, preloads=manager
         )
         assert await response_body(selected) == payload[:BLOCK]
         assert bool(manager._observed) is classified
@@ -470,7 +473,7 @@ async def test_only_identified_playback_uses_media_duration_for_background_warmi
 def test_invalid_telegram_duration_cannot_create_unbounded_bitrate(duration):
     from types import SimpleNamespace
 
-    from tgdrive.media.streaming import _media_byte_rate
+    from tgdrive.web.media_streaming import _media_byte_rate
 
     source = SimpleNamespace(
         document=SimpleNamespace(attributes=[SimpleNamespace(duration=duration)])
@@ -515,6 +518,7 @@ async def test_completed_finite_playback_range_warms_next_chunk_for_reuse(
             request=request(f"bytes=0-{4 * BLOCK - 1}"),
             preview=True,
             request_id="finite-player",
+            preloads=manager,
         )
         assert await response_body(selected) == payload[: 4 * BLOCK]
         for _ in range(100):
@@ -578,7 +582,7 @@ async def test_asgi_abort_does_not_grant_completed_playback_range_grace(tmp_path
 
     try:
         selected = await response(
-            pool, payload, preview=True, request_id="aborted-player"
+            pool, payload, preview=True, request_id="aborted-player", preloads=manager
         )
         with pytest.raises(ClientDisconnect):
             await selected(
@@ -624,15 +628,16 @@ async def test_incomplete_origin_first_block_fails_over_before_headers_and_reuse
         repeated = await response(pool, payload, request("bytes=7-199"), download=True)
         assert await response_body(repeated) == payload[7:200]
         assert (premium.native.requests, bot.native.requests) == reads
-        cache = pool._media_read_cache
+        cache = media_cache_for(pool)
         assert not cache.memory.flights and cache.scratch.used == 0
         assert all(
             len(entry[1]) == len(payload) for entry in cache.memory.entries.values()
         )
         assert all(row.active_leases == 0 for row in await pool.status())
     finally:
-        if pool._media_read_cache is not None:
-            await pool._media_read_cache.close()
+        cache = peek_media_cache(pool)
+        if cache is not None:
+            await cache.close()
         await pool.stop()
 
 
@@ -651,7 +656,7 @@ async def test_incomplete_origin_exhaustion_leaves_no_cache_or_lease_and_retry_r
     try:
         with pytest.raises(OSError, match="declared block length"):
             await response(pool, payload, request("bytes=17-255"), download=True)
-        cache = pool._media_read_cache
+        cache = media_cache_for(pool)
         assert not cache.memory.entries and not cache.memory.flights
         assert not list(tmp_path.glob("*.block"))
         assert cache.scratch.used == 0 and not client.native.active
@@ -661,8 +666,9 @@ async def test_incomplete_origin_exhaustion_leaves_no_cache_or_lease_and_retry_r
         retried = await response(pool, payload, request("bytes=17-255"), download=True)
         assert await response_body(retried) == payload[17:256]
     finally:
-        if pool._media_read_cache is not None:
-            await pool._media_read_cache.close()
+        cache = peek_media_cache(pool)
+        if cache is not None:
+            await cache.close()
         await pool.stop()
 
 
@@ -704,6 +710,7 @@ async def test_old_response_cannot_change_reopened_viewer_after_cache_clear(
             request=request(f"bytes={start}-{start + 4 * BLOCK - 1}"),
             preview=True,
             request_id="reopened-player",
+            preloads=manager,
         )
 
     try:

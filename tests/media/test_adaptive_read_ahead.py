@@ -12,6 +12,8 @@ from tgdrive.media.media_reader import (
     BLOCK,
     MediaReadCache,
     _AdaptiveReadAhead,
+    media_cache_for,
+    set_media_cache_for,
     stream_pooled_media,
 )
 from tgdrive.telegram.client_pool import ClientPool
@@ -106,7 +108,7 @@ async def test_small_range_has_no_remote_reads_outside_its_aligned_span(tmp_path
             == payload[5 * BLOCK : 7 * BLOCK]
         )
         assert sorted(calls) == [5, 6]
-        assert pool._media_read_cache.scratch.used == 0
+        assert media_cache_for(pool).scratch.used == 0
     finally:
         await iterator.aclose()
         await pool.stop()
@@ -119,7 +121,7 @@ async def test_paused_consumer_drops_ahead_and_disconnect_keeps_only_owned_head(
     payload = b"x" * (16 * BLOCK)
     client = account("bot", payload)
     pool = ClientPool([client], media_cache_dir=tmp_path)
-    cache = pool._media_read_cache = MediaReadCache(
+    cache = MediaReadCache(
         tmp_path,
         MediaCachePolicy(
             memory_max_bytes=0,
@@ -128,6 +130,7 @@ async def test_paused_consumer_drops_ahead_and_disconnect_keeps_only_owned_head(
             min_free_bytes=0,
         ),
     )
+    set_media_cache_for(pool, cache)
     # Exercise the timer without a one-second real wait; its action must never
     # reclaim the already-yielded head or leave detached I/O on disconnect.
     monkeypatch.setattr(
@@ -178,7 +181,7 @@ async def test_actual_reader_ramps_then_shares_scratch_and_reduces_slow_pipeline
 
     client.stream_media = remote
     pool = ClientPool([client], media_cache_dir=tmp_path, media_per_bot=16)
-    cache = pool._media_read_cache = MediaReadCache(
+    cache = MediaReadCache(
         tmp_path,
         MediaCachePolicy(
             memory_max_bytes=0,
@@ -187,6 +190,7 @@ async def test_actual_reader_ramps_then_shares_scratch_and_reduces_slow_pipeline
             min_free_bytes=0,
         ),
     )
+    set_media_cache_for(pool, cache)
     await pool.start()
     source = TelegramMessage(client, message(1, 128 * BLOCK))
     fast = stream_pooled_media(pool, client, source, channel=1, offset=0, limit=128)

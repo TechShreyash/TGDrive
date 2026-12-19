@@ -11,40 +11,44 @@ import re
 import secrets
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import AbstractAsyncContextManager
+from contextlib import AbstractAsyncContextManager, aclosing
 from typing import Any
 from urllib.parse import quote
 
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
-from starlette.exceptions import HTTPException
 from starlette.types import Receive, Scope, Send
-from telethon.errors import FloodWaitError, RPCError
 
+from tgdrive.core.concurrency import finish_owned
 from tgdrive.core.security import safe_name
+from tgdrive.media.logical_media import PartLease, part_ranges, read_logical_range
 from tgdrive.media.media_metadata import get_message
-from tgdrive.media.media_scheduler import MediaPriority, MediaTransfer, media_priority
+from tgdrive.media.media_scheduler import (
+    MediaPriority,
+    MediaTransfer,
+    effective_priority,
+    media_priority,
+)
+from tgdrive.media.port import (
+    PDF_PREVIEW_BYTES,
+    MediaQueueFull,
+    TelegramFileNotFound,
+    TelegramMediaPort,
+    TelegramVariantNotFound,
+    block_identity_for,
+    classify_media_error,
+    extract_media,
+    is_retryable_media_error,
+)
 from tgdrive.media.ranges import (
     RangeNotSatisfiable,
     parse_byte_range,
     plan_telegram_chunks,
 )
-from tgdrive.telegram.client_pool import ClientPool, MediaQueueFull
+from tgdrive.storage.file_parts import validate_parts
 
 logger = logging.getLogger(__name__)
 
-PDF_PREVIEW_BYTES = 256 * 1024**2
-
-_MEDIA_ATTRIBUTES = (
-    "audio",
-    "document",
-    "photo",
-    "sticker",
-    "animation",
-    "video",
-    "voice",
-    "video_note",
-)
 _SAFE_INLINE_IMAGE_TYPES = {
     "image/avif",
     "image/gif",
@@ -52,18 +56,7 @@ _SAFE_INLINE_IMAGE_TYPES = {
     "image/png",
     "image/webp",
 }
-
-
-class TelegramVariantNotFound(ValueError):
-    """The requested rendition does not belong to this message."""
-
-
-class TelegramFileNotFound(FileNotFoundError):
-    public_detail = (
-        "The stored file is missing or changed in Telegram. Restore it from a "
-        "configured channel backup, or upload the original file again. "
-        "Do not edit or delete messages in TGDrive's storage channel."
-    )
+_media_from_message = extract_media
 
 
 def _record_request_error(status, error):
@@ -246,7 +239,9 @@ def _response_transfer(file_name, mime_type, *, download, preview) -> MediaTrans
         mime_type.startswith(("audio/", "video/")) or player_container
     ):
         return "playback"
-    if not download and (preview or media_priority.get() == "playback"):
+    if not download and (
+        preview or effective_priority(media_priority.get()) == "playback"
+    ):
         return "preview"
     return "download"
 
@@ -291,8 +286,10 @@ def _observe_media_request(
     request_id=None,
     allow_preload=True,
     media_rate=None,
+    cache=None,
+    preloads=None,
 ):
-    manager = getattr(pool, "_preload_manager", None)
+    manager = preloads
     if manager is not None:
         if not allow_preload:
             # Downloads and unclassified clients retain their requested blocks.
@@ -320,11 +317,11 @@ def _observe_media_request(
             media_rate=media_rate,
         )
         return (manager, identity, viewer) if request.method == "GET" else None
-    elif callable(getattr(pool, "download_capacity", None)):
+    elif cache is not None or callable(getattr(pool, "download_capacity", None)):
         from tgdrive.media.media_reader import media_cache_for
 
-        media_cache_for(pool)
-        pool._media_read_cache.register_file(
+        active_cache = cache if cache is not None else media_cache_for(pool)
+        active_cache.register_file(
             channel_id=channel_id,
             message_id=message_id,
             size=size,
@@ -382,14 +379,6 @@ async def _prime_response(
     )
 
 
-def _media_from_message(message: Any) -> Any | None:
-    for attribute in _MEDIA_ATTRIBUTES:
-        media = getattr(message, attribute, None)
-        if media is not None:
-            return media
-    return None
-
-
 def _content_disposition(
     file_name: str, mime_type: str, *, download: bool = False, preview: bool = False
 ) -> str:
@@ -409,9 +398,186 @@ def _content_disposition(
     return f"{disposition}; filename=\"{ascii_fallback}\"; filename*=UTF-8''{encoded}"
 
 
+def _build_media_headers(
+    file_name: str,
+    mime_type: str,
+    byte_range,
+    etag: str,
+    *,
+    download: bool = False,
+    preview: bool = False,
+) -> dict[str, str]:
+    headers = {
+        "Accept-Ranges": "bytes",
+        "Content-Length": str(byte_range.length),
+        "Content-Encoding": "identity",
+        "Content-Disposition": _content_disposition(
+            file_name, mime_type, download=download, preview=preview
+        ),
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+        "Content-Security-Policy": "sandbox; default-src 'none'",
+        "Cache-Control": "private, no-store, no-transform",
+        "ETag": etag,
+    }
+    if (
+        mime_type.startswith(("audio/", "video/"))
+        or mime_type in _SAFE_INLINE_IMAGE_TYPES
+    ) and not download:
+        # Passive media may also be opened directly in the browser's native
+        # media document. A default-src none sandbox prevents that document
+        # from loading its own source in Chromium.
+        headers["Content-Security-Policy"] = (
+            "default-src 'none'; media-src 'self' blob:; img-src 'self' data:; "
+            "style-src 'unsafe-inline'; frame-ancestors 'self'"
+        )
+    elif preview and mime_type == "application/pdf" and not download:
+        headers["X-Frame-Options"] = "SAMEORIGIN"
+        headers["Content-Security-Policy"] = (
+            "sandbox; default-src 'none'; frame-ancestors 'self'"
+        )
+    if byte_range.content_range is not None:
+        headers["Content-Range"] = byte_range.content_range
+    return headers
+
+
+async def stream_multipart_file(
+    *,
+    pool: Any,
+    channel_id: int,
+    message_id: int,
+    file_name: str,
+    expected_size: int,
+    parts: list[dict[str, Any]],
+    request: Request,
+    download: bool = False,
+    preview: bool = False,
+    quality: str | None = None,
+    authorize=None,
+    request_id: str | None = None,
+    request_status=None,
+    cache: Any = None,
+    preloads: Any = None,
+) -> Response:
+    if authorize is not None:
+        await authorize()
+    manifest = validate_parts(parts, size=expected_size, message_id=message_id)
+    if quality not in (None, "", "original") and not download:
+        raise TelegramVariantNotFound("Separate file parts have no alternate rendition")
+    etag = media_etag(channel_id, message_id, expected_size, parts=manifest)
+    if _not_modified(request, etag):
+        return Response(
+            status_code=304,
+            headers={"ETag": etag, "Cache-Control": "private, no-store, no-transform"},
+        )
+    try:
+        selected = parse_byte_range(_request_range(request, etag), expected_size)
+    except RangeNotSatisfiable as error:
+        return Response(
+            status_code=416,
+            headers={
+                "Accept-Ranges": "bytes",
+                "Content-Range": error.content_range,
+            },
+        )
+    mime_type = mimetypes.guess_type(file_name)[0] or "application/octet-stream"
+    if (
+        preview
+        and not download
+        and mime_type == "application/pdf"
+        and expected_size > PDF_PREVIEW_BYTES
+    ):
+        return Response(status_code=413, content="PDF preview limit is 256 MiB")
+    transfer = (
+        _response_transfer(file_name, mime_type, download=download, preview=preview)
+        if request.method == "GET"
+        else None
+    )
+    spans = part_ranges(manifest, selected)
+    first = await PartLease(
+        pool,
+        channel_id,
+        spans[0][0],
+        authorize=authorize,
+        request_id=request_id,
+        transfer=transfer,
+        cache=cache,
+    ).open()
+    activity = _observe_media_request(
+        pool,
+        channel_id=channel_id,
+        message_id=message_id,
+        size=expected_size,
+        name=file_name,
+        parts=manifest,
+        request=request,
+        start=selected.start,
+        end=selected.end + 1,
+        allow_preload=_is_playback_request(
+            request, mime_type, download=download, preview=preview
+        ),
+        authorize=authorize,
+        request_id=request_id,
+        cache=cache,
+        preloads=preloads,
+    )
+    headers = _build_media_headers(
+        file_name,
+        mime_type,
+        selected,
+        etag,
+        download=download,
+        preview=preview,
+    )
+    status = 206 if selected.is_partial else 200
+    if request.method == "HEAD":
+        try:
+            if authorize is not None:
+                await authorize()
+        finally:
+            await first.close()
+        return Response(status_code=status, media_type=mime_type, headers=headers)
+
+    async def body() -> AsyncIterator[bytes]:
+        emitted = 0
+        async with aclosing(
+            read_logical_range(
+                pool,
+                channel_id,
+                spans,
+                authorize=authorize,
+                request_id=request_id,
+                transfer=transfer,
+                first=first,
+                cache=cache,
+            )
+        ) as stream:
+            async for chunk in stream:
+                yield chunk
+                if activity is not None:
+                    tracked_body.delivered(
+                        channel_id=channel_id,
+                        message_id=message_id,
+                        offset=selected.start + emitted,
+                        length=len(chunk),
+                    )
+                emitted += len(chunk)
+
+    tracked_body = _ActivityBody(body(), activity)
+    return await _prime_response(
+        tracked_body,
+        release=first.close,
+        status=status,
+        mime_type=mime_type,
+        headers=headers,
+        authorize=authorize,
+        request_status=request_status,
+    )
+
+
 async def stream_telegram_file(
     *,
-    pool: ClientPool,
+    pool: TelegramMediaPort,
     channel_id: int,
     message_id: int,
     file_name: str,
@@ -424,11 +590,11 @@ async def stream_telegram_file(
     authorize=None,
     request_id: str | None = None,
     request_status=None,
+    cache: Any = None,
+    preloads: Any = None,
 ) -> Response:
     """Stream with an optional Premium user and a balanced client lease."""
     if parts is not None:
-        from tgdrive.media.multipart_streaming import stream_multipart_file
-
         return await stream_multipart_file(
             pool=pool,
             channel_id=channel_id,
@@ -443,6 +609,8 @@ async def stream_telegram_file(
             authorize=authorize,
             request_id=request_id,
             request_status=request_status,
+            cache=cache,
+            preloads=preloads,
         )
 
     if authorize is not None:
@@ -465,15 +633,7 @@ async def stream_telegram_file(
         nonlocal release_task
         if release_task is None:
             release_task = asyncio.create_task(lease.__aexit__(None, None, None))
-        interrupted = False
-        while not release_task.done():
-            try:
-                await asyncio.shield(release_task)
-            except asyncio.CancelledError:
-                # Keep lease cleanup owned until it drains, even if disconnect
-                # and shutdown cancel this response more than once.
-                interrupted = True
-        release_task.result()
+        _result, interrupted = await finish_owned(release_task)
         if interrupted:
             raise asyncio.CancelledError
 
@@ -503,11 +663,14 @@ async def stream_telegram_file(
             try:
                 message, media = await fetch_media()
                 break
-            except (OSError, RPCError, ValueError) as error:
+            except Exception as error:
+                if not is_retryable_media_error(pool, error):
+                    raise
                 problem = await pool.report_failure(client, error)
-                if isinstance(error, FloodWaitError):
+                info = classify_media_error(pool, error)
+                if info is not None and info.kind == "flood_wait":
                     await pool.defer_client(
-                        getattr(client, "name", ""), time.time() + max(1, error.seconds)
+                        getattr(client, "name", ""), time.time() + max(1, info.seconds)
                     )
                 elif isinstance(error, TimeoutError):
                     await pool.defer_client(
@@ -545,9 +708,7 @@ async def stream_telegram_file(
         if total < 0:
             raise TelegramFileNotFound("Telegram media has an invalid size")
 
-        from tgdrive.telegram.clients import _block_identity
-
-        immutable = _block_identity(message, 0)
+        immutable = block_identity_for(pool, message, 0)
         selected_quality = quality if not download else "original"
         etag = media_etag(
             channel_id,
@@ -617,6 +778,8 @@ async def stream_telegram_file(
             media_rate=_media_byte_rate(message, total),
             authorize=authorize,
             request_id=request_id,
+            cache=cache,
+            preloads=preloads,
         )
         # Pooled reads own their origin leases. A long warm response must not
         # retain the account used for its short, fresh metadata validation.
@@ -637,21 +800,15 @@ async def stream_telegram_file(
                 transfer=transfer,
                 authorize=authorize,
                 request_id=request_id,
+                cache=cache,
             )
             try:
-                chunk_index = 0
-                async for chunk in stream:
-                    if chunk_index >= plan.part_count:
+                for planned in plan.iter_chunks():
+                    chunk = await anext(stream, None)
+                    if chunk is None:
                         break
-                    cut_start = plan.first_part_cut if chunk_index == 0 else 0
-                    cut_end = (
-                        plan.last_part_cut
-                        if chunk_index == plan.part_count - 1
-                        else len(chunk)
-                    )
-                    selected = chunk[cut_start:cut_end]
+                    selected = chunk[planned.cut_start : planned.cut_end]
                     emitted += len(selected)
-                    chunk_index += 1
                     if selected:
                         yield selected
                         if activity is not None:
@@ -666,13 +823,12 @@ async def stream_telegram_file(
                         "Telegram stream ended early "
                         f"({emitted}/{plan.requested_length} bytes)"
                     )
-            except HTTPException as error:
-                logger.debug(
-                    "File delivery ended with HTTP status %d", error.status_code
-                )
-                raise
-            except Exception:
-                logger.exception("Telegram response stream failed")
+            except Exception as error:
+                status_code = getattr(error, "status_code", None)
+                if isinstance(status_code, int):
+                    logger.debug("File delivery ended with HTTP status %d", status_code)
+                else:
+                    logger.exception("Telegram response stream failed")
                 raise
             finally:
                 try:
@@ -680,37 +836,14 @@ async def stream_telegram_file(
                 finally:
                     await release()
 
-        headers = {
-            "Accept-Ranges": "bytes",
-            "Content-Length": str(byte_range.length),
-            "Content-Encoding": "identity",
-            "Content-Disposition": _content_disposition(
-                file_name, mime_type, download=download, preview=preview
-            ),
-            "X-Content-Type-Options": "nosniff",
-            "Referrer-Policy": "no-referrer",
-            "Content-Security-Policy": "sandbox; default-src 'none'",
-            "Cache-Control": "private, no-store, no-transform",
-            "ETag": etag,
-        }
-        if (
-            mime_type.startswith(("audio/", "video/"))
-            or mime_type in _SAFE_INLINE_IMAGE_TYPES
-        ) and not download:
-            # Passive media may also be opened directly in the browser's native
-            # media document. A default-src none sandbox prevents that document
-            # from loading its own source in Chromium.
-            headers["Content-Security-Policy"] = (
-                "default-src 'none'; media-src 'self' blob:; img-src 'self' data:; "
-                "style-src 'unsafe-inline'; frame-ancestors 'self'"
-            )
-        elif preview and mime_type == "application/pdf" and not download:
-            headers["X-Frame-Options"] = "SAMEORIGIN"
-            headers["Content-Security-Policy"] = (
-                "sandbox; default-src 'none'; frame-ancestors 'self'"
-            )
-        if byte_range.content_range is not None:
-            headers["Content-Range"] = byte_range.content_range
+        headers = _build_media_headers(
+            file_name,
+            mime_type,
+            byte_range,
+            etag,
+            download=download,
+            preview=preview,
+        )
 
         if request.method == "HEAD":
             if authorize is not None:

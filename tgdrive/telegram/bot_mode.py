@@ -7,7 +7,6 @@ import hashlib
 import inspect
 import logging
 import time
-from collections import deque
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from html import escape
@@ -20,11 +19,13 @@ from telethon.errors import ChatForwardsRestrictedError, FloodWaitError, TimedOu
 
 from tgdrive.core.config import Settings
 from tgdrive.core.security import safe_name
-from tgdrive.media.media_reader import BLOCK
+from tgdrive.media.port import MEDIA_BLOCK_BYTES as BLOCK
+from tgdrive.media.port import extract_media
 from tgdrive.recovery.backup import BackupError
 from tgdrive.settings.bot_settings import SETTINGS_LOCATION, BotSettings
 from tgdrive.settings.managed_settings import SettingsProblem
 from tgdrive.storage.mongo_store import MongoStore
+from tgdrive.telegram.bot_commands import BotCommandRouter
 from tgdrive.telegram.bot_intake import BotIntake
 from tgdrive.telegram.clients import Client, _block_identity
 from tgdrive.telegram.shared_intake import (
@@ -46,16 +47,6 @@ if TYPE_CHECKING:
 Message = Any
 
 logger = logging.getLogger(__name__)
-_MEDIA_ATTRIBUTES = (
-    "document",
-    "video",
-    "audio",
-    "photo",
-    "sticker",
-    "animation",
-    "voice",
-    "video_note",
-)
 # Telegram rate-limits edits; one status edit per few seconds stays well clear.
 _EDIT_SECONDS = 4
 _EDIT_PERCENT = 5
@@ -149,7 +140,12 @@ class BotMode:
         self.folder_settings = folder_settings
         self._registered = False
         self._started = False
-        self._answered_strangers: deque[int] = deque(maxlen=1024)
+        self.commands = BotCommandRouter(
+            folder_settings=self.folder_settings,
+            get_transfers=lambda: self.transfers,
+            operation_id=self._operation_id,
+        )
+        self._answered_strangers = self.commands._answered_strangers
 
     async def start(self) -> None:
         if self._started:
@@ -176,124 +172,25 @@ class BotMode:
 
     @staticmethod
     def _menu() -> list[list[Any]]:
-        return [
-            [
-                Button.text("Current folder", resize=True, persistent=True),
-                Button.text("Help", resize=True, persistent=True),
-            ]
-        ]
+        return BotCommandRouter.menu()
 
     async def _help(self, _client: Client, message: Message) -> None:
-        value = await self.folder_settings.snapshot()
-        encryption = (
-            "On · encrypted through this server"
-            if value["encrypt"]
-            else "Off · readable by channel members"
-        )
-        text = (
-            "<b>TGDrive</b>\nSend or forward a file to save it.\n\n"
-            f"<b>Folder</b> · <code>{escape(value['folder_label'])}</code>\n"
-            f"<b>Encryption</b> · {encryption}"
-        )
-        words = message.text.split()
-        command = words[0].split("@")[0].lower() if words else ""
-        if command == "/start":
-            text += "\n\nUse Help for commands."
-        else:
-            text += (
-                "\n\n<b>Commands</b>\n"
-                "/current_folder · show the destination\n"
-                "/set_folder · change it on the website\n"
-                "/cancel · reply to the original file to cancel an import"
-                "\n\nCancel imports in Transfers on the website.\n"
-                "Send photos as files to keep full quality."
-            )
-        await message.reply_text(text, reply_markup=self._menu(), parse_mode="html")
+        await self.commands.help(_client, message)
 
     async def _set_folder(self, _client: Client, message: Message) -> None:
-        value = await self.folder_settings.snapshot()
-        text = (
-            f"<b>Upload folder</b>\n<code>{escape(value['folder_label'])}</code>\n\n"
-            "Change it in TGDrive: Configuration → Transfer limits → Bot uploads.\n"
-            "New files use the updated folder."
-        )
-        await message.reply_text(
-            text,
-            reply_markup=(
-                [[Button.url("Change folder", value["settings_url"])]]
-                if value["settings_url"]
-                else self._menu()
-            ),
-            parse_mode="html",
-        )
+        await self.commands.set_folder(_client, message)
 
     async def _cancel(self, _client: Client, message: Message) -> None:
-        reply_id = getattr(getattr(message, "native", None), "reply_to_msg_id", None)
-        text = (
-            "<b>Cancel a bot import</b>\n"
-            "Reply to the original file with /cancel, or use Transfers in TGDrive."
-        )
-        if self.transfers is not None and type(reply_id) is int and reply_id > 0:
-            identity = self._operation_id(message, reply_id)[:32]
-            try:
-                record = self.transfers.registry.get(identity)
-                if record.context.get("source_kind") != "telegram":
-                    raise KeyError(identity)
-                if record.status.value in {"completed", "cancelled"}:
-                    text = "<b>Import finished</b>\nCheck Transfers in TGDrive."
-                else:
-                    await self.transfers.cancel_job(identity)
-                    text = (
-                        "<b>Cancellation requested</b>\n"
-                        "Check Transfers in TGDrive for cleanup or copy review. "
-                        "Saved files are kept."
-                    )
-            except KeyError:
-                text = (
-                    "<b>No matching bot import</b>\nCheck Transfers in TGDrive. "
-                    "A dispatched copy may need review before retrying."
-                )
-            except BackupError, SettingsProblem, TransferError, ValueError:
-                text = (
-                    "<b>Cancellation unavailable</b>\n"
-                    "Check Transfers in TGDrive for its current state."
-                )
-        await message.reply_text(
-            text,
-            reply_markup=self._menu(),
-            parse_mode="html",
-        )
+        await self.commands.cancel(_client, message)
 
     async def _folder_query(self, _client: Client, message: Message) -> None:
-        await message.reply_text(
-            "<b>Send a file to save it</b>\n"
-            "Files, photos, video and audio are supported.\n"
-            "Text is not saved. Use Help for commands.",
-            reply_markup=self._menu(),
-            parse_mode="html",
-        )
+        await self.commands.folder_query(_client, message)
 
     async def _current_folder(self, _client: Client, message: Message) -> None:
-        value = await self.folder_settings.snapshot()
-        await message.reply_text(
-            f"<b>Upload folder</b>\n<code>{escape(value['folder_label'])}</code>"
-            "\n\nUse /set_folder to change it.",
-            reply_markup=self._menu(),
-            parse_mode="html",
-        )
+        await self.commands.current_folder(_client, message)
 
     async def _unauthorized(self, _client: Client, message: Message) -> None:
-        # Remember only recent strangers so unsolicited messages cannot grow memory.
-        seen = self._answered_strangers
-        if message.from_user.id in seen:
-            return
-        seen.append(message.from_user.id)
-        await message.reply_text(
-            "<b>Private TGDrive bot</b>\n"
-            f"Your Telegram ID: <code>{escape(str(message.from_user.id))}</code>\n"
-            "Ask the owner to add it to <code>TELEGRAM_ADMIN_IDS</code>.",
-            parse_mode="html",
-        )
+        await self.commands.unauthorized(_client, message)
 
     async def _feedback(
         self, message: Message, status: Message | None, text: str, buttons=None
@@ -682,18 +579,15 @@ class BotMode:
                 return
             raise
 
-    async def _execute_file(self, _client, message, record=None):
+    async def _execute_file(self, _client, message, record):
         self._active_handlers += 1
         try:
             await self._import_file(_client, message, record)
         finally:
             self._active_handlers -= 1
 
-    async def _import_file(
-        self, _client: Client, message: Message, record=None
-    ) -> None:
-        if record is not None:
-            assert self.transfers is not None
+    async def _import_file(self, _client: Client, message: Message, record) -> None:
+        assert self.transfers is not None
         operation_id = self._operation_id(message)
         copied: Message | None = None
         status: Message | None = None
@@ -703,23 +597,11 @@ class BotMode:
                 check = self.before_write()
                 if inspect.isawaitable(check):
                     await check
-            encrypted = (
-                record.context["bot_encrypt"]
-                if record
-                else await self.folder_settings.encrypt()
+            encrypted = record.context["bot_encrypt"]
+            path = await self.transfers._resolve_upload_destination(
+                record, record.context["destination"]
             )
-            if encrypted and self.transfers is None:
-                raise _ImportFailed(
-                    "Encrypted bot uploads are unavailable while the transfer "
-                    "service is not ready. Open TGDrive before resending."
-                )
-            if record is None:
-                path, folder_name = await self.folder_settings.destination()
-            else:
-                path = await self.transfers._resolve_upload_destination(
-                    record, record.context["destination"]
-                )
-                folder_name = record.context["bot_folder_label"]
+            folder_name = record.context["bot_folder_label"]
             if path is None:
                 raise RuntimeError("The upload destination is unavailable")
             # No reply keyboard here: inline buttons are edited in when saved.
@@ -733,31 +615,30 @@ class BotMode:
                 )
                 await self._saved(message, status, item, path, folder_name)
                 return
-            if record and record.context.get("bot_copy_deleted"):
+            if record.context.get("bot_copy_deleted"):
                 raise _ImportFailed(
                     "The earlier copy was removed. Send the source again."
                 )
-            copy_id = record.context.get("bot_copy_message_id") if record else None
+            copy_id = record.context.get("bot_copy_message_id")
             if copy_id:
                 copied = await self.client.get_messages(
                     self.settings.storage_channel, message_ids=copy_id
                 )
             else:
-                if record and record.context.get("send_started"):
+                if record.context.get("send_started"):
                     raise _ImportFailed(
                         "The earlier copy was not confirmed. "
                         "Check TGDrive before resending."
                     )
-                if record:
-                    if record.cancel_event.is_set():
-                        raise TransferCancelled("Transfer cancelled")
-                    record.context["send_started"] = True
-                    await self.transfers.registry.persist(record)
+                if record.cancel_event.is_set():
+                    raise TransferCancelled("Transfer cancelled")
+                record.context["send_started"] = True
+                await self.transfers.registry.persist(record)
                 copied = await message.copy(
                     self.settings.storage_channel,
                     disable_notification=True,
                 )
-                if record and copied is not None:
+                if copied is not None:
                     record.context["bot_copy_message_id"] = copied.id
                     await self.transfers.registry.persist(record)
             if copied is None:
@@ -766,7 +647,7 @@ class BotMode:
             if media is None:
                 raise RuntimeError("copied message contains no media")
             filename = self._media_name(media, copied)
-            if record and record.cancel_event.is_set():
+            if record.cancel_event.is_set():
                 raise TransferCancelled("Transfer cancelled")
             if self.before_write is not None:
                 check = self.before_write()
@@ -783,11 +664,10 @@ class BotMode:
                 keep_both=True,
             )
         except Exception as error:
-            if record is not None and isinstance(error, FloodWaitError):
+            if isinstance(error, FloodWaitError):
                 if copied is None:
                     # A FloodWait is a provider rejection, not an ambiguous send.
                     record.context.pop("send_started", None)
-                assert self.transfers is not None
                 await self._defer_bot(record, error.seconds)
                 await self._feedback(
                     message,
@@ -795,9 +675,10 @@ class BotMode:
                     "<b>Waiting for Telegram</b>\nRetrying after its pause.",
                 )
                 return
-            rolled_back = copied is None and not (
-                record and record.context.get("send_started")
-            )
+            if isinstance(error, ChatForwardsRestrictedError) and copied is None:
+                # Protected-chat rejection is definitive; nothing was copied.
+                record.context.pop("send_started", None)
+            rolled_back = copied is None and not record.context.get("send_started")
             # A failed acknowledgement can follow a successful catalog commit.
             if copied is not None and not metadata_started:
                 try:
@@ -810,29 +691,23 @@ class BotMode:
                             self.settings.storage_channel, copied.id
                         )
                         rolled_back = True
-                        if record:
-                            record.context["bot_copy_deleted"] = True
-                            assert self.transfers is not None
-                            await self.transfers.registry.persist(record)
+                        record.context["bot_copy_deleted"] = True
+                        await self.transfers.registry.persist(record)
                 except Exception:
                     logger.exception("Failed to roll back copied bot-mode media")
-            if record is not None and isinstance(error, TransferCancelled):
+            if isinstance(error, TransferCancelled):
                 raise
             logger.exception("Bot-mode upload failed")
             if rolled_back and isinstance(error, _TELEGRAM_TIMEOUTS):
-                text = _TELEGRAM_TIMEOUT_FEEDBACK
-                if record is not None:
-                    await self._fail_timed_out_import(record)
-                    text += _RETRY_IMPORT_HINT
+                await self._fail_timed_out_import(record)
+                text = _TELEGRAM_TIMEOUT_FEEDBACK + _RETRY_IMPORT_HINT
                 try:
                     async with asyncio.timeout(5):
                         await self._feedback(message, status, text)
                 except Exception:
                     logger.warning("Could not send bot import timeout feedback")
-                if record is not None:
-                    raise _TelegramTimeout(_TELEGRAM_TIMEOUT_MESSAGE) from error
-                return
-            if record is not None and record.bot_intake_copy_uncertain:
+                raise _TelegramTimeout(_TELEGRAM_TIMEOUT_MESSAGE) from error
+            if record.bot_intake_copy_uncertain:
                 text = (
                     f"<b>Bot import needs review</b>\n{COPY_UNCERTAIN}\n"
                     "Open Transfers in TGDrive and choose "
@@ -877,22 +752,19 @@ class BotMode:
                     "If this repeats, check Connections in TGDrive."
                 )
             await self._feedback(message, status, text)
-            if record is not None:
-                raise _ImportFailed(
-                    str(error)
-                    if isinstance(error, SharedIntakeError)
-                    else "Bot import stopped. Review its Telegram feedback."
-                ) from None
-            return
-        if record:
-            record.context["metadata_committed"] = True
-            await self.transfers.registry.update(
-                record.id,
-                status=TransferStatus.COMPLETED,
-                phase="completed",
-                current=item.get("size", record.total),
-                total=item.get("size", record.total),
-            )
+            raise _ImportFailed(
+                str(error)
+                if isinstance(error, SharedIntakeError)
+                else "Bot import stopped. Review its Telegram feedback."
+            ) from None
+        record.context["metadata_committed"] = True
+        await self.transfers.registry.update(
+            record.id,
+            status=TransferStatus.COMPLETED,
+            phase="completed",
+            current=item.get("size", record.total),
+            total=item.get("size", record.total),
+        )
         await self._saved(message, status, item, path, folder_name)
 
     def _operation_id(self, message: Message, message_id: int | None = None) -> str:
@@ -908,9 +780,7 @@ class BotMode:
             f"bot:{bot_id}:{source_chat}:{incoming_id}".encode()
         ).hexdigest()
 
-    async def _encrypted_import(
-        self, message, path, operation_id, status, record: Any = None
-    ):
+    async def _encrypted_import(self, message, path, operation_id, status, record):
         """Download the forwarded file, then upload it encrypted like a web upload."""
         media = self._media(message)
         if media is None:
@@ -922,37 +792,28 @@ class BotMode:
         staged = directory / f"{operation_id}.part"
         report = self._reporter(status)
 
-        queued_record = record
-
         async def download(target, progress) -> None:
-            if queued_record is None:
-                await self.client.download_media(
-                    message, file_name=str(target), progress=progress
-                )
-                return
-            active_record = queued_record
-
             async def received(current, total):
-                if current > active_record.total:
+                if current > record.total:
                     raise _ImportFailed("Telegram returned more bytes than advertised.")
                 await progress(current, total)
-                await report(active_record)
+                await report(record)
 
             pool = getattr(self.transfers, "pool", None)
             health: Callable[[], Awaitable[PoolHealth]] | None = getattr(
                 pool, "health", None
             )
-            previous = active_record.context.get("bot_intake") or {}
+            previous = record.context.get("bot_intake") or {}
             if (
                 self.intake is not None
                 and health is not None
                 and callable(getattr(self.client, "copy_media", None))
                 and (await health()).healthy_clients > 1
-                and not active_record.bot_intake_copy_uncertain
-                and not _bot_cleanup_pending(active_record.committed.context)
+                and not record.bot_intake_copy_uncertain
+                and not _bot_cleanup_pending(record.committed.context)
                 and not self.intake.cleanup_backlog()
             ):
-                active_record.context["bot_intake"] = intake_plan(
+                record.context["bot_intake"] = intake_plan(
                     operation_id,
                     self.settings.storage_channel,
                     self.client.name,
@@ -960,25 +821,23 @@ class BotMode:
                     same_channel=True,
                 )
                 try:
-                    await download_shared(
-                        self, active_record, message, target, received
-                    )
+                    await download_shared(self, record, message, target, received)
                     return
                 except IntakeUnavailable:
                     # The original private message remains the source of truth.
                     # Keep any dispatch and confirmed ID in the journal.
                     await asyncio.to_thread(target.unlink, missing_ok=True)
-                    if active_record.context.get("staging_written"):
-                        await received(0, active_record.total)
-            await self._yield_to_previews(active_record)
+                    if record.context.get("staging_written"):
+                        await received(0, record.total)
+            await self._yield_to_previews(record)
 
             async def private_progress(current, total):
                 await received(current, total)
-                await self._yield_to_previews(active_record)
+                await self._yield_to_previews(record)
 
             block = _block_identity(message, 0)
             if block is not None and block[0][2] == "document":
-                size = active_record.total
+                size = record.total
                 stream = self.client.stream_media(
                     message,
                     offset=0,
@@ -990,83 +849,53 @@ class BotMode:
                 await self.client.download_media(
                     message, file_name=str(target), progress=private_progress
                 )
-                if (
-                    await asyncio.to_thread(target.stat)
-                ).st_size != active_record.total:
+                if (await asyncio.to_thread(target.stat)).st_size != record.total:
                     raise _ImportFailed("Telegram returned a partial file.")
 
-        if record is not None:
-            await asyncio.to_thread(staged.unlink, missing_ok=True)
-            record.context["staging_written"] = 0
+        await asyncio.to_thread(staged.unlink, missing_ok=True)
+        record.context["staging_written"] = 0
 
-            def publish(size: int) -> None:
-                record.context["staging_size"] = size
+        def publish(size: int) -> None:
+            record.context["staging_size"] = size
 
-            while True:
-                if record.cancel_event.is_set():
-                    raise TransferCancelled("Transfer cancelled")
-                try:
-                    reserve_staging(
-                        self.settings,
-                        self.transfers,
-                        record.total,
-                        publish,
-                        exclude=record.id,
-                    )
-                except StorageUnavailable:
-                    if record.phase != "waiting_for_staging":
-                        await self.transfers.registry.update(
-                            record.id, phase="waiting_for_staging"
-                        )
-                        await report(record)
-                    try:
-                        await asyncio.wait_for(record.cancel_event.wait(), 1)
-                    except TimeoutError:
-                        continue
-                    raise TransferCancelled("Transfer cancelled") from None
-                break
-            await self.transfers.registry.persist(record)
-
-            async def report_progress():
-                while True:
-                    await asyncio.sleep(1)
-                    await report(record)
-
-            reporter = asyncio.create_task(report_progress(), name="bot-progress")
+        while True:
+            if record.cancel_event.is_set():
+                raise TransferCancelled("Transfer cancelled")
             try:
-                await self.transfers._receive_telegram_file(record, download)
-            finally:
-                reporter.cancel()
-                await asyncio.gather(reporter, return_exceptions=True)
-            if record.status is not TransferStatus.COMPLETED:
-                raise _ImportFailed(
-                    record.error or "The encrypted upload did not finish."
+                reserve_staging(
+                    self.settings,
+                    self.transfers,
+                    record.total,
+                    publish,
+                    exclude=record.id,
                 )
-            return {
-                "name": record.context.get("name", name),
-                "size": record.context.get("size", record.total),
-            }
+            except StorageUnavailable:
+                if record.phase != "waiting_for_staging":
+                    await self.transfers.registry.update(
+                        record.id, phase="waiting_for_staging"
+                    )
+                    await report(record)
+                try:
+                    await asyncio.wait_for(record.cancel_event.wait(), 1)
+                except TimeoutError:
+                    continue
+                raise TransferCancelled("Transfer cancelled") from None
+            break
+        await self.transfers.registry.persist(record)
 
-        # The job owns the staged bytes: it removes them after a failed download
-        # and keeps them after a failed upload so the website can retry it.
-        record = await self.transfers.receive_telegram_file(
-            download,
-            staged,
-            path,
-            name,
-            getattr(media, "file_size", 0) or 0,
-            transfer_id=operation_id[:32],
-        )
-        task = record.task
-        report = self._reporter(status)
-        # asyncio.wait never cancels the transfer when this handler is cancelled.
-        while task is not None and not task.done():
-            await report(record)
-            await asyncio.wait({task}, timeout=1)
-        if record.status.value == "cancelled":
-            raise _ImportFailed("it was cancelled in TGDrive.")
-        if record.status.value != "completed":
-            raise _ImportFailed(record.error or "the upload did not finish.")
+        async def report_progress():
+            while True:
+                await asyncio.sleep(1)
+                await report(record)
+
+        reporter = asyncio.create_task(report_progress(), name="bot-progress")
+        try:
+            await self.transfers._receive_telegram_file(record, download)
+        finally:
+            reporter.cancel()
+            await asyncio.gather(reporter, return_exceptions=True)
+        if record.status is not TransferStatus.COMPLETED:
+            raise _ImportFailed(record.error or "The encrypted upload did not finish.")
         return {
             "name": record.context.get("name", name),
             "size": record.context.get("size", record.total),
@@ -1074,11 +903,7 @@ class BotMode:
 
     @staticmethod
     def _media(message: Message) -> Any | None:
-        for attribute in _MEDIA_ATTRIBUTES:
-            media = getattr(message, attribute, None)
-            if media is not None:
-                return media
-        return None
+        return extract_media(message)
 
     @staticmethod
     def _media_name(media: Any, message: Message) -> str:

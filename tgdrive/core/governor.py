@@ -281,7 +281,9 @@ class Governor:
             ):
                 await pool.set_uploads_per_bot(uploads)
                 self.settings.telegram_uploads_per_bot = uploads
-            cache = getattr(pool, "_media_read_cache", None)
+            from tgdrive.media.media_reader import peek_media_cache
+
+            cache = getattr(self.runtime, "media_cache", None) or peek_media_cache(pool)
             update = getattr(cache, "update_stream_capacity", None)
             if callable(update):
                 update(measurements)

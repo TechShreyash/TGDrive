@@ -128,7 +128,7 @@ def register_replica_routes(app, settings, require_admin, get_runtime):
     @app.get("/api/v1/replica/file", dependencies=admin)
     async def backup_file(request: Request):
         current = service(request)
-        from tgdrive.media.streaming import _LeasedStreamingResponse
+        from tgdrive.web.media_streaming import _LeasedStreamingResponse
 
         opened = []
 

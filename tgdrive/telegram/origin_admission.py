@@ -1,0 +1,301 @@
+"""Fair origin request-admission queue separated from ClientPool lifecycle."""
+
+from __future__ import annotations
+
+import time
+from collections import Counter, deque
+from collections.abc import Callable, Iterable
+from typing import Any
+
+from tgdrive.core.concurrency import FairAdmissionTurns, fair_group_ranks
+from tgdrive.media.port import MediaQueueFull
+
+
+class OriginAdmissionQueue:
+    """Priority, fairness, cooldown-aware turn tracking for pooled Telegram I/O."""
+
+    def __init__(self, *, max_queue: int = 256) -> None:
+        self.max_queue = max_queue
+        self._waiters: list[dict[str, Any]] = []
+        self._active: dict[object, dict[str, Any]] = {}
+        self._sequence = 0
+        self._turns = FairAdmissionTurns()
+        self._last_group: object = object()
+        self._durations: deque[float] = deque(maxlen=128)
+        self._load_history: deque[dict[str, Any]] = deque(maxlen=120)
+        self._last_load_sample = 0.0
+
+    @property
+    def mean_duration(self) -> float | None:
+        return sum(self._durations) / len(self._durations) if self._durations else None
+
+    @property
+    def waiters(self) -> list[dict[str, Any]]:
+        return self._waiters
+
+    @property
+    def active(self) -> dict[object, dict[str, Any]]:
+        return self._active
+
+    @property
+    def preview_waiting(self) -> bool:
+        return any(row["priority"] == "playback" for row in self._waiters)
+
+    def enqueue(
+        self,
+        *,
+        ticket: object,
+        kind: str | None,
+        name: str | None,
+        priority: str,
+        download: bool,
+        request_id: str | None,
+        fair_group: str | None,
+    ) -> dict[str, Any]:
+        queue_limit = self.max_queue
+        if priority in ("ahead", "preload"):
+            queue_limit = max(1, queue_limit - min(8, (queue_limit + 7) // 8))
+        if len(self._waiters) >= queue_limit:
+            mean = self.mean_duration if self.mean_duration is not None else 1.0
+            raise MediaQueueFull(retry_after=int(mean) + 1)
+        self._sequence += 1
+        row: dict[str, Any] = {
+            "ticket": ticket,
+            "kind": kind,
+            "name": name,
+            "priority": priority,
+            "download": download,
+            "queued_at": time.monotonic(),
+            "request_id": request_id or f"media-{self._sequence}",
+            "fair_group": fair_group,
+        }
+        self._waiters.append(row)
+        return row
+
+    def promote(self, row: dict[str, Any], priority: str) -> None:
+        row["priority"] = priority
+        if row in self._waiters:
+            self._waiters.remove(row)
+            self._waiters.append(row)
+
+    def remove(self, ticket: object) -> None:
+        self._waiters = [row for row in self._waiters if row["ticket"] is not ticket]
+
+    def admitted(
+        self,
+        ticket: object,
+        *,
+        client_name: str,
+        priority: str,
+        download: bool,
+    ) -> None:
+        own = next(row for row in self._waiters if row["ticket"] is ticket)
+        self._active[ticket] = {
+            "request_id": own["request_id"],
+            "fair_group": own["fair_group"],
+            "name": client_name,
+            "priority": priority,
+            "operation": "download" if download else "upload",
+            "started_at": time.monotonic(),
+        }
+        self._turns.admitted(own["priority"])
+        self._last_group = own["fair_group"]
+        if download and own["fair_group"] is None:
+            self._waiters.sort(
+                key=lambda row: (
+                    row["download"]
+                    and row["request_id"] == own["request_id"]
+                    and row["priority"] == own["priority"]
+                )
+            )
+
+    def released(self, ticket: object, elapsed: float) -> None:
+        self._active.pop(ticket, None)
+        if not self._active and not self._waiters:
+            self._last_group = object()
+        self._durations.append(elapsed)
+
+    def turn_checker(
+        self,
+        ticket: object,
+        now: float,
+        *,
+        uploads_per_bot: int,
+        channel_cooldown_until: float,
+    ) -> Callable[[Any], bool]:
+        """Cache the winner per interchangeable lane for this admission attempt."""
+        active_groups = Counter(row["fair_group"] for row in self._active.values())
+        named_waiters = any(row["name"] for row in self._waiters)
+        first_by_lane: dict[tuple[Any, ...], object] = {}
+
+        def earlier_origin_for(candidate: Any) -> bool:
+            if len(self._waiters) <= 1:
+                return False
+            can_read = candidate.cooldown_until <= now
+            can_upload = (
+                candidate.media_active
+                < (uploads_per_bot if candidate.kind == "bot" else 1)
+                and max(candidate.cooldown_until, channel_cooldown_until) <= now
+            )
+            lane = (
+                candidate.kind,
+                candidate.name if named_waiters else None,
+                can_read,
+                can_upload,
+            )
+            if lane in first_by_lane:
+                return first_by_lane[lane] is not ticket
+            ready = [
+                row
+                for row in self._waiters
+                if row["kind"] in (None, candidate.kind)
+                and row["name"] in (None, candidate.name)
+                and (can_read if row["download"] else can_upload)
+            ]
+            if not ready:
+                return False
+            ranks = fair_group_ranks(
+                (row["fair_group"] for row in ready),
+                self._last_group,
+            )
+            first = min(
+                ready,
+                key=lambda row: (
+                    self._turns.rank(row["priority"]),
+                    active_groups[row["fair_group"]],
+                    ranks[row["fair_group"]],
+                ),
+            )
+            first_by_lane[lane] = first["ticket"]
+            return first["ticket"] is not ticket
+
+        return earlier_origin_for
+
+    def ordered(self) -> list[dict[str, Any]]:
+        ranks = fair_group_ranks(
+            (row["fair_group"] for row in self._waiters), self._last_group
+        )
+        active = Counter(row["fair_group"] for row in self._active.values())
+        return sorted(
+            self._waiters,
+            key=lambda row: (
+                self._turns.rank(row["priority"]),
+                active[row["fair_group"]],
+                ranks[row["fair_group"]],
+            ),
+        )
+
+    def record_sample(self, active_count: int) -> dict[str, Any]:
+        now = time.monotonic()
+        sample = {
+            "at": time.time(),
+            "queued": len(self._waiters),
+            "active": active_count,
+        }
+        wall_now = sample["at"]
+        if (
+            self._load_history
+            and not 0 <= wall_now - self._load_history[-1]["at"] <= 30
+        ):
+            self._load_history.clear()
+            self._last_load_sample = 0
+        while self._load_history and self._load_history[0]["at"] < wall_now - 300:
+            self._load_history.popleft()
+        if now - self._last_load_sample >= 1:
+            self._load_history.append(sample)
+            self._last_load_sample = now
+        return sample
+
+    def history(self) -> list[dict[str, Any]]:
+        return list(self._load_history)
+
+    def estimate_wait(
+        self,
+        row: dict[str, Any],
+        index: int,
+        mean: float | None,
+        *,
+        slots: Iterable[Any],
+        slot_is_healthy: Callable[[Any], bool],
+        media_per_bot: int,
+        channel_cooldown_until: float,
+    ) -> float | None:
+        candidates = [
+            slot
+            for slot in slots
+            if slot.started
+            and slot_is_healthy(slot)
+            and row["kind"] in (None, slot.kind)
+            and row["name"] in (None, slot.name)
+        ]
+        capacity = max(1, len(candidates) * media_per_bot)
+        occupancy = sum(slot.media_active + slot.download_active for slot in candidates)
+        channel_deadline = 0 if row["download"] else channel_cooldown_until
+        cooldown = min(
+            (
+                max(
+                    0, slot.cooldown_until - time.time(), channel_deadline - time.time()
+                )
+                for slot in candidates
+            ),
+            default=0.0,
+        )
+        return (
+            cooldown + ((occupancy + index) // capacity) * mean
+            if mean is not None
+            else None
+        )
+
+    def queue_estimates(
+        self,
+        request_ids: Iterable[str],
+        *,
+        slots: Iterable[Any],
+        slot_is_healthy: Callable[[Any], bool],
+        media_per_bot: int,
+        channel_cooldown_until: float,
+    ) -> dict[str, dict[str, Any]]:
+        now = time.monotonic()
+        requested = set(request_ids)
+        active = Counter(row["request_id"] for row in self._active.values())
+        queue = self.ordered()
+        matches: dict[str, tuple[int, dict[str, Any]]] = {}
+        counts: Counter[str] = Counter()
+        for index, row in enumerate(queue):
+            identity = row["request_id"]
+            if identity in requested:
+                matches.setdefault(identity, (index, row))
+                counts[identity] += 1
+        mean = self.mean_duration
+        result: dict[str, dict[str, Any]] = {}
+        for identity in requested:
+            if identity in matches:
+                index, row = matches[identity]
+                result[identity] = {
+                    "request_id": identity,
+                    "position": index + 1,
+                    "priority": row["priority"],
+                    "estimated_wait_seconds": self.estimate_wait(
+                        row,
+                        index,
+                        mean,
+                        slots=slots,
+                        slot_is_healthy=slot_is_healthy,
+                        media_per_bot=media_per_bot,
+                        channel_cooldown_until=channel_cooldown_until,
+                    ),
+                    "waiting_seconds": round(now - row["queued_at"], 3),
+                    "active_operations": active.get(identity, 0),
+                    "queued_operations": counts[identity],
+                    "estimates": True,
+                }
+            elif identity in active:
+                result[identity] = {
+                    "request_id": identity,
+                    "position": 0,
+                    "estimated_wait_seconds": 0.0,
+                    "active_operations": active[identity],
+                    "queued_operations": 0,
+                    "estimates": True,
+                }
+        return result

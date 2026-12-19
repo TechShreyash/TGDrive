@@ -10,16 +10,15 @@ from pathlib import PurePath
 from typing import Any
 from urllib.parse import urlencode
 
-from telethon.errors import RPCError
-
 from tgdrive.media.logical_media import read_logical_prefix
 from tgdrive.media.media_metadata import get_message
 from tgdrive.media.media_reader import media_cache_for, stream_pooled_media
-from tgdrive.media.media_scheduler import media_priority
-from tgdrive.media.streaming import (
+from tgdrive.media.media_scheduler import effective_priority, media_priority
+from tgdrive.media.port import (
     PDF_PREVIEW_BYTES,
     TelegramFileNotFound,
-    _media_from_message,
+    extract_media,
+    is_retryable_media_error,
 )
 from tgdrive.storage.file_parts import validate_parts
 
@@ -158,7 +157,7 @@ async def lease_media(
 
     # Metadata must not hold the payload slot that its pooled reader needs.
     priority = {"priority": "preload", "respect_cooldown": True} if background else {}
-    if media_priority.get() == "playback" and not background:
+    if effective_priority(media_priority.get()) == "playback" and not background:
         priority["priority"] = "playback"
     lease = pool.lease(prefer_premium=True, **priority)
     client = await lease.__aenter__()
@@ -174,12 +173,14 @@ async def lease_media(
     try:
         try:
             message = await metadata()
-            media = _media_from_message(message)
+            media = extract_media(message)
             if message is None or getattr(message, "empty", False) or media is None:
                 raise TelegramFileNotFound(
                     "Stored Telegram message has no media"
                 ) from None
-        except OSError, RPCError, ValueError:
+        except Exception as error:
+            if not is_retryable_media_error(pool, error):
+                raise
             if pool.kind_of(client) != "user":
                 raise
             await lease.__aexit__(None, None, None)
@@ -188,7 +189,7 @@ async def lease_media(
             client = await replacement.__aenter__()
             lease = replacement
             message = await metadata()
-            media = _media_from_message(message)
+            media = extract_media(message)
             if message is None or getattr(message, "empty", False) or media is None:
                 raise TelegramFileNotFound(
                     "Stored Telegram message has no media"
@@ -209,6 +210,7 @@ async def describe_preview(
     path: str,
     auth: str | None,
     parts: list[dict[str, Any]] | None = None,
+    cache: Any = None,
 ) -> dict[str, Any]:
     extension = PurePath(file_name).suffix.lower().lstrip(".")
     language = _TEXT_LANGUAGES.get(extension or file_name.lower().lstrip("."))
@@ -245,6 +247,7 @@ async def describe_preview(
             parts=manifest,
             size=size,
             limit=TEXT_PREVIEW_BYTES,
+            cache=cache,
         )
         mime_type = mimetypes.guess_type(file_name)[0]
     else:
@@ -256,9 +259,13 @@ async def describe_preview(
             actual_size = getattr(media, "file_size", size)
             if isinstance(actual_size, int):
                 base["size"] = actual_size
-            if callable(getattr(pool, "download_capacity", None)):
-                media_cache_for(pool)
-                pool._media_read_cache.register_file(
+            active_cache = cache
+            if active_cache is None and callable(
+                getattr(pool, "download_capacity", None)
+            ):
+                active_cache = media_cache_for(pool)
+            if active_cache is not None:
+                active_cache.register_file(
                     channel_id=channel_id,
                     message_id=message_id,
                     size=base["size"],
@@ -268,7 +275,13 @@ async def describe_preview(
             # A preview shares the bounded prefix cache, without qualifying as
             # playback or asking the preparation manager to fetch anything else.
             iterator = stream_pooled_media(
-                pool, client, message, channel=channel_id, limit=1, offset=0
+                pool,
+                client,
+                message,
+                channel=channel_id,
+                limit=1,
+                offset=0,
+                cache=active_cache,
             )
             try:
                 data = await anext(iterator, b"")

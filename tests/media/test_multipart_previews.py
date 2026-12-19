@@ -14,8 +14,8 @@ from tgdrive.media.previews import (
     describe_media,
     describe_preview,
 )
-from tgdrive.media.streaming import TelegramFileNotFound
 from tgdrive.telegram.client_pool import ClientPool
+from tgdrive.web.media_streaming import TelegramFileNotFound
 
 
 async def preview(pool, contents, name="note.txt", **options):

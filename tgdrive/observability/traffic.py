@@ -133,11 +133,13 @@ async def sample_performance(counters, pool, *, interval=3, history=None):
             except Exception:
                 # Diagnostics must not interrupt file service or terminate sampling.
                 logger.exception("Could not sample Telegram activity")
+        from tgdrive.media.media_reader import peek_media_cache
+
         try:
             counters.diagnosis.observe(
                 counters,
                 telegram,
-                getattr(pool, "_media_read_cache", None),
+                peek_media_cache(pool),
                 {
                     slot.name: id(getattr(slot.client, "_media_scheduler", slot.client))
                     for slot in getattr(pool, "_slots", [])

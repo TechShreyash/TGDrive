@@ -5,19 +5,14 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
-import os
 import re
 import secrets
-import tempfile
 import time
 from collections import OrderedDict
 from contextlib import suppress
 from pathlib import Path
-from typing import Literal
 
 from aiohttp import web
-from fastapi import Depends, HTTPException
-from pydantic import BaseModel, ConfigDict
 
 from tgdrive.core.errors import (
     NotDirectoryError,
@@ -27,8 +22,10 @@ from tgdrive.core.errors import (
 )
 from tgdrive.media import generated_thumbnails as covers
 from tgdrive.media.file_range import read_range
+from tgdrive.media.media_cache import write_checked_atomic
 from tgdrive.media.media_reader import media_capacity_options
 from tgdrive.media.media_scheduler import media_priority
+from tgdrive.media.port import MediaUnavailableError
 from tgdrive.media.posters import load_poster, poster_identity
 from tgdrive.media.thumbnail_worker import (
     AUDIO_FORMATS,
@@ -37,11 +34,6 @@ from tgdrive.media.thumbnail_worker import (
 )
 from tgdrive.media.thumbnails import ThumbnailBusy
 from tgdrive.storage import pacing
-from tgdrive.storage.capacity import (
-    measure_capacity,
-    probe_for_directory,
-    require_headroom,
-)
 
 BLOCK = 1024**2
 SOURCE_BUDGET = 64 * BLOCK
@@ -63,26 +55,16 @@ def write_state(
     min_free_bytes=0,
     outstanding_bytes=0,
 ):
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     payload = json.dumps(data, allow_nan=False).encode()
-    probe = (
-        probe_for_directory(storage_settings, path.parent)
-        if storage_settings is not None
-        else backing_capacity_dir
-    )
-    require_headroom(
-        measure_capacity(path.parent, probe_directory=probe),
-        len(payload),
-        reserve_bytes=min_free_bytes,
+    write_checked_atomic(
+        path,
+        payload,
+        storage_settings=storage_settings,
+        backing_capacity_dir=backing_capacity_dir,
+        min_free_bytes=min_free_bytes,
         outstanding_bytes=outstanding_bytes,
+        prefix=".thumbnail-job-",
     )
-    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=".thumbnail-job-")
-    try:
-        with os.fdopen(descriptor, "wb") as output:
-            output.write(payload)
-        os.replace(temporary, path)
-    finally:
-        Path(temporary).unlink(missing_ok=True)
 
 
 class SourceLimit(Exception):
@@ -329,10 +311,18 @@ class ThumbnailRebuild:
         except OSError, ValueError:
             pass
 
-    def _outstanding_staging(self):
-        pool = getattr(self.runtime(), "pool", None)
-        remaining = getattr(pool, "remaining_staging_bytes", None)
-        return remaining() if remaining else 0
+    def _outstanding_staging(self) -> int:
+        runtime = self.runtime()
+        remaining = getattr(runtime, "_remaining_staging_bytes", None)
+        if callable(remaining):
+            value = remaining()
+            return value if isinstance(value, int) else 0
+        pool = getattr(runtime, "pool", None)
+        pool_remaining = getattr(pool, "remaining_staging_bytes", None)
+        if callable(pool_remaining):
+            value = pool_remaining()
+            return value if isinstance(value, int) else 0
+        return 0
 
     async def persist(self):
         try:
@@ -385,7 +375,7 @@ class ThumbnailRebuild:
             getattr(self.runtime(), "store", None) is None
             or getattr(self.runtime(), "pool", None) is None
         ):
-            raise HTTPException(503, "TGDrive is not ready")
+            raise MediaUnavailableError("TGDrive is not ready")
         self.state = {
             "id": secrets.token_urlsafe(12),
             "status": "running",
@@ -624,32 +614,3 @@ class ThumbnailRebuild:
     async def close(self):
         self.stopping = True
         await self.cancel()
-
-
-class RebuildRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    confirmed: Literal[True]
-
-
-def register_thumbnail_routes(app, settings, require_admin):
-    manager = ThumbnailRebuild(
-        settings, lambda: app.state.runtime, app.state.thumbnails
-    )
-    app.state.thumbnail_rebuild = manager
-    dependencies = [Depends(require_admin)]
-
-    @app.get("/api/v1/settings/thumbnails/rebuild", dependencies=dependencies)
-    async def status():
-        return manager.snapshot()
-
-    @app.post(
-        "/api/v1/settings/thumbnails/rebuild",
-        dependencies=dependencies,
-        status_code=202,
-    )
-    async def start(body: RebuildRequest):
-        return await manager.start()
-
-    @app.post("/api/v1/settings/thumbnails/rebuild/cancel", dependencies=dependencies)
-    async def cancel():
-        return await manager.cancel()

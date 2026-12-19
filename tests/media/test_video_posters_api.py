@@ -13,12 +13,14 @@ import pytest
 import tests.support.app_fixtures as fixtures
 from tests.media.test_multipart_streaming import MultipartClient
 from tgdrive.media.generated_thumbnails import location, save
+from tgdrive.media.media_reader import media_cache_for
 from tgdrive.media.posters import load_poster
 from tgdrive.media.thumbnails import Thumbnail, ThumbnailCache
 from tgdrive.storage.file_parts import MAX_POSTER_BYTES
 from tgdrive.telegram.client_pool import ClientPool
 
 app_client = fixtures.app_client
+
 # Transport/signature fixture; browser tests own actual image decoding quality.
 JPEG = b"\xff\xd8\xff" + b"poster-frame" * 14000 + b"\xff\xd9"
 POSTER = {
@@ -471,7 +473,7 @@ async def test_poster_common_reader_registers_its_authoritative_owner_name(tmp_p
             name="Dr Stone.mkv",
         )
         assert result is not None
-        snapshot = await pool._media_read_cache.snapshot()
+        snapshot = await media_cache_for(pool).snapshot()
         assert len(snapshot["files"]) == 1
         row = snapshot["files"][0]
         assert (row["name"], row["purpose"]) == ("Dr Stone.mkv", "poster")

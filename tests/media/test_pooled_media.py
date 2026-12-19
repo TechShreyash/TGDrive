@@ -13,10 +13,15 @@ from telethon.errors import FloodPremiumWaitError, FloodWaitError
 from tests.media.test_streaming import make_request, response_body
 from tests.media.test_telegram_cache import MIB, Native, message, transport
 from tgdrive.media.media_cache import DiskMediaCache
-from tgdrive.media.media_reader import MediaReadCache, stream_pooled_media
-from tgdrive.media.streaming import stream_telegram_file
+from tgdrive.media.media_reader import (
+    MediaReadCache,
+    media_cache_for,
+    set_media_cache_for,
+    stream_pooled_media,
+)
 from tgdrive.telegram.client_pool import ClientPool
 from tgdrive.telegram.clients import TelegramMessage
+from tgdrive.web.media_streaming import stream_telegram_file
 
 
 def account(name, payload, gate=None, native_type=Native):
@@ -99,7 +104,7 @@ async def test_all_accounts_share_ordered_reads_and_repeated_ranges_hit_cache(tm
         assert reads == 25  # One remote fetch per block, exact final tail.
         # Rotate the metadata account, then discard RAM; both caches are shared.
         assert await response_body(await request()) == payload
-        pool._media_read_cache = MediaReadCache(tmp_path)
+        set_media_cache_for(pool, MediaReadCache(tmp_path))
         assert await response_body(await request()) == payload
         assert sum(sum(client.native.requests.values()) for client in accounts) == reads
         assert len(list(tmp_path.glob("*.block"))) == 13
@@ -159,7 +164,7 @@ async def test_read_ahead_is_bounded_and_disconnect_drains_workers():
         await iterator.aclose()
         assert all(c.native.active == 0 for c in clients)
         assert all(row.active_leases == 0 for row in await pool.status())
-        assert not pool._media_read_cache.memory.flights
+        assert not media_cache_for(pool).memory.flights
     finally:
         await iterator.aclose()
         await pool.stop()
@@ -224,7 +229,7 @@ def test_disk_cache_expiry_and_unavailable_path_are_safe(tmp_path):
 @pytest.mark.asyncio
 async def test_multipart_boundary_and_cached_reads_still_validate_message():
     from tests.support.media_fixtures import build_parts
-    from tgdrive.media.streaming import TelegramFileNotFound
+    from tgdrive.web.media_streaming import TelegramFileNotFound
 
     contents = [b"a" * (3 * MIB), b"b" * (3 * MIB)]
     clients = [account(str(i), b"") for i in range(3)]

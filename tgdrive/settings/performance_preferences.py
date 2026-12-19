@@ -192,23 +192,35 @@ class PerformanceSettings:
                 if not inspect.isawaitable(pending):
                     raise TypeError("Pool setters must be asynchronous")
                 await pending
-        from tgdrive.media.media_reader import MediaReadCache
+        from tgdrive.media.media_reader import (
+            MediaReadCache,
+            media_cache_for,
+            set_media_cache_for,
+        )
         from tgdrive.media.preloading import PreloadManager
 
         policy = value.cache_policy()
-        cache = getattr(pool, "_media_read_cache", None)
+        cache = getattr(self.runtime, "media_cache", None)
         manager = getattr(self.runtime, "preloads", None)
         if manager is None:
             if cache is None:
                 directory = getattr(pool, "media_cache_dir", None)
                 if directory is None:
                     directory = self.settings.resolved_data_dir / "media-cache"
-                    pool.media_cache_dir = directory
-                pool._media_read_cache = MediaReadCache(directory, policy)
+                remaining = getattr(self.runtime, "_remaining_staging_bytes", None)
+                cache = MediaReadCache(
+                    directory,
+                    policy,
+                    storage_settings=self.settings,
+                    remaining_staging_bytes=remaining,
+                )
+                self.runtime.media_cache = cache
+                set_media_cache_for(pool, cache)
             else:
                 await cache.reconfigure(policy)
-            pool._media_read_cache.deferred_writes = True
-            self.runtime.preloads = PreloadManager(pool, policy=policy)
+                set_media_cache_for(pool, cache)
+            cache.deferred_writes = True
+            self.runtime.preloads = PreloadManager(pool, cache=cache, policy=policy)
         elif not self._loaded or changed.intersection(
             {
                 "cache_memory_bytes",
@@ -221,6 +233,15 @@ class PerformanceSettings:
             }
         ):
             await manager.reconfigure(policy)
+        elif cache is None:
+            self.runtime.media_cache = media_cache_for(
+                pool,
+                policy,
+                storage_settings=self.settings,
+                remaining_staging_bytes=getattr(
+                    self.runtime, "_remaining_staging_bytes", None
+                ),
+            )
         self.value = value
 
     async def initialize(self):

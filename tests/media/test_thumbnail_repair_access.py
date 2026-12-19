@@ -7,6 +7,7 @@ import pytest
 
 from tests.media.test_thumbnails import use_thumbnail_pool
 from tests.support.app_fixtures import login
+from tgdrive.media.media_reader import set_media_cache_for
 
 pytest_plugins = ("tests.media.test_thumbnails",)
 
@@ -15,13 +16,13 @@ COVER = b"\xff\xd8\xffcached-cover\xff\xd9"
 
 def install_repair(client, pool, *, before_return=None):
     version = SimpleNamespace(data_revision=("cached-original", 1))
-    pool._media_read_cache = SimpleNamespace(
-        cached_source_version=lambda **_source: version
-    )
+    cache = SimpleNamespace(cached_source_version=lambda **_source: version)
+    client.app.state.runtime.media_cache = cache
+    set_media_cache_for(pool, cache)  # type: ignore[arg-type]
     calls = []
 
-    async def repair(cache, **kwargs):
-        assert cache is pool._media_read_cache
+    async def repair(received_cache, **kwargs):
+        assert received_cache is cache
         assert kwargs["version"] is version
         await kwargs["authorize"]()
         calls.append(kwargs["source"])

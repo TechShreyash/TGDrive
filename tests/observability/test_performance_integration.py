@@ -18,6 +18,7 @@ from tests.observability.test_performance_preferences import (
 from tests.support.app_fixtures import FakeRuntime, login, make_settings
 from tests.support.mongo_fixtures import new_store
 from tgdrive.core.runtime import Runtime
+from tgdrive.media.media_reader import MediaReadCache, set_media_cache_for
 from tgdrive.media.preloading import PreloadManager
 from tgdrive.observability.performance_api import database_snapshot, system_snapshot
 from tgdrive.settings.managed_settings import SettingsProblem
@@ -190,7 +191,7 @@ async def test_media_cleanup_failure_still_stops_pool_and_releases_owner(tmp_pat
 async def test_manager_owns_cache_close_without_double_close(tmp_path):
     runtime = Runtime(make_settings(tmp_path), pool=cast(ClientPool, FakePool()))
     cache = SimpleNamespace(close=AsyncMock())
-    runtime.pool._media_read_cache = cache
+    set_media_cache_for(runtime.pool, cast("MediaReadCache", cache))
     preloads = SimpleNamespace(close=AsyncMock(side_effect=cache.close))
     runtime.preloads = cast(PreloadManager, preloads)
     await runtime.stop()

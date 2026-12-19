@@ -16,6 +16,7 @@ from pymongo.errors import PyMongoError
 
 from tgdrive.core.concurrency import journalled, owned_worker
 from tgdrive.core.config import Settings
+from tgdrive.media.media_reader import MediaReadCache, set_media_cache_for
 from tgdrive.observability.owner_logs import OwnerLogs
 from tgdrive.recovery.backup import RecoveryConflict
 from tgdrive.recovery.mongo_backup import MongoProtection
@@ -136,6 +137,7 @@ def admission_status(runtime) -> str:
 
 class Runtime:
     preloads: PreloadManager
+    media_cache: MediaReadCache
     replica: ChannelReplica
     governor: Governor
     traffic: TrafficCounters | None = None
@@ -155,8 +157,15 @@ class Runtime:
         self.pool.bandwidth = self.bandwidth
         self.background = BackgroundAdmission()
         self.pool.background = self.background
-        self.pool.storage_settings = settings
-        self.pool.remaining_staging_bytes = self._remaining_staging_bytes
+        cache_dir = getattr(self.pool, "media_cache_dir", None)
+        if cache_dir is None:
+            cache_dir = settings.resolved_data_dir / "media-cache"
+        self.media_cache = MediaReadCache(
+            cache_dir,
+            storage_settings=settings,
+            remaining_staging_bytes=self._remaining_staging_bytes,
+        )
+        set_media_cache_for(self.pool, self.media_cache)
         self.backup = MongoProtection(
             settings,
             self.pool,
@@ -574,9 +583,7 @@ class Runtime:
     async def _close_media_resources(self) -> list[BaseException]:
         manager = getattr(self, "preloads", None)
         resource = (
-            manager
-            if manager is not None
-            else getattr(self.pool, "_media_read_cache", None)
+            manager if manager is not None else getattr(self, "media_cache", None)
         )
         if resource is not None:
             try:

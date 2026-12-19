@@ -7,8 +7,8 @@ import pytest
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import Response, StreamingResponse
 
-from tgdrive.media.streaming import TelegramFileNotFound, stream_telegram_file
 from tgdrive.telegram.client_pool import ClientPool
+from tgdrive.web.media_streaming import TelegramFileNotFound, stream_telegram_file
 
 
 class FakeStreamClient:
@@ -517,7 +517,7 @@ async def test_response_body_send_failure_closes_iterator_before_lease_release()
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("download", "status"), [(False, 413), (True, 200)])
 async def test_large_pdf_download_overrides_preview_size_cap(download, status):
-    from tgdrive.media.streaming import PDF_PREVIEW_BYTES
+    from tgdrive.web.media_streaming import PDF_PREVIEW_BYTES
 
     size = PDF_PREVIEW_BYTES + 1
 

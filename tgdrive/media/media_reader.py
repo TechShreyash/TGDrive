@@ -7,21 +7,20 @@ import hashlib
 import json
 import logging
 import math
-import os
 import secrets
 import time
+import weakref
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from telethon.errors import FloodPremiumWaitError, FloodWaitError, RPCError
-
 from tgdrive.core import encryption
 from tgdrive.core.concurrency import journalled, owned_worker
 from tgdrive.core.system_resources import memory_snapshot
-from tgdrive.media.media_cache import DiskMediaCache
+from tgdrive.media.block_cache import BlockCache
+from tgdrive.media.media_cache import DiskMediaCache, write_checked_atomic
 from tgdrive.media.media_policy import (
     AUTO_STREAM_MEMORY_LIMIT_BYTES,
     STREAM_MEMORY_BASELINE_BYTES,
@@ -40,15 +39,16 @@ from tgdrive.media.media_scheduler import (
     media_priority,
     read_alternative,
 )
-from tgdrive.storage import pacing
-from tgdrive.storage.capacity import (
-    measure_capacity,
-    probe_for_directory,
-    require_headroom,
+from tgdrive.media.port import (
+    MEDIA_BLOCK_BYTES,
+    MediaQueueFull,
+    block_identity_for,
+    classify_media_error,
+    is_retryable_media_error,
 )
-from tgdrive.telegram.clients import _block_identity, _BlockCache
+from tgdrive.storage import pacing
 
-BLOCK = 1024**2
+BLOCK = MEDIA_BLOCK_BYTES
 HEAD_WAIT_SECONDS = 30
 logger = logging.getLogger(__name__)
 
@@ -324,7 +324,7 @@ class _StreamFrame:
         self.owner.release(self)
 
 
-class _PayloadCache(_BlockCache):
+class _PayloadCache(BlockCache):
     """Shared-flight cache whose protected segment survives one-time scans."""
 
     def __init__(self, **kwargs):
@@ -394,32 +394,91 @@ def _effective_memory(configured):
     return max(0, configured if available is None else min(configured, available // 4))
 
 
-def media_cache_for(pool, policy=None):
-    """Reuse one configured payload cache across readers and owner preloads."""
-    cache = getattr(pool, "_media_read_cache", None)
+_POOL_CACHES: weakref.WeakKeyDictionary[object, MediaReadCache] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def media_cache_for(
+    pool,
+    policy=None,
+    *,
+    storage_settings=None,
+    remaining_staging_bytes=None,
+):
+    """Reuse one configured payload cache per pool without mutating pool state."""
+    cache = _POOL_CACHES.get(pool)
     if cache is None:
-        cache = pool._media_read_cache = MediaReadCache(
-            pool.media_cache_dir,
-            policy,
-            storage_settings=getattr(pool, "storage_settings", None),
-            remaining_staging_bytes=getattr(pool, "remaining_staging_bytes", None),
+        resolved_settings = (
+            storage_settings
+            if storage_settings is not None
+            else getattr(pool, "storage_settings", None)
         )
+        resolved_remaining = (
+            remaining_staging_bytes
+            if remaining_staging_bytes is not None
+            else getattr(pool, "remaining_staging_bytes", None)
+        )
+        cache = MediaReadCache(
+            getattr(pool, "media_cache_dir", None),
+            policy,
+            storage_settings=resolved_settings,
+            remaining_staging_bytes=resolved_remaining,
+        )
+        with suppress(TypeError):
+            _POOL_CACHES[pool] = cache
     else:
-        settings = getattr(pool, "storage_settings", None)
+        settings = (
+            storage_settings
+            if storage_settings is not None
+            else getattr(pool, "storage_settings", None)
+        )
         if settings is not None:
             cache.storage_settings = settings
             if cache.disk is not None:
                 cache.disk.storage_settings = settings
-        remaining = getattr(pool, "remaining_staging_bytes", None)
+        remaining = (
+            remaining_staging_bytes
+            if remaining_staging_bytes is not None
+            else getattr(pool, "remaining_staging_bytes", None)
+        )
         if remaining is not None:
             cache.remaining_staging_bytes = remaining
     return cache
 
 
-def media_capacity_options(pool):
+def set_media_cache_for(pool, cache: MediaReadCache | None) -> None:
+    """Associate or clear a pool's cache in the weak registry (never on pool)."""
+    try:
+        if cache is None:
+            _POOL_CACHES.pop(pool, None)
+        else:
+            _POOL_CACHES[pool] = cache
+    except TypeError:
+        pass
+
+
+def peek_media_cache(pool) -> MediaReadCache | None:
+    """Return a pool's cache if already registered without creating one."""
+    try:
+        return _POOL_CACHES.get(pool)
+    except TypeError:
+        return None
+
+
+def media_capacity_options(pool, *, cache: MediaReadCache | None = None):
     """Capture CACHE-side derivative reservations on the owning event loop."""
-    settings = getattr(pool, "storage_settings", None)
-    remaining = getattr(pool, "remaining_staging_bytes", None)
+    active_cache = cache if cache is not None else peek_media_cache(pool)
+    settings = (
+        active_cache.storage_settings
+        if active_cache is not None and active_cache.storage_settings is not None
+        else getattr(pool, "storage_settings", None)
+    )
+    remaining = (
+        active_cache.remaining_staging_bytes
+        if active_cache is not None and active_cache.remaining_staging_bytes is not None
+        else getattr(pool, "remaining_staging_bytes", None)
+    )
     return {
         "storage_settings": settings,
         "min_free_bytes": getattr(settings, "min_free_bytes", 0),
@@ -1189,28 +1248,15 @@ class MediaReadCache:
     def _write_index(self, value, *, outstanding_bytes=0):
         if self.directory is None:
             return
-        self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         payload = json.dumps(value, separators=(",", ":")).encode()
-        require_headroom(
-            measure_capacity(
-                self.directory,
-                probe_directory=probe_for_directory(
-                    self.storage_settings, self.directory
-                ),
-            ),
-            len(payload),
-            reserve_bytes=self.policy.min_free_bytes,
+        write_checked_atomic(
+            self.directory / "inventory.json",
+            payload,
+            storage_settings=self.storage_settings,
+            min_free_bytes=self.policy.min_free_bytes,
             outstanding_bytes=outstanding_bytes,
+            prefix=".inventory-",
         )
-        path = self.directory / "inventory.json"
-        temporary = self.directory / (secrets.token_hex(16) + ".tmp")
-        try:
-            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(payload)
-            temporary.replace(path)
-        finally:
-            temporary.unlink(missing_ok=True)
 
     async def reconfigure(self, policy):
         await self.flush()
@@ -1364,7 +1410,7 @@ def pooled_block_identity(
     pool: object, message: object, offset: int = 0
 ) -> tuple[tuple[object, ...], int] | None:
     if callable(getattr(pool, "download_capacity", None)):
-        return _block_identity(message, offset)
+        return block_identity_for(pool, message, offset)
     return None
 
 
@@ -1381,6 +1427,7 @@ async def stream_pooled_media(
     request_id: str | None = None,
     retain_hot: bool = False,
     transfer: MediaTransfer | None = None,
+    cache: MediaReadCache | None = None,
 ) -> AsyncGenerator[bytes]:
     """Authorization and initial message validation precede every cache read.
 
@@ -1388,8 +1435,6 @@ async def stream_pooled_media(
     include channel, message, immutable document/rendition, size and block index.
     Cached payloads are shared across clients; Telegram access hashes are not.
     """
-    from tgdrive.telegram.client_pool import MediaQueueFull
-
     if limit <= 0:
         return
     if authorize is not None:
@@ -1415,9 +1460,8 @@ async def stream_pooled_media(
     preview = transfer in {"preview", "playback"}
     intake = transfer == "intake"
     request_id = request_id or f"read-{secrets.token_urlsafe(12)}"
-    media_cache_for(pool)
-    cache = pool._media_read_cache
-    cache._refresh_capacity()
+    active_cache = cache if cache is not None else media_cache_for(pool)
+    active_cache._refresh_capacity()
     source = getattr(message, "native", message)
     message_id = source.id
     quality = getattr(message, "variant_id", None)
@@ -1435,7 +1479,7 @@ async def stream_pooled_media(
                     raise FileNotFoundError("Stored Telegram message was removed")
                 if quality is not None:
                     fresh = account.select_media_variant(fresh, quality)
-                if _block_identity(fresh, offset) != identity:
+                if block_identity_for(pool, fresh, offset) != identity:
                     raise FileNotFoundError("Stored Telegram media changed")
                 bindings[key] = fresh
             return bindings[key]
@@ -1454,8 +1498,6 @@ async def stream_pooled_media(
                 "prefer_premium": True,
                 "priority": media_priority.get(),
             }
-            # On a cold head the validated account already owns this reference.
-            # A hint only breaks ties between equally available eligible slots.
             if previous is not None:
                 kwargs["previous_download_client"] = previous
             if index == offset and attempt == 0:
@@ -1473,10 +1515,8 @@ async def stream_pooled_media(
                     try:
                         with read_alternative.set(probe if attempt == 0 else None):
                             data = await anext(iterator, b"")
-                        block = _block_identity(bound, index)
+                        block = block_identity_for(pool, bound, index)
                         if block is None or len(data) != block[1]:
-                            # Validate inside account failover, before the cache
-                            # sees any bytes. Empty EOF is a failed read too.
                             raise OSError(
                                 "Telegram read ended before the declared block length"
                             )
@@ -1485,31 +1525,34 @@ async def stream_pooled_media(
                     finally:
                         await iterator.aclose()
                 except ReassignMediaRead:
-                    # The iterator has closed before this lease is released. Keep
-                    # useful work on a slow healthy bot eligible for other reads.
                     previous = account
                     if attempt != 0:
                         raise
-                except (FloodWaitError, FloodPremiumWaitError) as error:
-                    await pool.defer_client(
-                        account.name, time.time() + max(1, error.seconds)
-                    )
-                    if attempt == 2:
+                except Exception as error:
+                    info = classify_media_error(pool, error)
+                    if info is not None and info.kind == "flood_wait":
+                        await pool.defer_client(
+                            account.name, time.time() + max(1, info.seconds)
+                        )
+                        if attempt == 2:
+                            raise
+                        continue
+                    if not is_retryable_media_error(pool, error):
                         raise
-                except (OSError, RPCError) as error:
                     problem = await pool.report_failure(account, error)
                     if attempt == 2:
                         if problem is not None:
                             raise problem from None
                         raise
-                    # A temporary failure should not monopolize the next window.
                     bindings.pop(id(account), None)
                     await pool.defer_client(account.name, time.time() + 2)
         raise OSError("No Telegram account could read this block")
 
     async def remote(index):
-        block = _block_identity(message, index)
-        scope = cache._fill_priorities.get(block[0]) if block is not None else None
+        block = block_identity_for(pool, message, index)
+        scope = (
+            active_cache._fill_priorities.get(block[0]) if block is not None else None
+        )
         token = media_priority.set(scope or ("preload" if background else "demand"))
         try:
             return await fetch_remote(index)
@@ -1526,15 +1569,18 @@ async def stream_pooled_media(
         return "demand"
 
     async def read(index):
-        block = _block_identity(message, index)
+        block = block_identity_for(pool, message, index)
         if block is None:
             raise OSError("Telegram block lies outside the validated media")
         if intake:
             # Temporary plaintext belongs only in the private staging file.
-            with media_priority.set("preload"):
+            token = media_priority.set("preload")
+            try:
                 return await fetch_remote(index)
+            finally:
+                media_priority.reset(token)
         key, expected = block
-        return await cache.get(
+        return await active_cache.get(
             key,
             expected,
             lambda: remote(index),
@@ -1544,12 +1590,12 @@ async def stream_pooled_media(
         )
 
     end = offset + limit
-    scratch = cache.scratch
+    scratch = active_cache.scratch
     maximum = (
-        cache.policy.background_blocks if background else cache.policy.read_ahead_blocks
+        active_cache.policy.background_blocks
+        if background
+        else active_cache.policy.read_ahead_blocks
     )
-    # Long attachments can occupy the healthy account lanes on a large pool.
-    # Keep ordinary preview speculation bounded independently of pool size.
     if transfer not in {"download", "intake"}:
         maximum = min(maximum, 64)
     controller = _AdaptiveReadAhead(
@@ -1564,7 +1610,7 @@ async def stream_pooled_media(
     frames = _StreamFrames(scratch, read)
 
     def refill(index):
-        share = max(1, scratch.limit // max(1, cache._active_streams))
+        share = max(1, scratch.limit // max(1, active_cache._active_streams))
         frames.wanted = min(controller.window, end - index)
         quota = min(frames.wanted, share)
         if transfer and not background and frames.wanted > share:
@@ -1589,7 +1635,7 @@ async def stream_pooled_media(
                 break
             frames.schedule(following)
 
-    cache._active_streams += 1
+    active_cache._active_streams += 1
     data = frame = None
     idle_timer = None
 
@@ -1603,23 +1649,22 @@ async def stream_pooled_media(
         for index in range(offset, end):
             head_index = index
             if transfer and not background and not intake:
-                # A speculative/shared fill may already be queued at either
-                # admission gate. Wake it as the next two blocks become urgent.
                 near = 2 if preview else 1
                 for upcoming in range(index, min(index + near, end)):
                     pending = frames.frames.get(upcoming)
                     if pending is not None and not pending.task.done():
-                        block = _block_identity(message, upcoming)
-                        scope = cache._fill_priorities.get(block[0]) if block else None
+                        block = block_identity_for(pool, message, upcoming)
+                        scope = (
+                            active_cache._fill_priorities.get(block[0])
+                            if block
+                            else None
+                        )
                         if scope is not None:
                             await scope.promote(priority_for(upcoming))
             frame = frames.frames.get(index)
             was_ahead = frame is not None
             if frame is None:
                 try:
-                    # Stalled consumers each pin one yielded head; never wait on
-                    # them forever. A retryable 503 or aborted range lets the
-                    # client resume once memory frees up.
                     async with asyncio.timeout(HEAD_WAIT_SECONDS):
                         await scratch.acquire(
                             foreground=not (background or intake), playback=preview
@@ -1631,14 +1676,10 @@ async def stream_pooled_media(
                 frame.head = True
             refill(index)
             try:
-                # Frame retirement cancels the transport once and waits for its
-                # cleanup before releasing scratch, even if the reader cancels again.
                 data = await asyncio.shield(frame.task)
             except MediaQueueFull:
                 if not was_ahead or background:
                     raise
-                # An ahead read may have been declined to preserve queue space.
-                # Retry this offset once as the awaited head, in the same frame.
                 frame.task = asyncio.create_task(read(index))
                 data = await asyncio.shield(frame.task)
             if authorize is not None:
@@ -1653,9 +1694,6 @@ async def stream_pooled_media(
             controller.consumed(
                 len(data), consumer_seconds=controller.clock() - yielded_at
             )
-            # A suspended consumer owns exactly its yielded head, plus only
-            # reclaimable read-ahead. Drop our payload references before freeing
-            # the reservation so a new head cannot exceed the aggregate bound.
             data = None
             frames.release(frame)
             frame = None
@@ -1666,4 +1704,4 @@ async def stream_pooled_media(
         try:
             await frames.close()
         finally:
-            cache._active_streams -= 1
+            active_cache._active_streams -= 1

@@ -7,7 +7,9 @@ import tgdrive.web.app as app_module
 from tests.support.app_fixtures import app_client as client_fixture
 from tests.support.app_fixtures import login
 from tests.support.mongo_fixtures import new_store
-from tgdrive.media.streaming import TelegramFileNotFound
+from tgdrive.media.media_reader import media_cache_for
+from tgdrive.media.port import TelegramFileNotFound
+from tgdrive.web.media_streaming import stream_telegram_file
 
 app_client = client_fixture
 
@@ -150,7 +152,6 @@ async def test_revoking_a_share_stops_cached_http_body_even_with_owner_cookie(
     from tests.support.app_fixtures import FakeRuntime, make_settings
     from tgdrive.core.security import SESSION_COOKIE
     from tgdrive.media.media_reader import BLOCK
-    from tgdrive.media.streaming import stream_telegram_file
     from tgdrive.telegram.client_pool import ClientPool
     from tgdrive.transfers.bandwidth import FileBandwidth
 
@@ -234,9 +235,9 @@ async def test_revoking_a_share_stops_cached_http_body_even_with_owner_cookie(
         )
         assert delivered == payload[:wire_chunk]
         assert sum(client.native.requests.values()) == reads
-        assert pool._media_read_cache.scratch.used == 0
-        assert pool._media_read_cache._active_streams == 0
-        assert not pool._media_read_cache.memory.flights
+        assert media_cache_for(pool).scratch.used == 0
+        assert media_cache_for(pool)._active_streams == 0
+        assert not media_cache_for(pool).memory.flights
         assert all(row.active_leases == 0 for row in await pool.status())
 
         denied = []
@@ -292,7 +293,7 @@ async def test_revoking_a_share_stops_cached_http_body_even_with_owner_cookie(
             assert all(row.active_leases == 0 for row in await pool.status())
         assert store.get_file(path)["size"] == len(payload)
     finally:
-        await pool._media_read_cache.close()
+        await media_cache_for(pool).close()
         await pool.stop()
         app.state.sessions.close()
         runtime.transfers.registry.close()

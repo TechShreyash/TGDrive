@@ -13,7 +13,7 @@ from collections import OrderedDict
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path, PurePath
 
-from fastapi import HTTPException
+from tgdrive.media.port import MediaInvalidError, MediaUnsupportedError
 
 BLOCK = 1024 * 1024
 MAX_READ = 32 * BLOCK
@@ -24,7 +24,7 @@ PROJECT_ROOT = str(Path(__file__).resolve().parents[2])
 async def parse_archive(data, fetch, entry=None):
     fmt = PurePath(data["name"]).suffix.lower().lstrip(".")
     if fmt != "zip":
-        raise HTTPException(415, "This file has no ZIP preview.")
+        raise MediaUnsupportedError("This file has no ZIP preview.")
     # Deliberately do not pass Telegram credentials, owner secrets or inherited
     # application environment into a parser handling untrusted archive bytes.
     environment = {
@@ -59,8 +59,7 @@ async def parse_archive(data, fetch, entry=None):
             while True:
                 line = await process.stdout.readline()
                 if not line or len(line) > MAX_OUTPUT:
-                    raise HTTPException(
-                        422,
+                    raise MediaInvalidError(
                         "The ZIP exceeds the preview limits or is damaged. "
                         "Download it instead.",
                     )
@@ -75,8 +74,7 @@ async def parse_archive(data, fetch, entry=None):
                         or start + count > data["size"]
                         or total + count > MAX_READ
                     ):
-                        raise HTTPException(
-                            422,
+                        raise MediaInvalidError(
                             "This ZIP needs too much data for a selective preview. "
                             "Download it instead.",
                         )
@@ -90,14 +88,14 @@ async def parse_archive(data, fetch, entry=None):
                     )
                     await process.stdin.drain()
                 elif "error" in message:
-                    raise HTTPException(422, str(message["error"])[:500])
+                    raise MediaInvalidError(str(message["error"])[:500])
                 elif isinstance(message.get("result"), dict):
                     return message["result"]
                 else:
-                    raise HTTPException(422, "The ZIP could not be read.")
+                    raise MediaInvalidError("The ZIP could not be read.")
     except TimeoutError as exc:
-        raise HTTPException(
-            422, "This ZIP took too long to read. Download the original instead."
+        raise MediaInvalidError(
+            "This ZIP took too long to read. Download the original instead."
         ) from exc
     except (
         ValueError,
@@ -106,8 +104,8 @@ async def parse_archive(data, fetch, entry=None):
         ConnectionResetError,
         asyncio.IncompleteReadError,
     ) as exc:
-        raise HTTPException(
-            422, "This ZIP could not be read. Download the original instead."
+        raise MediaInvalidError(
+            "This ZIP could not be read. Download the original instead."
         ) from exc
     finally:
         if process.returncode is None:

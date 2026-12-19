@@ -367,7 +367,7 @@ async def test_real_message_download_method_is_never_mistaken_for_media_target()
 
 
 def test_real_message_first_yield_survives_base_http_middleware():
-    from tgdrive.media.streaming import stream_telegram_file
+    from tgdrive.web.media_streaming import stream_telegram_file
 
     native = ValidatingNative(b"original")
     native.get_messages = AsyncMock(return_value=real_message())
