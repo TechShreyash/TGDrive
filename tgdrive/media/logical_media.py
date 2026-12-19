@@ -98,7 +98,7 @@ class PartLease:
                 self.client,
                 self.channel,
                 self.part["message_id"],
-                playback=self.transfer == "playback",
+                playback=not self.background and self.transfer == "playback",
             )
         finally:
             if token is not None:

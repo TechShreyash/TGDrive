@@ -1498,6 +1498,8 @@ async def stream_pooled_media(
                 "prefer_premium": True,
                 "priority": media_priority.get(),
             }
+            # On a cold head the validated account already owns this reference.
+            # A hint only breaks ties between equally available eligible slots.
             if previous is not None:
                 kwargs["previous_download_client"] = previous
             if index == offset and attempt == 0:
@@ -1517,6 +1519,8 @@ async def stream_pooled_media(
                             data = await anext(iterator, b"")
                         block = block_identity_for(pool, bound, index)
                         if block is None or len(data) != block[1]:
+                            # Validate inside account failover, before the cache
+                            # sees any bytes. Empty EOF is a failed read too.
                             raise OSError(
                                 "Telegram read ended before the declared block length"
                             )
@@ -1525,6 +1529,8 @@ async def stream_pooled_media(
                     finally:
                         await iterator.aclose()
                 except ReassignMediaRead:
+                    # The iterator has closed before this lease is released. Keep
+                    # useful work on a slow healthy bot eligible for other reads.
                     previous = account
                     if attempt != 0:
                         raise
@@ -1544,6 +1550,7 @@ async def stream_pooled_media(
                         if problem is not None:
                             raise problem from None
                         raise
+                    # A temporary failure should not monopolize the next window.
                     bindings.pop(id(account), None)
                     await pool.defer_client(account.name, time.time() + 2)
         raise OSError("No Telegram account could read this block")
@@ -1596,6 +1603,8 @@ async def stream_pooled_media(
         if background
         else active_cache.policy.read_ahead_blocks
     )
+    # Long attachments can occupy the healthy account lanes on a large pool.
+    # Keep ordinary preview speculation bounded independently of pool size.
     if transfer not in {"download", "intake"}:
         maximum = min(maximum, 64)
     controller = _AdaptiveReadAhead(
@@ -1649,6 +1658,8 @@ async def stream_pooled_media(
         for index in range(offset, end):
             head_index = index
             if transfer and not background and not intake:
+                # A speculative/shared fill may already be queued at either
+                # admission gate. Wake it as the next two blocks become urgent.
                 near = 2 if preview else 1
                 for upcoming in range(index, min(index + near, end)):
                     pending = frames.frames.get(upcoming)
@@ -1665,6 +1676,9 @@ async def stream_pooled_media(
             was_ahead = frame is not None
             if frame is None:
                 try:
+                    # Stalled consumers each pin one yielded head; never wait on
+                    # them forever. A retryable 503 or aborted range lets the
+                    # client resume once memory frees up.
                     async with asyncio.timeout(HEAD_WAIT_SECONDS):
                         await scratch.acquire(
                             foreground=not (background or intake), playback=preview
@@ -1676,10 +1690,14 @@ async def stream_pooled_media(
                 frame.head = True
             refill(index)
             try:
+                # Frame retirement cancels the transport once and waits for its
+                # cleanup before releasing scratch, even if the reader cancels again.
                 data = await asyncio.shield(frame.task)
             except MediaQueueFull:
                 if not was_ahead or background:
                     raise
+                # An ahead read may have been declined to preserve queue space.
+                # Retry this offset once as the awaited head, in the same frame.
                 frame.task = asyncio.create_task(read(index))
                 data = await asyncio.shield(frame.task)
             if authorize is not None:
@@ -1694,6 +1712,9 @@ async def stream_pooled_media(
             controller.consumed(
                 len(data), consumer_seconds=controller.clock() - yielded_at
             )
+            # A suspended consumer owns exactly its yielded head, plus only
+            # reclaimable read-ahead. Drop our payload references before freeing
+            # the reservation so a new head cannot exceed the aggregate bound.
             data = None
             frames.release(frame)
             frame = None

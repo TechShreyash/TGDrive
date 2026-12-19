@@ -16,10 +16,7 @@ from tgdrive.media.port import MediaQueueFull
 
 _FLIGHTS: weakref.WeakKeyDictionary[
     asyncio.AbstractEventLoop,
-    tuple[
-        SingleFlight[tuple[int, int, int], Any],
-        dict[tuple[int, int, int], MediaPriorityScope],
-    ],
+    SingleFlight[tuple[int, int, int], Any],
 ] = weakref.WeakKeyDictionary()
 
 
@@ -28,46 +25,35 @@ async def get_message(
 ) -> Any:
     inherited = "playback" if playback else media_priority.get()
     loop = asyncio.get_running_loop()
-    entry = _FLIGHTS.get(loop)
-    if entry is None:
-        entry = (SingleFlight(), {})
-        _FLIGHTS[loop] = entry
-    flights, scopes = entry
+    flights = _FLIGHTS.get(loop)
+    if flights is None:
+        flights = SingleFlight()
+        _FLIGHTS[loop] = flights
     pool = getattr(client, "_identity_pool", None)
     flights.max_pending = getattr(pool, "_max_media_queue", 256)
     key = (id(client), channel, message_id)
 
-    if key not in flights.flights:
-        scopes[key] = (
+    def new_scope() -> MediaPriorityScope:
+        return (
             inherited
             if isinstance(inherited, MediaPriorityScope)
             else MediaPriorityScope(inherited)
         )
 
-    async def load() -> Any:
-        priority = scopes[key]
+    async def load(priority: MediaPriorityScope) -> Any:
         token = media_priority.set(priority)
         try:
             return await client.get_messages(channel, message_ids=message_id)
         finally:
             media_priority.reset(token)
 
-    async def promote() -> None:
-        scope = scopes.get(key)
-        if scope is not None:
-            await scope.promote(effective_priority(inherited))
+    async def promote(scope: MediaPriorityScope) -> None:
+        await scope.promote(effective_priority(inherited))
 
-    def cleanup(_value: Any, _abandoned: bool) -> None:
-        scopes.pop(key, None)
-
-    try:
-        return await flights.run(
-            key,
-            load,
-            on_full=lambda: MediaQueueFull(retry_after=1),
-            on_join=promote,
-            on_complete=cleanup,
-        )
-    finally:
-        if key not in flights.flights:
-            scopes.pop(key, None)
+    return await flights.run(
+        key,
+        load,
+        context_factory=new_scope,
+        on_full=lambda: MediaQueueFull(retry_after=1),
+        on_join=promote,
+    )

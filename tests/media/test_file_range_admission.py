@@ -77,3 +77,53 @@ async def test_background_metadata_failure_releases_lease_and_priority(error):
         assert all(row.active_leases == 0 for row in await pool.status())
     finally:
         await pool.stop()
+
+
+@pytest.mark.asyncio
+async def test_background_part_lease_ignores_playback_transfer_priority():
+    from tgdrive.media.logical_media import PartLease
+
+    client = account("only-bot", b"file")
+    metadata = cast(AsyncMock, client.get_messages).side_effect
+    priorities = []
+
+    def fetch(*args, **kwargs):
+        priorities.append(effective_priority(media_priority.get()))
+        return metadata(*args, **kwargs)
+
+    client.get_messages = AsyncMock(side_effect=fetch)
+    pool = ClientPool([client], media_per_bot=1)
+    await pool.start()
+    try:
+        lease = await PartLease(
+            pool,
+            -1000000000123,
+            {"message_id": 77, "size": 4},
+            background=True,
+            transfer="playback",
+        ).open()
+        await lease.close()
+        assert priorities == ["preload"]
+    finally:
+        await pool.stop()
+
+
+@pytest.mark.asyncio
+async def test_single_part_range_size_mismatch_raises_conflict_error(tmp_path):
+    from tgdrive.media.port import MediaConflictError
+
+    client = account("only-bot", b"short")
+    pool = ClientPool([client], media_per_bot=1, media_cache_dir=tmp_path)
+    await pool.start()
+    try:
+        with pytest.raises(MediaConflictError, match="changed"):
+            await read_range(
+                pool,
+                -1000000000123,
+                {"message_id": 77, "size": 100},
+                0,
+                5,
+                AsyncMock(),
+            )
+    finally:
+        await pool.stop()

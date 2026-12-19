@@ -205,10 +205,13 @@ class Runtime:
         self.storage_channel_error: str | None = None
         self.backup_discovery_unconfirmed = False
 
-    def _remaining_staging_bytes(self):
+    def remaining_staging_bytes(self) -> int:
         from tgdrive.transfers.staging import staging_usage
 
         return staging_usage(self.transfers)[1] if self.transfers else 0
+
+    def _remaining_staging_bytes(self) -> int:
+        return self.remaining_staging_bytes()
 
     async def start(self) -> None:
         if self.ready:

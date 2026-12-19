@@ -192,11 +192,7 @@ class PerformanceSettings:
                 if not inspect.isawaitable(pending):
                     raise TypeError("Pool setters must be asynchronous")
                 await pending
-        from tgdrive.media.media_reader import (
-            MediaReadCache,
-            media_cache_for,
-            set_media_cache_for,
-        )
+        from tgdrive.media.media_reader import MediaReadCache, set_media_cache_for
         from tgdrive.media.preloading import PreloadManager
 
         policy = value.cache_policy()
@@ -207,7 +203,7 @@ class PerformanceSettings:
                 directory = getattr(pool, "media_cache_dir", None)
                 if directory is None:
                     directory = self.settings.resolved_data_dir / "media-cache"
-                remaining = getattr(self.runtime, "_remaining_staging_bytes", None)
+                remaining = getattr(self.runtime, "remaining_staging_bytes", None)
                 cache = MediaReadCache(
                     directory,
                     policy,
@@ -233,15 +229,6 @@ class PerformanceSettings:
             }
         ):
             await manager.reconfigure(policy)
-        elif cache is None:
-            self.runtime.media_cache = media_cache_for(
-                pool,
-                policy,
-                storage_settings=self.settings,
-                remaining_staging_bytes=getattr(
-                    self.runtime, "_remaining_staging_bytes", None
-                ),
-            )
         self.value = value
 
     async def initialize(self):

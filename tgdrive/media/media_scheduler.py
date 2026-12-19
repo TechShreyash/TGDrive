@@ -15,13 +15,9 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Literal
 
-from tgdrive.core.concurrency import (
-    AdmissionPriority,
-    FairAdmissionTurns,
-    fair_group_ranks,
-)
+from tgdrive.core.concurrency import FairAdmissionTurns, fair_group_ranks
 
-MediaPriority = AdmissionPriority
+MediaPriority = Literal["playback", "demand", "ahead", "preload"]
 MediaTransfer = Literal["playback", "preview", "download", "intake"]
 MediaAdmissionTurns = FairAdmissionTurns
 _PRIORITY_ORDER = {"playback": 0, "demand": 1, "ahead": 2, "preload": 3}

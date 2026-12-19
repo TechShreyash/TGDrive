@@ -82,7 +82,10 @@ async def load_thumbnail(*, pool: Any, channel_id: int, message_id: int):
             media_type = image_type(content)
             return Thumbnail(content, media_type) if media_type else None
     except Exception as exc:
-        if isinstance(exc, MediaError) or is_retryable_media_error(pool, exc):
+        if (
+            isinstance(exc, (MediaError, ValueError))
+            or is_retryable_media_error(pool, exc)
+        ):
             raise ThumbnailBusy from exc
         raise
     finally:

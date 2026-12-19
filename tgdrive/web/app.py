@@ -112,6 +112,7 @@ from tgdrive.web.media_streaming import (
     _is_playback_request,
     _not_modified,
     _record_request_error,
+    queue_full_response,
     stream_telegram_file,
 )
 from tgdrive.web.request_ids import (
@@ -363,6 +364,7 @@ def create_app(
                         _app.state.traffic,
                         app_runtime.pool,
                         history=_app.state.telemetry_history,
+                        media_cache=getattr(app_runtime, "media_cache", None),
                     ),
                     name="tgdrive-performance-sampler",
                 )
@@ -391,7 +393,7 @@ def create_app(
 
     def remaining_staging_bytes():
         runtime = app.state.runtime
-        remaining = getattr(runtime, "_remaining_staging_bytes", None)
+        remaining = getattr(runtime, "remaining_staging_bytes", None)
         return remaining() if callable(remaining) else 0
 
     app.state.thumbnail_repair = CachedThumbnailRepair(
@@ -464,20 +466,15 @@ def create_app(
     ) -> JSONResponse:
         return JSONResponse({"detail": str(exc), "code": exc.code}, status_code=503)
 
+    @app.exception_handler(MediaQueueFull)
+    async def media_queue_full(
+        _request: Request, exc: MediaQueueFull
+    ) -> JSONResponse:
+        return queue_full_response(exc)
+
     @app.exception_handler(ClientPoolNotRunning)
     @app.exception_handler(NoClientAvailable)
-    @app.exception_handler(MediaQueueFull)
     async def telegram_unavailable(_request: Request, _exc: Exception) -> JSONResponse:
-        if getattr(_exc, "code", None) == "TELEGRAM_QUEUE_FULL":
-            return JSONResponse(
-                {
-                    "detail": "Telegram is busy and its waiting queue is full. "
-                    "Retry shortly.",
-                    "code": "TELEGRAM_QUEUE_FULL",
-                },
-                status_code=503,
-                headers={"Retry-After": str(getattr(_exc, "retry_after", 1))},
-            )
         return _json_error(
             "No usable Telegram account is connected. Open Connections and Refresh "
             "to check bot tokens, Premium sessions and storage-channel permissions. "
@@ -1277,7 +1274,10 @@ def create_app(
                 except MediaConflictError as exc:
                     await authorize()
                     raise HTTPException(409, str(exc)) from exc
-                except HTTPException, TelegramFileNotFound:
+                except TelegramFileNotFound as exc:
+                    await authorize()
+                    raise HTTPException(404, exc.public_detail) from exc
+                except HTTPException:
                     await authorize()
                     raise
                 await authorize()

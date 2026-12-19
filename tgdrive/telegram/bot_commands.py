@@ -24,12 +24,11 @@ class BotCommandRouter:
         self,
         *,
         folder_settings: BotSettings,
-        transfers: Any = None,
-        get_transfers: Callable[[], Any] | None = None,
+        get_transfers: Callable[[], Any],
         operation_id: Callable[[Message, int | None], str],
     ) -> None:
         self.folder_settings = folder_settings
-        self._transfers = get_transfers or (lambda: transfers)
+        self._transfers = get_transfers
         self._operation_id = operation_id
         self._answered_strangers: deque[int] = deque(maxlen=1024)
 

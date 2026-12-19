@@ -56,7 +56,22 @@ _SAFE_INLINE_IMAGE_TYPES = {
     "image/png",
     "image/webp",
 }
-_media_from_message = extract_media
+
+
+def queue_full_response(error: MediaQueueFull) -> JSONResponse:
+    """Shared retryable 503 payload for origin queue overload."""
+    return JSONResponse(
+        {
+            "detail": str(error),
+            "code": error.code,
+            "retry_after": error.retry_after,
+        },
+        status_code=503,
+        headers={
+            "Retry-After": str(error.retry_after),
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 def _record_request_error(status, error):
@@ -353,18 +368,7 @@ async def _prime_response(
         finally:
             await release()
         if isinstance(error, MediaQueueFull):
-            return JSONResponse(
-                {
-                    "detail": str(error),
-                    "code": error.code,
-                    "retry_after": error.retry_after,
-                },
-                status_code=503,
-                headers={
-                    "Retry-After": str(error.retry_after),
-                    "Cache-Control": "no-store",
-                },
-            )
+            return queue_full_response(error)
         raise
     if request_status is not None:
         request_status["phase"] = "receiving"
@@ -441,6 +445,110 @@ def _build_media_headers(
     return headers
 
 
+def _check_media_preconditions(request: Request, etag: str, total: int):
+    """Evaluate If-None-Match (304) and Range / If-Range (416) before reading."""
+    if _not_modified(request, etag):
+        return None, Response(
+            status_code=304,
+            headers={"ETag": etag, "Cache-Control": "private, no-store, no-transform"},
+        )
+    try:
+        return parse_byte_range(_request_range(request, etag), total), None
+    except RangeNotSatisfiable as exc:
+        return None, Response(
+            status_code=416,
+            headers={
+                "Accept-Ranges": "bytes",
+                "Content-Range": exc.content_range,
+            },
+        )
+
+
+async def _finalize_media_response(
+    *,
+    pool: Any,
+    channel_id: int,
+    message_id: int,
+    file_name: str,
+    total: int,
+    mime_type: str,
+    byte_range: Any,
+    etag: str,
+    request: Request,
+    download: bool,
+    preview: bool,
+    parts: list[dict[str, Any]] | None,
+    allow_preload: bool,
+    media_rate: float | None,
+    authorize: Any,
+    request_id: str | None,
+    request_status: Any,
+    cache: Any,
+    preloads: Any,
+    release: Callable[[], Awaitable[None]],
+    release_before_stream: bool,
+    make_body: Callable[[Any, Any], AsyncIterator[bytes]],
+) -> Response:
+    activity = _observe_media_request(
+        pool,
+        channel_id=channel_id,
+        message_id=message_id,
+        size=total,
+        name=file_name,
+        parts=parts,
+        request=request,
+        start=byte_range.start,
+        end=byte_range.end + 1,
+        allow_preload=allow_preload,
+        media_rate=media_rate,
+        authorize=authorize,
+        request_id=request_id,
+        cache=cache,
+        preloads=preloads,
+    )
+    if release_before_stream:
+        await release()
+    headers = _build_media_headers(
+        file_name,
+        mime_type,
+        byte_range,
+        etag,
+        download=download,
+        preview=preview,
+    )
+    status = 206 if byte_range.is_partial else 200
+    if request.method == "HEAD":
+        try:
+            if authorize is not None:
+                await authorize()
+        finally:
+            await release()
+        return Response(status_code=status, media_type=mime_type, headers=headers)
+
+    tracked_holder: list[_ActivityBody] = []
+
+    def report_delivered(offset: int, length: int) -> None:
+        if activity is not None and tracked_holder:
+            tracked_holder[0].delivered(
+                channel_id=channel_id,
+                message_id=message_id,
+                offset=offset,
+                length=length,
+            )
+
+    tracked_body = _ActivityBody(make_body(activity, report_delivered), activity)
+    tracked_holder.append(tracked_body)
+    return await _prime_response(
+        tracked_body,
+        release=release,
+        status=status,
+        mime_type=mime_type,
+        headers=headers,
+        authorize=authorize,
+        request_status=request_status,
+    )
+
+
 async def stream_multipart_file(
     *,
     pool: Any,
@@ -465,21 +573,12 @@ async def stream_multipart_file(
     if quality not in (None, "", "original") and not download:
         raise TelegramVariantNotFound("Separate file parts have no alternate rendition")
     etag = media_etag(channel_id, message_id, expected_size, parts=manifest)
-    if _not_modified(request, etag):
-        return Response(
-            status_code=304,
-            headers={"ETag": etag, "Cache-Control": "private, no-store, no-transform"},
-        )
-    try:
-        selected = parse_byte_range(_request_range(request, etag), expected_size)
-    except RangeNotSatisfiable as error:
-        return Response(
-            status_code=416,
-            headers={
-                "Accept-Ranges": "bytes",
-                "Content-Range": error.content_range,
-            },
-        )
+    # The tag depends only on the catalog manifest: answer revalidation before
+    # range parsing or a Telegram lease.
+    selected, early = _check_media_preconditions(request, etag, expected_size)
+    if early is not None:
+        return early
+    assert selected is not None
     mime_type = mimetypes.guess_type(file_name)[0] or "application/octet-stream"
     if (
         preview
@@ -503,75 +602,54 @@ async def stream_multipart_file(
         transfer=transfer,
         cache=cache,
     ).open()
-    activity = _observe_media_request(
-        pool,
+
+    def make_body(_activity: Any, report_delivered: Callable[[int, int], None]):
+        async def body() -> AsyncIterator[bytes]:
+            emitted = 0
+            async with aclosing(
+                read_logical_range(
+                    pool,
+                    channel_id,
+                    spans,
+                    authorize=authorize,
+                    request_id=request_id,
+                    transfer=transfer,
+                    first=first,
+                    cache=cache,
+                )
+            ) as stream:
+                async for chunk in stream:
+                    yield chunk
+                    report_delivered(selected.start + emitted, len(chunk))
+                    emitted += len(chunk)
+
+        return body()
+
+    return await _finalize_media_response(
+        pool=pool,
         channel_id=channel_id,
         message_id=message_id,
-        size=expected_size,
-        name=file_name,
-        parts=manifest,
+        file_name=file_name,
+        total=expected_size,
+        mime_type=mime_type,
+        byte_range=selected,
+        etag=etag,
         request=request,
-        start=selected.start,
-        end=selected.end + 1,
+        download=download,
+        preview=preview,
+        parts=manifest,
         allow_preload=_is_playback_request(
             request, mime_type, download=download, preview=preview
         ),
+        media_rate=None,
         authorize=authorize,
         request_id=request_id,
+        request_status=request_status,
         cache=cache,
         preloads=preloads,
-    )
-    headers = _build_media_headers(
-        file_name,
-        mime_type,
-        selected,
-        etag,
-        download=download,
-        preview=preview,
-    )
-    status = 206 if selected.is_partial else 200
-    if request.method == "HEAD":
-        try:
-            if authorize is not None:
-                await authorize()
-        finally:
-            await first.close()
-        return Response(status_code=status, media_type=mime_type, headers=headers)
-
-    async def body() -> AsyncIterator[bytes]:
-        emitted = 0
-        async with aclosing(
-            read_logical_range(
-                pool,
-                channel_id,
-                spans,
-                authorize=authorize,
-                request_id=request_id,
-                transfer=transfer,
-                first=first,
-                cache=cache,
-            )
-        ) as stream:
-            async for chunk in stream:
-                yield chunk
-                if activity is not None:
-                    tracked_body.delivered(
-                        channel_id=channel_id,
-                        message_id=message_id,
-                        offset=selected.start + emitted,
-                        length=len(chunk),
-                    )
-                emitted += len(chunk)
-
-    tracked_body = _ActivityBody(body(), activity)
-    return await _prime_response(
-        tracked_body,
         release=first.close,
-        status=status,
-        mime_type=mime_type,
-        headers=headers,
-        authorize=authorize,
-        request_status=request_status,
+        release_before_stream=False,
+        make_body=make_body,
     )
 
 
@@ -646,7 +724,7 @@ async def stream_telegram_file(
                 message_id,
                 playback=request.method == "GET" and transfer == "playback",
             )
-            media = _media_from_message(message)
+            media = extract_media(message)
             if message is None or getattr(message, "empty", False) or media is None:
                 raise TelegramFileNotFound(
                     f"Telegram message {message_id} has no media"
@@ -700,7 +778,7 @@ async def stream_telegram_file(
                 raise TelegramVariantNotFound(
                     "This media quality is unavailable"
                 ) from exc
-            media = _media_from_message(message)
+            media = extract_media(message)
             if media is None:
                 raise TelegramVariantNotFound("This media quality is unavailable")
         telegram_size = getattr(media, "file_size", None)
@@ -717,29 +795,13 @@ async def stream_telegram_file(
             quality=selected_quality,
             document_identity=immutable[0][2:-1] if immutable else None,
         )
-        if _not_modified(request, etag):
-            if authorize is not None:
+        byte_range, early = _check_media_preconditions(request, etag, total)
+        if early is not None:
+            if early.status_code == 304 and authorize is not None:
                 await authorize()
             await release()
-            return Response(
-                status_code=304,
-                headers={
-                    "ETag": etag,
-                    "Cache-Control": "private, no-store, no-transform",
-                },
-            )
-
-        try:
-            byte_range = parse_byte_range(_request_range(request, etag), total)
-        except RangeNotSatisfiable as exc:
-            await release()
-            return Response(
-                status_code=416,
-                headers={
-                    "Accept-Ranges": "bytes",
-                    "Content-Range": exc.content_range,
-                },
-            )
+            return early
+        assert byte_range is not None
 
         plan = plan_telegram_chunks(byte_range)
         selected_mime = getattr(media, "mime_type", None)
@@ -762,15 +824,71 @@ async def stream_telegram_file(
             await release()
             return Response(status_code=413, content="PDF preview limit is 256 MiB")
 
-        activity = _observe_media_request(
-            pool,
+        def make_body(_activity: Any, report_delivered: Callable[[int, int], None]):
+            async def body() -> AsyncIterator[bytes]:
+                emitted = 0
+                from tgdrive.media.media_reader import stream_pooled_media
+
+                stream = stream_pooled_media(
+                    pool,
+                    client,
+                    message,
+                    channel=channel_id,
+                    limit=plan.part_count,
+                    offset=plan.offset // plan.chunk_size,
+                    transfer=transfer,
+                    authorize=authorize,
+                    request_id=request_id,
+                    cache=cache,
+                )
+                try:
+                    for planned in plan.iter_chunks():
+                        chunk = await anext(stream, None)
+                        if chunk is None:
+                            break
+                        selected = chunk[planned.cut_start : planned.cut_end]
+                        emitted += len(selected)
+                        if selected:
+                            yield selected
+                            report_delivered(
+                                byte_range.start + emitted - len(selected),
+                                len(selected),
+                            )
+                    if emitted != plan.requested_length:
+                        raise OSError(
+                            "Telegram stream ended early "
+                            f"({emitted}/{plan.requested_length} bytes)"
+                        )
+                except Exception as error:
+                    status_code = getattr(error, "status_code", None)
+                    if isinstance(status_code, int):
+                        logger.debug(
+                            "File delivery ended with HTTP status %d", status_code
+                        )
+                    else:
+                        logger.exception("Telegram response stream failed")
+                    raise
+                finally:
+                    try:
+                        await stream.aclose()
+                    finally:
+                        await release()
+
+            return body()
+
+        return await _finalize_media_response(
+            pool=pool,
             channel_id=channel_id,
             message_id=message_id,
-            size=total,
-            name=file_name,
+            file_name=file_name,
+            total=total,
+            mime_type=mime_type,
+            byte_range=byte_range,
+            etag=etag,
             request=request,
-            start=byte_range.start,
-            end=byte_range.end + 1,
+            download=download,
+            preview=preview,
+            parts=None,
             allow_preload=_is_playback_request(
                 request, mime_type, download=download, preview=preview
             )
@@ -778,92 +896,14 @@ async def stream_telegram_file(
             media_rate=_media_byte_rate(message, total),
             authorize=authorize,
             request_id=request_id,
+            request_status=request_status,
             cache=cache,
             preloads=preloads,
-        )
-        # Pooled reads own their origin leases. A long warm response must not
-        # retain the account used for its short, fresh metadata validation.
-        if immutable is not None:
-            await release()
-
-        async def body() -> AsyncIterator[bytes]:
-            emitted = 0
-            from tgdrive.media.media_reader import stream_pooled_media
-
-            stream = stream_pooled_media(
-                pool,
-                client,
-                message,
-                channel=channel_id,
-                limit=plan.part_count,
-                offset=plan.offset // plan.chunk_size,
-                transfer=transfer,
-                authorize=authorize,
-                request_id=request_id,
-                cache=cache,
-            )
-            try:
-                for planned in plan.iter_chunks():
-                    chunk = await anext(stream, None)
-                    if chunk is None:
-                        break
-                    selected = chunk[planned.cut_start : planned.cut_end]
-                    emitted += len(selected)
-                    if selected:
-                        yield selected
-                        if activity is not None:
-                            tracked_body.delivered(
-                                channel_id=channel_id,
-                                message_id=message_id,
-                                offset=byte_range.start + emitted - len(selected),
-                                length=len(selected),
-                            )
-                if emitted != plan.requested_length:
-                    raise OSError(
-                        "Telegram stream ended early "
-                        f"({emitted}/{plan.requested_length} bytes)"
-                    )
-            except Exception as error:
-                status_code = getattr(error, "status_code", None)
-                if isinstance(status_code, int):
-                    logger.debug("File delivery ended with HTTP status %d", status_code)
-                else:
-                    logger.exception("Telegram response stream failed")
-                raise
-            finally:
-                try:
-                    await stream.aclose()
-                finally:
-                    await release()
-
-        headers = _build_media_headers(
-            file_name,
-            mime_type,
-            byte_range,
-            etag,
-            download=download,
-            preview=preview,
-        )
-
-        if request.method == "HEAD":
-            if authorize is not None:
-                await authorize()
-            await release()
-            return Response(
-                status_code=206 if byte_range.is_partial else 200,
-                media_type=mime_type,
-                headers=headers,
-            )
-
-        tracked_body = _ActivityBody(body(), activity)
-        return await _prime_response(
-            tracked_body,
             release=release,
-            status=206 if byte_range.is_partial else 200,
-            mime_type=mime_type,
-            headers=headers,
-            authorize=authorize,
-            request_status=request_status,
+            # Pooled reads own their origin leases. A long warm response must not
+            # retain the account used for its short, fresh metadata validation.
+            release_before_stream=immutable is not None,
+            make_body=make_body,
         )
     except BaseException:
         await release()

@@ -116,7 +116,9 @@ class TrafficCounters:
         }
 
 
-async def sample_performance(counters, pool, *, interval=3, history=None):
+async def sample_performance(
+    counters, pool, *, interval=3, history=None, media_cache=None
+):
     """Keep recent history without a dashboard; local resource reads use a thread."""
     retry_history_at = 0
     while True:
@@ -133,13 +135,16 @@ async def sample_performance(counters, pool, *, interval=3, history=None):
             except Exception:
                 # Diagnostics must not interrupt file service or terminate sampling.
                 logger.exception("Could not sample Telegram activity")
-        from tgdrive.media.media_reader import peek_media_cache
+        cache = media_cache
+        if cache is None:
+            from tgdrive.media.media_reader import peek_media_cache
 
+            cache = peek_media_cache(pool)
         try:
             counters.diagnosis.observe(
                 counters,
                 telegram,
-                peek_media_cache(pool),
+                cache,
                 {
                     slot.name: id(getattr(slot.client, "_media_scheduler", slot.client))
                     for slot in getattr(pool, "_slots", [])

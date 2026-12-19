@@ -15,6 +15,7 @@ from telethon.errors import ChatForwardsRestrictedError, FloodWaitError, RPCErro
 
 from tgdrive.core.concurrency import journalled, owned_worker
 from tgdrive.media.media_reader import BLOCK, media_cache_for, stream_pooled_media
+from tgdrive.media.port import MediaQueueFull
 from tgdrive.storage.mongo import DatabaseUnavailable
 from tgdrive.telegram.client_pool import ClientPoolError
 from tgdrive.telegram.clients import _block_identity
@@ -373,7 +374,7 @@ async def download_shared(mode, record, source, target, progress):
             try:
                 async for block in stream:
                     yield block
-            except (ClientPoolError, OSError, RPCError) as error:
+            except (ClientPoolError, MediaQueueFull, OSError, RPCError) as error:
                 raise IntakeUnavailable(
                     "Pooled Telegram receipt is unavailable."
                 ) from error

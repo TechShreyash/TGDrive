@@ -244,9 +244,11 @@ def register_performance_routes(
         runtime, store = get_runtime(request), get_store(request)
         pool = getattr(runtime, "pool", None)
         snapshot = getattr(pool, "performance_snapshot", None)
-        from tgdrive.media.media_reader import peek_media_cache
+        cache = getattr(runtime, "media_cache", None)
+        if cache is None:
+            from tgdrive.media.media_reader import peek_media_cache
 
-        cache = getattr(runtime, "media_cache", None) or peek_media_cache(pool)
+            cache = peek_media_cache(pool)
         if cache is not None:
             cache.backfill_metadata(store, settings.storage_channel)
         statistics: Callable[[], dict[str, Any]] | None = getattr(

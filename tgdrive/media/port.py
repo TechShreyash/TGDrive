@@ -36,14 +36,6 @@ class MediaQueueFull(MediaError):
         super().__init__("Telegram origin queue is full; retry shortly")
 
 
-class MediaRateLimitError(MediaError):
-    """Transport asked callers to wait before retrying this account."""
-
-    def __init__(self, seconds: int = 1) -> None:
-        self.seconds = max(1, seconds)
-        super().__init__(f"Telegram requested a wait of {self.seconds} seconds")
-
-
 class MediaConflictError(MediaError):
     """Stored media changed or ended early during a read."""
 
@@ -140,8 +132,6 @@ def extract_media(message: Any) -> Any | None:
 
 def classify_media_error(pool: Any, error: BaseException) -> MediaErrorInfo | None:
     """Classify a provider error without importing Telethon in media modules."""
-    if isinstance(error, MediaRateLimitError):
-        return MediaErrorInfo("flood_wait", seconds=error.seconds)
     classifier: Callable[[BaseException], MediaErrorInfo | None] | None = getattr(
         pool, "classify_error", None
     )
@@ -152,10 +142,7 @@ def classify_media_error(pool: Any, error: BaseException) -> MediaErrorInfo | No
 
 def is_retryable_media_error(pool: Any, error: BaseException) -> bool:
     """True when a media read error may be retried on another account."""
-    return (
-        isinstance(error, (OSError, ValueError))
-        or classify_media_error(pool, error) is not None
-    )
+    return isinstance(error, OSError) or classify_media_error(pool, error) is not None
 
 
 def block_identity_for(

@@ -229,35 +229,58 @@ async def test_single_flight_enforces_max_pending_and_on_complete():
     assert stored == {"a": "A"}
 
 
-def test_fair_admission_queue_balances_playback_demand_and_groups():
-    from tgdrive.core.concurrency import FairAdmissionQueue
+async def test_single_flight_context_factory_isolates_abandoned_and_fresh_flights():
+    from tgdrive.core.concurrency import SingleFlight
 
-    queue: FairAdmissionQueue[str] = FairAdmissionQueue()
-    t1 = queue.enqueue("playback", "g1")
-    t2 = queue.enqueue("demand", "g2")
-    t3 = queue.enqueue("ahead", "g3")
-    t4 = queue.enqueue("preload", None)
+    flight: SingleFlight[str, str] = SingleFlight()
+    created_contexts: list[str] = []
+    joined_contexts: list[str] = []
+    started = asyncio.Event()
+    release = asyncio.Event()
 
-    assert [t.key for t in queue.ordered()] == [t1.key, t2.key, t3.key, t4.key]
-    assert queue.preview_waiting is True
+    def make_context() -> str:
+        ctx = f"ctx-{len(created_contexts) + 1}"
+        created_contexts.append(ctx)
+        return ctx
 
-    # After 8 consecutive playback admissions, demand takes precedence.
-    for _ in range(8):
-        queue.admitted("playback", "g1")
-    assert queue.ordered()[0] is t2
-    queue.admitted("demand", "g2")
-    assert queue.ordered()[0] is t1
+    async def load(ctx: str) -> str:
+        started.set()
+        await release.wait()
+        return ctx
 
-    # Round-robin across equal-priority groups rotates after last admitted group.
-    queue.remove(t1)
-    queue.remove(t2)
-    queue.remove(t3)
-    queue.remove(t4)
-    a1 = queue.enqueue("demand", "alpha")
-    b1 = queue.enqueue("demand", "beta")
-    queue.admitted("demand", "alpha")
-    queue.released("alpha")
-    assert queue.ordered()[0] is b1
-    queue.remove(a1)
-    queue.remove(b1)
-    assert queue.preview_waiting is False
+    async def join(ctx: str) -> None:
+        joined_contexts.append(ctx)
+
+    first = asyncio.create_task(
+        flight.run("k", load, context_factory=make_context, on_join=join)
+    )
+    await started.wait()
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+
+    started.clear()
+    release.set()
+    second = await flight.run("k", load, context_factory=make_context, on_join=join)
+    assert second == "ctx-2"
+    assert created_contexts == ["ctx-1", "ctx-2"]
+    assert joined_contexts == ["ctx-1", "ctx-2"]
+
+
+def test_fair_admission_turns_and_group_ranks():
+    from tgdrive.core.concurrency import FairAdmissionTurns, fair_group_ranks
+
+    turns = FairAdmissionTurns(preferred="playback", streak_limit=2)
+    assert turns.rank("playback") < turns.rank("demand")
+    turns.admitted("playback")
+    turns.admitted("playback")
+    assert turns.rank("demand") < turns.rank("playback")
+    turns.admitted("demand")
+    assert turns.rank("playback") < turns.rank("demand")
+    assert turns.rank("ahead") == 2 and turns.rank("preload") == 3
+
+    assert fair_group_ranks(["alpha", "beta", "gamma"], "alpha") == {
+        "beta": 0,
+        "gamma": 1,
+        "alpha": 2,
+    }

@@ -12,11 +12,11 @@ from tgdrive.media.port import (
     MediaErrorInfo,
     MediaInvalidError,
     MediaQueueFull,
-    MediaRateLimitError,
     MediaUnavailableError,
     MediaUnsupportedError,
     classify_media_error,
     extract_media,
+    is_retryable_media_error,
 )
 
 
@@ -61,12 +61,12 @@ def test_media_domain_exceptions_and_error_classification():
                 return MediaErrorInfo("rpc")
             return None
 
-    assert classify_media_error(None, MediaRateLimitError(12)) == MediaErrorInfo(
-        "flood_wait", seconds=12
-    )
     assert classify_media_error(FakePort(), ValueError("rpc")) == MediaErrorInfo("rpc")
     assert classify_media_error(FakePort(), OSError("io")) is None
     assert classify_media_error(None, OSError("io")) is None
+    assert is_retryable_media_error(None, OSError("io")) is True
+    assert is_retryable_media_error(None, ValueError("bug")) is False
+    assert is_retryable_media_error(FakePort(), ValueError("rpc")) is True
 
 
 def test_extract_media_finds_first_present_media_attribute():

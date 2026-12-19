@@ -48,7 +48,6 @@ def write_checked_atomic(
     )
     descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=prefix)
     try:
-        os.fchmod(descriptor, 0o600)
         with os.fdopen(descriptor, "wb") as output:
             output.write(payload)
         os.replace(temporary, path)

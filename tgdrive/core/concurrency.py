@@ -3,18 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-from collections import Counter
 from collections.abc import Callable, Coroutine, Iterable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from functools import wraps
-from typing import Any, Literal
-
-AdmissionPriority = Literal["playback", "demand", "ahead", "preload"]
-_PRIORITY_ORDER: dict[str, int] = {"playback": 0, "demand": 1, "ahead": 2, "preload": 3}
+from typing import Any
 
 
-async def finish_owned[T](task: asyncio.Task[T]) -> tuple[T | None, bool]:
+async def finish_owned[T](task: asyncio.Task[T] | asyncio.Future[T]) -> tuple[T | None, bool]:
     """Drain an owned task through repeated cancellation, preserving its result."""
     interrupted = False
     while not task.done():
@@ -29,6 +25,11 @@ async def finish_owned[T](task: asyncio.Task[T]) -> tuple[T | None, bool]:
             return task.result(), True
         return None, True
     return task.result(), False
+
+
+async def drain_task(task: asyncio.Task[Any] | asyncio.Future[Any]) -> None:
+    """Wait for a cancelled task to finish even if caller is cancelled again."""
+    await finish_owned(task)
 
 
 async def await_owned[T](
@@ -81,20 +82,10 @@ async def owned_worker[**P, T](
     return await await_owned(task)
 
 
-async def drain_task(task: asyncio.Future[Any]) -> None:
-    """Wait for a cancelled task to finish even if caller is cancelled again."""
-    while not task.done():
-        try:
-            await asyncio.shield(task)
-        except asyncio.CancelledError:
-            continue
-        except BaseException:
-            break
-
-
 @dataclass(slots=True)
 class _FlightEntry[T]:
     task: asyncio.Task[T]
+    context: Any = None
     waiters: int = 0
     abandoned: bool = False
     done: asyncio.Event = field(default_factory=asyncio.Event)
@@ -110,10 +101,12 @@ class SingleFlight[K, T]:
     async def run(
         self,
         key: K,
-        load: Callable[[], Coroutine[Any, Any, T]],
+        load: Callable[[], Coroutine[Any, Any, T]]
+        | Callable[[Any], Coroutine[Any, Any, T]],
         *,
+        context_factory: Callable[[], Any] | None = None,
         on_full: Callable[[], Exception] | None = None,
-        on_join: Callable[[], Coroutine[Any, Any, Any]] | None = None,
+        on_join: Callable[[Any], Coroutine[Any, Any, Any]] | None = None,
         on_complete: Callable[[T, bool], None] | None = None,
     ) -> T:
         flight = self.flights.get(key)
@@ -125,8 +118,10 @@ class SingleFlight[K, T]:
                 if on_full is not None:
                     raise on_full()
                 raise RuntimeError("Single-flight queue is full")
-            task = asyncio.create_task(load())
-            flight = _FlightEntry(task)
+            context = context_factory() if context_factory is not None else None
+            coro = load(context) if context_factory is not None else load()  # type: ignore[call-arg]
+            task = asyncio.create_task(coro)
+            flight = _FlightEntry(task, context=context)
             self.flights[key] = flight
 
             def complete(
@@ -149,7 +144,7 @@ class SingleFlight[K, T]:
         flight.waiters += 1
         try:
             if on_join is not None:
-                await on_join()
+                await on_join(flight.context)
             return await asyncio.shield(flight.task)
         finally:
             flight.waiters -= 1
@@ -160,20 +155,34 @@ class SingleFlight[K, T]:
 
 
 class FairAdmissionTurns:
-    """Give playback first turn while keeping other foreground work moving."""
+    """Give preferred foreground work first turn while keeping peers moving."""
 
-    def __init__(self, *, playback_streak_limit: int = 8) -> None:
+    def __init__(
+        self,
+        *,
+        preferred: str = "playback",
+        priority_order: dict[str, int] | None = None,
+        streak_limit: int = 8,
+    ) -> None:
         self.playback_streak = 0
-        self.playback_streak_limit = playback_streak_limit
+        self._preferred = preferred
+        self._streak_limit = streak_limit
+        self._order = (
+            priority_order
+            if priority_order is not None
+            else {"playback": 0, "demand": 1, "ahead": 2, "preload": 3}
+        )
 
-    def rank(self, priority: AdmissionPriority) -> int:
-        if priority in ("ahead", "preload"):
-            return _PRIORITY_ORDER[priority]
-        prefer_playback = self.playback_streak < self.playback_streak_limit
-        return int((priority == "playback") != prefer_playback)
+    def rank(self, priority: str) -> int:
+        if self._order.get(priority, 1) >= 2:
+            return self._order[priority]
+        prefer = self.playback_streak < self._streak_limit
+        return int((priority == self._preferred) != prefer)
 
-    def admitted(self, priority: AdmissionPriority) -> None:
-        self.playback_streak = self.playback_streak + 1 if priority == "playback" else 0
+    def admitted(self, priority: str) -> None:
+        self.playback_streak = (
+            self.playback_streak + 1 if priority == self._preferred else 0
+        )
 
 
 def fair_group_ranks[G](groups: Iterable[G], last: object) -> dict[G, int]:
@@ -183,73 +192,3 @@ def fair_group_ranks[G](groups: Iterable[G], last: object) -> dict[G, int]:
         start = order.index(last) + 1  # type: ignore[arg-type]
         order = order[start:] + order[:start]
     return {group: index for index, group in enumerate(order)}
-
-
-@dataclass(slots=True)
-class AdmissionTicket[G]:
-    key: int
-    priority: AdmissionPriority
-    group: G | None
-
-
-class FairAdmissionQueue[G]:
-    """Priority + least-active-group + round-robin admission state machine."""
-
-    def __init__(self, *, playback_streak_limit: int = 8) -> None:
-        self._sequence = 0
-        self._turns = FairAdmissionTurns(playback_streak_limit=playback_streak_limit)
-        self._waiters: list[AdmissionTicket[G]] = []
-        self._active_groups: Counter[G | None] = Counter()
-        self._last_group: object = object()
-
-    def enqueue(
-        self, priority: AdmissionPriority, group: G | None
-    ) -> AdmissionTicket[G]:
-        self._sequence += 1
-        ticket = AdmissionTicket(self._sequence, priority, group)
-        self._waiters.append(ticket)
-        return ticket
-
-    def remove(self, ticket: AdmissionTicket[G]) -> None:
-        if ticket in self._waiters:
-            self._waiters.remove(ticket)
-        if not self._active_groups and not self._waiters:
-            self._last_group = object()
-
-    def promote(self, ticket: AdmissionTicket[G], priority: AdmissionPriority) -> None:
-        if _PRIORITY_ORDER[ticket.priority] <= _PRIORITY_ORDER[priority]:
-            return
-        self._sequence += 1
-        ticket.priority = priority
-        ticket.key = self._sequence
-
-    def admitted(self, priority: AdmissionPriority, group: G | None) -> None:
-        self._turns.admitted(priority)
-        self._active_groups[group] += 1
-        self._last_group = group
-
-    def released(self, group: G | None) -> None:
-        if self._active_groups[group] > 1:
-            self._active_groups[group] -= 1
-        else:
-            self._active_groups.pop(group, None)
-        if not self._active_groups and not self._waiters:
-            self._last_group = object()
-
-    def ordered(self) -> list[AdmissionTicket[G]]:
-        ranks = fair_group_ranks(
-            (item.group for item in self._waiters), self._last_group
-        )
-        return sorted(
-            self._waiters,
-            key=lambda item: (
-                self._turns.rank(item.priority),
-                self._active_groups[item.group],
-                ranks[item.group],
-                item.key,
-            ),
-        )
-
-    @property
-    def preview_waiting(self) -> bool:
-        return any(item.priority == "playback" for item in self._waiters)

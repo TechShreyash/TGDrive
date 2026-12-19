@@ -61,6 +61,9 @@ class BlockCache:
 
     def _hit(self, key: tuple[Any, ...]) -> bytes | None:
         now = self.clock()
+        # Hits and puts move entries to the end with a fresh deadline, so the
+        # front holds the oldest deadlines; stop at the first live one. A TTL
+        # change can break that order, so the hit entry is checked itself too.
         while self.entries:
             oldest = next(iter(self.entries))
             if self.entries[oldest][0] > now:
@@ -102,6 +105,7 @@ class BlockCache:
                 return hit
             flight = self.flights.get(key)
             if flight is not None and flight.abandoned:
+                # Do not join another request's cancelled read or hedge it.
                 await flight.done.wait()
                 continue
             if flight is None:
@@ -135,6 +139,7 @@ class BlockCache:
                         try:
                             data = done.result()
                         except BaseException:
+                            # The awaiting consumers receive the original error.
                             return
                         else:
                             if not owner.abandoned and len(data) == expected:
@@ -156,9 +161,13 @@ class BlockCache:
                 if flight.waiters == 0 and not task.done():
                     flight.abandoned = True
                     task.cancel()
+                    # Keep iterator cleanup owned by the last consumer even if
+                    # its surrounding cancellation scope issues repeated cancels.
                     await drain_task(task)
 
 
+# Both keys and values are weak: a semaphore can retain its owning loop after
+# contention, so a strong cache value here would keep a closed loop alive.
 _LOOP_BLOCK_CACHES: weakref.WeakKeyDictionary[
     asyncio.AbstractEventLoop, weakref.ReferenceType[BlockCache]
 ] = weakref.WeakKeyDictionary()
@@ -172,5 +181,7 @@ def client_block_cache(client: Any) -> BlockCache:
     if cache is None:
         cache = BlockCache()
         _LOOP_BLOCK_CACHES[loop] = weakref.ref(cache)
+    # Live transport clients retain their loop's cache. Finished payloads hold
+    # no clients, sessions, tokens or authorization decisions.
     client._download_block_cache = cache
     return cache

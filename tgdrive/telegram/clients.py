@@ -894,6 +894,7 @@ class Client:
             random_id=random_id,
             silent=True,
         )
+        # Gate is consumed inside _publish right before the durable SendMedia RPC.
         try:
             result = await self._publish(
                 channel, request, before_dispatch=before_dispatch

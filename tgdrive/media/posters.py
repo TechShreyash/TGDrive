@@ -64,7 +64,10 @@ async def load_poster(*, pool, channel_id, poster, directory, authorize, name=""
     except TelegramFileNotFound:
         return None
     except Exception as exc:
-        if isinstance(exc, MediaError) or is_retryable_media_error(pool, exc):
+        if (
+            isinstance(exc, (MediaError, ValueError))
+            or is_retryable_media_error(pool, exc)
+        ):
             raise ThumbnailBusy from exc
         raise
     await authorize()

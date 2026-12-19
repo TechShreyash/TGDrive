@@ -313,14 +313,9 @@ class ThumbnailRebuild:
 
     def _outstanding_staging(self) -> int:
         runtime = self.runtime()
-        remaining = getattr(runtime, "_remaining_staging_bytes", None)
+        remaining = getattr(runtime, "remaining_staging_bytes", None)
         if callable(remaining):
             value = remaining()
-            return value if isinstance(value, int) else 0
-        pool = getattr(runtime, "pool", None)
-        pool_remaining = getattr(pool, "remaining_staging_bytes", None)
-        if callable(pool_remaining):
-            value = pool_remaining()
             return value if isinstance(value, int) else 0
         return 0
 

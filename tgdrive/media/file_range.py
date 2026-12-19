@@ -7,7 +7,7 @@ from typing import Any
 
 from tgdrive.media.logical_media import part_ranges, read_logical_range
 from tgdrive.media.media_reader import media_cache_for
-from tgdrive.media.port import MediaConflictError
+from tgdrive.media.port import MediaConflictError, TelegramFileNotFound
 from tgdrive.media.ranges import ByteRange
 from tgdrive.storage.file_parts import validate_parts
 
@@ -40,6 +40,7 @@ async def read_range(
     cache: Any = None,
 ):
     await authorize()
+    single_part = data.get("parts") is None
     parts = normalize_parts(data)
     active_cache = cache
     if active_cache is None and callable(getattr(pool, "download_capacity", None)):
@@ -50,23 +51,28 @@ async def read_range(
             message_id=data["message_id"],
             size=data["size"],
             name=data.get("name", ""),
-            parts=parts if data.get("parts") is not None else None,
+            parts=parts if not single_part else None,
             purpose=data.get("purpose", "original" if data.get("name") else "unknown"),
         )
     selection = ByteRange(start, start + count - 1, data["size"], is_partial=True)
     result = bytearray()
-    async with aclosing(
-        read_logical_range(
-            pool,
-            channel,
-            part_ranges(parts, selection),
-            authorize=authorize,
-            background=background,
-            cache=active_cache,
-        )
-    ) as stream:
-        async for block in stream:
-            result.extend(block)
+    try:
+        async with aclosing(
+            read_logical_range(
+                pool,
+                channel,
+                part_ranges(parts, selection),
+                authorize=authorize,
+                background=background,
+                cache=active_cache,
+            )
+        ) as stream:
+            async for block in stream:
+                result.extend(block)
+    except TelegramFileNotFound as error:
+        if single_part and "changed size" in str(error):
+            raise MediaConflictError("The stored file changed. Reopen it.") from error
+        raise
     if len(result) != count:
         raise MediaConflictError(
             "The file ended early. Reopen it or download the original."
