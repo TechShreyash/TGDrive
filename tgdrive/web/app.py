@@ -467,9 +467,7 @@ def create_app(
         return JSONResponse({"detail": str(exc), "code": exc.code}, status_code=503)
 
     @app.exception_handler(MediaQueueFull)
-    async def media_queue_full(
-        _request: Request, exc: MediaQueueFull
-    ) -> JSONResponse:
+    async def media_queue_full(_request: Request, exc: MediaQueueFull) -> JSONResponse:
         return queue_full_response(exc)
 
     @app.exception_handler(ClientPoolNotRunning)

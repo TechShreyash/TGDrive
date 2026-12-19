@@ -17,12 +17,12 @@ from telethon.errors import FloodPremiumWaitError, FloodWaitError, RPCError
 
 from tgdrive.core import encryption
 from tgdrive.core.concurrency import await_owned
+from tgdrive.media.port import MediaQueueFull
 from tgdrive.storage.file_parts import (
     MAX_POSTER_BYTES,
     validate_parts,
     validate_sha256,
 )
-from tgdrive.media.port import MediaQueueFull
 from tgdrive.telegram.client_pool import ClientPoolNotRunning, NoClientAvailable
 from tgdrive.telegram.connection_errors import TelegramConnectionError
 from tgdrive.transfers.bandwidth import payload_timeout

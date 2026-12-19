@@ -10,7 +10,9 @@ from functools import wraps
 from typing import Any
 
 
-async def finish_owned[T](task: asyncio.Task[T] | asyncio.Future[T]) -> tuple[T | None, bool]:
+async def finish_owned[T](
+    task: asyncio.Task[T] | asyncio.Future[T],
+) -> tuple[T | None, bool]:
     """Drain an owned task through repeated cancellation, preserving its result."""
     interrupted = False
     while not task.done():
