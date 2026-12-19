@@ -212,7 +212,7 @@ def test_empty_catalog_keeps_a_saved_candidate_for_recovery(
     with closing(new_store()) as source:
         source.bind_storage_channel(settings.storage_channel)
         source.add_file("/", "retained.txt", 77, 3)
-        saved = candidate(source.export())
+        saved = candidate(settings, source.export())
     ReplicaJournal(tmp_path, backend).set("candidate", saved)
     backend.release()
     monkeypatch.setattr("tgdrive.storage.mongo.for_settings", lambda _: backend)

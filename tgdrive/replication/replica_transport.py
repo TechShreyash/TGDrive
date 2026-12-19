@@ -33,6 +33,11 @@ from tgdrive.storage.capacity import (
     probe_for_directory,
     require_headroom,
 )
+from tgdrive.telegram.channel_state import (
+    fetch_channel_state,
+    storage_bot_rights_problem,
+    storage_channel_problem,
+)
 from tgdrive.transfers.bandwidth import BudgetedReader, FileBandwidth, payload_timeout
 
 BACKUP_NAME = "tgdrive-backup.tgdb"
@@ -41,6 +46,33 @@ MAX_VERIFY_BATCH = 32
 _BLOCK = 512 * 1024
 _worker = owned_worker
 _BOT = re.compile(r"[1-9][0-9]{4,14}:[A-Za-z0-9_-]{20,}")
+_REPLICA_CHANNEL_PROBLEMS = {
+    "CHANNEL_TYPE": (
+        "REPLICA_CHANNEL_TYPE",
+        "Use a dedicated private broadcast channel, not a group.",
+    ),
+    "CHANNEL_PUBLIC": (
+        "REPLICA_PUBLIC_CHANNEL",
+        "Both TGDrive channels must be private. Remove the public "
+        "channel username in Telegram, then retry.",
+    ),
+    "CHANNEL_AUTO_DELETE": (
+        "REPLICA_AUTO_DELETE",
+        "Turn off Telegram auto-delete in both TGDrive channels "
+        "before continuing. Auto-delete would remove stored files "
+        "and their backups.",
+    ),
+    "CHANNEL_PROTECTED": (
+        "REPLICA_PROTECTED",
+        "This channel restricts saving or copying content. Remove the "
+        "restriction in Telegram before using channel backups.",
+    ),
+    "CHANNEL_LEFT": (
+        "REPLICA_ACCESS",
+        "The backup bot no longer belongs to this channel. Add it "
+        "again as an administrator before resuming.",
+    ),
+}
 
 
 class ReplicaRequestPacer:
@@ -422,102 +454,85 @@ class ReplicaTransport:
     async def _inspect_channel(self, channel: int, *, writable: bool):
         self._ready()
         channel = _channel(channel)
-        async with self._guard(25):
+
+        async def resolve_peer(target: int):
             try:
-                peer = await self._peer(channel)
+                return await self._peer(target)
             except ValueError:
                 raise ReplicaTransportError(
-                    f"The backup bot cannot access channel {channel}. Check the "
+                    f"The backup bot cannot access channel {target}. Check the "
                     "channel ID and add the bot as an administrator in both "
                     "private channels, then retry.",
                     "REPLICA_ACCESS",
                 ) from None
-            input_channel = utils.get_input_channel(peer)
-            assert input_channel is not None
-            result = await self._request(
-                "channels.getFullChannel",
+
+        async with self._guard(25):
+            chat, full_chat = await fetch_channel_state(
                 self._client,
-                functions.channels.GetFullChannelRequest(input_channel),
+                channel,
+                get_peer=resolve_peer,
+                call=lambda req: self._request(
+                    "channels.getFullChannel", self._client, req
+                ),
             )
-            chat = next(
-                (row for row in result.chats if utils.get_peer_id(row) == channel), None
+            problem = storage_channel_problem(
+                chat,
+                full_chat,
+                check_forwarding=True,
+                check_membership=True,
             )
-            if chat is None or not getattr(chat, "broadcast", False):
-                raise ReplicaTransportError(
-                    "Use a dedicated private broadcast channel, not a group.",
-                    "REPLICA_CHANNEL_TYPE",
-                )
-            if getattr(chat, "username", None) or any(
-                getattr(row, "active", False)
-                for row in (getattr(chat, "usernames", None) or ())
-            ):
-                raise ReplicaTransportError(
-                    "Both TGDrive channels must be private. Remove the public "
-                    "channel username in Telegram, then retry.",
-                    "REPLICA_PUBLIC_CHANNEL",
-                )
-            if getattr(result.full_chat, "ttl_period", None):
-                raise ReplicaTransportError(
-                    "Turn off Telegram auto-delete in both TGDrive channels "
-                    "before continuing. Auto-delete would remove stored files "
-                    "and their backups.",
-                    "REPLICA_AUTO_DELETE",
-                )
-            if (
-                getattr(chat, "restricted", False)
-                or getattr(chat, "noforwards", False)
-                or getattr(result.full_chat, "noforwards", False)
-            ):
-                raise ReplicaTransportError(
-                    "This channel restricts saving or copying content. Remove the "
-                    "restriction in Telegram before using channel backups.",
-                    "REPLICA_PROTECTED",
-                )
-            if getattr(chat, "left", False):
-                raise ReplicaTransportError(
-                    "The backup bot no longer belongs to this channel. Add it "
-                    "again as an administrator before resuming.",
-                    "REPLICA_ACCESS",
-                )
+            if problem is not None:
+                code, detail = _REPLICA_CHANNEL_PROBLEMS[problem[0]]
+                raise ReplicaTransportError(detail, code)
             self._require_channel_permissions(chat, writable=writable)
-            return chat, result.full_chat
+            return chat, full_chat
 
     @staticmethod
     def _require_channel_permissions(chat, *, writable: bool) -> None:
-        rights = getattr(chat, "admin_rights", None)
-        creator = getattr(chat, "creator", False)
-        required = ("post_messages", "edit_messages", "delete_messages")
-        if not creator and (
-            rights is None
-            or (writable and not all(getattr(rights, key, False) for key in required))
+        if writable:
+            problem = storage_bot_rights_problem(chat, require_pin=True)
+        elif (
+            getattr(chat, "creator", False)
+            or getattr(chat, "admin_rights", None) is not None
         ):
+            problem = None
+        else:
+            problem = ("CHANNEL_RIGHTS", "")
+        if problem is not None:
             raise ReplicaTransportError(
                 "Add the backup bot as an administrator in both private "
                 "channels with post, edit and delete permissions.",
                 "REPLICA_PERMISSIONS",
             )
 
+    async def _pinned_message(
+        self, channel: int, *, writable_if_unpinned: bool = False
+    ) -> int | None:
+        chat, full = await self._inspect_channel(channel, writable=False)
+        if (
+            type(getattr(full, "id", None)) is not int
+            or full.id != utils.resolve_id(channel)[0]
+            or not hasattr(full, "pinned_msg_id")
+        ):
+            raise ReplicaTransportError(
+                "Telegram returned incomplete or mismatched channel details.",
+                "REPLICA_CHANNEL_UNVERIFIED",
+            )
+        identity = full.pinned_msg_id
+        if identity is not None:
+            return _message(identity)
+        if writable_if_unpinned:
+            self._require_channel_permissions(chat, writable=True)
+        return None
+
     async def pinned_message(
         self, channel: int, *, writable_if_unpinned: bool = False
     ) -> int | None:
         """Read the current pin and validate the channel from the same response."""
         async with self._lock, self._guard(25):
-            chat, full = await self._inspect_channel(channel, writable=False)
-            if (
-                type(getattr(full, "id", None)) is not int
-                or full.id != utils.resolve_id(channel)[0]
-                or not hasattr(full, "pinned_msg_id")
-            ):
-                raise ReplicaTransportError(
-                    "Telegram returned incomplete or mismatched channel details.",
-                    "REPLICA_CHANNEL_UNVERIFIED",
-                )
-            identity = full.pinned_msg_id
-            if identity is not None:
-                return _message(identity)
-            if writable_if_unpinned:
-                self._require_channel_permissions(chat, writable=True)
-            return None
+            return await self._pinned_message(
+                channel, writable_if_unpinned=writable_if_unpinned
+            )
 
     @staticmethod
     def _document(channel: int, message_id: int, message):
@@ -941,24 +956,16 @@ class ReplicaTransport:
         if message_id is not None:
             message_id = _message(message_id)
         async with self._lock, self._guard(180):
-            await self.inspect(channel, writable=False)
             if message_id is None:
-                peer = await self._peer(channel)
-                input_channel = utils.get_input_channel(peer)
-                assert input_channel is not None
-                full = await self._request(
-                    "channels.getFullChannel",
-                    self._client,
-                    functions.channels.GetFullChannelRequest(input_channel),
-                )
-                message_id = getattr(full.full_chat, "pinned_msg_id", None)
+                message_id = await self._pinned_message(channel)
                 if message_id is None:
                     raise ReplicaTransportError(
                         "No recovery checkpoint is pinned. Enter a confirmed "
                         "TGDrive replica checkpoint message ID.",
                         "REPLICA_CHECKPOINT_MISSING",
                     )
-                message_id = _message(message_id)
+            else:
+                await self.inspect(channel, writable=False)
             _, document = await self._get(channel, message_id)
             size = self._capsule(document, filename)
             if destination.exists():

@@ -14,7 +14,11 @@ from tests.support.mongo_fixtures import new_store
 from tgdrive.core.runtime import Runtime
 from tgdrive.recovery.mongo_backup import MongoProtection
 from tgdrive.settings.managed_settings import SettingsProblem
-from tgdrive.telegram.channel_state import storage_bot_rights_problem
+from tgdrive.telegram.channel_state import (
+    fetch_channel_state,
+    storage_bot_rights_problem,
+    storage_channel_problem,
+)
 from tgdrive.telegram.client_pool import ClientPool
 from tgdrive.telegram.clients import Client
 from tgdrive.telegram.telethon_client import MediaTelegramClient
@@ -87,6 +91,41 @@ def test_bot_rights_match_checkpoint_mode(right):
     assert bool(storage_bot_rights_problem(chat, require_pin=False)) == (
         right != "edit_messages"
     )
+    creator = SimpleNamespace(creator=True, admin_rights=None)
+    assert storage_bot_rights_problem(creator, require_pin=True) is None
+
+
+async def test_shared_channel_state_helper_checks_protection_membership_and_fetches():
+    chat = types.Channel(
+        id=1234567890,
+        title="Storage",
+        photo=types.ChatPhotoEmpty(),
+        date=None,
+        broadcast=True,
+        restricted=True,
+    )
+    full_chat = SimpleNamespace(ttl_period=None, noforwards=False)
+
+    class Native:
+        async def get_input_entity(self, channel):
+            assert channel == CHANNEL
+            return types.InputPeerChannel(channel_id=chat.id, access_hash=123)
+
+        async def __call__(self, request):
+            assert isinstance(request, functions.channels.GetFullChannelRequest)
+            return SimpleNamespace(chats=[chat], full_chat=full_chat)
+
+    fetched_chat, fetched_full = await fetch_channel_state(Native(), CHANNEL)
+    assert fetched_chat is chat and fetched_full is full_chat
+    assert storage_channel_problem(fetched_chat, fetched_full) is None
+    protected = storage_channel_problem(
+        fetched_chat, fetched_full, check_forwarding=True
+    )
+    assert protected is not None and protected[0] == "CHANNEL_PROTECTED"
+    chat.restricted = False
+    chat.left = True
+    left = storage_channel_problem(fetched_chat, fetched_full, check_membership=True)
+    assert left is not None and left[0] == "CHANNEL_LEFT"
 
 
 class ChannelPool(FakePool):

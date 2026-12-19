@@ -469,9 +469,23 @@ async def test_blocking_replica_work_keeps_loop_responsive_and_drains_cancellati
         replica._mutation_config = blocked
         task = asyncio.create_task(replica.before_mutation())
     else:
-        monkeypatch.setattr(replica, "_stage_bundle", blocked)
+        monkeypatch.setattr(replica, "_stage_staged_bundle", blocked)
         task = asyncio.create_task(
-            replica._publish(None, -1001, -1002, {}, {}, {}, "key")
+            replica._publish(
+                None,
+                -1001,
+                -1002,
+                {},
+                "key",
+                staged_value={
+                    "catalog": {
+                        "revision": 1,
+                        "drive_id": "drive-1",
+                        "storage_channel_id": -1001,
+                    }
+                },
+                staged_options={},
+            )
         )
     try:
         assert await asyncio.wait_for(asyncio.to_thread(entered.wait, 2), 3)
@@ -493,29 +507,62 @@ async def test_blocking_replica_work_keeps_loop_responsive_and_drains_cancellati
 
 
 async def test_copy_progress_coalesces_without_coalescing_durable_receipts(
-    monkeypatch,
+    tmp_path, monkeypatch
 ):
-    import tgdrive.replication.replica as replica_module
+    from tests.support.recovery_fixtures import settings as make_settings
+    from tgdrive.replication import replica as replica_module
+    from tgdrive.storage.portable_catalog import PortableCatalog
 
     replica = ChannelReplica.__new__(ChannelReplica)
+    replica.directory = tmp_path
+    replica.settings = make_settings(tmp_path)
+    replica.runtime = SimpleNamespace(backup=None)
     updates, receipts = [], []
     replica.update = lambda **values: updates.append(values)
     journal = SimpleNamespace(
         get=lambda *_args: {},
+        metadata=lambda *_args: {
+            "status": {"present": False},
+            "recovery": {"present": False},
+        },
         intent=lambda identity, size: (size, None),
         confirm=lambda identity, message: receipts.append((identity, message)),
     )
     monkeypatch.setattr(replica, "journal", journal, raising=False)
     monkeypatch.setattr(replica_module, "time", SimpleNamespace(monotonic=lambda: 0))
-    transport = SimpleNamespace(copy=AsyncMock(side_effect=[111, 112]))
     catalog = payload()["catalog"]
-    restored = await replica._copy_catalog(transport, catalog, BACKUP)
-    assert len(updates) == 2
-    assert updates[-1]["done_files"] == 2
-    assert updates[-1]["done_parts"] == 2
-    assert updates[-1]["done_bytes"] == 15
-    assert len(receipts) == transport.copy.await_count == 2
-    assert [node["message_id"] for node in files_in(restored)] == [111, 112]
+    mongo_nodes = [
+        row for row in PortableCatalog.mongo_nodes(catalog) if row["kind"] == "file"
+    ]
+    staged = SimpleNamespace(
+        catalog={"storage_channel_id": catalog["storage_channel_id"]},
+        nodes=lambda _branch=None: (row for row in mongo_nodes),
+        node_after=lambda sequence, _branch=None: (
+            (sequence + 1, mongo_nodes[sequence])
+            if sequence < len(mongo_nodes)
+            else None
+        ),
+    )
+    monkeypatch.setattr(replica, "_open_staged", lambda _value: staged)
+    transport = SimpleNamespace(copy=AsyncMock(side_effect=[111, 112]))
+    value = {
+        "catalog": {
+            "drive_id": catalog["drive_id"],
+            "revision": catalog["revision"],
+            "storage_channel_id": catalog["storage_channel_id"],
+        }
+    }
+    mapping = await replica._copy_staged(transport, value, BACKUP)
+    assert mapping is not None
+    try:
+        assert len(updates) == 3
+        assert updates[-1]["done_files"] == 2
+        assert updates[-1]["done_parts"] == 2
+        assert updates[-1]["done_bytes"] == 15
+        assert len(receipts) == transport.copy.await_count == 2
+        assert [mapping.lookup(12), mapping.lookup(11)] == [111, 112]
+    finally:
+        mapping.close()
 
 
 def test_presence_and_status_phase_skip_replica_chunks_for_written_state(

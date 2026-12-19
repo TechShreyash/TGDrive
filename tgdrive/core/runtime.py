@@ -162,6 +162,7 @@ class Runtime:
             self.pool,
             self.mongo,
             remaining_staging_bytes=self._remaining_staging_bytes,
+            verify_channel=self._verify_storage_channel,
         )
         self.remote = RemoteClient(
             bandwidth=self.bandwidth,
@@ -241,34 +242,7 @@ class Runtime:
             self.recovery_only = False
             self.backup.replica = self.replica
 
-            def finish_activation():
-                with self.replica.journal.lock:
-                    if not self.replica.journal.get("activation"):
-                        return
-                    candidate = self.replica.journal.get("candidate", {})
-                    backup_config = candidate.get("backup_config")
-                    transition = {
-                        "activation": None,
-                        "recovery": None,
-                        "candidate": None,
-                        "job": None,
-                        "config": dict(backup_config, enabled=True)
-                        if backup_config
-                        else {},
-                        "status": self.replica.journal.get("status", {})
-                        | {
-                            "phase": "idle" if backup_config else "disabled",
-                            "protected_revision": 0,
-                            "error": None,
-                        },
-                    }
-                    if "database" in candidate:
-                        transition.update(
-                            key=candidate["key"], mongodb_key=candidate["key"]
-                        )
-                    self.replica.journal.set_many(transition)
-
-            await _worker(finish_activation)
+            await _worker(self.replica.complete_activation)
             try:
                 await _worker(self.replica.key)
             except Exception as error:
@@ -278,20 +252,6 @@ class Runtime:
                 logger.warning(
                     "Recovery key persistence needs attention: %s", type(error).__name__
                 )
-            original_lineage = getattr(self.backup, "verify_lineage", None)
-
-            async def protected_lineage(store):
-                if await _worker(lambda: self.replica.blocked):
-                    from tgdrive.settings.managed_settings import SettingsProblem
-
-                    raise SettingsProblem(
-                        "Channel recovery has paused Telegram changes.", status=409
-                    )
-                await self._verify_storage_channel()
-                if original_lineage is not None:
-                    await original_lineage(store)
-
-            self.backup.verify_lineage = protected_lineage
             self.registry = TransferRegistry(
                 ttl_seconds=self.settings.transfer_ttl_seconds,
                 mongo=self.mongo.db.jobs,

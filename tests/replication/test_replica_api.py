@@ -212,7 +212,7 @@ def test_activation_requires_pending_destination_and_preserves_plan_on_failure(
 ):
     client, runtime, replica = owner
     runtime.store.add_file("/", "preserved.bin", 123, 42)
-    pending = candidate(runtime.store.export())
+    pending = candidate(replica.settings, runtime.store.export())
     replica.journal.set("candidate", pending)
     recovery = {"target": NEW, "phase": "ready_to_activate"}
     replica.journal.set("recovery", recovery)
@@ -250,7 +250,7 @@ def test_activation_requires_pending_destination_and_preserves_plan_on_failure(
 
 def test_matching_destination_cannot_activate_incomplete_recovery(owner):
     client, runtime, replica = owner
-    pending = candidate(runtime.store.export())
+    pending = candidate(replica.settings, runtime.store.export())
     pending["complete"] = False
     replica.journal.set("candidate", pending)
     login(client)

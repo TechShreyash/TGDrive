@@ -9,10 +9,15 @@ import time
 from collections.abc import Callable
 from contextlib import nullcontext
 from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
-from tests.support.mongo_fixtures import new_store, register_test_backend
+from tests.support.mongo_fixtures import (
+    FakeMongoBackend,
+    new_store,
+    register_test_backend,
+)
 from tests.support.recovery_fixtures import settings
 from tgdrive.replication.replica import ChannelReplica
 from tgdrive.replication.replica_state import (
@@ -186,9 +191,22 @@ class Transport:
 
 
 def setup(tmp_path, *, multipart=False, empty=False):
+    from tgdrive.core.encryption import key_record
+
     configured = settings(tmp_path)
     configured.resolved_data_dir.mkdir(parents=True, exist_ok=True)
-    store = new_store(configured.resolved_data_dir / "catalog")
+    backend = for_directory(configured.resolved_data_dir)
+    if backend is None:
+        backend = FakeMongoBackend()
+    cast(Any, backend).client = SimpleNamespace(
+        start_session=lambda **_: nullcontext(object())
+    )
+    store = new_store(configured.resolved_data_dir / "catalog", backend=backend)
+    backend.db.settings.replace_one(
+        {"_id": "encryption"},
+        key_record(configured.encryption_key),
+        upsert=True,
+    )
     store.bind_storage_channel(configured.storage_channel)
     remote = Telegram()
     if not empty:
@@ -231,11 +249,8 @@ def setup(tmp_path, *, multipart=False, empty=False):
         path = folder_path + "/" + node["id"]
         store.set_starred(path, True)
         store.create_share(path, label="Research team")
-    runtime = SimpleNamespace(
-        store=store, mongo=for_directory(configured.resolved_data_dir)
-    )
+    runtime = SimpleNamespace(store=store, mongo=backend)
     replica = ChannelReplica(configured, runtime, transport_factory=remote.factory)
-    replica._capture = capture_for(replica, store)
     config = {"channel": BACKUP, "token": TOKEN, "enabled": True}
     replica.journal.set("config", config)
     return configured, store, remote, replica, config
@@ -478,67 +493,17 @@ def remote_bundle(remote, replica, channel=BACKUP):
     return decode_bundle(remote.messages[channel, remote.pins[channel]], replica.key())
 
 
-def capture_for(replica, store):
-    from tgdrive.recovery.mongo_backup import COLLECTIONS
-    from tgdrive.recovery.recovery_file import snapshot_catalog
-    from tgdrive.replication.replica_settings import credentials_from_snapshot
-    from tgdrive.storage.portable_catalog import PortableCatalog
-
-    def capture(*, outstanding_bytes=0):
-        from tgdrive.core.encryption import key_record
-
-        catalog = store.export()
-        records = {name: [] for name in COLLECTIONS}
-        records["settings"] = [key_record(replica.settings.encryption_key)]
-        records["catalog"] = [
-            {
-                "_id": "catalog",
-                "schema_version": catalog["schema_version"],
-                "drive_id": catalog["drive_id"],
-                "revision": catalog["revision"],
-                "backed_up_revision": catalog["backed_up_revision"],
-                "storage_channel_id": catalog["storage_channel_id"],
-                "generation": 1,
-            }
-        ]
-        records["nodes"] = PortableCatalog.mongo_nodes(catalog)
-        records["shares"] = [
-            dict(row, _id=row["id"]) for row in catalog.get("shares", [])
-        ]
-        for name, portable, identity in (
-            ("operations", "operations", "operation_id"),
-            ("deletions", "deletions", "id"),
-            ("preparations", "folder_preparations", "request_id"),
-        ):
-            records[name] = [
-                dict(row, _id=row[identity]) for row in catalog.get(portable, [])
-            ]
-        return {
-            "catalog": snapshot_catalog(records),
-            "database": records,
-            "credentials": credentials_from_snapshot(replica.settings, records),
-        }
-
-    return capture
-
-
 def enable_staged_capture(replica, store, *, large=False):
-    """Seed an explicit snapshot adapter, then exercise production capture."""
-    records = capture_for(replica, store)()["database"]
+    """Ensure large-catalog identity stress rows exist when requested."""
+    if not large:
+        return
     backend = replica.runtime.mongo
     assert backend is not None
-    backend.client = SimpleNamespace(start_session=lambda **_: nullcontext(object()))
-    for name, rows in records.items():
-        backend.db[name].delete_many({})
-        if rows:
-            backend.db[name].insert_many(rows)
-    if large:
-        # Exceed both prior catalog-count and expanded-metadata ceilings without
-        # requiring thousands of synthetic Telegram side effects.
-        backend.db.identities.insert_many(
-            {"_id": f"identity-{index}", "name": "x" * 2000} for index in range(10_001)
-        )
-    replica.__dict__.pop("_capture", None)
+    # Exceed both prior catalog-count and expanded-metadata ceilings without
+    # requiring thousands of synthetic Telegram side effects.
+    backend.db.identities.insert_many(
+        {"_id": f"identity-{index}", "name": "x" * 2000} for index in range(10_001)
+    )
 
 
 @pytest.mark.asyncio
@@ -556,7 +521,8 @@ async def test_staged_replica_crosses_old_limits_without_catalog_materialization
         raise AssertionError("The staged path must not materialize a full catalog")
 
     monkeypatch.setattr(store, "export", reject_materialization)
-    monkeypatch.setattr(replica_module, "decode_bundle", reject_materialization)
+    assert not hasattr(replica_module, "decode_bundle")
+    assert not hasattr(replica_module, "encode_bundle")
     monkeypatch.setattr(replica, "start", lambda: None)
     try:
         remote.lose_response = True
@@ -1465,7 +1431,7 @@ async def test_existing_or_empty_catalog_gets_independent_complete_recovery_bund
         await replica._sync(config)
         assert replica.status()["protected_revision"] == store.revision
         bundle = remote_bundle(remote, replica)
-        assert bundle["catalog"] == before
+        assert bundle["catalog"] == before | {"backed_up_revision": before["revision"]}
         restored = bundle["replica_catalog"]
         assert restored["storage_channel_id"] == BACKUP
         assert restored["drive_id"] == store.drive_id
@@ -2500,18 +2466,17 @@ async def test_capsule_publication_response_loss_recovers_after_process_restart(
             journal_record(replica.journal, "restore_point")["backup_message_id"]
             == remote.pins[BACKUP]
         )
-        assert remote_bundle(remote, replica)["catalog"] == store.export()
+        assert remote_bundle(remote, replica)["catalog"] == (
+            store.export() | {"backed_up_revision": store.revision}
+        )
         assert len([call for call in remote.calls if call[0] == "copy"]) == 1
     finally:
         await dispose(replica, store)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("staged", [False, True], ids=["legacy", "staged"])
-async def test_resumed_backup_reverifies_acknowledged_recovery_file(tmp_path, staged):
+async def test_resumed_backup_reverifies_acknowledged_recovery_file(tmp_path):
     configured, store, remote, replica, config = setup(tmp_path)
-    if staged:
-        enable_staged_capture(replica, store)
     try:
         await replica._sync(config)
         confirmed = replica.status()["restore_point"]
@@ -2519,8 +2484,6 @@ async def test_resumed_backup_reverifies_acknowledged_recovery_file(tmp_path, st
         assert confirmed_file is not None
 
         store.create_folder("/", "Added since the last confirmed backup")
-        if staged:
-            enable_staged_capture(replica, store)
         remote.publish_error_channel = configured.storage_channel
         with pytest.raises(ReplicaTransportError, match="Primary unavailable"):
             await replica._sync(config)
@@ -2546,19 +2509,14 @@ async def test_resumed_backup_reverifies_acknowledged_recovery_file(tmp_path, st
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("staged", [False, True], ids=["legacy", "staged"])
 async def test_pause_after_final_publication_reuses_both_acknowledgements(
-    tmp_path, monkeypatch, staged
+    tmp_path, monkeypatch
 ):
     configured, store, remote, replica, config = setup(tmp_path)
-    if staged:
-        enable_staged_capture(replica, store)
     try:
         await replica._sync(config)
         confirmed = replica.status()["restore_point"]
         store.create_folder("/", "The next revision")
-        if staged:
-            enable_staged_capture(replica, store)
         original_publish = Transport.publish
 
         async def pause_on_source(self, channel, path, **kwargs):
@@ -3200,3 +3158,109 @@ async def test_recovery_admission_keeps_authenticated_resource_and_key_errors_di
         assert not list(staging.glob("*"))
     finally:
         await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_database", [False, True])
+async def test_obsolete_v1_inline_candidate_rejected_across_replica_entry_points(
+    tmp_path, with_database
+):
+    from tests.replication.test_replica_activation import NEW, inline_candidate
+    from tgdrive.replication.replica_activation import ActivationError
+
+    configured, store, _remote, replica, _config = setup(tmp_path)
+    try:
+        inline = inline_candidate(store.export())
+        inline["catalog"]["storage_channel_id"] = BACKUP
+        if with_database:
+            inline["database"] = {
+                name: [] for name in ("catalog", "nodes", "shares", "settings", "jobs")
+            }
+        replica.journal.set("candidate", inline)
+
+        status = replica.status()
+        assert status["phase"] == "error"
+        assert "recovery_candidate" not in status
+        assert status["error"]["code"] == "LEGACY_RECOVERY_RECORD"
+        assert "V2" in status["error"]["action"]
+
+        with pytest.raises(ActivationError) as rec_err:
+            await replica.recover_to(NEW, TOKEN, str(NEW))
+        assert rec_err.value.code == "LEGACY_RECOVERY_RECORD"
+
+        replica.journal.set("recovery", {"target": NEW, "target_token": TOKEN})
+        with pytest.raises(ActivationError) as copy_err:
+            await replica._recover_copy({"target": NEW, "target_token": TOKEN})
+        assert copy_err.value.code == "LEGACY_RECOVERY_RECORD"
+
+        with pytest.raises(ActivationError) as act_err:
+            replica.activate()
+        assert act_err.value.code == "LEGACY_RECOVERY_RECORD"
+
+        assert not (configured.resolved_data_dir / "channel-activation.json").exists()
+        assert not replica.journal.get("activation")
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_read_bundle_rejects_v1_inline_archive_without_fallback(tmp_path):
+    from tgdrive.settings.managed_settings import SettingsProblem
+
+    _, store, _remote, replica, _config = setup(tmp_path)
+    try:
+        v1_path = tmp_path / "legacy-v1.tgdb"
+        v1_path.write_bytes(b"v1-inline-archive-without-v2-magic")
+        v1_path.chmod(0o600)
+        with pytest.raises(SettingsProblem) as error:
+            replica._read_bundle(v1_path, replica.key())
+        assert error.value.code == "RECOVERY_FILE_INVALID"
+        assert error.value.status == 422
+    finally:
+        await dispose(replica, store)
+
+
+def test_complete_activation_encapsulates_journal_reset(tmp_path):
+    _configured, store, _remote, replica, _config = setup(tmp_path)
+    try:
+        replica.journal.set_many(
+            {
+                "activation": True,
+                "recovery": {"target": REPLACEMENT},
+                "candidate": {
+                    "complete": True,
+                    "backup_config": {"channel": BACKUP, "token": TOKEN},
+                },
+                "job": {"phase": "copying"},
+                "restore_point": {"revision": 5},
+                "status": {
+                    "phase": "restart_required",
+                    "protected_revision": 5,
+                    "error": {"detail": "old"},
+                },
+            }
+        )
+        replica.complete_activation()
+        saved = replica.journal.get_many(
+            {
+                "activation": None,
+                "recovery": None,
+                "candidate": None,
+                "job": None,
+                "config": {},
+                "status": {},
+                "restore_point": None,
+            },
+            presence=("activation",),
+        )
+        assert saved["activation"] is False
+        assert saved["recovery"] is None
+        assert saved["candidate"] is None
+        assert saved["job"] is None
+        assert saved["config"] == {"channel": BACKUP, "token": TOKEN, "enabled": True}
+        assert saved["status"]["phase"] == "idle"
+        assert saved["status"]["protected_revision"] == 0
+        assert saved["status"]["error"] is None
+        assert saved["restore_point"] == {"revision": 5}
+    finally:
+        store.close()

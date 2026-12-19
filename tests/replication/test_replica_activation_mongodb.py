@@ -23,7 +23,7 @@ from tgdrive.replication.replica_activation import (
     prepare_activation,
 )
 from tgdrive.replication.replica_settings import collect_credentials
-from tgdrive.replication.replica_state import read_private, remap_catalog
+from tgdrive.replication.replica_state import read_private
 from tgdrive.settings.managed_settings import (
     ManagedClient,
     ManagedDocument,
@@ -154,6 +154,10 @@ def deployment(tmp_path):
                 {"_id": identity, "document": value},
                 upsert=True,
             )
+        from tgdrive.recovery.recovery_file import capture_database
+        from tgdrive.recovery.staged_snapshot import stage_snapshot
+
+        database = capture_database(backend)
         backend.write(
             backend.db.jobs,
             "insert_one",
@@ -171,9 +175,34 @@ def deployment(tmp_path):
         )
         credentials = collect_credentials(settings, SimpleNamespace(mongo=backend))
         credentials["bot_tokens"] = [NEW_BOT]
-        recovered = remap_catalog(old, NEW, {"101": 1101, "102": 1102})
+        from bson import json_util
+
+        envelope = {
+            "format": "tgdrive-backup",
+            "version": 2,
+            "complete": True,
+            "created_at": "2026-10-28T10:00:00Z",
+            "database": database,
+            "replica": {"channel": NEW, "messages": {"101": 1101, "102": 1102}},
+            "credentials": credentials,
+        }
+        staging = settings.resolved_data_dir / "recovery-staging" / "deployment"
+        staging.mkdir(parents=True, exist_ok=True, mode=0o700)
+        source_json = staging / "snapshot.json"
+        source_json.write_text(json_util.dumps(envelope), encoding="utf-8")
+        index = stage_snapshot(source_json, staging / "snapshot.sqlite")
         candidate = {
-            "catalog": recovered,
+            "catalog": {
+                "schema_version": old["schema_version"],
+                "drive_id": old["drive_id"],
+                "revision": old["revision"],
+                "backed_up_revision": old["backed_up_revision"],
+                "storage_channel_id": NEW,
+            },
+            "staged": {
+                "path": index.path.relative_to(settings.resolved_data_dir).as_posix(),
+                "sha256": index.digest,
+            },
             "credentials": credentials,
             "complete": True,
             "token": BACKUP_BOT,
@@ -206,7 +235,9 @@ def test_live_mongo_catalog_preferences_and_credentials_commit_together(deployme
     assert apply_activation(pending, row.backend)
     store = MongoStore(row.backend)
     payload = store.export()
-    assert payload == row.candidate["catalog"]
+    assert payload["storage_channel_id"] == NEW
+    assert payload["drive_id"] == row.original["drive_id"]
+    assert payload["revision"] == row.original["revision"]
     file = store.get_file(node_path(row.item))
     assert file["message_id"] == 1101
     assert [part["message_id"] for part in file["parts"]] == [1101, 1102]
@@ -331,9 +362,39 @@ def test_live_mongo_lost_commit_reply_reuses_marker_and_preserves_later_revision
 
 
 def test_live_mongo_foreign_or_changed_catalog_cannot_be_overwritten(deployment):
+    from bson import json_util
+
+    from tgdrive.recovery.recovery_file import capture_database
+    from tgdrive.recovery.staged_snapshot import stage_snapshot
+
     row = deployment
+    foreign_db = capture_database(row.backend)
+    foreign_db["jobs"] = []
+    foreign_db["catalog"][0]["drive_id"] = "different-drive"
+    staging = row.settings.resolved_data_dir / "recovery-staging" / "foreign"
+    staging.mkdir(parents=True, exist_ok=True, mode=0o700)
+    source_json = staging / "snapshot.json"
+    source_json.write_text(
+        json_util.dumps(
+            {
+                "format": "tgdrive-backup",
+                "version": 2,
+                "complete": True,
+                "created_at": "2026-10-28T10:00:00Z",
+                "database": foreign_db,
+                "replica": {"channel": NEW, "messages": {"101": 1101, "102": 1102}},
+                "credentials": row.candidate["credentials"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    index = stage_snapshot(source_json, staging / "snapshot.sqlite")
     foreign = copy.deepcopy(row.candidate)
     foreign["catalog"]["drive_id"] = "different-drive"
+    foreign["staged"] = {
+        "path": index.path.relative_to(row.settings.resolved_data_dir).as_posix(),
+        "sha256": index.digest,
+    }
     with pytest.raises(ActivationError, match="different drive"):
         prepare_activation(row.settings, foreign)
     prepare_activation(row.settings, row.candidate)
@@ -350,7 +411,16 @@ def test_live_mongo_foreign_or_changed_catalog_cannot_be_overwritten(deployment)
 def test_live_mongo_same_channel_database_recovery_preserves_share_secret(deployment):
     row = deployment
     original = copy.deepcopy(row.candidate)
-    original["catalog"] = copy.deepcopy(row.original)
+    original["catalog"] = {
+        key: row.original[key]
+        for key in (
+            "schema_version",
+            "drive_id",
+            "revision",
+            "backed_up_revision",
+            "storage_channel_id",
+        )
+    }
     prepare_activation(row.settings, original)
     active = effective_settings(row.settings)
     assert active.storage_channel == OLD
@@ -369,13 +439,13 @@ def test_live_mongo_unified_file_restores_durable_state_without_replaying_work(
     deployment, monkeypatch, interrupted
 ):
     from argon2 import PasswordHasher
-    from bson import Binary
+    from bson import Binary, json_util
     from pymongo.synchronous.collection import Collection
 
     from tgdrive.recovery.mongo_backup import COLLECTIONS
-    from tgdrive.recovery.recovery_file import capture_database, snapshot_catalog
+    from tgdrive.recovery.recovery_file import capture_database
+    from tgdrive.recovery.staged_snapshot import stage_snapshot
     from tgdrive.replication.replica_settings import credentials_from_snapshot
-    from tgdrive.replication.replica_state import decode_bundle, encode_bundle
 
     row = deployment
     backend = row.backend
@@ -418,26 +488,33 @@ def test_live_mongo_unified_file_restores_durable_state_without_replaying_work(
     )
     before = {name: list(backend.db[name].find({})) for name in COLLECTIONS}
     database = capture_database(backend)
-    original = snapshot_catalog(database)
-    payload = {
-        "database": database,
-        "catalog": original,
-        "replica_catalog": remap_catalog(
-            original, -100555666, {"101": 2101, "102": 2102}
-        ),
-        "credentials": credentials_from_snapshot(row.settings, database),
-        "created_at": "2026-10-28T10:00:00Z",
-        "recovery_token": BACKUP_BOT,
-    }
-    restored_file = decode_bundle(
-        encode_bundle(payload, row.candidate["key"]), row.candidate["key"]
+    credentials = dict(
+        credentials_from_snapshot(row.settings, database),
+        bot_tokens=[NEW_BOT],
     )
+    envelope = {
+        "format": "tgdrive-backup",
+        "version": 2,
+        "complete": True,
+        "created_at": "2026-10-28T10:00:00Z",
+        "database": database,
+        "replica": {"channel": NEW, "messages": {"101": 1101, "102": 1102}},
+        "credentials": credentials,
+    }
+    staging = row.settings.resolved_data_dir / "recovery-staging" / "unified"
+    staging.mkdir(parents=True, exist_ok=True, mode=0o700)
+    source_json = staging / "snapshot.json"
+    source_json.write_text(json_util.dumps(envelope), encoding="utf-8")
+    index = stage_snapshot(source_json, staging / "snapshot.sqlite")
     candidate = copy.deepcopy(row.candidate)
     candidate.update(
-        database=restored_file["database"],
         backup_config={"channel": -100555666, "token": BACKUP_BOT},
+        credentials=credentials,
+        staged={
+            "path": index.path.relative_to(row.settings.resolved_data_dir).as_posix(),
+            "sha256": index.digest,
+        },
     )
-    candidate["credentials"] = dict(restored_file["credentials"], bot_tokens=[NEW_BOT])
     prepare_activation(row.settings, candidate)
     active = effective_settings(row.settings)
     original_replace = Collection.replace_one
@@ -463,7 +540,10 @@ def test_live_mongo_unified_file_restores_durable_state_without_replaying_work(
         assert {name: list(backend.db[name].find({})) for name in COLLECTIONS} == before
     assert apply_activation(active, backend)
     reopened = MongoStore(backend)
-    assert reopened.export() == candidate["catalog"]
+    assert reopened.storage_channel_id == NEW
+    assert [
+        part["message_id"] for part in reopened.get_file(node_path(row.item))["parts"]
+    ] == [1101, 1102]
     assert all(
         reopened.authorize_file(node_path(row.item), token) for token in row.tokens
     )

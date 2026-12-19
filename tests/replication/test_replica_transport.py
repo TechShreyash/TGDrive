@@ -11,6 +11,7 @@ import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -1145,12 +1146,46 @@ async def test_download_only_pinned_capsule_into_private_exclusive_path(tmp_path
     native.pins[BACKUP] = 901
     target = tmp_path / "recovery.tgdb"
     assert await transport.download(BACKUP, None, target) == 901
+    full_channel_calls = [
+        request
+        for request in native.requests
+        if isinstance(request, functions.channels.GetFullChannelRequest)
+    ]
+    assert len(full_channel_calls) == 1
     assert target.read_bytes() == native.body
     assert target.stat().st_mode & 0o777 == 0o600
     with pytest.raises(ReplicaTransportError) as error:
         await transport.download(BACKUP, 901, target)
     assert error.value.code == "REPLICA_LOCAL_EXISTS"
     assert target.read_bytes() == native.body
+
+
+@pytest.mark.asyncio
+async def test_unpinned_download_rejects_incomplete_or_mismatched_channel_details(
+    tmp_path, monkeypatch
+):
+    transport, native = await started()
+    native.messages[BACKUP, 901] = message(
+        901, BACKUP, document(len(native.body), BACKUP_NAME)
+    )
+    native.pins[BACKUP] = 901
+    original = type(native).__call__
+
+    async def wrong_channel(self, request):
+        result = await original(self, request)
+        if isinstance(request, functions.channels.GetFullChannelRequest):
+            cast(Any, result).full_chat.id = utils.resolve_id(MAIN)[0]
+        return result
+
+    monkeypatch.setattr(type(native), "__call__", wrong_channel)
+    target = tmp_path / "recovery.tgdb"
+    try:
+        with pytest.raises(ReplicaTransportError) as error:
+            await transport.download(BACKUP, None, target)
+        assert error.value.code == "REPLICA_CHANNEL_UNVERIFIED"
+        assert not target.exists()
+    finally:
+        await transport.close()
 
 
 @pytest.mark.asyncio

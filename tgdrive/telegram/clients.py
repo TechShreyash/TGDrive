@@ -1256,23 +1256,15 @@ class Client:
     ) -> tuple[str, str] | None:
         """Read current retention, privacy and bot rights without changing messages."""
         from tgdrive.telegram.channel_state import (
+            fetch_channel_state,
             storage_bot_rights_problem,
             storage_channel_problem,
         )
 
-        peer = await self.native.get_input_entity(channel)
-        input_channel = utils.get_input_channel(peer)
-        assert input_channel is not None
-        result = await self.native(
-            functions.channels.GetFullChannelRequest(input_channel)
+        chat, full_chat = await fetch_channel_state(self.native, channel)
+        return storage_channel_problem(chat, full_chat) or storage_bot_rights_problem(
+            chat, require_pin=require_pin
         )
-        chat = next(
-            (item for item in result.chats if utils.get_peer_id(item) == channel),
-            None,
-        )
-        return storage_channel_problem(
-            chat, result.full_chat
-        ) or storage_bot_rights_problem(chat, require_pin=require_pin)
 
     async def pin_message(
         self, channel: int, message_id: int, *, silent: bool = True

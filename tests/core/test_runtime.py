@@ -1262,3 +1262,68 @@ def test_check_upload_allowed_enforces_drive_mode_precedence(tmp_path, mongo_bac
         runtime._check_upload_allowed()
     assert restart.value.code == "DATABASE_RESTORE_RESTART_REQUIRED"
     assert restart.value.status == 409
+
+
+@pytest.mark.asyncio
+async def test_runtime_start_delegates_activation_and_avoids_verify_lineage_monkeypatch(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from tgdrive.replication.replica import ChannelReplica
+
+    config = settings(tmp_path)
+    config.resolved_data_dir.mkdir(parents=True)
+    store = new_store(config.resolved_data_dir / "drive")
+    pool = FakePool()
+    runtime = Runtime(config, pool=cast(ClientPool, pool))
+    runtime.remote = cast(RemoteClient, FakeRemote())
+    monkeypatch.setattr(runtime.backup, "restore", AsyncMock(return_value=store))
+    monkeypatch.setattr(runtime.backup, "start", lambda _store: None)
+    monkeypatch.setattr(runtime.backup, "stop", AsyncMock())
+    completed: list[bool] = []
+    monkeypatch.setattr(
+        ChannelReplica,
+        "complete_activation",
+        lambda self: completed.append(True),
+        raising=False,
+    )
+    monkeypatch.setattr(runtime_module, "build_bot_mode_client", lambda _settings: None)
+    try:
+        await runtime.start()
+        assert completed == [True]
+        assert (
+            getattr(runtime.backup.verify_lineage, "__func__", None)
+            is MongoProtection.verify_lineage
+        )
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.asyncio
+async def test_mongo_protection_verify_lineage_enforces_replica_block_and_channel(
+    tmp_path: Path, mongo_backend
+) -> None:
+    from tgdrive.settings.managed_settings import SettingsProblem
+
+    config = settings(tmp_path)
+    store = new_store(config.resolved_data_dir / "drive")
+    verify_channel = AsyncMock()
+    protection = MongoProtection(
+        config,
+        cast(ClientPool, FakePool()),
+        mongo_backend,
+        verify_channel=verify_channel,
+    )
+    calls: list[str] = []
+    protection.check_upload_allowed = lambda store: calls.append("check_upload_allowed")
+    protection.replica = cast(Any, SimpleNamespace(blocked=True))
+
+    with pytest.raises(SettingsProblem, match="paused Telegram changes") as paused:
+        await protection.verify_lineage(store)
+    assert paused.value.status == 409
+    verify_channel.assert_not_awaited()
+    assert calls == []
+
+    protection.replica = cast(Any, SimpleNamespace(blocked=False))
+    await protection.verify_lineage(store)
+    verify_channel.assert_awaited_once()
+    assert calls == ["check_upload_allowed"]

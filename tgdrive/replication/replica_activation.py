@@ -48,7 +48,7 @@ from tgdrive.storage.store import ROOT_ID, SCHEMA_VERSION
 
 MANIFEST = "channel-activation.json"
 _MAX_STAGED_PATH_BYTES = 4096
-_PHASES = {"prepared", "preserved", "installing", "catalog", "configured", "applied"}
+_PHASES = {"prepared", "preserved", "installing", "applied"}
 _MONGO_DOMAIN = ("nodes", "shares", "operations", "deletions", "preparations")
 _MONGO_ARCHIVE = (
     *_MONGO_DOMAIN,
@@ -64,6 +64,26 @@ _MONGO_ARCHIVE = (
 class ActivationError(SettingsProblem):
     def __init__(self, detail, *, code="RECOVERY_ACTIVATION_FAILED"):
         super().__init__(detail, code=code, status=409)
+
+
+def legacy_recovery_record_error() -> ActivationError:
+    return ActivationError(
+        "This pending recovery record uses an obsolete V1 inline format. "
+        "Re-inspect the recovery channel or re-import a V2 recovery snapshot "
+        "before activating.",
+        code="LEGACY_RECOVERY_RECORD",
+    )
+
+
+def is_legacy_inline_candidate(candidate: object) -> bool:
+    """Return True when a recovery candidate uses the removed V1 inline format."""
+    return isinstance(candidate, dict) and (
+        "database" in candidate
+        or (
+            "staged" not in candidate
+            and ("catalog" in candidate or "complete" in candidate)
+        )
+    )
 
 
 def _resource_error(reason):
@@ -282,7 +302,11 @@ def _normalized_credentials(settings, catalog, credentials):
 
 def _candidate(settings, candidate):
     try:
-        if not isinstance(candidate, dict) or candidate.get("complete") is not True:
+        if not isinstance(candidate, dict):
+            raise ValueError
+        if is_legacy_inline_candidate(candidate):
+            raise legacy_recovery_record_error()
+        if candidate.get("complete") is not True:
             raise ValueError
         catalog = candidate["catalog"]
         if (
@@ -295,31 +319,19 @@ def _candidate(settings, candidate):
             or catalog["storage_channel_id"] >= 0
         ):
             raise ValueError
-        staged = None
-        if "staged" in candidate:
-            if "database" in candidate:
-                raise ValueError("Recovery candidate contains two database sources")
-            staged = _staged_source(settings, candidate["staged"])
-            if catalog != _staged_catalog(staged, catalog["storage_channel_id"]):
-                raise ValueError("Staged recovery metadata does not match its index")
-            with closing(staged.records("settings")) as rows:
-                check_recovery_key(settings, {"settings": rows})
-            with closing(staged.records("jobs")) as rows:
-                for row in rows:
-                    _history([row])
-        else:
-            PortableCatalog.validate_payload(catalog)
+        staged = _staged_source(settings, candidate["staged"])
+        if catalog != _staged_catalog(staged, catalog["storage_channel_id"]):
+            raise ValueError("Staged recovery metadata does not match its index")
+        with closing(staged.records("settings")) as rows:
+            check_recovery_key(settings, {"settings": rows})
+        with closing(staged.records("jobs")) as rows:
+            for row in rows:
+                _history([row])
         catalog = copy.deepcopy(catalog)
-        # Never restore source-channel mutation receipts, including preparation
-        # request IDs which could accidentally replay from an old browser tab.
-        if staged is None:
-            catalog["operations"] = []
-            catalog["deletions"] = []
-            catalog.pop("folder_preparations", None)
         credentials = _normalized_credentials(
             settings, catalog, candidate["credentials"]
         )
-        if staged is not None and credentials != _normalized_credentials(
+        if credentials != _normalized_credentials(
             settings, catalog, staged.header["credentials"]
         ):
             raise ValueError("Staged recovery credentials do not match its index")
@@ -333,12 +345,8 @@ def _candidate(settings, candidate):
             "complete": True,
             "token": token,
             "key": key.lower(),
+            "staged": copy.deepcopy(candidate["staged"]),
         }
-        if staged is not None:
-            result["staged"] = copy.deepcopy(candidate["staged"])
-        if "database" in candidate:
-            result["database"] = _database(candidate["database"], catalog)
-            check_recovery_key(settings, result["database"])
         if "backup_config" in candidate:
             config = candidate["backup_config"]
             if (
@@ -368,8 +376,6 @@ def _candidate(settings, candidate):
 
 def check_recovery_key(settings, database):
     """A capsule key never rotates the deployment's encrypted-file key."""
-    if database is None:
-        return  # Version-1 catalog-only activations contain legacy plaintext parts.
     from tgdrive.core.encryption import fingerprint
 
     expected = next(
@@ -385,52 +391,6 @@ def check_recovery_key(settings, database):
             "ENCRYPTION_KEY does not match the recovered drive. Restore the original "
             "deployment key before recovery; no catalog or settings were replaced."
         )
-
-
-def _database(records, catalog):
-    from tgdrive.recovery.recovery_file import sanitize_database, snapshot_catalog
-    from tgdrive.replication.replica_state import files_in, parts_in, remap_catalog
-
-    records = sanitize_database(records)
-    source = snapshot_catalog(records)
-    if (source["drive_id"], source["revision"]) != (
-        catalog["drive_id"],
-        catalog["revision"],
-    ):
-        raise ValueError(
-            "Recovery database and catalog describe different restore points"
-        )
-    originals = {node["id"]: node for node in files_in(source)}
-    restored = {node["id"]: node for node in files_in(catalog)}
-    if set(originals) != set(restored):
-        raise ValueError("Recovery database and catalog contain different files")
-    mapping = {}
-    for identity, node in originals.items():
-        for before, after in zip(
-            parts_in(node), parts_in(restored[identity]), strict=True
-        ):
-            message, replacement = str(before["message_id"]), after["message_id"]
-            if message in mapping and mapping[message] != replacement:
-                raise ValueError("Conflicting recovery database location")
-            mapping[message] = replacement
-    if len(set(mapping.values())) != len(mapping):
-        raise ValueError("Duplicate recovery database destination")
-    expected = remap_catalog(source, catalog["storage_channel_id"], mapping)
-    expected.pop("folder_preparations", None)
-    if expected != catalog:
-        raise ValueError("Recovery database and catalog contain different metadata")
-    for name in (
-        "sessions",
-        "identities",
-        "operations",
-        "deletions",
-        "preparations",
-        "receipts",
-        "backups",
-    ):
-        records[name] = []
-    records["jobs"] = _history(records["jobs"])
-    return records
 
 
 def _history(rows):
@@ -536,6 +496,10 @@ def _load(settings):
     try:
         with private_reader(path) as source:
             value = read_legacy_value(source)
+        if isinstance(value, dict) and is_legacy_inline_candidate(
+            value.get("candidate")
+        ):
+            raise legacy_recovery_record_error()
         if (
             not isinstance(value, dict)
             or set(value)
@@ -586,10 +550,10 @@ def _load(settings):
             "Pending activation could not fit available memory"
         ) from None
     except Exception as error:
-        if (
-            isinstance(error, ActivationError)
-            and error.code == "ACTIVATION_RESOURCE_LIMIT"
-        ):
+        if isinstance(error, ActivationError) and error.code in {
+            "ACTIVATION_RESOURCE_LIMIT",
+            "LEGACY_RECOVERY_RECORD",
+        }:
             raise
         raise ActivationError(
             "The private activation record is invalid. Preserve it and repeat "
@@ -772,23 +736,6 @@ def _preserve(settings, value, backend):
     return archive
 
 
-def _inline_nodes(catalog, database):
-    # Legacy inline candidates are admission-bounded; keep catalog ID rebasing.
-    positions = {
-        row["_id"]: {
-            field: row[field]
-            for field in ("video_progress", "pdf_progress")
-            if field in row
-        }
-        for row in (database or {}).get("nodes", [])
-        if "video_progress" in row or "pdf_progress" in row
-    }
-    for node in PortableCatalog.mongo_nodes(catalog):
-        if node["_id"] in positions:
-            node.update(positions[node["_id"]])
-        yield node
-
-
 def _database_nodes(rows):
     from tgdrive.storage.reader_progress import validate_progress_state
 
@@ -841,40 +788,30 @@ def _insert_rows(collection, rows, session):
 
 
 def _apply_mongo(settings, value, backend):
+    from argon2 import PasswordHasher
+
+    from tgdrive.transfers.task_history_index import HISTORY_INDEX
+
     candidate = value["candidate"]
     desired = _document(candidate["credentials"], value["settings_revision"] + 1)
     connection_document = json.loads(desired.private_bytes())
-    database = candidate.get("database")
-    staged = (
-        _staged_source(settings, candidate["staged"]) if "staged" in candidate else None
-    )
-    full_database = database is not None or staged is not None
+    staged = _staged_source(settings, candidate["staged"])
 
     def rows(name):
-        if staged is not None:
-            with closing(staged.records(name)) as source:
-                for row in source:
-                    if name == "jobs":
-                        yield from _history([row])
-                    elif name == "shares":
-                        yield dict(row, _id=row["id"])
-                    else:
-                        yield row
-        else:
-            assert database is not None
-            yield from database[name]
+        with closing(staged.records(name)) as source:
+            for row in source:
+                if name == "jobs":
+                    yield from _history([row])
+                elif name == "shares":
+                    yield dict(row, _id=row["id"])
+                else:
+                    yield row
 
-    owner_hash = None
-    if full_database:
-        from argon2 import PasswordHasher
-
-        owner_hash = (
-            settings.admin_password_hash.get_secret_value()
-            if settings.admin_password_hash
-            else PasswordHasher().hash(settings.admin_password.get_secret_value())
-        )
-
-    from tgdrive.transfers.task_history_index import HISTORY_INDEX
+    owner_hash = (
+        settings.admin_password_hash.get_secret_value()
+        if settings.admin_password_hash
+        else PasswordHasher().hash(settings.admin_password.get_secret_value())
+    )
 
     def replace(session):
         backend.fence(session)
@@ -919,36 +856,17 @@ def _apply_mongo(settings, value, backend):
         )
         if settings_digest != value["settings_sha256"]:
             raise ActivationError("Connection settings changed; nothing was replaced.")
-        if full_database:
-            for name in ("settings", "sessions", "identities"):
-                backend.db[name].delete_many({}, session=session)
-            _insert_rows(backend.db.settings, rows("settings"), session)
+        for name in ("settings", "sessions", "identities"):
+            backend.db[name].delete_many({}, session=session)
+        _insert_rows(backend.db.settings, rows("settings"), session)
         for name in (*_MONGO_DOMAIN, "jobs", "receipts", "bot_folders", "backups"):
             backend.db[name].delete_many({}, session=session)
         backend.db.runtime.delete_one({"_id": HISTORY_INDEX}, session=session)
-        if full_database:
-            for name in ("jobs", "bot_folders"):
-                _insert_rows(backend.db[name], rows(name), session)
-        nodes = (
-            _staged_nodes(staged, candidate["catalog"]["storage_channel_id"])
-            if staged is not None
-            else _inline_nodes(candidate["catalog"], database)
-        )
+        for name in ("jobs", "bot_folders"):
+            _insert_rows(backend.db[name], rows(name), session)
+        nodes = _staged_nodes(staged, candidate["catalog"]["storage_channel_id"])
         _insert_rows(backend.db.nodes, nodes, session)
-        shares = (
-            rows("shares")
-            if staged is not None
-            else (
-                dict(row, _id=row["id"])
-                for row in candidate["catalog"].get("shares", [])
-            )
-        )
-        _insert_rows(backend.db.shares, shares, session)
-        counters = (
-            staged.counters
-            if staged is not None
-            else PortableCatalog.counters(candidate["catalog"])
-        )
+        _insert_rows(backend.db.shares, rows("shares"), session)
         metadata = {
             "_id": "catalog",
             "schema_version": SCHEMA_VERSION,
@@ -958,7 +876,7 @@ def _apply_mongo(settings, value, backend):
             "storage_channel_id": candidate["catalog"]["storage_channel_id"],
             "generation": (before or {}).get("generation", 0) + 1,
             "replica_activation_id": value["id"],
-            **counters,
+            **staged.counters,
         }
         backend.db.catalog.replace_one(
             {"_id": "catalog"}, metadata, upsert=True, session=session
@@ -982,30 +900,24 @@ def _apply_mongo(settings, value, backend):
                 session=session,
             )
         bootstrap = backend.db.settings.find_one({"_id": "bootstrap"}, session=session)
-        if full_database and bootstrap is None:
+        if bootstrap is None:
             bootstrap = {"_id": "bootstrap", "document": {}}
-        if bootstrap:
-            bootstrap["document"].update(
-                {
-                    "STORAGE_CHANNEL": metadata["storage_channel_id"],
-                    "SESSION_SECRET": candidate["credentials"]["session_secret"],
-                }
-            )
-            if full_database:
-                bootstrap["document"].update(
-                    {
-                        "API_ID": desired.api_id,
-                        "API_HASH": desired.api_hash.get_secret_value(),
-                        "BOT_TOKENS": ",".join(candidate["credentials"]["bot_tokens"]),
-                        "STRING_SESSIONS": "",
-                        "MAIN_BOT_TOKEN": None,  # nosec B105 - token reset
-                        "ADMIN_PASSWORD_HASH": owner_hash,
-                    }
-                )
-                bootstrap["document"].pop("ADMIN_PASSWORD", None)
-            backend.db.settings.replace_one(
-                {"_id": "bootstrap"}, bootstrap, upsert=True, session=session
-            )
+        bootstrap["document"].update(
+            {
+                "STORAGE_CHANNEL": metadata["storage_channel_id"],
+                "SESSION_SECRET": candidate["credentials"]["session_secret"],
+                "API_ID": desired.api_id,
+                "API_HASH": desired.api_hash.get_secret_value(),
+                "BOT_TOKENS": ",".join(candidate["credentials"]["bot_tokens"]),
+                "STRING_SESSIONS": "",
+                "MAIN_BOT_TOKEN": None,  # nosec B105 - token reset
+                "ADMIN_PASSWORD_HASH": owner_hash,
+            }
+        )
+        bootstrap["document"].pop("ADMIN_PASSWORD", None)
+        backend.db.settings.replace_one(
+            {"_id": "bootstrap"}, bootstrap, upsert=True, session=session
+        )
 
     backend.transaction(replace)
     with backend._settings_lock:
@@ -1034,34 +946,23 @@ def apply_activation(settings, mongo_backend=None):
             "The configured recovery database is unavailable; no fallback was "
             "attempted."
         )
-    if value["phase"] == "prepared":
+    if value["phase"] in {"prepared", "preserved"}:
         _check_connections(settings, value)
         if _source(settings, mongo_backend) != value["expected"]:
             raise ActivationError(
                 "Local metadata changed after recovery was prepared; nothing was "
                 "replaced."
             )
-        _preserve(settings, value, mongo_backend)
-        value["phase"] = "preserved"
-        _write(settings, value)
-    if value["phase"] == "preserved":
-        _check_connections(settings, value)
-        if _source(settings, mongo_backend) != value["expected"]:
-            raise ActivationError(
-                "Local metadata changed during recovery preparation; nothing was "
-                "replaced."
-            )
+        if value["phase"] == "prepared":
+            _preserve(settings, value, mongo_backend)
+            value["phase"] = "preserved"
+            _write(settings, value)
         # This durable boundary authorizes replay after an interrupted MongoDB
         # transaction, with the previous state preserved above.
         value["phase"] = "installing"
         _write(settings, value)
     if value["phase"] == "installing":
         _apply_mongo(settings, value, mongo_backend)
-        value["phase"] = "catalog"
+        value["phase"] = "applied"
         _write(settings, value)
-    if value["phase"] == "catalog":
-        value["phase"] = "configured"
-        _write(settings, value)
-    value["phase"] = "applied"
-    _write(settings, value)
     return True

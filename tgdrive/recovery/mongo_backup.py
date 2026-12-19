@@ -141,9 +141,18 @@ def check_restore_destination(backend, *, allow_pristine=False, session=None):
 class MongoProtection:
     """Cloud commits protect normal work; Telegram copies run independently."""
 
-    def __init__(self, settings, pool, backend, *, remaining_staging_bytes=None):
+    def __init__(
+        self,
+        settings,
+        pool,
+        backend,
+        *,
+        remaining_staging_bytes=None,
+        verify_channel=None,
+    ):
         self.settings, self.pool, self.backend = settings, pool, backend
         self._remaining_staging_bytes = remaining_staging_bytes or (lambda: 0)
+        self._verify_channel = verify_channel
         self.replica: ChannelReplica | None = None
         self._stop = asyncio.Event()
         self._task = None
@@ -280,6 +289,15 @@ class MongoProtection:
         self.check_local_binding(store)
 
     async def verify_lineage(self, store):
+        replica = self.replica
+        if replica is not None and await owned_worker(lambda: replica.blocked):
+            from tgdrive.settings.managed_settings import SettingsProblem
+
+            raise SettingsProblem(
+                "Channel recovery has paused Telegram changes.", status=409
+            )
+        if self._verify_channel is not None:
+            await self._verify_channel()
         await asyncio.to_thread(self.check_upload_allowed, store)
 
     async def ensure_revision(self, store, required_revision):

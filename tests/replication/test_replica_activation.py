@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -90,7 +91,7 @@ def _apply(settings):
     return apply_activation(settings, for_settings(settings))
 
 
-def candidate(payload):
+def inline_candidate(payload):
     value = copy.deepcopy(payload)
     value["storage_channel_id"] = NEW
     for node in value["root"]["children"].values():
@@ -129,6 +130,130 @@ def candidate(payload):
     }
 
 
+def staged_candidate(
+    settings,
+    payload=None,
+    *,
+    database=None,
+    credentials=None,
+    jobs=(),
+    backup_config=None,
+    channel=NEW,
+    tag="case",
+):
+    from tgdrive.core.encryption import key_record
+    from tgdrive.recovery.mongo_backup import COLLECTIONS
+    from tgdrive.recovery.recovery_file import sanitize_database
+    from tgdrive.recovery.staged_snapshot import stage_snapshot
+
+    raw_payload = copy.deepcopy(payload) if payload is not None else catalog(settings)
+    value = inline_candidate(raw_payload)
+    value["catalog"]["storage_channel_id"] = channel
+    if credentials is not None:
+        value["credentials"] = credentials
+    if backup_config is not None:
+        value["backup_config"] = backup_config
+    if database is not None:
+        snapshot = copy.deepcopy(database)
+    elif payload is None:
+        backend = cast(Backend, for_settings(settings))
+        snapshot = {
+            name: copy.deepcopy(backend.data.get(name, [])) for name in COLLECTIONS
+        }
+        snapshot["jobs"] = []
+        snapshot["settings"].append(key_record(settings.encryption_key))
+        if snapshot.get("catalog"):
+            snapshot["catalog"][0]["drive_id"] = value["catalog"]["drive_id"]
+            snapshot["catalog"][0]["revision"] = value["catalog"]["revision"]
+            snapshot["catalog"][0]["backed_up_revision"] = value["catalog"][
+                "backed_up_revision"
+            ]
+    else:
+        raw_data = Backend(raw_payload).data
+        snapshot = {name: raw_data.get(name, []) for name in COLLECTIONS}
+        snapshot["jobs"] = []
+        snapshot["settings"].append(key_record(settings.encryption_key))
+    snapshot = sanitize_database(snapshot)
+    if jobs:
+        snapshot["jobs"] = list(jobs)
+    file_id = next(
+        (row["_id"] for row in snapshot.get("nodes", []) if row["kind"] == "file"),
+        None,
+    )
+    if file_id is not None:
+        snapshot["operations"] = [
+            {
+                "_id": "old-operation",
+                "operation_id": "old-operation",
+                "node_id": file_id,
+            }
+        ]
+    messages = {}
+    for row in snapshot.get("nodes", []):
+        if row.get("kind") == "file":
+            if row.get("message_id") is not None:
+                messages[str(row["message_id"])] = row["message_id"] + 1000
+            for part in row.get("parts") or ():
+                if part.get("message_id") is not None:
+                    messages[str(part["message_id"])] = part["message_id"] + 1000
+    envelope = {
+        "format": "tgdrive-backup",
+        "version": 2,
+        "complete": True,
+        "created_at": "2026-10-28T10:00:00Z",
+        "database": snapshot,
+        "replica": {"channel": channel, "messages": messages},
+        "credentials": value["credentials"],
+    }
+    directory = settings.resolved_data_dir / "recovery-staging" / tag
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    source = directory / "snapshot.json"
+    staged_path = directory / "snapshot.sqlite"
+    if staged_path.exists():
+        staged_path.unlink()
+    source.write_text(json_util.dumps(envelope), encoding="utf-8")
+    index = stage_snapshot(source, staged_path)
+    value["catalog"] = {
+        name: value["catalog"][name]
+        for name in (
+            "schema_version",
+            "drive_id",
+            "revision",
+            "backed_up_revision",
+            "storage_channel_id",
+        )
+    }
+    value["staged"] = {
+        "path": index.path.relative_to(settings.resolved_data_dir).as_posix(),
+        "sha256": index.digest,
+    }
+    value["file_count"] = index.file_count
+    value["total_bytes"] = index.total_bytes
+    return value, index
+
+
+def candidate(
+    settings,
+    payload=None,
+    *,
+    database=None,
+    credentials=None,
+    backup_config=None,
+    channel=NEW,
+    tag="case",
+):
+    value, _index = staged_candidate(
+        settings,
+        payload=payload,
+        database=database,
+        credentials=credentials,
+        backup_config=backup_config,
+        channel=channel,
+        tag=tag,
+    )
+    return value
+
+
 def installed(settings):
     store = MongoStore(for_settings(settings))
     try:
@@ -141,7 +266,7 @@ def test_prepare_preserves_live_mongo_catalog_and_archives_replaced_state(settin
     before = catalog(settings)
     backend = cast(Backend, for_settings(settings))
     original_jobs = copy.deepcopy(backend.data["jobs"])
-    source = candidate(before)
+    source = candidate(settings, before)
     identity = prepare_activation(settings, source)
     assert installed(settings) == before
     assert (settings.resolved_data_dir / MANIFEST).stat().st_mode & 0o777 == 0o600
@@ -169,7 +294,7 @@ def test_prepare_preserves_live_mongo_catalog_and_archives_replaced_state(settin
 
 def test_apply_replays_after_catalog_swap_before_manifest_update(settings, monkeypatch):
     before = catalog(settings)
-    prepare_activation(settings, candidate(before))
+    prepare_activation(settings, candidate(settings, before))
     import tgdrive.replication.replica_activation as module
 
     original = module._write
@@ -177,7 +302,7 @@ def test_apply_replays_after_catalog_swap_before_manifest_update(settings, monke
 
     def crash(config, value):
         nonlocal once
-        if once and value["phase"] == "catalog":
+        if once and value["phase"] == "applied":
             once = False
             raise OSError("synthetic power loss")
         return original(config, value)
@@ -199,9 +324,9 @@ def test_changed_catalog_and_foreign_nonempty_drive_are_never_overwritten(settin
     other = copy.deepcopy(before)
     other["drive_id"] = "another-drive"
     with pytest.raises(ActivationError, match="different drive"):
-        prepare_activation(settings, candidate(other))
+        prepare_activation(settings, candidate(settings, other))
     assert not (settings.resolved_data_dir / MANIFEST).exists()
-    prepare_activation(settings, candidate(before))
+    prepare_activation(settings, candidate(settings, before))
     store = MongoStore(for_settings(settings))
     store.create_folder("/", "Added after inspection")
     store.close()
@@ -213,7 +338,7 @@ def test_changed_catalog_and_foreign_nonempty_drive_are_never_overwritten(settin
 
 def test_applied_settings_keep_newer_connections_and_never_reinstall_catalog(settings):
     before = catalog(settings)
-    prepare_activation(settings, candidate(before))
+    prepare_activation(settings, candidate(settings, before))
     _apply(settings)
     current = read_document(settings.resolved_data_dir)
     assert current is not None
@@ -271,7 +396,7 @@ def test_applied_settings_keep_newer_connections_and_never_reinstall_catalog(set
 )
 def test_invalid_activation_never_writes_or_leaks_credentials(settings, change):
     before = catalog(settings)
-    value = candidate(before)
+    value = candidate(settings, before)
     for field, replacement in change.items():
         if field == "credentials":
             value[field].update(replacement)
@@ -287,12 +412,11 @@ def test_invalid_activation_never_writes_or_leaks_credentials(settings, change):
 
 def test_pending_conflict_and_corrupt_manifest_preserve_original_intent(settings):
     before = catalog(settings)
-    value = candidate(before)
+    value = candidate(settings, before)
     prepare_activation(settings, value)
     path = settings.resolved_data_dir / MANIFEST
     original = path.read_bytes()
-    different = copy.deepcopy(value)
-    different["catalog"]["storage_channel_id"] -= 1
+    different = candidate(settings, before, channel=NEW - 1, tag="different")
     with pytest.raises(ActivationError, match="pending"):
         prepare_activation(settings, different)
     assert path.read_bytes() == original
@@ -427,12 +551,13 @@ def mongo_settings(settings, monkeypatch):
     monkeypatch.setattr(mongo, "configure", lambda *_args, **_kwargs: backend)
     monkeypatch.setattr(mongo, "for_settings", lambda _settings: backend)
     monkeypatch.setattr(mongo, "for_directory", lambda _directory: backend)
+    configured = settings.model_copy(
+        update={"mongodb_uri": SecretStr("mongodb://synthetic.invalid")}
+    )
     return (
-        settings.model_copy(
-            update={"mongodb_uri": SecretStr("mongodb://synthetic.invalid")}
-        ),
+        configured,
         backend,
-        candidate(payload),
+        candidate(configured, payload),
     )
 
 
@@ -496,9 +621,10 @@ def test_mongo_pending_activation_never_uses_local_sqlite(settings, monkeypatch)
     assert (settings.resolved_data_dir / "drive.sqlite3").read_bytes() == before
 
 
-def with_saved_settings(value):
+def saved_credentials(settings, payload=None):
     from tgdrive.settings.performance_preferences import PerformancePreferences
 
+    value = inline_candidate(payload if payload is not None else catalog(settings))
     old = ManagedDocument(
         revision=7,
         api_id=12345,
@@ -511,10 +637,10 @@ def with_saved_settings(value):
                 credential=SecretStr(OLD_BOT),
             ),
             ManagedClient(
-                id="old-premium",
-                label="Former Premium",
-                kind="user",
-                credential=SecretStr("synthetic-premium-session"),
+                id="old-backup-bot",
+                label="Former Backup Bot",
+                kind="bot",
+                credential=SecretStr(BACKUP_BOT),
             ),
         ],
     )
@@ -529,7 +655,13 @@ def with_saved_settings(value):
             },
         }
     )
-    return value
+    return value["credentials"]
+
+
+def with_saved_settings(settings, payload=None):
+    return candidate(
+        settings, payload, credentials=saved_credentials(settings, payload)
+    )
 
 
 def test_recovery_restores_mongo_policies_and_keeps_previous_connections_disabled(
@@ -541,7 +673,7 @@ def test_recovery_restores_mongo_policies_and_keeps_previous_connections_disable
         {"_id": "performance-preferences", "document": {"timezone": "Asia/Tokyo"}},
         upsert=True,
     )
-    value = with_saved_settings(candidate(catalog(settings)))
+    value = with_saved_settings(settings, catalog(settings))
     identity = prepare_activation(settings, value)
     pending = effective_settings(settings)
     assert pending.timezone == "UTC"
@@ -555,7 +687,7 @@ def test_recovery_restores_mongo_policies_and_keeps_previous_connections_disable
     ]
     assert {row.label for row in document.clients if not row.enabled} == {
         "Former bot",
-        "Former Premium",
+        "Former Backup Bot",
     }
     saved = backend.db.settings.find_one({"_id": "performance-preferences"})
     assert saved is not None
@@ -576,8 +708,8 @@ def test_recovery_restores_mongo_policies_and_keeps_previous_connections_disable
 
 
 def test_mongo_activation_restores_only_saved_domain_preferences(settings, monkeypatch):
-    settings, backend, value = mongo_settings(settings, monkeypatch)
-    with_saved_settings(value)
+    settings, backend, _value = mongo_settings(settings, monkeypatch)
+    value = with_saved_settings(settings)
     prepare_activation(settings, value)
     assert apply_activation(settings, backend)
     assert (
@@ -594,8 +726,8 @@ def test_applied_manifest_rejects_missing_baseline_without_changes(
 ):
     import tgdrive.replication.replica_activation as module
 
-    settings, backend, value = mongo_settings(settings, monkeypatch)
-    with_saved_settings(value)
+    settings, backend, _value = mongo_settings(settings, monkeypatch)
+    value = with_saved_settings(settings)
     prepare_activation(settings, value)
     assert apply_activation(settings, backend)
     path = settings.resolved_data_dir / MANIFEST
@@ -623,7 +755,7 @@ def test_applied_manifest_rejects_missing_baseline_without_changes(
 def test_applied_key_baseline_is_bound_to_activation_identity(settings):
     import tgdrive.replication.replica_activation as module
 
-    value = with_saved_settings(candidate(catalog(settings)))
+    value = with_saved_settings(settings, catalog(settings))
     prepare_activation(settings, value)
     path = settings.resolved_data_dir / MANIFEST
     manifest = json.loads(read_private(path))
@@ -638,8 +770,8 @@ def test_applied_mongo_settings_outage_rejects_startup_without_writes(
 ):
     import tgdrive.replication.replica_activation as module
 
-    settings, backend, value = mongo_settings(settings, monkeypatch)
-    with_saved_settings(value)
+    settings, backend, _value = mongo_settings(settings, monkeypatch)
+    value = with_saved_settings(settings)
     prepare_activation(settings, value)
     assert apply_activation(settings, backend)
     before = copy.deepcopy(backend.data)
@@ -658,7 +790,7 @@ def test_applied_mongo_invalid_connection_document_still_fails_closed(
 ):
     import tgdrive.replication.replica_activation as module
 
-    prepare_activation(settings, candidate(catalog(settings)))
+    prepare_activation(settings, candidate(settings, catalog(settings)))
     assert _apply(settings)
 
     def invalid(_directory):
@@ -670,7 +802,7 @@ def test_applied_mongo_invalid_connection_document_still_fails_closed(
 
 
 def test_recovery_policy_path_injection_is_rejected_before_preparation(settings):
-    value = candidate(catalog(settings))
+    value = candidate(settings, catalog(settings))
     value["credentials"]["preferences"] = {"../escaped.json": {"uploads_per_bot": 2}}
     with pytest.raises(ActivationError):
         prepare_activation(settings, value)
@@ -682,7 +814,7 @@ def test_incomplete_recovery_settings_are_rejected_before_preparation(
     settings, missing
 ):
     before = catalog(settings)
-    value = candidate(before)
+    value = candidate(settings, before)
     if missing == "bot-policy":
         value["credentials"]["preferences"].pop("bot-preferences.json")
     else:
@@ -695,7 +827,7 @@ def test_incomplete_recovery_settings_are_rejected_before_preparation(
 
 def test_archive_symlink_leaves_catalog_untouched(settings):
     before = catalog(settings)
-    value = candidate(before)
+    value = candidate(settings, before)
     prepare_activation(settings, value)
     outside = settings.resolved_data_dir.parent / "outside"
     outside.mkdir()
@@ -710,7 +842,7 @@ def test_archive_symlink_leaves_catalog_untouched(settings):
 
 def test_connection_edit_after_confirmation_stops_before_catalog_replacement(settings):
     before = catalog(settings)
-    prepare_activation(settings, candidate(before))
+    prepare_activation(settings, candidate(settings, before))
     changed = ManagedDocument(
         revision=1,
         api_id=44444,
@@ -732,7 +864,7 @@ def test_connection_edit_after_confirmation_stops_before_catalog_replacement(set
 
 
 def test_full_historical_connection_list_is_archived_without_auto_enabling_it(settings):
-    value = candidate(catalog(settings))
+    credentials = inline_candidate(catalog(settings))["credentials"]
     historical = ManagedDocument(
         revision=1,
         api_id=12345,
@@ -747,7 +879,8 @@ def test_full_historical_connection_list_is_archived_without_auto_enabling_it(se
             for i in range(50)
         ],
     )
-    value["credentials"]["managed_document"] = json.loads(historical.private_bytes())
+    credentials["managed_document"] = json.loads(historical.private_bytes())
+    value = candidate(settings, catalog(settings), credentials=credentials)
     prepare_activation(settings, value)
     assert _apply(settings)
     saved = read_document(settings.resolved_data_dir)
@@ -809,9 +942,9 @@ def database_snapshot(settings):
 def test_wrong_deployment_key_is_rejected_before_preparing_activation(settings):
     from tgdrive.core.encryption import key_record
 
-    value = candidate(catalog(settings))
-    value["database"] = database_snapshot(settings)
-    value["database"]["settings"] = [key_record("f" * 64)]
+    database = database_snapshot(settings)
+    database["settings"] = [key_record("f" * 64)]
+    value = candidate(settings, catalog(settings), database=database)
     before = copy.deepcopy(cast(Backend, for_settings(settings)).data)
     with pytest.raises(ActivationError, match="ENCRYPTION_KEY does not match"):
         prepare_activation(settings, value)
@@ -826,9 +959,13 @@ def test_unified_file_restores_database_settings_and_history_safely(
     from argon2 import PasswordHasher
 
     before = catalog(settings)
-    value = candidate(before)
-    value["database"] = database_snapshot(settings)
-    value["backup_config"] = {"channel": OLD, "token": BACKUP_BOT}
+    database = database_snapshot(settings)
+    value = candidate(
+        settings,
+        before,
+        database=database,
+        backup_config={"channel": OLD, "token": BACKUP_BOT},
+    )
     backend = cast(Backend, for_settings(settings))
     backend.data["sessions"] = [{"_id": "current-browser-cookie"}]
     prepare_activation(settings, value)
@@ -838,8 +975,7 @@ def test_unified_file_restores_database_settings_and_history_safely(
     )
     normalized = manifest["candidate"]
     assert normalized["backup_config"] == value["backup_config"]
-    assert normalized["database"]["settings"][-1] == value["database"]["settings"][-1]
-    assert normalized["database"]["sessions"] == []
+    assert "database" not in normalized
     pending = effective_settings(settings)
     if interrupted:
         backend.fail_insert = True
@@ -849,12 +985,16 @@ def test_unified_file_restores_database_settings_and_history_safely(
         assert not backend.db.settings.find_one({"_id": "extra-saved-policy"})
         assert backend.data["sessions"] == [{"_id": "current-browser-cookie"}]
     assert _apply(pending)
-    assert installed(settings) == normalized["catalog"]
+    restored = installed(settings)
+    assert restored["storage_channel_id"] == value["catalog"]["storage_channel_id"]
+    assert restored["drive_id"] == value["catalog"]["drive_id"]
+    assert next(iter(restored["root"]["children"].values()))["message_id"] == 1123
+    assert restored["shares"] == before["shares"]
     assert (
         backend.db.settings.find_one({"_id": "extra-saved-policy"})
-        == value["database"]["settings"][-1]
+        == database["settings"][-1]
     )
-    assert backend.data["bot_folders"] == value["database"]["bot_folders"]
+    assert backend.data["bot_folders"] == database["bot_folders"]
     assert backend.data["sessions"] == [] and backend.data["identities"] == []
     assert backend.data["operations"] == [] and backend.data["receipts"] == []
     assert backend.data["deletions"] == [] and backend.data["preparations"] == []
@@ -877,8 +1017,7 @@ def test_unified_file_restores_database_settings_and_history_safely(
 
 
 def test_unified_file_recovers_a_missing_mongodb_catalog(settings):
-    value = candidate(catalog(settings))
-    value["database"] = database_snapshot(settings)
+    value = candidate(settings, catalog(settings), database=database_snapshot(settings))
     backend = cast(Backend, for_settings(settings))
     backend.data = {name: [] for name in backend.data}
     prepare_activation(settings, value)
@@ -887,72 +1026,24 @@ def test_unified_file_recovers_a_missing_mongodb_catalog(settings):
     assert backend.db.settings.find_one({"_id": "extra-saved-policy"})
 
 
-@pytest.mark.parametrize("change", ["revision", "file", "backup-channel"])
+@pytest.mark.parametrize("change", ["revision", "drive-id", "backup-channel"])
 def test_unified_file_rejects_mismatched_database_or_backup_before_activation(
     settings, change
 ):
     before = catalog(settings)
-    value = candidate(before)
-    value["database"] = database_snapshot(settings)
+    database = database_snapshot(settings)
+    backup_config = None
     if change == "revision":
-        value["database"]["catalog"][0]["revision"] += 1
-    elif change == "file":
-        next(row for row in value["database"]["nodes"] if row["kind"] == "file")[
-            "size"
-        ] += 1
+        database["catalog"][0]["revision"] += 1
+    elif change == "drive-id":
+        database["catalog"][0]["drive_id"] = "other-drive"
     else:
-        value["backup_config"] = {"channel": NEW, "token": BACKUP_BOT}
+        backup_config = {"channel": NEW, "token": BACKUP_BOT}
+    value = candidate(settings, before, database=database, backup_config=backup_config)
     with pytest.raises(ActivationError):
         prepare_activation(settings, value)
     assert installed(settings) == before
     assert not (settings.resolved_data_dir / MANIFEST).exists()
-
-
-def staged_candidate(settings, *, jobs=()):
-    from tgdrive.recovery.recovery_file import sanitize_database
-    from tgdrive.recovery.staged_snapshot import stage_snapshot
-
-    value = candidate(catalog(settings))
-    database = sanitize_database(database_snapshot(settings))
-    database["jobs"] = list(jobs)
-    database["operations"] = [
-        {
-            "_id": "old-operation",
-            "operation_id": "old-operation",
-            "node_id": next(
-                row["_id"] for row in database["nodes"] if row["kind"] == "file"
-            ),
-        }
-    ]
-    envelope = {
-        "format": "tgdrive-backup",
-        "version": 2,
-        "complete": True,
-        "created_at": "2026-10-28T10:00:00Z",
-        "database": database,
-        "replica": {"channel": NEW, "messages": {"123": 1123}},
-        "credentials": value["credentials"],
-    }
-    directory = settings.resolved_data_dir / "recovery-staging" / "case"
-    directory.mkdir(parents=True, mode=0o700)
-    source = directory / "snapshot.json"
-    source.write_text(json_util.dumps(envelope), encoding="utf-8")
-    index = stage_snapshot(source, directory / "snapshot.sqlite")
-    value["catalog"] = {
-        name: value["catalog"][name]
-        for name in (
-            "schema_version",
-            "drive_id",
-            "revision",
-            "backed_up_revision",
-            "storage_channel_id",
-        )
-    }
-    value["staged"] = {
-        "path": index.path.relative_to(settings.resolved_data_dir).as_posix(),
-        "sha256": index.digest,
-    }
-    return value, index
 
 
 def test_staged_activation_streams_bounded_batches_and_retains_history(
@@ -1281,7 +1372,7 @@ def test_pending_activation_memory_exhaustion_is_not_misreported_as_corruption(
 ):
     import tgdrive.replication.replica_activation as module
 
-    prepare_activation(settings, candidate(catalog(settings)))
+    prepare_activation(settings, candidate(settings, catalog(settings)))
     path = settings.resolved_data_dir / MANIFEST
     original = path.read_bytes()
 
@@ -1291,9 +1382,9 @@ def test_pending_activation_memory_exhaustion_is_not_misreported_as_corruption(
     if step == "decode":
         monkeypatch.setattr(module, "read_legacy_value", exhausted)
     else:
-        from tgdrive.storage.portable_catalog import PortableCatalog
+        from tgdrive.recovery.staged_snapshot import StagedSnapshot
 
-        monkeypatch.setattr(PortableCatalog, "validate_payload", exhausted)
+        monkeypatch.setattr(StagedSnapshot, "records", exhausted)
     with pytest.raises(ActivationError) as failure:
         effective_settings(settings)
     assert failure.value.code == "ACTIVATION_RESOURCE_LIMIT"
@@ -1309,7 +1400,7 @@ def test_legacy_whole_manifest_resource_limit_precedes_candidate_construction(
     import tgdrive.recovery.staged_snapshot as staged
     import tgdrive.replication.replica_activation as module
 
-    prepare_activation(settings, candidate(catalog(settings)))
+    prepare_activation(settings, candidate(settings, catalog(settings)))
     path = settings.resolved_data_dir / MANIFEST
     original = path.read_bytes()
     before = copy.deepcopy(cast(Backend, for_settings(settings)).data)
@@ -1328,11 +1419,12 @@ def test_legacy_whole_manifest_resource_limit_precedes_candidate_construction(
 
 
 def test_bounded_legacy_loader_preserves_canonical_extended_json_and_identity(settings):
+    import io
+
     import tgdrive.replication.replica_activation as module
 
-    value = candidate(catalog(settings))
-    value["database"] = database_snapshot(settings)
-    value["database"]["jobs"] = [
+    database = database_snapshot(settings)
+    jobs = [
         {
             "_id": "typed-history",
             "archived": True,
@@ -1341,11 +1433,10 @@ def test_bounded_legacy_loader_preserves_canonical_extended_json_and_identity(se
                 "at": datetime(2026, 10, 28, tzinfo=UTC),
                 "large": Int64(2**40),
                 "binary": Binary(b"typed", 128),
-                "decimal": Decimal128("NaN"),
-                "floating": float("nan"),
             },
         }
     ]
+    value, _index = staged_candidate(settings, database=database, jobs=jobs)
     identity = prepare_activation(settings, value)
     path = settings.resolved_data_dir / MANIFEST
     loaded = module._load(settings)
@@ -1353,6 +1444,16 @@ def test_bounded_legacy_loader_preserves_canonical_extended_json_and_identity(se
     assert loaded["id"] == identity == module._activation_identity(loaded)
     assert module._raw(loaded) == path.read_bytes()
     assert effective_settings(settings).storage_channel == NEW
+    roundtrip = module.read_legacy_value(
+        io.BytesIO(
+            module._raw({"decimal": Decimal128("NaN"), "floating": float("nan")})
+        )
+    )
+    assert (
+        isinstance(roundtrip["decimal"], Decimal128)
+        and roundtrip["decimal"].to_decimal().is_nan()
+    )
+    assert math.isnan(roundtrip["floating"])
 
 
 def test_activation_writer_rejects_unreadable_phase_before_replacing_the_record(
@@ -1361,7 +1462,7 @@ def test_activation_writer_rejects_unreadable_phase_before_replacing_the_record(
     import tgdrive.recovery.staged_snapshot as staged
     import tgdrive.replication.replica_activation as module
 
-    prepare_activation(settings, candidate(catalog(settings)))
+    prepare_activation(settings, candidate(settings, catalog(settings)))
     path = settings.resolved_data_dir / MANIFEST
     original = path.read_bytes()
     value = module._load(settings)
@@ -1373,14 +1474,16 @@ def test_activation_writer_rejects_unreadable_phase_before_replacing_the_record(
     assert failure.value.code == "ACTIVATION_RESOURCE_LIMIT"
     assert path.read_bytes() == original
     assert json.loads(original)["phase"] == "prepared"
-    assert list(path.parent.iterdir()) == [path]
+    assert {entry.name for entry in path.parent.iterdir()} == {
+        MANIFEST,
+        "recovery-staging",
+    }
 
 
-@pytest.mark.parametrize("staged", [False, True])
 @pytest.mark.parametrize("interrupted", [False, True])
 @pytest.mark.parametrize("kind", ["video", "pdf"])
 def test_activation_keeps_reading_position_but_invalidates_writer(
-    settings, staged, interrupted, kind
+    settings, interrupted, kind
 ):
     backend = cast(Backend, for_settings(settings))
     identity = next(
@@ -1407,11 +1510,7 @@ def test_activation_keeps_reading_position_but_invalidates_writer(
         {"_id": identity},
         {"$set": {field: progress, field + "_session": old_writer}},
     )
-    if staged:
-        value, _index = staged_candidate(settings)
-    else:
-        value = candidate(catalog(settings))
-        value["database"] = database_snapshot(settings)
+    value, _index = staged_candidate(settings)
     prepare_activation(settings, value)
     pending = effective_settings(settings)
     if interrupted:
@@ -1437,7 +1536,7 @@ def test_missing_backing_probe_preserves_prepared_activation_and_original_catalo
     import tgdrive.replication.replica_activation as module
 
     backend = cast(Backend, for_settings(settings))
-    proposed = candidate(catalog(settings))
+    proposed = candidate(settings, catalog(settings))
     before = copy.deepcopy(backend.data)
     prepare_activation(settings, proposed)
     manifest = settings.resolved_data_dir / MANIFEST
@@ -1450,3 +1549,73 @@ def test_missing_backing_probe_preserves_prepared_activation_and_original_catalo
     value = module._load(settings)
     assert value is not None and value["phase"] == "prepared"
     assert not list((settings.resolved_data_dir / "recovery-archive").rglob("*.tmp"))
+
+
+@pytest.mark.parametrize("with_database", [False, True])
+def test_obsolete_v1_inline_candidate_and_manifest_fail_with_v2_reimport_guidance(
+    settings, with_database
+):
+    import tgdrive.replication.replica_activation as module
+
+    before = catalog(settings)
+    inline = inline_candidate(before)
+    if with_database:
+        inline["database"] = database_snapshot(settings)
+    with pytest.raises(ActivationError) as prepared_error:
+        prepare_activation(settings, inline)
+    assert prepared_error.value.code == "LEGACY_RECOVERY_RECORD"
+    assert "V2" in str(prepared_error.value)
+    assert (
+        "re-inspect" in str(prepared_error.value).lower()
+        or "re-import" in str(prepared_error.value).lower()
+    )
+    assert not (settings.resolved_data_dir / MANIFEST).exists()
+
+    manifest_path = settings.resolved_data_dir / MANIFEST
+    manifest_value = {
+        "version": 1,
+        "candidate": inline,
+        "expected": {"kind": "missing"},
+        "settings_revision": 0,
+        "settings_sha256": None,
+        "backend": "mongodb",
+        "mongodb_key_before_sha256": None,
+        "phase": "prepared",
+    }
+    manifest_value["id"] = module._activation_identity(manifest_value)
+    module.atomic_private(manifest_path, module._raw(manifest_value))
+    original_bytes = manifest_path.read_bytes()
+    for check in (effective_settings, _apply):
+        with pytest.raises(ActivationError) as manifest_error:
+            check(settings)
+        assert manifest_error.value.code == "LEGACY_RECOVERY_RECORD"
+        assert "V2" in str(manifest_error.value)
+    assert manifest_path.read_bytes() == original_bytes
+    assert installed(settings) == before
+
+
+@pytest.mark.parametrize("dead_phase", ["catalog", "configured"])
+def test_removed_activation_phases_are_rejected_and_never_written(
+    settings, monkeypatch, dead_phase
+):
+    import tgdrive.replication.replica_activation as module
+
+    value, _index = staged_candidate(settings)
+    seen_phases = []
+    original_write = module._write
+
+    def record_write(config, payload, **kwargs):
+        seen_phases.append(payload["phase"])
+        return original_write(config, payload, **kwargs)
+
+    monkeypatch.setattr(module, "_write", record_write)
+    prepare_activation(settings, value)
+    assert _apply(settings)
+    assert seen_phases == ["prepared", "preserved", "installing", "applied"]
+
+    manifest_path = settings.resolved_data_dir / MANIFEST
+    manifest = json.loads(read_private(manifest_path))
+    manifest["phase"] = dead_phase
+    module.atomic_private(manifest_path, module._raw(manifest))
+    with pytest.raises(ActivationError):
+        effective_settings(settings)

@@ -207,7 +207,7 @@ def test_live_activation_intent_preserves_catalog_and_promised_upload_space(
     login(client)
     replica.settings.min_free_bytes = 0
     before = runtime.store.export()
-    replica.journal.set("candidate", candidate(before))
+    replica.journal.set("candidate", candidate(replica.settings, before))
     runtime._remaining_staging_bytes = lambda: 1024**2
     monkeypatch.setattr(
         "tgdrive.storage.capacity.shutil.disk_usage",

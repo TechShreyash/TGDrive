@@ -12,7 +12,7 @@ from contextlib import suppress
 from typing import Any, Literal, Protocol, cast
 
 from pydantic import Field, SecretStr, ValidationError
-from telethon import TelegramClient, functions, types, utils
+from telethon import TelegramClient, types
 from telethon.sessions import StringSession
 
 from tgdrive.core.concurrency import journalled
@@ -30,7 +30,11 @@ from tgdrive.settings.managed_settings import (
     read_document,
     save_document,
 )
-from tgdrive.telegram.channel_state import storage_channel_problem
+from tgdrive.telegram.channel_state import (
+    fetch_channel_state,
+    storage_bot_rights_problem,
+    storage_channel_problem,
+)
 from tgdrive.telegram.client_identity import IdentityCache, account_identity
 from tgdrive.telegram.client_pool import ClientStatus
 from tgdrive.telegram.connection_errors import connection_problem
@@ -122,37 +126,21 @@ async def verify_connection(
                 raise SettingsProblem(
                     "This account does not have an active Telegram Premium subscription"
                 )
-            peer = await client.get_input_entity(channel)
-            input_channel = utils.get_input_channel(peer)
-            assert input_channel is not None
-            result = cast(
-                types.messages.ChatFull,
-                await client(functions.channels.GetFullChannelRequest(input_channel)),
-            )
-            chat = next(
-                (item for item in result.chats if utils.get_peer_id(item) == channel),
-                None,
-            )
+            chat, full_chat = await fetch_channel_state(client, channel)
             if chat is None or not getattr(chat, "broadcast", False):
                 raise SettingsProblem(
                     "The account cannot access the configured storage channel"
                 )
-            problem = storage_channel_problem(chat, getattr(result, "full_chat", None))
+            problem = storage_channel_problem(chat, full_chat)
             if problem is not None:
                 raise SettingsProblem(problem[1], code=problem[0])
-            rights = getattr(chat, "admin_rights", None)
-            required = (
-                (
-                    ("post_messages", "edit_messages", "delete_messages")
-                    if require_pin
-                    else ("post_messages", "delete_messages")
+            if (
+                storage_bot_rights_problem(
+                    chat,
+                    require_pin=require_pin,
+                    required_rights=None if row.kind == "bot" else ("post_messages",),
                 )
-                if row.kind == "bot"
-                else ("post_messages",)
-            )
-            if not getattr(chat, "creator", False) and (
-                rights is None
-                or not all(getattr(rights, key, False) for key in required)
+                is not None
             ):
                 raise SettingsProblem(
                     "Storage bots need the required channel administrator permissions; "
