@@ -1,10 +1,23 @@
 import type { DriveItem } from "../../shared/types";
-import type { FileSort } from "./SortMenu";
 
+export const SORT_OPTIONS = [
+    { value: "name", label: "Name" },
+    { value: "modified", label: "Date Added" },
+    { value: "size", label: "File Size" },
+] as const;
+
+export type FileSort = (typeof SORT_OPTIONS)[number]["value"];
 export type SortOrder = "asc" | "desc";
+export type ApiSort = "name" | "size" | "date";
+
 export const DEFAULT_FILE_SORT: FileSort = "modified";
+
 export const defaultSortOrder = (sort: FileSort): SortOrder =>
     sort === "name" ? "asc" : "desc";
+
+export const apiSort = (sort: FileSort): ApiSort =>
+    sort === "modified" ? "date" : sort;
+
 export function sortDriveItems(
     items: DriveItem[],
     sort: FileSort,

@@ -99,7 +99,7 @@ from tgdrive.transfers.manager import (
 from tgdrive.transfers.remote import RemoteError, RemoteTooLarge, UnsafeRemoteURL
 from tgdrive.transfers.tasks import TransferNotFound, TransferRecord
 from tgdrive.web.admission import enforce_route_admission
-from tgdrive.web.api_v1 import register_routes
+from tgdrive.web.api_v1 import create_folder_node, register_routes, rename_node
 from tgdrive.web.demo_access import session_access
 from tgdrive.web.file_bandwidth import FILE_DELIVERY_CHECK
 from tgdrive.web.http_guard import (
@@ -751,11 +751,7 @@ def create_app(
         request: Request,
         _admin: Admin,
     ) -> dict[str, str]:
-        check_path(_store(request), payload.path)
-        await asyncio.to_thread(
-            _store(request).create_folder, payload.path, payload.name
-        )
-        return {"status": "ok"}
+        return await create_folder_node(_store(request), payload.path, payload.name)
 
     @app.post("/api/renameFileFolder")
     async def rename_item(
@@ -763,9 +759,7 @@ def create_app(
         request: Request,
         _admin: Admin,
     ) -> dict[str, str]:
-        check_path(_store(request), payload.path, descendants=True)
-        await asyncio.to_thread(_store(request).rename, payload.path, payload.name)
-        return {"status": "ok"}
+        return await rename_node(_store(request), payload.path, payload.name)
 
     @app.post("/api/trashFileFolder")
     async def trash_item(

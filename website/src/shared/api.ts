@@ -315,13 +315,13 @@ export const api = {
         });
     },
     folder: (path: string, name: string) =>
-        request("/api/createNewFolder", { path, name }),
+        request("/api/v1/folders", { path, name }),
     prepareFolderTree: (payload: FolderTreeRequest, signal?: AbortSignal) =>
         request<FolderTreeResponse>("/api/v1/folders/tree", payload, {
             signal,
         }),
     rename: (path: string, name: string) =>
-        request("/api/renameFileFolder", { path, name }),
+        request("/api/v1/nodes/rename", { path, name }),
     bulk: (
         paths: string[],
         action: "trash" | "restore" | "delete",

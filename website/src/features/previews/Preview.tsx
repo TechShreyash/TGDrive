@@ -600,7 +600,7 @@ export default function Preview({
                     );
             })
             .catch(() => {
-                /* Original playback is independent of optional native variants. */
+                /* Original image display is independent of optional preview variants. */
             });
         return () => controller.abort();
     }, [path, auth, kind, shareAttempt]);
@@ -909,11 +909,7 @@ export default function Preview({
                                       : kind || "other")
                             }
                         >
-                            {loading ? (
-                                <div className="preview-loading" role="status">
-                                    <Spinner /> Loading preview…
-                                </div>
-                            ) : shareFailure?.kind === "password" ? (
+                            {shareFailure?.kind === "password" ? (
                                 <SharedUnlock
                                     auth={auth}
                                     embed={inFrame}

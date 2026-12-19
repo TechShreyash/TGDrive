@@ -53,8 +53,10 @@ from tgdrive.web.admission import enforce_share_mutation_admission
 from tgdrive.web.archive_api import ArchivePassword
 from tgdrive.web.demo_access import session_access
 from tgdrive.web.schemas import (
+    FolderCreateRequest,
     FolderTreeRequest,
     FolderUploadMetadata,
+    RenameRequest,
     TransferTaskHistoryRequest,
 )
 from tgdrive.web.share_links import (
@@ -162,6 +164,33 @@ class ShareUnlock(BaseModel):
 logger = logging.getLogger(__name__)
 # Fixed choices keep pages predictable; the cap of 1,000 matches is 10 pages.
 SEARCH_PAGE_SIZES = (25, 50, 100)
+
+
+async def create_folder_node(store: Any, path: str, name: str) -> dict[str, str]:
+    check_path(store, path)
+    await asyncio.to_thread(store.create_folder, path, name)
+    return {"status": "ok"}
+
+
+async def rename_node(store: Any, path: str, name: str) -> dict[str, str]:
+    check_path(store, path, descendants=True)
+    await asyncio.to_thread(store.rename, path, name)
+    return {"status": "ok"}
+
+
+async def _enrich_history_jobs(
+    pool: Any, store: Any, jobs: list[dict[str, Any]]
+) -> None:
+    estimates = getattr(pool, "queue_estimates", None)
+    estimate = getattr(pool, "queue_estimate", None)
+    if callable(estimates):
+        queues: Any = estimates(row["id"] for row in jobs)
+        for row in jobs:
+            row["queue"] = queues.get(row["id"])
+    elif callable(estimate):
+        for row in jobs:
+            row["queue"] = estimate(row["id"])
+    await asyncio.to_thread(enrich_locations, store, jobs)
 
 
 def register_routes(
@@ -656,6 +685,16 @@ def register_routes(
         )
         return response
 
+    @app.post("/api/v1/folders", dependencies=admin)
+    async def create_folder(
+        payload: FolderCreateRequest, request: Request
+    ) -> dict[str, str]:
+        return await create_folder_node(get_store(request), payload.path, payload.name)
+
+    @app.post("/api/v1/nodes/rename", dependencies=admin)
+    async def rename_item(payload: RenameRequest, request: Request) -> dict[str, str]:
+        return await rename_node(get_store(request), payload.path, payload.name)
+
     @app.post("/api/v1/folders/tree", dependencies=admin, status_code=201)
     async def prepare_folder_tree(payload: FolderTreeRequest, request: Request) -> Any:
         check_path(get_store(request), payload.destination)
@@ -845,17 +884,9 @@ def register_routes(
                 else None,
                 query=q,
             )
-        pool = get_runtime(request).pool
-        estimates = getattr(pool, "queue_estimates", None)
-        estimate = getattr(pool, "queue_estimate", None)
-        if callable(estimates):
-            queues: Any = estimates(row["id"] for row in result["jobs"])
-            for row in result["jobs"]:
-                row["queue"] = queues.get(row["id"])
-        elif callable(estimate):
-            for row in result["jobs"]:
-                row["queue"] = estimate(row["id"])
-        await asyncio.to_thread(enrich_locations, get_store(request), result["jobs"])
+        await _enrich_history_jobs(
+            get_runtime(request).pool, get_store(request), result["jobs"]
+        )
         return dict(result)
 
     @app.delete("/api/v1/transfers/history", dependencies=admin)
@@ -881,17 +912,9 @@ def register_routes(
             offset=payload.offset,
             exclude_folders=payload.exclude_folders,
         )
-        pool = get_runtime(request).pool
-        estimates = getattr(pool, "queue_estimates", None)
-        estimate = getattr(pool, "queue_estimate", None)
-        if callable(estimates):
-            queues: Any = estimates(row["id"] for row in result["jobs"])
-            for row in result["jobs"]:
-                row["queue"] = queues.get(row["id"])
-        elif callable(estimate):
-            for row in result["jobs"]:
-                row["queue"] = estimate(row["id"])
-        await asyncio.to_thread(enrich_locations, get_store(request), result["jobs"])
+        await _enrich_history_jobs(
+            get_runtime(request).pool, get_store(request), result["jobs"]
+        )
         return dict(result)
 
     @app.post("/api/v1/transfers/location", dependencies=admin)
@@ -1143,12 +1166,6 @@ def register_routes(
                 ]
                 if rows:
                     row = rows[0]
-                    if not row["copyable"]:
-                        raise HTTPException(
-                            409,
-                            "Create a replacement in Shared Links "
-                            "before copying this older link.",
-                        )
                     token, expires = (
                         token_factory(settings)(row["id"]),
                         row["expires_at"],

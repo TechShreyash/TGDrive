@@ -16,15 +16,8 @@ import {
     LayoutGrid,
 } from "lucide-react";
 import "./SortMenu.css";
-import type { SortOrder } from "./fileSorting";
+import { SORT_OPTIONS, type FileSort, type SortOrder } from "./fileSorting";
 import { COMPACT_LAYOUT_QUERY } from "../../shared/responsive";
-
-export const SORT_OPTIONS = [
-    { value: "name", label: "Name" },
-    { value: "modified", label: "Date Added" },
-    { value: "size", label: "File Size" },
-] as const;
-export type FileSort = (typeof SORT_OPTIONS)[number]["value"];
 
 const directionHints = {
     name: { asc: "A–Z", desc: "Z–A" },

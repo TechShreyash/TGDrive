@@ -4,6 +4,8 @@ while IFS= read -r -d '' path; do
     case "$path" in
         website/src/app/App.tsx)
             printf '%s\0' tests/browser/test_browser_progressive_startup.py ;;
+        website/src/app/location.ts)
+            printf '%s\0' tests/browser/test_browser_{navigation_requests,progressive_startup}.py ;;
         tests/browser/test_*.py)
             if [[ -f "$path" ]]; then
                 printf '%s\0' "$path"
