@@ -74,19 +74,8 @@ _WORKSPACE_RESTART_GUIDANCE = {
     "extract": "Start a new extraction.",
     "pdf_password": _RESTART_PDF_HINT,
 }
-_ARCHIVE_KINDS = ("archive", "extract", "pdf_password")
 BOT_RESTART_GUIDANCE = "Send the attachment again in Telegram."
 BOT_INTAKE_CLEANUP_PENDING = "Temporary plaintext cleanup is pending; review Transfers."
-
-
-def _bot_cleanup_pending(context):
-    plan = context.get("bot_intake")
-    return bool(
-        isinstance(plan, dict)
-        and (plan.get("dispatched") or plan.get("message_id"))
-        and not plan.get("cleaned")
-        and not plan.get("reviewed_at")
-    )
 
 
 def upload_effects(plan):
@@ -354,7 +343,10 @@ class TransferRecord:
 
     @property
     def bot_intake_copy_uncertain(self) -> bool:
-        lc = self.lifecycle
+        return self._bot_intake_copy_uncertain(self.lifecycle)
+
+    @staticmethod
+    def _bot_intake_copy_uncertain(lc: TransferLifecycle) -> bool:
         if not isinstance(lc, BotIntake):
             return False
         plan = lc.bot_intake
@@ -365,15 +357,21 @@ class TransferRecord:
 
     @property
     def bot_intake_review_required(self) -> bool:
+        return self._bot_intake_review_required(self.lifecycle)
+
+    def _bot_intake_review_required(self, lc: TransferLifecycle) -> bool:
         return (
-            self.bot_intake_copy_uncertain
-            and bot_cleanup_pending_for(self.lifecycle)
+            self._bot_intake_copy_uncertain(lc)
+            and bot_cleanup_pending_for(lc)
             and (self.task is None or self.task.done())
         )
 
     @property
     def archive_needs_password(self) -> bool:
-        lc = self.lifecycle
+        return self._archive_needs_password(self.lifecycle)
+
+    @staticmethod
+    def _archive_needs_password(lc: TransferLifecycle) -> bool:
         return isinstance(lc, WorkspaceJob) and bool(
             lc.archive_password_required
             and not (lc.archive_ready or lc.archive_extracted)
@@ -382,11 +380,14 @@ class TransferRecord:
     def _structural_stage(
         self,
         *,
+        lc: TransferLifecycle,
         phase: str,
         cleanup_pending: bool,
+        review_required: bool,
         download_mode: str | None,
+        is_byte_transfer: bool,
+        needs_password: bool,
     ) -> dict[str, Any]:
-        lc = self.lifecycle
         if isinstance(lc, DeletionIntent):
             stage_kind = "delete"
             workspace_kind = None
@@ -404,20 +405,20 @@ class TransferRecord:
             workspace_kind = None
 
         wait_reason: str | None = None
-        if self.status is TransferStatus.COMPLETED:
+        if phase in {"cleanup_pending", "bot_intake_cleanup"} or (
+            cleanup_pending and review_required
+        ):
+            stage_state = "cleanup_pending"
+            if review_required:
+                wait_reason = "intake_review"
+            elif cleanup_pending:
+                wait_reason = "intake_cleanup"
+        elif self.status is TransferStatus.COMPLETED:
             stage_state = "completed"
         elif self.status is TransferStatus.CANCELLED:
             stage_state = "cancelled"
         elif self.status is TransferStatus.ERROR:
             stage_state = "interrupted" if phase == "interrupted" else "failed"
-        elif phase in {"cleanup_pending", "bot_intake_cleanup"} or (
-            cleanup_pending and self.bot_intake_review_required
-        ):
-            stage_state = "cleanup_pending"
-            if self.bot_intake_review_required:
-                wait_reason = "intake_review"
-            elif cleanup_pending:
-                wait_reason = "intake_cleanup"
         elif self.status is TransferStatus.CANCELLING:
             stage_state = "cleanup_pending"
         elif phase == "finalizing":
@@ -456,17 +457,30 @@ class TransferRecord:
         else:
             stage_state = "active"
 
-        if self.archive_needs_password and wait_reason is None and not self.terminal:
+        if (
+            needs_password
+            and wait_reason is None
+            and phase != "archiving"
+            and self.status not in {TransferStatus.COMPLETED, TransferStatus.CANCELLED}
+        ):
             wait_reason = "password_required"
 
+        recovery = lc.interrupted_upload_recovery
+        unretryable_upload = recovery in {
+            "start_again",
+            "original_required",
+            "restore_staging",
+        }
+        uncertain_bot = (
+            self._bot_intake_copy_uncertain(lc)
+            and isinstance(lc, BotIntake)
+            and not (isinstance(lc.bot_intake, dict) and "marker" in lc.bot_intake)
+        )
         is_retryable = (
             self.status in {TransferStatus.ERROR, TransferStatus.QUEUED}
-            and not self.requires_new_upload
-            and not (
-                self.bot_intake_copy_uncertain
-                and isinstance(lc, BotIntake)
-                and not (isinstance(lc.bot_intake, dict) and "marker" in lc.bot_intake)
-            )
+            and not unretryable_upload
+            and not uncertain_bot
+            and not (self.status is TransferStatus.QUEUED and phase == "torrent_select")
         ) or (
             isinstance(lc, DeletionIntent) and self.status is TransferStatus.CANCELLED
         )
@@ -478,12 +492,8 @@ class TransferRecord:
             "wait_reason": wait_reason,
             "workspace_kind": workspace_kind,
             "is_waiting": stage_state in {"queued", "waiting", "cleanup_pending"},
-            "is_byte_transfer": (
-                self.status is TransferStatus.RUNNING
-                and phase in _BYTE_PHASES
-                and stage_kind != "delete"
-            ),
-            "is_terminal": self.terminal,
+            "is_byte_transfer": is_byte_transfer,
+            "is_terminal": self.status in _TERMINAL,
             "is_retryable": is_retryable,
         }
 
@@ -497,12 +507,16 @@ class TransferRecord:
             if self.started_at is not None
             else 0.0
         )
-        speed = None
-        eta = None
-        if (
+        is_terminal = self.status in _TERMINAL
+        is_byte_transfer = (
             self.status is TransferStatus.RUNNING
             and self.phase in _BYTE_PHASES
             and not isinstance(lc, DeletionIntent)
+        )
+        speed = None
+        eta = None
+        if (
+            is_byte_transfer
             and self.progress_updated_at is not None
             and len(self._progress_samples) >= 2
             and time.monotonic() - self._progress_samples[-1][0]
@@ -539,12 +553,14 @@ class TransferRecord:
         ]
         phase, error = self.phase, self.error
         cleanup_pending = bot_cleanup_pending_for(lc)
+        review_required = self._bot_intake_review_required(lc)
+        needs_password = self._archive_needs_password(lc)
         if (
             cleanup_pending
             and isinstance(lc, BotIntake)
             and isinstance(lc.bot_intake, dict)
             and "marker" not in lc.bot_intake
-            and (self.bot_intake_review_required or self.terminal)
+            and (review_required or is_terminal)
             and self.status is not TransferStatus.COMPLETED
         ):
             phase = "bot_intake_cleanup"
@@ -553,6 +569,11 @@ class TransferRecord:
                 phase = self.status.value
             if error == BOT_INTAKE_CLEANUP_PENDING:
                 error = None
+        is_byte_transfer = (
+            self.status is TransferStatus.RUNNING
+            and phase in _BYTE_PHASES
+            and not isinstance(lc, DeletionIntent)
+        )
         result: dict[str, Any] = {
             "retry_at": max(deadlines, default=None),
             "id": self.id,
@@ -572,27 +593,33 @@ class TransferRecord:
         }
         result.update(
             self._structural_stage(
+                lc=lc,
                 phase=phase,
                 cleanup_pending=cleanup_pending,
+                review_required=review_required,
                 download_mode=download_mode,
+                is_byte_transfer=is_byte_transfer,
+                needs_password=needs_password,
             )
         )
-        if self.terminal and cleanup_pending:
+        if is_terminal and cleanup_pending:
             result["bot_intake_cleanup_pending"] = True
         recovery = lc.interrupted_upload_recovery
+        workspace_kind = (
+            lc.workspace_kind
+            if isinstance(lc, WorkspaceJob)
+            else ("remote" if isinstance(lc, UrlImport) else None)
+        )
         if (
             self.status is TransferStatus.ERROR
             and recovery
             and (
                 self.phase == "interrupted"
-                or (
-                    self.requires_new_upload
-                    and self.workspace_job_kind in ARCHIVE_KINDS
-                )
+                or (recovery == "start_again" and workspace_kind in ARCHIVE_KINDS)
             )
         ):
             result["interrupted_upload_recovery"] = recovery
-        if self.archive_needs_password and isinstance(lc, WorkspaceJob):
+        if needs_password and isinstance(lc, WorkspaceJob):
             result["archive_password_required"] = True
             if lc.pdf_password_operation:
                 result["pdf_password_operation"] = lc.pdf_password_operation
@@ -679,6 +706,7 @@ class TransferRegistry:
         self._mongo = mongo
         self._mongo_backend = mongo_backend
         self._durable: dict[str, dict[str, Any]] = {}
+        self._durable_context: dict[str, dict[str, Any]] = {}
         self._last_progress_commit: dict[str, float] = {}
         self._logged: dict[str, tuple[TransferStatus, str, bool, float, bool]] = {}
         self._history_store = TransferHistoryStore(
@@ -736,7 +764,7 @@ class TransferRegistry:
             ):
                 raise ValueError("invalid optional job timestamp")
         if not isinstance(item.get("phase"), str):
-            raise ValueError("invalid job context")
+            raise ValueError("invalid job phase")
         lifecycle = lifecycle_from_persisted(item)
         item_copy = {
             key: value
@@ -791,7 +819,7 @@ class TransferRegistry:
                 and (
                     record.phase == "interrupted"
                     or (
-                        workspace_kind in _ARCHIVE_KINDS
+                        workspace_kind in ARCHIVE_KINDS
                         and (
                             lifecycle.staging_directory
                             or lifecycle.staging_size
@@ -816,6 +844,7 @@ class TransferRegistry:
         durable_item = dict(item_copy)
         durable_item["lifecycle"] = lifecycle_to_dict(lifecycle)
         self._durable[item_copy["id"]] = copy.deepcopy(durable_item)
+        self._durable_context[item_copy["id"]] = copy.deepcopy(record.context)
         self._logged[record.id] = self._log_snapshot(record)
 
     async def _write(self, operation, *args, **kwargs):
@@ -847,15 +876,6 @@ class TransferRegistry:
         record.context.pop("restart_retryable", None)
         if require_new_upload:
             record.context["interrupted_upload_recovery"] = "start_again"
-
-    @_journalled
-    async def settle_on_open(self) -> None:
-        """Settle interrupted uploads, workspaces, bots, and generic jobs."""
-        for record in self.uploads_interrupted_on_open():
-            await self.fail_interrupted_upload(record.id)
-        await self.fail_interrupted_workspace_jobs()
-        await self.fail_interrupted_bot_imports()
-        await self.fail_interrupted_jobs()
 
     @_journalled
     async def fail_interrupted_upload(
@@ -928,7 +948,7 @@ class TransferRegistry:
                     if (
                         not record.terminal
                         or record.phase == "interrupted"
-                        or kind not in _ARCHIVE_KINDS
+                        or kind not in ARCHIVE_KINDS
                         or (
                             context.get("restart_retryable") is True
                             and context.get("send_started") is True
@@ -981,7 +1001,7 @@ class TransferRegistry:
                 review_copy = (
                     record.status is not TransferStatus.COMPLETED
                     and isinstance(plan, dict)
-                    and _bot_cleanup_pending(context)
+                    and bot_cleanup_pending_for(record.lifecycle)
                     and bool(plan.get("message_id"))
                     and not plan.get("deleted")
                     and not plan.get("review_required")
@@ -1122,6 +1142,7 @@ class TransferRegistry:
         finally:
             record._committed = None
         self._durable[record.id] = copy.deepcopy(item)
+        self._durable_context[record.id] = copy.deepcopy(record.context)
         record._accepted = True
         self._log_record(record, diagnostic)
 
@@ -1203,7 +1224,7 @@ class TransferRegistry:
                     scope = workspace_kind
                     diagnostic = (
                         "ARCHIVE_INTERRUPTED"
-                        if workspace_kind in _ARCHIVE_KINDS
+                        if workspace_kind in ARCHIVE_KINDS
                         else "IMPORT_INTERRUPTED",
                         _WORKSPACE_RESTART_GUIDANCE[workspace_kind],
                     )
@@ -1287,7 +1308,7 @@ class TransferRegistry:
         record = record.committed
         context = record.context
         if (
-            _bot_cleanup_pending(context)
+            bot_cleanup_pending_for(record.lifecycle)
             or record.workspace_cleanup_pending
             or context.get("interrupted_bot_cleanup_pending")
         ):
@@ -1369,6 +1390,7 @@ class TransferRegistry:
         await self._history_store.remove_record(record)
         self._records.pop(transfer_id, None)
         self._durable.pop(transfer_id, None)
+        self._durable_context.pop(transfer_id, None)
         self._last_progress_commit.pop(transfer_id, None)
         self._logged.pop(transfer_id, None)
 
@@ -1408,9 +1430,16 @@ class TransferRegistry:
     async def clear_history(self, *, exclude_folders=()) -> int:
         """Forget finished display history without discarding recovery contexts."""
         async with self._journal_lock:
-            return await self._history_store.clear(
+            cleared = await self._history_store.clear(
                 self.list(), self._durable, exclude_folders=exclude_folders
             )
+            for identity, saved in self._durable.items():
+                if (
+                    saved.get("lifecycle", {}).get("history_cleared")
+                    and (ctx := self._durable_context.get(identity)) is not None
+                ):
+                    ctx["history_cleared"] = True
+            return cleared
 
     def close(self) -> None:
         if self._tasks or self._finalizers:
@@ -1462,14 +1491,16 @@ class TransferRegistry:
     ) -> TransferRecord:
         async with self._journal_lock:
             record = self.get(transfer_id)
-            if (
-                record.bot_intake_copy_uncertain
-                and "marker" not in record.context["bot_intake"]
+            lc = record.lifecycle
+            if record.bot_intake_copy_uncertain and not (
+                isinstance(lc, BotIntake)
+                and isinstance(lc.bot_intake, dict)
+                and "marker" in lc.bot_intake
             ):
                 raise ValueError("An uncertain intake copy cannot be retried.")
-            if record.requires_new_upload:
+            if lc.interrupted_upload_recovery == "start_again":
                 raise ValueError(record.error or UPLOAD_RESTART_ERROR)
-            deletion = record.context.get("kind") == "delete"
+            deletion = isinstance(lc, DeletionIntent)
             if record.status not in {
                 TransferStatus.ERROR,
                 TransferStatus.QUEUED,
@@ -1620,19 +1651,17 @@ class TransferRegistry:
             # Never throttle phase/status/error or recovery-context changes. Staging
             # write counts are advisory, like current; they are not resumable receipt
             # offsets or Telegram send identities. URL retrieval restarts from zero.
-            durable = self._durable.get(record.id)
-            if durable is not None:
-                prev_lc = {
+            durable_ctx = self._durable_context.get(record.id)
+            if durable_ctx is not None:
+                context_changed = {
                     key: value
-                    for key, value in durable["lifecycle"].items()
+                    for key, value in durable_ctx.items()
+                    if key != "staging_written"
+                } != {
+                    key: value
+                    for key, value in record.context.items()
                     if key != "staging_written"
                 }
-                curr_lc = {
-                    key: value
-                    for key, value in lifecycle_to_dict(record.lifecycle).items()
-                    if key != "staging_written"
-                }
-                context_changed = prev_lc != curr_lc
             else:
                 context_changed = False
             if (
@@ -1654,7 +1683,7 @@ class TransferRegistry:
         # The catalog may have committed after the last transfer update failed.
         async with self._journal_lock:
             record = self.get(transfer_id)
-            if record.context.get("kind") != "delete":
+            if not isinstance(record.lifecycle, DeletionIntent):
                 raise ValueError(
                     "Only permanent deletions have a catalog acknowledgement"
                 )
@@ -1677,7 +1706,7 @@ class TransferRegistry:
             record = self.get(transfer_id)
             if record.phase == "bot_intake_reviewed" or record.requires_new_upload:
                 return record
-            if record.context.get("kind") == "delete" and record.status not in {
+            if isinstance(record.lifecycle, DeletionIntent) and record.status not in {
                 TransferStatus.COMPLETED,
                 TransferStatus.CANCELLED,
             }:
@@ -1798,7 +1827,7 @@ class TransferRegistry:
                     if retryable:
                         workspace_kind = record.workspace_job_kind
                         if workspace_kind is None or (
-                            workspace_kind in _ARCHIVE_KINDS
+                            workspace_kind in ARCHIVE_KINDS
                             and record.context.get("send_started") is True
                         ):
                             record.context["restart_retryable"] = True
@@ -1873,6 +1902,21 @@ class TransferRegistry:
                     record.status = TransferStatus.CANCELLED
                     record.phase = "cancelled"
                 await self._persist(record)
+
+    def track_finalizer(
+        self,
+        task: asyncio.Task[Any],
+        *,
+        on_done: Callable[[asyncio.Task[Any]], None] | None = None,
+    ) -> None:
+        self._finalizers.add(task)
+
+        def finished(done: asyncio.Task[Any]) -> None:
+            if on_done is not None:
+                on_done(done)
+            self._finalizer_done(done)
+
+        task.add_done_callback(finished)
 
     def _finalizer_done(self, task: asyncio.Task[None]) -> None:
         self._finalizers.discard(task)

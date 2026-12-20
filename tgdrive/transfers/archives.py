@@ -1211,6 +1211,7 @@ async def _upload_extracted(manager, record, directory):
         specs,
         completed=completed,
         initial_completed_bytes=sum(files[i]["size"] for i in completed),
+        resume_child=manager._resume,
         directory=directory,
     ).run()
     if manager._ensure_backup is not None:
@@ -1316,10 +1317,7 @@ def discard_stage(manager, record):
     cleanup = asyncio.create_task(
         _worker(shutil.rmtree, _directory(manager, record), True)
     )
-    manager.registry._finalizers.add(cleanup)
-
-    def finished(done):
-        manager._archive_cleanup_pending.discard(record.id)
-        manager.registry._finalizer_done(done)
-
-    cleanup.add_done_callback(finished)
+    manager.registry.track_finalizer(
+        cleanup,
+        on_done=lambda _done: manager._archive_cleanup_pending.discard(record.id),
+    )

@@ -21,6 +21,7 @@ from tgdrive.storage.capacity import (
     probe_for_directory,
     require_headroom,
 )
+from tgdrive.transfers.lifecycle import WorkspaceJob
 
 
 class StorageUnavailable(ValueError):
@@ -149,18 +150,9 @@ def capture_staging(manager, *, receipts=None, exclude=None) -> StagingSnapshot:
             reserved += item["total_size"]
             if item["state"] == "receiving":
                 remaining += max(0, item["total_size"] - item["offset"])
-    from tgdrive.transfers.lifecycle import WorkspaceJob, lifecycle_from_dict
-
     registry = getattr(manager, "registry", None)
     jobs = registry.staging_records() if registry is not None else ()
-    lifecycles = {
-        job.id: (
-            job.lifecycle
-            if hasattr(job, "lifecycle")
-            else lifecycle_from_dict(job.context)
-        )
-        for job in jobs
-    }
+    lifecycles = {job.id: job.lifecycle for job in jobs}
     owners = {
         job.id
         for job in jobs

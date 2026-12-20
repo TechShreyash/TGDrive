@@ -175,10 +175,10 @@ def _classify(data: Mapping[str, Any]) -> type[TransferLifecycle]:
         return _LIFECYCLE_CLASSES[explicit]
     if data.get("kind") == "delete" or data.get("deletion_id"):
         return DeletionIntent
-    if data.get("source_kind") == "telegram" or data.get("bot_source"):
-        return BotIntake
     if data.get("torrent_parent_id") or data.get("archive_parent_id"):
         return WorkspaceJob
+    if data.get("source_kind") == "telegram" or data.get("bot_source"):
+        return BotIntake
     if (
         data.get("source_kind") in WORKSPACE_KINDS
         or data.get("kind") in WORKSPACE_KINDS
@@ -213,15 +213,17 @@ def lifecycle_from_dict(data: Mapping[str, Any]) -> TransferLifecycle:
     allowed = _FIELD_NAMES[cls]
     kwargs: dict[str, Any] = {}
     extra: dict[str, Any] = {}
+    workspace_cleanup_pending = False
 
     for key, value in data.items():
         if key == "lifecycle_type":
             continue
-        if key == "interrupted_import_cleanup_pending":
+        if key in (
+            "interrupted_import_cleanup_pending",
+            "interrupted_workspace_cleanup_pending",
+        ):
             if "interrupted_workspace_cleanup_pending" in allowed:
-                kwargs["interrupted_workspace_cleanup_pending"] = bool(
-                    kwargs.get("interrupted_workspace_cleanup_pending") or value
-                )
+                workspace_cleanup_pending = workspace_cleanup_pending or bool(value)
             else:
                 extra[key] = copy.deepcopy(value)
             continue
@@ -245,6 +247,8 @@ def lifecycle_from_dict(data: Mapping[str, Any]) -> TransferLifecycle:
         else:
             extra[key] = copy.deepcopy(value)
 
+    if workspace_cleanup_pending:
+        kwargs["interrupted_workspace_cleanup_pending"] = True
     if cls is WorkspaceJob:
         kwargs["workspace_kind"] = _workspace_kind_from_dict(data)
     if extra:
@@ -263,8 +267,6 @@ def lifecycle_from_persisted(item: Mapping[str, Any]) -> TransferLifecycle:
         if isinstance(raw_lifecycle, Mapping) and raw_lifecycle.get("history_cleared"):
             merged["history_cleared"] = True
         return lifecycle_from_dict(merged)
-    if isinstance(raw_lifecycle, Mapping):
-        return lifecycle_from_dict(raw_lifecycle)
     raise ValueError("invalid job lifecycle")
 
 

@@ -44,7 +44,7 @@ while IFS= read -r -d '' path; do
             printf '%s\0' tests/browser/test_browser_{player_resume,pdf_resume}.py ;;&
         website/src/features/previews/*|tgdrive/media/*|tgdrive/web/media_streaming.py|tgdrive/web/file_requests.py)
             printf '%s\0' tests/browser/test_browser_{player_controls,player_resume,pdf_ranges}.py ;;
-        website/src/features/transfers/TransferHistory*|website/src/features/transfers/transferHistory*|tgdrive/transfers/task_history*.py)
+        website/src/features/transfers/TransferHistory*|website/src/features/transfers/transferHistory*|tgdrive/transfers/task_history*.py|tgdrive/transfers/history_store.py)
             printf '%s\0' tests/browser/test_browser_transfer_pagination.py ;;&
         website/src/features/transfers/*|tgdrive/transfers/*)
             printf '%s\0' tests/browser/test_browser_{upload_pipeline,transfer_recovery}.py ;;

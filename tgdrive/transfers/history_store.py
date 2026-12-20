@@ -386,7 +386,8 @@ class TransferHistoryStore:
 
     async def _rebuild_index(self) -> None:
         index = self._index
-        assert index is not None
+        if index is None:
+            return
         try:
             await owned_worker(index.ensure_indexes)
             for step in (index.rebuild_step, index.clean_step):
@@ -441,6 +442,24 @@ class TransferHistoryStore:
                     active_folders,
                     live_ids,
                     marker,
+                )
+            elif self._mongo_backend is not None and callable(
+                getattr(self._mongo_backend, "transaction", None)
+            ):
+
+                def commit_clear(session: ClientSession) -> int:
+                    self._mongo_backend.fence(session)
+                    removed = self._mongo.delete_many(
+                        query, session=session
+                    ).deleted_count
+                    if live_ids:
+                        self._mongo.update_many(
+                            {"_id": {"$in": live_ids}}, marker, session=session
+                        )
+                    return removed
+
+                cleared = await owned_worker(
+                    self._mongo_backend.transaction, commit_clear
                 )
             else:
                 result = await self._write("delete_many", query)

@@ -171,15 +171,14 @@ async def test_clear_history_commits_only_display_state_during_job_activity(
     )
     await registry.update(copy_review.id, status=TransferStatus.ERROR)
     entered, release = threading.Event(), threading.Event()
-    original = backend.write
+    original = backend.db.jobs.delete_many
 
-    def write(collection, method, *args, **kwargs):
-        if collection is backend.db.jobs and method == "delete_many":
-            entered.set()
-            assert release.wait(5), "History clear was not released"
-        return original(collection, method, *args, **kwargs)
+    def delete_many(*args, **kwargs):
+        entered.set()
+        assert release.wait(5), "History clear was not released"
+        return original(*args, **kwargs)
 
-    monkeypatch.setattr(backend, "write", write)
+    monkeypatch.setattr(backend.db.jobs, "delete_many", delete_many)
     route = "/api/v1/transfers/history"
     clearing = asyncio.create_task(client.request("DELETE", route, json={}))
     completing = None

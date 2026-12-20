@@ -16,19 +16,24 @@ from tgdrive.transfers.uploads import UploadError
 
 
 def test_governor_keeps_allocated_torrent_bytes_in_total_budget(tmp_path, monkeypatch):
+    from dataclasses import replace
+
     from tgdrive.core.governor import CONCURRENCY, GIB, decide
+    from tgdrive.transfers.lifecycle import lifecycle_from_dict
     from tgdrive.transfers.staging import StorageUnavailable, check_staging
 
+    context = {
+        "kind": "torrent",
+        "staging_size": 6 * GIB,
+        "staging_written": 0,
+        "staging_directory": str(tmp_path),
+    }
     job = SimpleNamespace(
         id="torrent",
         terminal=False,
         task=None,
-        context={
-            "kind": "torrent",
-            "staging_size": 6 * GIB,
-            "staging_written": 0,
-            "staging_directory": str(tmp_path),
-        },
+        context=context,
+        lifecycle=lifecycle_from_dict(context),
     )
     manager = SimpleNamespace(registry=SimpleNamespace(staging_records=lambda: [job]))
     settings = SimpleNamespace(resolved_cache_dir=tmp_path)
@@ -46,6 +51,7 @@ def test_governor_keeps_allocated_torrent_bytes_in_total_budget(tmp_path, monkey
     )
     for written in (0, 4 * GIB, 6 * GIB):
         job.context["staging_written"] = written
+        job.lifecycle = replace(job.lifecycle, staging_written=written)
         reserved, remaining = staging_usage(manager)
         free = sample["disk_free"] - written
         previous = decide(
@@ -517,16 +523,20 @@ def test_lower_cap_preserves_only_existing_claim_and_keeps_free_space_guard(
             ]
         )
     else:
+        from tgdrive.transfers.lifecycle import lifecycle_from_dict
+
+        context = {
+            "kind": kind,
+            "staging_size": 80,
+            "staging_written": 0,
+            "staging_directory": str(tmp_path),
+        }
         job = SimpleNamespace(
             id="admitted",
             terminal=False,
             task=None,
-            context={
-                "kind": kind,
-                "staging_size": 80,
-                "staging_written": 0,
-                "staging_directory": str(tmp_path),
-            },
+            context=context,
+            lifecycle=lifecycle_from_dict(context),
         )
         manager.registry = SimpleNamespace(staging_records=lambda: [job])
     settings = SimpleNamespace(
@@ -579,19 +589,24 @@ def test_backing_capacity_limits_staging_without_guest_fallback(
 def test_staging_physical_guard_subtracts_only_future_other_reservations(
     tmp_path, monkeypatch
 ):
+    from tgdrive.transfers.lifecycle import lifecycle_from_dict
     from tgdrive.transfers.staging import check_staging
 
+    own_context = {"staging_size": 80, "staging_written": 60}
+    other_context = {"staging_size": 40, "staging_written": 30}
     own = SimpleNamespace(
         id="own",
         terminal=False,
         task=None,
-        context={"staging_size": 80, "staging_written": 60},
+        context=own_context,
+        lifecycle=lifecycle_from_dict(own_context),
     )
     other = SimpleNamespace(
         id="other",
         terminal=False,
         task=None,
-        context={"staging_size": 40, "staging_written": 30},
+        context=other_context,
+        lifecycle=lifecycle_from_dict(other_context),
     )
     manager = SimpleNamespace(
         registry=SimpleNamespace(staging_records=lambda: [own, other])

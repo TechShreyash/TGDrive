@@ -284,3 +284,105 @@ def test_structural_stage_fields_cover_waiting_active_terminal_and_workspace() -
     assert retryable_error["stage_state"] == "failed"
     assert retryable_error["is_terminal"] is True
     assert retryable_error["is_retryable"] is True
+
+
+def test_persisted_rejects_partial_lifecycle_without_type() -> None:
+    with pytest.raises(ValueError, match="invalid job lifecycle"):
+        lifecycle_from_persisted({"lifecycle": {"history_cleared": True}})
+
+
+def test_cleanup_pending_alias_preserved_regardless_of_key_order() -> None:
+    lc = lifecycle_from_dict(
+        {
+            "kind": "remote",
+            "interrupted_import_cleanup_pending": True,
+            "interrupted_workspace_cleanup_pending": False,
+        }
+    )
+    assert isinstance(lc, UrlImport)
+    assert lc.interrupted_workspace_cleanup_pending is True
+
+
+def test_workspace_parent_takes_precedence_over_bot_source() -> None:
+    lc = lifecycle_from_dict(
+        {
+            "kind": "upload",
+            "torrent_parent_id": "parent-1",
+            "bot_source": {"account": "main", "chat_id": 1, "message_id": 2},
+        }
+    )
+    assert isinstance(lc, WorkspaceJob)
+    assert lc.workspace_kind == "torrent"
+    assert lc.parent_id == "parent-1"
+
+
+def test_structural_stage_covers_bot_cleanup_password_and_retryability() -> None:
+    review_bot = TransferRecord(
+        id="b1",
+        phase="error",
+        status=TransferStatus.ERROR,
+        context={
+            "source_kind": "telegram",
+            "bot_intake": {"dispatched": True, "review_required": True},
+        },
+    ).as_dict()
+    assert review_bot["stage_state"] == "cleanup_pending"
+    assert review_bot["wait_reason"] == "intake_review"
+    assert review_bot["is_waiting"] is True
+    assert review_bot["is_retryable"] is False
+
+    cleanup_bot = TransferRecord(
+        id="b2",
+        phase="error",
+        status=TransferStatus.ERROR,
+        context={
+            "source_kind": "telegram",
+            "bot_intake": {"dispatched": True, "message_id": 10},
+        },
+    ).as_dict()
+    assert cleanup_bot["stage_state"] == "cleanup_pending"
+    assert cleanup_bot["wait_reason"] == "intake_cleanup"
+    assert cleanup_bot["is_waiting"] is True
+
+    stopped_extract = TransferRecord(
+        id="x1",
+        phase="extracting",
+        status=TransferStatus.ERROR,
+        context={
+            "kind": "extract",
+            "source_kind": "extract",
+            "archive_password_required": True,
+        },
+    ).as_dict()
+    assert stopped_extract["wait_reason"] == "password_required"
+
+    running_zip = TransferRecord(
+        id="z1",
+        phase="archiving",
+        status=TransferStatus.RUNNING,
+        context={
+            "kind": "archive",
+            "source_kind": "archive",
+            "archive_password_required": True,
+        },
+    ).as_dict()
+    assert running_zip["wait_reason"] is None
+
+    for recovery in ("start_again", "original_required", "restore_staging"):
+        snap = TransferRecord(
+            id=f"u-{recovery}",
+            phase="interrupted",
+            status=TransferStatus.ERROR,
+            context={"kind": "upload", "interrupted_upload_recovery": recovery},
+        ).as_dict()
+        assert snap["is_retryable"] is False
+
+    torrent_select = TransferRecord(
+        id="ts1",
+        phase="torrent_select",
+        status=TransferStatus.QUEUED,
+        context={"kind": "torrent", "source_kind": "torrent"},
+    ).as_dict()
+    assert torrent_select["stage_state"] == "waiting"
+    assert torrent_select["wait_reason"] == "file_selection"
+    assert torrent_select["is_retryable"] is False

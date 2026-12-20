@@ -37,9 +37,10 @@ from tgdrive.telegram.shared_intake import (
     intake_plan,
     stage_media,
 )
+from tgdrive.transfers.lifecycle import bot_cleanup_pending_for
 from tgdrive.transfers.manager import TransferCancelled, TransferError
 from tgdrive.transfers.staging import StorageUnavailable, reserve_staging
-from tgdrive.transfers.tasks import TransferStatus, _bot_cleanup_pending
+from tgdrive.transfers.tasks import TransferStatus
 
 if TYPE_CHECKING:
     from tgdrive.telegram.client_pool import PoolHealth
@@ -810,7 +811,7 @@ class BotMode:
                 and callable(getattr(self.client, "copy_media", None))
                 and (await health()).healthy_clients > 1
                 and not record.bot_intake_copy_uncertain
-                and not _bot_cleanup_pending(record.committed.context)
+                and not bot_cleanup_pending_for(record.committed.lifecycle)
                 and not self.intake.cleanup_backlog()
             ):
                 record.context["bot_intake"] = intake_plan(

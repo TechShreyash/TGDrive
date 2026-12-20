@@ -13,8 +13,9 @@ from typing import TYPE_CHECKING
 
 from tgdrive.core.concurrency import journalled
 from tgdrive.media.media_scheduler import media_priority
+from tgdrive.transfers.lifecycle import bot_cleanup_pending_for
 from tgdrive.transfers.staging import StorageUnavailable, reserve_staging
-from tgdrive.transfers.tasks import TransferRecord, _bot_cleanup_pending
+from tgdrive.transfers.tasks import TransferRecord
 
 if TYPE_CHECKING:
     from tgdrive.transfers.manager import TransferManager
@@ -60,7 +61,7 @@ class BotIntake:
 
     def cleanup_backlog(self) -> bool:
         return any(
-            _idle(row) and _bot_cleanup_pending(row.committed.context)
+            _idle(row) and bot_cleanup_pending_for(row.committed.lifecycle)
             for row in self.manager.registry.list()
         )
 
@@ -187,7 +188,7 @@ class BotIntake:
             for row in reversed(self.manager.registry.list()):
                 if (
                     not _idle(row)
-                    or not _bot_cleanup_pending(row.committed.context)
+                    or not bot_cleanup_pending_for(row.committed.lifecycle)
                     or row.committed.bot_intake_review_required
                     or row.committed.context.get("interrupted_bot_cleanup_pending")
                 ):

@@ -131,6 +131,7 @@ async def test_workspace_child_runner_executes_concurrently_up_to_pool_capacity(
         specs,
         completed=completed,
         initial_completed_bytes=0,
+        resume_child=resume,
         directory=tmp_path / "archives" / "p1",
     )
     run_task = asyncio.create_task(runner.run())
@@ -212,6 +213,7 @@ async def test_workspace_child_runner_drains_successful_siblings_on_failure(
         specs,
         completed=completed,
         initial_completed_bytes=0,
+        resume_child=resume,
         directory=tmp_path / "torrents" / parent.id,
     )
     run_task = asyncio.create_task(runner.run())
@@ -258,6 +260,7 @@ async def test_workspace_child_runner_checks_headroom_before_admitting_child(
         [WorkspaceChildSpec(index=0, size=10, resolve_child=resolve_child)],
         completed=[],
         initial_completed_bytes=0,
+        resume_child=manager._resume,
         directory=tmp_path / "archives" / parent.id,
     )
     with pytest.raises(StorageUnavailable, match="No headroom"):
@@ -292,6 +295,7 @@ async def test_workspace_child_runner_raises_cancelled_when_parent_cancelled(
         ],
         completed=[],
         initial_completed_bytes=0,
+        resume_child=manager._resume,
     )
     with pytest.raises(TransferCancelled):
         await runner.run()
@@ -323,3 +327,31 @@ async def test_torrent_stage_cleanup_runs_off_loop_and_respects_workspace_lock(
     finally:
         await manager.close()
         store.close()
+
+
+async def test_workspace_child_runner_clamps_concurrency_and_ignores_bool(
+    tmp_path: Path,
+) -> None:
+    manager = _make_stub_manager(tmp_path, capacity=True)  # type: ignore[arg-type]
+    manager.settings.max_concurrent_transfers = 1
+    parent = await manager.registry.create(
+        "uploading",
+        total=10,
+        context={"kind": "extract", "source_kind": "extract"},
+    )
+
+    async def noop_resume(_record: TransferRecord) -> None:
+        pass
+
+    runner = WorkspaceChildRunner(
+        manager,
+        parent,
+        [],
+        completed=[],
+        initial_completed_bytes=0,
+        resume_child=noop_resume,
+    )
+    assert await runner._target_concurrency() == 1
+    manager.pool.capacity = 8
+    manager.settings.max_concurrent_transfers = 3
+    assert await runner._target_concurrency() == 3

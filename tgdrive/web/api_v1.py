@@ -804,17 +804,18 @@ def register_routes(
             queue = estimate(record.id) if callable(estimate) else None
         else:
             queue = queues.get(record.id)
+        snapshot = record.as_dict()
         lc = record.lifecycle
-        result = record.as_dict() | {
+        result = snapshot | {
             "name": lc.name or "Transfer",
-            "kind": record.history_kind,
+            "kind": lc.source_kind or lc.kind or "upload",
             "queue": queue,
             "destination": lc.destination or "/",
             "history_cleared": record.history_hidden,
         }
         if result["kind"] in {"archive", "extract", "pdf_password"}:
             result["location"] = locate_transfer(get_store(request), result)
-        if record.bot_intake_review_required and not restricted_writes.get():
+        if snapshot["wait_reason"] == "intake_review" and not restricted_writes.get():
             result["bot_intake_review_required"] = True
         return result
 

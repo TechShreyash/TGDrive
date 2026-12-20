@@ -7,14 +7,22 @@ from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from tgdrive.transfers.manager import TransferCancelled, TransferError
 from tgdrive.transfers.staging import check_staging
-from tgdrive.transfers.tasks import TransferRecord, TransferStatus
+from tgdrive.transfers.tasks import TransferRecord, TransferRegistry, TransferStatus
 
 _PROGRESS_PHASES = frozenset({"uploading", "finalizing", "backup_pending"})
 _WAIT_SECONDS = 0.5
+
+
+class WorkspaceRunnerHost(Protocol):
+    settings: Any
+    pool: Any
+    registry: TransferRegistry
+
+    def retry_job(self, job_id: str) -> Awaitable[TransferRecord]: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,12 +42,13 @@ class WorkspaceChildRunner:
 
     def __init__(
         self,
-        manager: Any,
+        manager: WorkspaceRunnerHost,
         parent: TransferRecord,
         specs: list[WorkspaceChildSpec],
         *,
         completed: list[int],
         initial_completed_bytes: int,
+        resume_child: Callable[[TransferRecord], Awaitable[None]],
         directory: Path | None = None,
     ) -> None:
         self._manager = manager
@@ -48,6 +57,7 @@ class WorkspaceChildRunner:
         self._completed = completed
         self._completed_indexes = set(completed)
         self._completed_bytes = initial_completed_bytes
+        self._resume_child = resume_child
         self._directory = directory
 
     async def _target_concurrency(self) -> int:
@@ -58,7 +68,21 @@ class WorkspaceChildRunner:
         capacity: Any = capacity_fn(allow_users=True)
         if asyncio.iscoroutine(capacity):
             capacity = await capacity
-        return max(1, int(capacity) if isinstance(capacity, int) else 1)
+        target = (
+            max(1, capacity)
+            if isinstance(capacity, int) and not isinstance(capacity, bool)
+            else 1
+        )
+        max_transfers = getattr(
+            self._manager.settings, "max_concurrent_transfers", None
+        )
+        if (
+            isinstance(max_transfers, int)
+            and not isinstance(max_transfers, bool)
+            and max_transfers > 0
+        ):
+            target = min(target, max_transfers)
+        return target
 
     def _check_headroom(self) -> None:
         staging_size = self._parent.context.get("staging_size", 0)
@@ -107,6 +131,7 @@ class WorkspaceChildRunner:
             int, tuple[WorkspaceChildSpec, TransferRecord, asyncio.Task[None]]
         ] = {}
         first_error: Exception | None = None
+        last_reported: int | None = None
 
         while pending or active:
             if self._parent.cancel_event.is_set():
@@ -128,7 +153,7 @@ class WorkspaceChildRunner:
                         elif not child.terminal and (
                             child.task is None or child.task.done()
                         ):
-                            await self._manager._resume(child)
+                            await self._resume_child(child)
                         if child.status is TransferStatus.COMPLETED:
                             await self._record_completion(spec, child)
                             continue
@@ -147,11 +172,14 @@ class WorkspaceChildRunner:
                     raise first_error
                 break
 
-            await self._manager.registry.update(
-                self._parent.id,
-                current=self._completed_bytes + self._in_flight_bytes(active),
-                checkpoint_progress=False,
-            )
+            current = self._completed_bytes + self._in_flight_bytes(active)
+            if current != last_reported:
+                await self._manager.registry.update(
+                    self._parent.id,
+                    current=current,
+                    checkpoint_progress=False,
+                )
+                last_reported = current
             done, _ = await asyncio.wait(
                 {task for _, _, task in active.values()},
                 timeout=_WAIT_SECONDS,

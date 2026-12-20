@@ -729,9 +729,8 @@ class TransferManager:
             uploaded_total = sum(manifest["files"][i]["size"] for i in completed)
 
             async def make_resolve_child(
-                index: int = 0, file: dict[str, Any] | None = None
+                index: int, file: dict[str, Any]
             ) -> TransferRecord:
-                assert file is not None
                 path = PurePosixPath(file["path"])
                 target = (
                     tree["folders"]["/".join(path.parts[1:-1])] if tree else destination
@@ -765,7 +764,7 @@ class TransferManager:
                 WorkspaceChildSpec(
                     index=index,
                     size=file["size"],
-                    resolve_child=partial(make_resolve_child, index=index, file=file),
+                    resolve_child=partial(make_resolve_child, index, file),
                     missing_error="A torrent file could not be uploaded",
                 )
                 for index, file in files.items()
@@ -776,6 +775,7 @@ class TransferManager:
                 specs,
                 completed=completed,
                 initial_completed_bytes=uploaded_total,
+                resume_child=self._resume,
                 directory=directory,
             ).run()
             await self.registry.update(
@@ -861,7 +861,8 @@ class TransferManager:
         if record.status not in {TransferStatus.COMPLETED, TransferStatus.CANCELLED}:
             return False
         return not any(
-            child.context.get("torrent_parent_id") == record.id
+            child.workspace_parent_id == record.id
+            and child.workspace_job_kind == "torrent"
             and (
                 child.status not in {TransferStatus.COMPLETED, TransferStatus.CANCELLED}
                 or (child.task is not None and not child.task.done())
@@ -879,7 +880,9 @@ class TransferManager:
         self._torrent_cleanup_pending.add(record.id)
         try:
             async with self._workspace_cleanup_lock:
-                if await _worker(directory.exists):
+                if self._torrent_stage_removable(record) and await _worker(
+                    directory.exists
+                ):
                     with suppress(OSError):
                         await _worker(self._discard_interrupted_workspace, directory)
         finally:
@@ -891,18 +894,15 @@ class TransferManager:
             or record.id in self._torrent_cleanup_pending
         ):
             return
-        directory = self.cache_dir / "torrents" / record.id
-        if not directory.exists():
-            return
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
+            directory = self.cache_dir / "torrents" / record.id
             with suppress(OSError):
                 self._discard_interrupted_workspace(directory)
             return
         cleanup = loop.create_task(self._discard_torrent_stage_async(record))
-        self.registry._finalizers.add(cleanup)
-        cleanup.add_done_callback(self.registry._finalizer_done)
+        self.registry.track_finalizer(cleanup)
 
     @journalled
     async def start_remote(
