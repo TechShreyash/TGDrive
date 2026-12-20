@@ -11,7 +11,10 @@ To drive a user journey and capture browser proof, use
 Start from the issue's acceptance criteria. Locate the owning code and tests in
 the [repository map](../development.md#repository-map-and-test-map), then run
 the matching commands from
-[validation commands](../development.md#validation-commands).
+[validation commands](../development.md#validation-commands). For multi-ticket
+specs, verify each ticket with targeted unit tests and static checks (`ruff`,
+`pyright`, `typecheck`, Vitest), and run heavy suites (`with-test-mongo.sh`,
+`npm run build`, and `TGDRIVE_E2E=1` Chromium) once on the merged batch.
 
 | What you need to prove | Where to look |
 | --- | --- |

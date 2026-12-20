@@ -5,12 +5,14 @@ catalog in MongoDB.
 
 Use `uv` for Python and `npm` for `website/`. On Windows, work from WSL Ubuntu's
 Linux filesystem. Commit tracked source and lockfiles only; keep secrets,
-`.env`, `data/`, and `cache/` untracked.
+`.env`, `data/`, and `cache/` untracked. Keep diffs minimal and scoped; verify
+each ticket with targeted tests and run heavy MongoDB/Chromium suites once on
+the merged batch.
 
 ## Owner approval rules
 
-- **Push**: finish locally, name the remote and branch or tag, then wait for
-  owner approval before pushing.
+- **Push**: push verified commits on `dev` to `origin/dev`; name the remote and
+  branch or tag and wait for owner approval before pushing `main` or tags.
 - **Questions**: answer in prose and hold code edits; explain the tradeoff when
   another approach better serves the owner's goal.
 

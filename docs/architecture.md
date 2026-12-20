@@ -71,16 +71,22 @@ modules from their owning package; package initializers do not load services.
 
 | Package | Responsibility |
 | --- | --- |
-| `core/` | Configuration, lifecycle, security, errors and deployment policy |
-| `web/` | Application factory, HTTP routes, schemas, guards and share links |
-| `storage/` | Catalog, MongoDB and file-part records |
-| `telegram/` | Client pools, account identity, channel access and bot mode |
-| `transfers/` | Durable jobs, upload receipts, staging, split uploads and URL imports |
-| `media/` | Range delivery, shared cache, scheduling, previews, readers and thumbnails |
-| `settings/` | Managed preferences, connection management and Premium login |
-| `recovery/` | Portable catalog validation, complete database backups and website archive restore |
-| `replication/` | Independent channel copies, private journal and recovery activation |
-| `observability/` | Resource metrics, traffic, history and performance endpoints |
+| `core/` | Configuration, lifecycle (`DriveAdmission`), concurrency (`SingleFlight`, `owned_worker`), security, errors and deployment policy |
+| `web/` | Application factory, route admission (`admission.py`), HTTP routes (`api_v1.py`, `reader_progress.py`, `transfer_api.py`, `media_streaming.py`, `thumbnail_api.py`, `file_requests.py`), schemas, guards and share links |
+| `storage/` | Catalog facade (`mongo_store.py`), fenced `CatalogSession`, `PortableCatalog`, schema/domain collaborators (`catalog_*.py`), `reader_progress.py` and file-part records |
+| `telegram/` | Client pools, origin admission (`origin_admission.py`), channel state, account identity and bot commands/mode |
+| `transfers/` | Typed lifecycles (`lifecycle.py`), `TransferHistoryStore`, concurrent `WorkspaceChildRunner`, durable jobs, upload receipts, staging, split uploads and URL/torrent/archive imports |
+| `media/` | `TelegramMediaPort` (`port.py`), `BlockCache`, 1..N range delivery, shared cache, scheduling, previews, readers and thumbnails |
+| `settings/` | Managed preferences, `ConnectionVerifier` connection management and Premium login |
+| `recovery/` | Complete database backups, staged snapshots and website archive restore |
+| `replication/` | V2-only independent channel copies, metadata-only journal and recovery activation |
+| `observability/` | Resource metrics, traffic, history and performance endpoints (including staging/disk stats) |
+
+Frontend canonical seams live in `website/src/`: `app/location.ts` (URL/history sync),
+`shared/usePolledResource.ts` and `shared/useFreshnessClock.ts`, `features/files/driveListing.ts`
+(plus split `ActionDialog` modals), `features/previews/ReaderProgress.ts`,
+`features/previews/video/{PlaybackStatusEngine,MoviPlayerAdapter}.ts`,
+`features/performance/*Tab.tsx`, and `features/transfers/{TransferProjection,transferPorts}.ts`.
 
 `server.py` launches the container's web application. Initialization runs in the
 application lifecycle; administration and recovery use the website. The frontend

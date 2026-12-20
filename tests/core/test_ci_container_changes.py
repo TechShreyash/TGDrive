@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import fnmatch
 import os
+import re
 import subprocess
 from pathlib import Path
 from textwrap import dedent
@@ -71,3 +73,52 @@ def test_container_detection_compares_the_whole_pr(
     )
 
     assert output.read_text(encoding="utf-8") == f"required={str(required).lower()}\n"
+
+
+def test_browser_workflow_patterns_match_tracked_files() -> None:
+    root = Path(__file__).resolve().parents[2]
+    script = (root / "scripts/browser-workflow-tests.sh").read_text(encoding="utf-8")
+    joined = script.replace("\\\n", "")
+    tracked = subprocess.run(
+        ["git", "ls-files"],  # noqa: S607 - standard Git executable
+        cwd=root,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.splitlines()
+
+    patterns: list[str] = []
+    for line in joined.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or not stripped.endswith(")"):
+            continue
+        if stripped.startswith(("while ", "case ", "if ", "printf ", "esac", "done")):
+            continue
+        patterns.extend(p.strip() for p in stripped[:-1].split("|") if p.strip())
+
+    assert patterns
+    missing_patterns = [
+        pattern
+        for pattern in patterns
+        if not any(fnmatch.fnmatchcase(path, pattern) for path in tracked)
+    ]
+    assert missing_patterns == []
+
+    emitted_targets: list[str] = []
+    for match in re.finditer(r"tests/browser/test_[^\s;'\"]+", joined):
+        token = match.group(0)
+        brace = re.search(r"\{([^}]+)\}", token)
+        if brace:
+            prefix, suffix = token[: brace.start()], token[brace.end() :]
+            emitted_targets.extend(
+                f"{prefix}{item}{suffix}" for item in brace.group(1).split(",")
+            )
+        else:
+            emitted_targets.append(token)
+
+    missing_targets = [
+        target
+        for target in emitted_targets
+        if "*" not in target and not (root / target).is_file()
+    ]
+    assert missing_targets == []
