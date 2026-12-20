@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { stubDeviceLocks } from "./transferTestLocks";
+import { ApiError } from "../../shared/api";
+import {
+    createMemoryDeviceLocks,
+    createTestTransferApi,
+} from "./transferTestLocks";
 import { TransferManager } from "./transfers";
 import type { Job } from "../../shared/types";
 import type { UploadChunkTransport } from "./uploadTransport";
@@ -33,47 +37,67 @@ async function deviceUpload() {
             sha256: "0102",
         })),
     });
-    vi.stubGlobal(
-        "fetch",
-        vi.fn(async (url: string, options: RequestInit = {}) => {
-            requests.push((options.method || "GET") + " " + url);
-            if (url === "/api/v1/jobs") return Response.json({ jobs });
-            if (url === "/api/v1/uploads")
-                return createStatus === 201
-                    ? Response.json(receipt(), { status: 201 })
-                    : Response.json(
-                          { detail: "Creation interrupted" },
-                          { status: createStatus },
-                      );
-            if (options.method === "HEAD") {
-                if (headFailure) throw headFailure;
-                if (headInterrupted)
-                    return new Response(null, {
-                        status: 410,
-                        headers: { "Upload-Error": "UPLOAD_INTERRUPTED" },
-                    });
-                expect(options.signal).toBeInstanceOf(AbortSignal);
-                return new Response(null, {
-                    headers: {
-                        "Upload-Offset": String(offset),
-                        "Upload-Length": "8",
-                    },
-                });
+    const api = createTestTransferApi({
+        jobs: async () => {
+            requests.push("GET /api/v1/jobs");
+            return { jobs };
+        },
+        createUpload: async () => {
+            requests.push("POST /api/v1/uploads");
+            if (createStatus !== 201)
+                throw new ApiError("Creation interrupted", createStatus);
+            return receipt();
+        },
+        uploadHead: async (_id, signal) => {
+            requests.push("HEAD /api/v1/uploads/receipt");
+            if (headFailure) {
+                if (
+                    headFailure instanceof DOMException &&
+                    headFailure.name === "TimeoutError"
+                )
+                    throw new ApiError(
+                        "TGDrive did not confirm the upload position in time. Try Again.",
+                        408,
+                        "REQUEST_TIMEOUT",
+                    );
+                if (headFailure instanceof TypeError)
+                    throw new ApiError(headFailure.message);
+                throw headFailure;
             }
-            if (url.endsWith("/complete")) {
-                if (completionFailure)
-                    throw new TypeError("Completion response lost");
-                return Response.json({ id: "receipt" });
-            }
-            if (url.endsWith("/cancel"))
-                return Response.json({ state: "cancelled" });
-            if (url === "/api/v1/uploads/receipt") {
-                if (inspectionOffset !== undefined) offset = inspectionOffset;
-                return Response.json(receipt());
-            }
-            throw new Error("Unexpected request: " + url);
-        }),
-    );
+            if (headInterrupted)
+                throw new ApiError(
+                    "TGDrive stopped before this transfer finished. Start a new upload.",
+                    410,
+                    "UPLOAD_INTERRUPTED",
+                );
+            expect(signal).toBeInstanceOf(AbortSignal);
+            return { offset, length: 8 };
+        },
+        completeUpload: async () => {
+            requests.push("POST /api/v1/uploads/receipt/complete");
+            if (completionFailure)
+                throw new ApiError("Completion response lost");
+            return {
+                id: "receipt",
+                job: {
+                    id: "receipt",
+                    status: "queued",
+                    phase: "queued",
+                    current: 0,
+                    total: 8,
+                },
+            };
+        },
+        cancelUpload: async () => {
+            requests.push("POST /api/v1/uploads/receipt/cancel");
+            return { state: "cancelled" };
+        },
+        upload: async () => {
+            requests.push("GET /api/v1/uploads/receipt");
+            if (inspectionOffset !== undefined) offset = inspectionOffset;
+            return receipt();
+        },
+    });
     const send: UploadChunkTransport = (_url, options) =>
         new Promise<Response>((resolve, reject) => {
             pending.push({
@@ -90,7 +114,11 @@ async function deviceUpload() {
                 { once: true },
             );
         });
-    const manager = new TransferManager(send);
+    const manager = new TransferManager({
+        sendChunk: send,
+        api,
+        locks: createMemoryDeviceLocks(),
+    });
     managers.push(manager);
     const flush = () => vi.advanceTimersByTimeAsync(0);
     const start = async () => {
@@ -153,7 +181,6 @@ async function deviceUpload() {
 }
 
 beforeEach(() => {
-    stubDeviceLocks();
     vi.useFakeTimers();
     const values = new Map<string, string>();
     vi.stubGlobal("localStorage", {

@@ -466,6 +466,18 @@ export const api = {
             {},
         ),
     }),
+    retryJob: (id: string, password?: string, newPassword?: string) =>
+        request<Job>(
+            "/api/v1/jobs/" + encodeURIComponent(id) + "/retry",
+            password === undefined && newPassword === undefined
+                ? {}
+                : { password, new_password: newPassword },
+        ),
+    reviewBotIntake: (id: string) =>
+        request<Job>(
+            "/api/v1/jobs/" + encodeURIComponent(id) + "/review-bot-intake",
+            {},
+        ),
     createUpload: (
         name: string,
         parent_id: string,
@@ -478,6 +490,61 @@ export const api = {
             total_size,
             ...(folderUpload ? { folder_upload: folderUpload } : {}),
         }),
+    uploadHead: async (
+        id: string,
+        signal?: AbortSignal,
+    ): Promise<{ offset: number; length: number }> => {
+        const expireSession = sessionExpiryHandler();
+        const head = await fetch("/api/v1/uploads/" + encodeURIComponent(id), {
+            method: "HEAD",
+            credentials: "same-origin",
+            signal: signal
+                ? AbortSignal.any([signal, AbortSignal.timeout(60000)])
+                : AbortSignal.timeout(60000),
+        }).catch((error) => {
+            if (error instanceof DOMException && error.name === "TimeoutError")
+                throw new ApiError(
+                    "TGDrive did not confirm the upload position in time. Try Again.",
+                    408,
+                    "REQUEST_TIMEOUT",
+                );
+            if (error instanceof TypeError)
+                throw new ApiError(errorMessage(error));
+            throw error;
+        });
+        if (!head.ok) {
+            expireSession(head.status);
+            if (
+                head.status === 410 &&
+                head.headers.get("Upload-Error") === "UPLOAD_INTERRUPTED"
+            )
+                throw new ApiError(
+                    "TGDrive stopped before this transfer finished. Start a new upload.",
+                    head.status,
+                    "UPLOAD_INTERRUPTED",
+                );
+            throw new ApiError(
+                head.status === 404 || head.status === 410
+                    ? "This upload is no longer available. Start a new upload."
+                    : "Could not check the upload position. Try Again.",
+                head.status,
+                "",
+                Math.max(0, Number(head.headers.get("Retry-After")) || 0),
+            );
+        }
+        const offsetHeader = head.headers.get("Upload-Offset");
+        const lengthHeader = head.headers.get("Upload-Length");
+        return {
+            offset:
+                offsetHeader === null || offsetHeader === ""
+                    ? NaN
+                    : Number(offsetHeader),
+            length:
+                lengthHeader === null || lengthHeader === ""
+                    ? NaN
+                    : Number(lengthHeader),
+        };
+    },
     upload: (id: string) =>
         request<UploadSnapshot>("/api/v1/uploads/" + encodeURIComponent(id)),
     cancelUpload: (id: string) =>
@@ -493,14 +560,14 @@ export const api = {
         singleThreaded: boolean,
         client_request_id: string,
     ) =>
-        request<{ id: string }>("/api/startFileDownloadFromUrl", {
+        request<{ id: string; data?: Job }>("/api/v1/transfers/url", {
             url,
             path,
             singleThreaded,
             client_request_id,
         }),
     torrent: (url: string, path: string, client_request_id: string) =>
-        request<{ id: string }>("/api/startTorrentDownload", {
+        request<{ id: string; data?: Job }>("/api/v1/transfers/torrent", {
             url,
             path,
             client_request_id,
@@ -513,11 +580,14 @@ export const api = {
             { files },
         ),
     remoteRequest: (client_request_id: string) =>
-        request<{ id: string; data: Job }>("/api/getTransferByRequest", {
-            client_request_id,
-        }),
+        request<{ id: string; data: Job }>(
+            "/api/v1/transfers/requests/lookup",
+            {
+                client_request_id,
+            },
+        ),
     cancelRemoteRequest: (client_request_id: string) =>
-        request<{ id: string; data: Job }>("/api/cancelUpload", {
+        request<{ id: string; data: Job }>("/api/v1/transfers/cancel", {
             client_request_id,
         }),
 };

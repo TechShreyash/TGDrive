@@ -1,13 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { UploadSnapshot } from "../../shared/types";
+import type { DeviceLockPort, TransferApiPort } from "./transferPorts";
 import { TransferManager } from "./transfers";
+import {
+    createMemoryDeviceLocks,
+    createTestTransferApi,
+} from "./transferTestLocks";
 import type { UploadChunkTransport } from "./uploadTransport";
-import { stubDeviceLocks } from "./transferTestLocks";
 
 const managers: TransferManager[] = [];
-function manager(send?: UploadChunkTransport) {
-    const result = new TransferManager(
-        send || ((url, options) => fetch(url, options)),
-    );
+let sharedLocks: DeviceLockPort;
+
+function manager(
+    send: UploadChunkTransport | undefined,
+    api: TransferApiPort,
+    locks: DeviceLockPort = sharedLocks,
+) {
+    const result = new TransferManager({ sendChunk: send, api, locks });
     managers.push(result);
     return result;
 }
@@ -18,7 +27,7 @@ function deferred<T>() {
     });
     return { promise, resolve };
 }
-const snapshot = () => ({
+const snapshot = (): UploadSnapshot => ({
     id: "receipt",
     offset: 0,
     total_size: 4,
@@ -37,7 +46,7 @@ const holdChunk: UploadChunkTransport = (_url, options) =>
     });
 
 beforeEach(() => {
-    stubDeviceLocks();
+    sharedLocks = createMemoryDeviceLocks();
     vi.stubGlobal("window", new EventTarget());
     const values = new Map<string, string>();
     const changed = (key: string, newValue: string | null) => {
@@ -66,43 +75,44 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 
-function backend(created: ReturnType<typeof deferred<Response>>) {
-    const calls = vi.fn(async (url: string, options: RequestInit = {}) => {
-        if (url === "/api/v1/jobs") return Response.json({ jobs: [] });
-        if (url === "/api/v1/uploads") return created.promise;
-        if (url.endsWith("/complete")) return Response.json({ id: "receipt" });
-        if (url.endsWith("/cancel"))
-            return Response.json({ status: "cancelled" });
-        if (options.method === "HEAD")
-            return new Response(null, {
-                headers: { "Upload-Offset": "0", "Upload-Length": "4" },
-            });
-        return Response.json(snapshot());
+function backend(created: ReturnType<typeof deferred<UploadSnapshot>>) {
+    const createUpload = vi.fn(() => created.promise);
+    const cancelUpload = vi.fn(async () => ({ status: "cancelled" }));
+    const api = createTestTransferApi({
+        jobs: async () => ({ jobs: [] }),
+        createUpload,
+        uploadHead: async () => ({ offset: 0, length: 4 }),
+        upload: async () => snapshot(),
+        completeUpload: async () => ({
+            id: "receipt",
+            job: {
+                id: "receipt",
+                status: "queued",
+                phase: "queued",
+                current: 0,
+                total: 4,
+            },
+        }),
+        cancelUpload,
     });
-    vi.stubGlobal("fetch", calls);
-    return calls;
+    return { api, createUpload, cancelUpload };
 }
 
 describe("device receipt ownership across tabs", () => {
     it("refreshes a stale resume after the owner stops without creating a second receipt", async () => {
-        const created = deferred<Response>();
-        const requests = backend(created);
+        const created = deferred<UploadSnapshot>();
+        const { api, createUpload } = backend(created);
         const sending = vi.fn(holdChunk);
-        const owner = manager(sending);
+        const owner = manager(sending, api);
         const file = new File(["data"], "source.bin");
         owner.add([file], "/", 10);
         const key = owner.snapshot()[0].key;
-        const stale = manager(async () => received());
+        const stale = manager(async () => received(), api);
         expect(stale.snapshot()[0].uploadId).toBeUndefined();
         owner.setEnabled(true);
         stale.setEnabled(true);
-        await vi.waitFor(() =>
-            expect(fetch).toHaveBeenCalledWith(
-                "/api/v1/uploads",
-                expect.anything(),
-            ),
-        );
-        created.resolve(Response.json(snapshot()));
+        await vi.waitFor(() => expect(createUpload).toHaveBeenCalledOnce());
+        created.resolve(snapshot());
         await vi.waitFor(() => expect(sending).toHaveBeenCalledOnce());
         await stale.resume(key, file);
         expect(owner.snapshot()[0]).toMatchObject({
@@ -116,28 +126,23 @@ describe("device receipt ownership across tabs", () => {
         await vi.waitFor(() =>
             expect(stale.snapshot()[0].jobId).toBe("receipt"),
         );
-        expect(
-            requests.mock.calls.filter(([url]) => url === "/api/v1/uploads"),
-        ).toHaveLength(1);
+        expect(createUpload).toHaveBeenCalledOnce();
     });
 
     it("cancels the latest receipt from a stale tab and stops the active owner", async () => {
-        const created = deferred<Response>();
-        backend(created);
+        const created = deferred<UploadSnapshot>();
+        const { api, cancelUpload } = backend(created);
         const sending = vi.fn(holdChunk);
-        const owner = manager(sending);
+        const owner = manager(sending, api);
         owner.add([new File(["data"], "source.bin")], "/", 10);
         const key = owner.snapshot()[0].key;
-        const stale = manager();
+        const stale = manager(undefined, api);
         owner.setEnabled(true);
         stale.setEnabled(true);
-        created.resolve(Response.json(snapshot()));
+        created.resolve(snapshot());
         await vi.waitFor(() => expect(sending).toHaveBeenCalledOnce());
         await stale.cancel(key);
-        expect(fetch).toHaveBeenCalledWith(
-            "/api/v1/uploads/receipt/cancel",
-            expect.anything(),
-        );
+        expect(cancelUpload).toHaveBeenCalledWith("receipt");
         expect(stale.snapshot()[0]).toMatchObject({
             state: "cancelled",
             uploadId: "receipt",
@@ -150,12 +155,17 @@ describe("device receipt ownership across tabs", () => {
     });
 
     it("rejects unsupported coordination before creating a device receipt", async () => {
-        vi.stubGlobal("navigator", {});
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async () => Response.json({ jobs: [] })),
-        );
-        const current = manager();
+        const createUpload = vi.fn(async () => snapshot());
+        const api = createTestTransferApi({ createUpload });
+        const unavailableLocks: DeviceLockPort = {
+            available: () => false,
+            run: async () => {
+                throw new Error(
+                    "Device uploads require a browser with Web Locks over HTTPS or localhost. Update your browser and reopen TGDrive securely.",
+                );
+            },
+        };
+        const current = manager(undefined, api, unavailableLocks);
         current.add([new File(["data"], "source.bin")], "/", 10);
         current.setEnabled(true);
         await vi.waitFor(() =>
@@ -163,14 +173,11 @@ describe("device receipt ownership across tabs", () => {
         );
         expect(current.snapshot()[0].error).toContain("Web Locks");
         expect(current.snapshot()[0].file).toBeDefined();
-        expect(fetch).not.toHaveBeenCalledWith(
-            "/api/v1/uploads",
-            expect.anything(),
-        );
+        expect(createUpload).not.toHaveBeenCalled();
     });
 
     it("does not discard an in-memory source when its saved record becomes unreadable", async () => {
-        const current = manager();
+        const current = manager(undefined, createTestTransferApi());
         const file = new File(["data"], "source.bin");
         current.add([file], "/", 10);
         const item = current.snapshot()[0];

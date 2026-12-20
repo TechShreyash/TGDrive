@@ -25,11 +25,14 @@ export function uploadRestartFailed(
 }
 
 export function transferBlocksRetry(
-    item: BotIntakeState & Pick<Transfer, "interruptedUploadRecovery">,
+    item: BotIntakeState &
+        Pick<Transfer, "interruptedUploadRecovery" | "isRetryable">,
 ): boolean {
     return (
+        item.isRetryable === false ||
         botIntakeBlocksRetry(item) ||
         item.interruptedUploadRecovery === "original_required" ||
+        item.interruptedUploadRecovery === "restore_staging" ||
         uploadRestartFailed(item)
     );
 }

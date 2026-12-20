@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api, ApiError } from "../../shared/api";
+import { ApiError } from "../../shared/api";
 import type { Job } from "../../shared/types";
+import type { TransferApiPort } from "./transferPorts";
+import { createTestTransferApi } from "./transferTestLocks";
 import { TransferManager } from "./transfers";
 
 const managers: TransferManager[] = [];
@@ -9,8 +11,13 @@ const requestJobs = vi.fn(async (_signal?: AbortSignal) => ({
 }));
 let visibility: EventTarget & { visibilityState: string };
 const flush = () => vi.advanceTimersByTimeAsync(0);
-const managerForTest = () => {
-    const manager = new TransferManager();
+const managerForTest = (overrides: Partial<TransferApiPort> = {}) => {
+    const manager = new TransferManager({
+        api: createTestTransferApi({
+            jobs: requestJobs,
+            ...overrides,
+        }),
+    });
     managers.push(manager);
     return manager;
 };
@@ -35,7 +42,6 @@ beforeEach(() => {
     vi.stubGlobal("document", visibility);
     requestJobs.mockReset();
     requestJobs.mockResolvedValue({ jobs: [] });
-    vi.spyOn(api, "jobs").mockImplementation(requestJobs);
 });
 
 afterEach(() => {
@@ -138,17 +144,14 @@ describe("adaptive jobs polling", () => {
                     resolveOlder = resolve;
                 }),
             );
-        const retry = vi.fn(async () =>
-            Response.json({
-                ...failed,
-                status: "queued",
-                phase: "queued",
-                error: null,
-                updated_at: 2,
-            }),
-        );
-        vi.stubGlobal("fetch", retry);
-        const manager = managerForTest();
+        const retry = vi.fn(async () => ({
+            ...failed,
+            status: "queued",
+            phase: "queued",
+            error: null,
+            updated_at: 2,
+        }));
+        const manager = managerForTest({ retryJob: retry });
         manager.setEnabled(true);
         await flush();
         const [row] = manager.snapshot();
@@ -243,16 +246,16 @@ describe("adaptive jobs polling", () => {
                 updated_at: 1,
             };
             requestJobs.mockResolvedValueOnce({ jobs: [running] });
-            const manager = managerForTest();
+            let rejectCancel!: (cause: ApiError) => void;
+            const cancel = vi.fn(
+                () =>
+                    new Promise<{ data: Job }>((_resolve, reject) => {
+                        rejectCancel = reject;
+                    }),
+            );
+            const manager = managerForTest({ cancelJob: cancel });
             manager.setEnabled(true);
             await flush();
-
-            let rejectCancel!: (cause: ApiError) => void;
-            const cancel = vi.spyOn(api, "cancelJob").mockReturnValue(
-                new Promise((_resolve, reject) => {
-                    rejectCancel = reject;
-                }),
-            );
             const [item] = manager.snapshot();
             const closing = manager.cancel(item.key);
             expect(cancel).toHaveBeenCalledWith(running.id);
@@ -463,11 +466,11 @@ describe("adaptive jobs polling", () => {
                 phase: "Checking import status",
             }),
         );
-        const recovery = vi
-            .spyOn(api, "remoteRequest")
-            .mockImplementation(() => new Promise(() => {}));
+        const recovery = vi.fn(
+            () => new Promise<{ id: string; data: Job }>(() => {}),
+        );
         visibility.visibilityState = "hidden";
-        const manager = managerForTest();
+        const manager = managerForTest({ remoteRequest: recovery });
         manager.setEnabled(true);
         await flush();
         expect(manager.hasActiveWork()).toBe(true);

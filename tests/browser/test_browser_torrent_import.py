@@ -38,7 +38,7 @@ def test_url_compatibility_switch_keeps_thumb_inside_track_without_importing(
         starts.append(route.request.url)
         route.abort()
 
-    page.route("**/api/startFileDownloadFromUrl", unexpected_import)
+    page.route("**/api/v1/transfers/url", unexpected_import)
     login(page, server.url)
     page.locator("#new-button:visible, #compact-new-button:visible").click()
     page.get_by_role("button", name="Upload from URL", exact=True).click()
@@ -123,7 +123,7 @@ def test_torrent_import_metadata_and_reload_keep_server_identity(
         starts.append(route.request.post_data_json)
         route.fulfill(json={"status": "ok", "id": job["id"]})
 
-    page.route("**/api/startTorrentDownload", start)
+    page.route("**/api/v1/transfers/torrent", start)
     page.route(
         "**/api/getTransferProgress",
         lambda route: route.fulfill(json={"status": "ok", "data": job}),
@@ -208,7 +208,7 @@ def test_multi_file_torrent_waits_for_a_file_choice(
         job.pop("torrent_choice")
         route.fulfill(json=job)
 
-    page.route("**/api/startTorrentDownload", start)
+    page.route("**/api/v1/transfers/torrent", start)
     page.route("**/api/v1/jobs/torrent-choice-job/torrent-files", choose)
     page.route(
         "**/api/getTransferProgress",

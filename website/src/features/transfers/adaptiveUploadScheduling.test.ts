@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { stubDeviceLocks } from "./transferTestLocks";
+import {
+    createMemoryDeviceLocks,
+    createTestTransferApi,
+} from "./transferTestLocks";
 import { TransferManager } from "./transfers";
 import type { UploadChunkTransport } from "./uploadTransport";
 
@@ -57,49 +60,47 @@ async function runningUploads(count = 10, resumeFirstFile = false) {
             options.signal.addEventListener("abort", abort, { once: true });
             if (options.signal.aborted) abort();
         });
-    const receipt = (id: string) =>
-        Response.json({
-            id,
+    const receipt = (id: string) => ({
+        id,
+        offset: resumeFirstFile && id === "file-0.bin" ? 4 : 0,
+        total_size: FILE_SIZE,
+        chunk_size: FILE_SIZE,
+        checksums:
+            resumeFirstFile && id === "file-0.bin"
+                ? [
+                      {
+                          offset: 0,
+                          size: 4,
+                          sha256: "unused-before-digest-fails",
+                      },
+                  ]
+                : [],
+    });
+    const api = createTestTransferApi({
+        jobs: async () => ({ jobs: [] }),
+        createUpload: async (name) => receipt(name),
+        cancelUpload: async () => ({ state: "cancelled" }),
+        uploadHead: async (id) => ({
             offset: resumeFirstFile && id === "file-0.bin" ? 4 : 0,
-            total_size: FILE_SIZE,
-            chunk_size: FILE_SIZE,
-            checksums:
-                resumeFirstFile && id === "file-0.bin"
-                    ? [
-                          {
-                              offset: 0,
-                              size: 4,
-                              sha256: "unused-before-digest-fails",
-                          },
-                      ]
-                    : [],
-        });
-    vi.stubGlobal(
-        "fetch",
-        vi.fn(async (url: string, options: RequestInit = {}) => {
-            if (url === "/api/v1/jobs") return Response.json({ jobs: [] });
-            if (url === "/api/v1/uploads") {
-                const { name } = JSON.parse(String(options.body)) as {
-                    name: string;
-                };
-                return receipt(name);
-            }
-            const id = decodeURIComponent(url.split("/")[4]);
-            if (url.endsWith("/cancel"))
-                return Response.json({ state: "cancelled" });
-            if (options.method === "HEAD")
-                return new Response(null, {
-                    headers: {
-                        "Upload-Offset":
-                            resumeFirstFile && id === "file-0.bin" ? "4" : "0",
-                        "Upload-Length": String(FILE_SIZE),
-                    },
-                });
-            if (url.endsWith("/complete")) return Response.json({ id });
-            return receipt(id);
+            length: FILE_SIZE,
         }),
-    );
-    const manager = new TransferManager(sendChunk);
+        completeUpload: async (id) => ({
+            id,
+            job: {
+                id,
+                status: "queued",
+                phase: "queued",
+                current: 0,
+                total: FILE_SIZE,
+            },
+        }),
+        upload: async (id) => receipt(id),
+    });
+    const manager = new TransferManager({
+        sendChunk,
+        api,
+        locks: createMemoryDeviceLocks(),
+    });
     managers.push(manager);
     const contents = new Uint8Array(FILE_SIZE);
     manager.add(
@@ -146,7 +147,6 @@ async function runningUploads(count = 10, resumeFirstFile = false) {
 }
 
 beforeEach(() => {
-    stubDeviceLocks();
     vi.useFakeTimers();
     const values = new Map<string, string>();
     vi.stubGlobal("localStorage", {

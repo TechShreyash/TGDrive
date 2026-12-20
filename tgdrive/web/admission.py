@@ -20,6 +20,7 @@ _SHELL_RECOVERY_ALLOWED_POSTS = frozenset(
         "/api/checkPassword",
         "/api/logout",
         "/api/cancelUpload",
+        "/api/v1/transfers/cancel",
     }
 )
 _REPLICA_RECOVERY_POSTS = frozenset(
@@ -36,6 +37,7 @@ _BACKUP_RECOVERY_READ_POSTS = frozenset(
         "/api/getFileInfoFromUrl",
         "/api/getTransferByRequest",
         "/api/getTransferProgress",
+        "/api/v1/transfers/requests/lookup",
         "/api/v1/progress/summaries",
     }
 )

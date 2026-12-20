@@ -1,7 +1,8 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { CollapsedTransferSummary, TransferMetrics } from "./TransferPanel";
+import { CollapsedTransferSummary } from "./TransferPanelSummary";
+import { TransferMetrics } from "./TransferMetrics";
 import { BatchProgressTracker } from "./batchProgress";
 import {
     deviceUploadMessage,

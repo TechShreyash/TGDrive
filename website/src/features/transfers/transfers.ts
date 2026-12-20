@@ -1,17 +1,25 @@
 import {
-    api,
     ApiError,
     errorMessage,
     notifyDemoFilesReadOnly,
-    request,
     sessionExpiryHandler,
 } from "../../shared/api";
 import type {
     Job,
+    StageKind,
+    StageState,
+    WaitReason,
+    WorkspaceKind,
     UploadSnapshot,
     TransferLocation,
     FolderUploadMetadata,
 } from "../../shared/types";
+import {
+    defaultDeviceLockPort,
+    defaultTransferApiPort,
+    type DeviceLockPort,
+    type TransferApiPort,
+} from "./transferPorts";
 import {
     botCleanupPending,
     botIntakeBlocksRetry,
@@ -74,6 +82,15 @@ export interface Transfer {
     finishedAt?: number;
     meter?: ProgressSample;
     stage?: string;
+    stageKind?: StageKind;
+    stageState?: StageState;
+    stagePhase?: string;
+    waitReason?: WaitReason | null;
+    workspaceKind?: WorkspaceKind | null;
+    isWaiting?: boolean;
+    isByteTransfer?: boolean;
+    isTerminal?: boolean;
+    isRetryable?: boolean;
     serverStatus?: string;
     jobUpdatedAt?: number;
     speedBytesPerSecond?: number | null;
@@ -337,6 +354,8 @@ function transferFileIsVisible(item: Transfer): boolean {
 
 function jobNeedsBotIntakeCleanup(job: Job): boolean {
     return (
+        job.wait_reason === "intake_review" ||
+        job.wait_reason === "intake_cleanup" ||
         job.bot_intake_cleanup_pending === true ||
         job.bot_intake_review_required === true ||
         job.phase === "bot_intake_cleanup"
@@ -548,6 +567,29 @@ export function fromJob(job: Job, previousKind?: string): Partial<Transfer> {
         reportedPercentage: job.percentage,
         error: job.error || undefined,
         stage: job.phase,
+        ...(job.stage_kind !== undefined ? { stageKind: job.stage_kind } : {}),
+        ...(job.stage_state !== undefined
+            ? { stageState: job.stage_state }
+            : {}),
+        ...(job.stage_phase !== undefined
+            ? { stagePhase: job.stage_phase }
+            : {}),
+        ...(job.wait_reason !== undefined
+            ? { waitReason: job.wait_reason }
+            : {}),
+        ...(job.workspace_kind !== undefined
+            ? { workspaceKind: job.workspace_kind }
+            : {}),
+        ...(job.is_waiting !== undefined ? { isWaiting: job.is_waiting } : {}),
+        ...(job.is_byte_transfer !== undefined
+            ? { isByteTransfer: job.is_byte_transfer }
+            : {}),
+        ...(job.is_terminal !== undefined
+            ? { isTerminal: job.is_terminal }
+            : {}),
+        ...(job.is_retryable !== undefined
+            ? { isRetryable: job.is_retryable }
+            : {}),
         botIntakeCleanupPending: job.bot_intake_cleanup_pending,
         botIntakeReviewRequired: job.bot_intake_review_required,
         interruptedUploadRecovery: job.interrupted_upload_recovery,
@@ -598,7 +640,16 @@ function deletionChangedTrashVisibility(before: Job | undefined, after: Job) {
     );
 }
 
+export interface TransferManagerDeps {
+    sendChunk?: UploadChunkTransport;
+    api?: TransferApiPort;
+    locks?: DeviceLockPort;
+}
+
 export class TransferManager {
+    private readonly sendChunk: UploadChunkTransport;
+    private readonly api: TransferApiPort;
+    private readonly locks: DeviceLockPort;
     recoveryWarning = "";
     private items: Transfer[] = [];
     private deletionJobs: Job[] = [];
@@ -651,9 +702,10 @@ export class TransferManager {
     private recoverySeedKeys = new Set<string>();
     private recoveryInvalid = false;
     private historyStorageDirty = false;
-    constructor(
-        private readonly sendChunk: UploadChunkTransport = sendUploadChunk,
-    ) {
+    constructor(deps: TransferManagerDeps = {}) {
+        this.sendChunk = deps.sendChunk ?? sendUploadChunk;
+        this.api = deps.api ?? defaultTransferApiPort;
+        this.locks = deps.locks ?? defaultDeviceLockPort;
         try {
             const saved = readRecoveryRecords();
             this.recoverySeedKeys = new Set(saved.seed.map((row) => row.key));
@@ -786,17 +838,7 @@ export class TransferManager {
         work: () => Promise<T>,
         signal?: AbortSignal,
     ): Promise<T> {
-        if (!globalThis.navigator?.locks)
-            return Promise.reject(
-                new Error(
-                    "Device uploads require a browser with Web Locks over HTTPS or localhost. Update your browser and reopen TGDrive securely.",
-                ),
-            );
-        return navigator.locks.request(
-            "tgdrive.device-upload:" + key,
-            { signal },
-            work,
-        );
+        return this.locks.run(key, work, signal);
     }
     private deviceStorageChanged = (event: StorageEvent) => {
         if (
@@ -943,10 +985,7 @@ export class TransferManager {
             )
         )
             return;
-        const job = await request<Job>(
-            "/api/v1/jobs/" + encodeURIComponent(id) + "/retry",
-            {},
-        );
+        const job = await this.api.retryJob(id);
         const previous = this.deletionJobs.find((old) => old.id === id);
         this.deletionJobs = [
             ...this.deletionJobs.filter((old) => old.id !== id),
@@ -1410,7 +1449,7 @@ export class TransferManager {
     async chooseTorrentFiles(key: string, files: number[]) {
         const item = this.items.find((row) => row.key === key);
         if (!item?.jobId) return;
-        const job = await api.chooseTorrentFiles(item.jobId, files);
+        const job = await this.api.chooseTorrentFiles(item.jobId, files);
         this.update(key, {
             ...fromJob(job, item.kind),
             torrentChoice: undefined,
@@ -1448,7 +1487,7 @@ export class TransferManager {
         if (!item?.remoteRequestId) return;
         const generation = this.pollGeneration;
         try {
-            const result = await api.remoteRequest(item.remoteRequestId);
+            const result = await this.api.remoteRequest(item.remoteRequestId);
             if (generation !== this.pollGeneration) return;
             if (!result.id && result.data.status === "queued")
                 throw new Error(
@@ -1477,12 +1516,12 @@ export class TransferManager {
             this.acceptRemote(
                 key,
                 pending.kind === "torrent"
-                    ? await api.torrent(
+                    ? await this.api.torrent(
                           pending.url,
                           pending.destination,
                           pending.requestId,
                       )
-                    : await api.remote(
+                    : await this.api.remote(
                           pending.url,
                           pending.destination,
                           pending.singleThreaded,
@@ -1670,10 +1709,7 @@ export class TransferManager {
     }
 
     async reviewBotIntake(jobId: string) {
-        await request<Job>(
-            "/api/v1/jobs/" + encodeURIComponent(jobId) + "/review-bot-intake",
-            {},
-        );
+        await this.api.reviewBotIntake(jobId);
         this.refreshJobs();
     }
 
@@ -1681,9 +1717,10 @@ export class TransferManager {
         const item = this.items.find((item) => item.key === key);
         if (!item || !canRetryTransfer(item)) return;
         if (item.jobId) {
-            const job = await request<Job>(
-                "/api/v1/jobs/" + encodeURIComponent(item.jobId) + "/retry",
-                { password, new_password: newPassword },
+            const job = await this.api.retryJob(
+                item.jobId,
+                password,
+                newPassword,
             );
             if (!olderJobState(job.updated_at, item.jobUpdatedAt))
                 this.update(key, { ...fromJob(job, item.kind), jobId: job.id });
@@ -1739,7 +1776,7 @@ export class TransferManager {
             const dispatchedJobUpdatedAt = item.jobUpdatedAt;
             try {
                 if (dispatchedJobId) {
-                    const result = await api.cancelJob(dispatchedJobId);
+                    const result = await this.api.cancelJob(dispatchedJobId);
                     if (
                         result.data &&
                         !olderJobState(
@@ -1751,11 +1788,14 @@ export class TransferManager {
                 } else if (isServerImport(item) && item.remoteRequestId) {
                     this.acceptRemote(
                         key,
-                        await api.cancelRemoteRequest(item.remoteRequestId),
+                        await this.api.cancelRemoteRequest(
+                            item.remoteRequestId,
+                        ),
                     );
                     this.remoteStarts.delete(key);
                 } else {
-                    if (item.uploadId) await api.cancelUpload(item.uploadId);
+                    if (item.uploadId)
+                        await this.api.cancelUpload(item.uploadId);
                     this.update(key, {
                         state: "cancelled",
                         phase: "Cancelled",
@@ -1803,8 +1843,7 @@ export class TransferManager {
                 void this.startNext();
             }
         };
-        if (isServerImport(item) || !globalThis.navigator?.locks)
-            await cancel();
+        if (isServerImport(item) || !this.locks.available()) await cancel();
         else await this.deviceLock(item.key, cancel);
     }
     clearFinished() {
@@ -1858,7 +1897,7 @@ export class TransferManager {
                     ),
             ),
         ];
-        await api.clearTransferHistory(excludeFolders);
+        await this.api.clearTransferHistory(excludeFolders);
         this.historyRevision++;
         this.items = this.items.filter((item) => !keys.has(item.key));
         this.publish();
@@ -2204,7 +2243,7 @@ export class TransferManager {
         });
         let snapshot: UploadSnapshot | undefined;
         if (!item.uploadId) {
-            snapshot = await api.createUpload(
+            snapshot = await this.api.createUpload(
                 item.name,
                 item.destination,
                 item.size,
@@ -2221,7 +2260,7 @@ export class TransferManager {
                 item.uploadId &&
                 (item.state === "cancelled" || !this.items.includes(item))
             )
-                await api.cancelUpload(item.uploadId);
+                await this.api.cancelUpload(item.uploadId);
             return;
         }
         if (controller.signal.aborted)
@@ -2232,61 +2271,9 @@ export class TransferManager {
         let offset = snapshot ? snapshot.offset : 0;
         let length = snapshot ? snapshot.total_size : 0;
         if (!snapshot) {
-            const expireSession = sessionExpiryHandler();
-            const head = await fetch(
-                "/api/v1/uploads/" + encodeURIComponent(id),
-                {
-                    method: "HEAD",
-                    credentials: "same-origin",
-                    signal: AbortSignal.any([
-                        controller.signal,
-                        AbortSignal.timeout(60000),
-                    ]),
-                },
-            ).catch((error) => {
-                if (
-                    error instanceof DOMException &&
-                    error.name === "TimeoutError"
-                )
-                    throw new ApiError(
-                        "TGDrive did not confirm the upload position in time. Try Again.",
-                        408,
-                        "REQUEST_TIMEOUT",
-                    );
-                if (error instanceof TypeError)
-                    throw new ApiError(errorMessage(error));
-                throw error;
-            });
-            if (!head.ok) {
-                expireSession(head.status);
-                if (
-                    head.status === 410 &&
-                    head.headers.get("Upload-Error") === "UPLOAD_INTERRUPTED"
-                )
-                    throw new ApiError(
-                        "TGDrive stopped before this transfer finished. Start a new upload.",
-                        head.status,
-                        "UPLOAD_INTERRUPTED",
-                    );
-                throw new ApiError(
-                    head.status === 404 || head.status === 410
-                        ? "This upload is no longer available. Start a new upload."
-                        : "Could not check the upload position. Try Again.",
-                    head.status,
-                    "",
-                    Math.max(0, Number(head.headers.get("Retry-After")) || 0),
-                );
-            }
-            const offsetHeader = head.headers.get("Upload-Offset");
-            const lengthHeader = head.headers.get("Upload-Length");
-            offset =
-                offsetHeader === null || offsetHeader === ""
-                    ? NaN
-                    : Number(offsetHeader);
-            length =
-                lengthHeader === null || lengthHeader === ""
-                    ? NaN
-                    : Number(lengthHeader);
+            const head = await this.api.uploadHead(id, controller.signal);
+            offset = head.offset;
+            length = head.length;
         }
         if (
             !Number.isSafeInteger(offset) ||
@@ -2296,7 +2283,7 @@ export class TransferManager {
             length !== file.size
         )
             throw new Error("The server returned an invalid upload position.");
-        snapshot ??= await api.upload(id);
+        snapshot ??= await this.api.upload(id);
         if (item.jobId) return;
         // A prior PATCH can commit between HEAD and this inspection. Its newer
         // offset and checksum journal belong to one snapshot; never replay the old
@@ -2479,7 +2466,7 @@ export class TransferManager {
         });
     }
     private async finishReceipt(item: Transfer) {
-        const result = await api
+        const result = await this.api
             .completeUpload(item.uploadId!)
             .catch((error) => {
                 // Publish pressure before the completion lane can admit its next request.
@@ -2550,7 +2537,7 @@ export class TransferManager {
         const deletionVersion = this.deletionVersion;
         const historyRevision = this.historyRevision;
         try {
-            const payload = await api.jobs(controller.signal);
+            const payload = await this.api.jobs(controller.signal);
             if (generation !== this.pollGeneration) return;
             let filesChanged = false;
             const latestDeletions = new Map(

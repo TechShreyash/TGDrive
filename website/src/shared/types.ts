@@ -70,6 +70,34 @@ export interface FolderUploadMetadata {
 }
 export type PdfPasswordOperation = "add" | "change" | "remove";
 
+export type StageKind =
+    "upload" | "workspace" | "url_import" | "bot_intake" | "delete";
+
+export type StageState =
+    | "queued"
+    | "waiting"
+    | "active"
+    | "finalizing"
+    | "cleanup_pending"
+    | "completed"
+    | "failed"
+    | "interrupted"
+    | "cancelled";
+
+export type WaitReason =
+    | "telegram_reconnect"
+    | "staging_space"
+    | "source_queue"
+    | "retry_backoff"
+    | "file_selection"
+    | "backup_check"
+    | "active_uploads"
+    | "password_required"
+    | "intake_review"
+    | "intake_cleanup";
+
+export type WorkspaceKind = "archive" | "extract" | "pdf_password" | "torrent";
+
 export interface Job {
     history_cleared?: boolean;
     retained?: boolean;
@@ -93,6 +121,15 @@ export interface Job {
     id: string;
     status: string;
     phase: string;
+    stage_kind?: StageKind;
+    stage_state?: StageState;
+    stage_phase?: string;
+    wait_reason?: WaitReason | null;
+    workspace_kind?: WorkspaceKind | null;
+    is_waiting?: boolean;
+    is_byte_transfer?: boolean;
+    is_terminal?: boolean;
+    is_retryable?: boolean;
     current: number;
     total: number;
     percentage?: number;

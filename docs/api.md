@@ -611,10 +611,13 @@ All routes are **Owner** `POST`.
 | Route | Body | Result |
 | --- | --- | --- |
 | `/api/getFileInfoFromUrl` | `{"url"}` | Name, size (`-1` unknown), content type |
-| `/api/startFileDownloadFromUrl` | `url`, `path`, `filename`, `singleThreaded`, `client_request_id` | Job `id` |
-| `/api/getTransferByRequest` | `{"client_request_id"}` | Job snapshot |
+| `/api/v1/transfers/url` | `url`, `path`, `filename`, `singleThreaded`, `client_request_id` | Job `id` |
+| `/api/v1/transfers/requests/lookup` | `{"client_request_id"}` | Job snapshot |
+| `/api/v1/transfers/cancel` | `id` or `client_request_id`, not both | Cancellation snapshot |
+| `/api/startFileDownloadFromUrl` | `url`, `path`, `filename`, `singleThreaded`, `client_request_id` | Compatibility adapter for `/api/v1/transfers/url` |
+| `/api/getTransferByRequest` | `{"client_request_id"}` | Compatibility adapter for `/api/v1/transfers/requests/lookup` |
 | `/api/getTransferProgress` | `{"id"}` | Job snapshot |
-| `/api/cancelUpload` | `id` or `client_request_id`, not both | Cancellation snapshot |
+| `/api/cancelUpload` | `id` or `client_request_id`, not both | Compatibility adapter for `/api/v1/transfers/cancel` |
 | `/api/upload` | Multipart `file`, `path`, optional `client_request_id` | One-shot upload without resume |
 
 Source, size and storage checks run inside the job, so they show as job errors,
@@ -623,7 +626,7 @@ not HTTP errors. Reusing a `client_request_id` with different values returns
 Retry phases and bounds: [URL import intake](performance.md#url-import-intake).
 
 To cancel a URL start whose response is lost or still pending, use the same
-`client_request_id` with `/api/cancelUpload` rather than starting another
+`client_request_id` with `/api/v1/transfers/cancel` (or `/api/cancelUpload`) rather than starting another
 request. Cancellation can record an intent before the job ID is bound; a
 cancelled start cannot be retried with that same request ID. These intents are
 process-local, not durable across restarts. Once you have a job ID, retain it
@@ -632,7 +635,7 @@ committed upload.
 
 ## Torrent imports
 
-`POST /api/startTorrentDownload` (**Owner**) takes
+`POST /api/v1/transfers/torrent` (**Owner**, with compatibility adapter `POST /api/startTorrentDownload`) takes
 `{"url", "path", "select_files", "client_request_id"}` and returns a job
 `id`. Accepts a magnet link or a public .torrent URL. `select_files` defaults
 to `false`. Reusing a request ID with a different `select_files` value

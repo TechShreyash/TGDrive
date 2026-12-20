@@ -1,10 +1,9 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import TransferPanel, {
-    BatchTransfer,
-    CollapsedTransferSummary,
-} from "./TransferPanel";
+import TransferPanel from "./TransferPanel";
+import { BatchTransfer } from "./BatchTransfer";
+import { CollapsedTransferSummary } from "./TransferPanelSummary";
 import { summarizeBatches } from "./transferBatches";
 import { deviceUploadMessage } from "./deviceUploadStatus";
 import type { Transfer } from "./transfers";

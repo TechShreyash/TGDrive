@@ -108,9 +108,8 @@ import { isPublicExposureError } from "../features/files/PublicExposureNotice";
 import ActionDialog, {
     type ActionDialogState,
 } from "../features/files/ActionDialog";
-import TransferPanel, {
-    MobileTransferSummary,
-} from "../features/transfers/TransferPanel";
+import TransferPanel from "../features/transfers/TransferPanel";
+import { MobileTransferSummary } from "../features/transfers/TransferPanelSummary";
 import TransferHistory from "../features/transfers/TransferHistory";
 import FolderUpload from "../features/transfers/FolderUpload";
 import DeletionNotice from "../features/transfers/DeletionNotice";

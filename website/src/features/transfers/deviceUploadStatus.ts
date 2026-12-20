@@ -86,8 +86,5 @@ export function deviceUploadMessage(
     if (otherDeviceUploadsPending)
         return "Keep this tab open for other uploads";
 
-    if (deviceItems.some((item) => item.state === "error"))
-        return "You can close this tab";
-
     return "You can close this tab";
 }

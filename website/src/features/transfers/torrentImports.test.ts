@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { api } from "../../shared/api";
 import type { Job } from "../../shared/types";
 import { deviceUploadMessage, needsDeviceUpload } from "./deviceUploadStatus";
 import { transferDetails, transferProgress } from "./progress";
+import { createTestTransferApi } from "./transferTestLocks";
 import { fromJob, TransferManager, type Transfer } from "./transfers";
 
 const magnet = "magnet:?xt=urn:btih:" + "a".repeat(40) + "&dn=Photos";
@@ -37,9 +37,11 @@ afterEach(() => {
 });
 
 it("starts a server import and keeps private source parameters out of recovery storage", async () => {
-    const post = vi.spyOn(api, "torrent").mockResolvedValue({ id: job.id });
+    const post = vi.fn(async () => ({ id: job.id }));
     const url = "https://files.example/archive.torrent?token=private";
-    const manager = new TransferManager();
+    const manager = new TransferManager({
+        api: createTestTransferApi({ torrent: post }),
+    });
     manager.startTorrent(url, "/photos", requestId);
     expect(post).toHaveBeenCalledWith(url, "/photos", requestId);
     await vi.waitFor(() => expect(manager.snapshot()[0].jobId).toBe(job.id));
@@ -54,9 +56,15 @@ it("starts a server import and keeps private source parameters out of recovery s
 });
 
 it("recovers a lost start response without creating another torrent import", async () => {
-    const post = vi.spyOn(api, "torrent").mockRejectedValue(new Error("lost"));
-    vi.spyOn(api, "remoteRequest").mockResolvedValue({ id: job.id, data: job });
-    const manager = new TransferManager();
+    const post = vi.fn(async () => {
+        throw new Error("lost");
+    });
+    const manager = new TransferManager({
+        api: createTestTransferApi({
+            torrent: post,
+            remoteRequest: async () => ({ id: job.id, data: job }),
+        }),
+    });
     manager.startTorrent(magnet, "/", requestId);
     await vi.waitFor(() => expect(manager.snapshot()[0].jobId).toBe(job.id));
     expect(post).toHaveBeenCalledOnce();
@@ -65,24 +73,30 @@ it("recovers a lost start response without creating another torrent import", asy
 
 it("retains torrent origin after reload and cancels an unconfirmed start by request identity", async () => {
     let resolve!: (value: { id: string }) => void;
-    vi.spyOn(api, "torrent").mockReturnValue(
-        new Promise((done) => {
-            resolve = done;
+    const manager = new TransferManager({
+        api: createTestTransferApi({
+            torrent: () =>
+                new Promise((done) => {
+                    resolve = done;
+                }),
         }),
-    );
-    const manager = new TransferManager();
+    });
     const key = manager.startTorrent(magnet, "/", requestId);
-    const restored = new TransferManager();
+    const cancel = vi.fn(async () => ({
+        id: job.id,
+        data: { ...job, status: "cancelled" },
+    }));
+    const restored = new TransferManager({
+        api: createTestTransferApi({
+            cancelRemoteRequest: cancel,
+        }),
+    });
     expect(restored.snapshot()[0]).toMatchObject({
         key,
         kind: "torrent",
         state: "uploading",
         phase: "Checking import status…",
         remoteRequestId: requestId,
-    });
-    const cancel = vi.spyOn(api, "cancelRemoteRequest").mockResolvedValue({
-        id: job.id,
-        data: { ...job, status: "cancelled" },
     });
     await restored.cancel(key);
     expect(cancel).toHaveBeenCalledWith(requestId);
@@ -92,8 +106,10 @@ it("retains torrent origin after reload and cancels an unconfirmed start by requ
 });
 
 it("rejects invalid magnets, credentials and unsupported protocols before starting", () => {
-    const post = vi.spyOn(api, "torrent");
-    const manager = new TransferManager();
+    const post = vi.fn();
+    const manager = new TransferManager({
+        api: createTestTransferApi({ torrent: post }),
+    });
     for (const url of [
         "not a link",
         "magnet:?xt=urn:btmh:unsupported",

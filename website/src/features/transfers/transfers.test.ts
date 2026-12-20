@@ -11,7 +11,11 @@ import {
     type Transfer,
 } from "./transfers";
 import { transferTaskId } from "./transferTasks";
-import { stubDeviceLocks } from "./transferTestLocks";
+import {
+    createMemoryDeviceLocks,
+    createTransferApiFromHandler,
+    type MockHttpHandler,
+} from "./transferTestLocks";
 import {
     fileUrl,
     itemPath,
@@ -20,8 +24,17 @@ import {
     remainingBytesHint,
     type Job,
 } from "../../shared/types";
+let testFetch: MockHttpHandler = async () => Response.json({ jobs: [] });
+let testLocks = createMemoryDeviceLocks();
+const testApi = createTransferApiFromHandler((url, options) =>
+    testFetch(url, options),
+);
 const managerForTest = () =>
-    new TransferManager((url, options) => fetch(url, options));
+    new TransferManager({
+        sendChunk: async (url, options) => testFetch(url, options),
+        api: testApi,
+        locks: testLocks,
+    });
 
 it.each(["completed", "cancelled", "error"] as const)(
     "retains bot cleanup after %s and disables unsafe actions",
@@ -87,7 +100,7 @@ async function hash(data: string) {
         .join("");
 }
 beforeEach(() => {
-    stubDeviceLocks();
+    testLocks = createMemoryDeviceLocks();
     const data = new Map<string, string>();
     vi.stubGlobal("localStorage", {
         get length() {
@@ -103,10 +116,7 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 describe("manual transfer history clearing", () => {
     it("keeps reloaded browser-only errors and their completed folder members recoverable", async () => {
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async () => Response.json({ cleared: 0 })),
-        );
+        testFetch = vi.fn(async () => Response.json({ cleared: 0 }));
         const first = managerForTest();
         const folder = folderBatch("Folder");
         first.addEntries(
@@ -133,7 +143,7 @@ describe("manual transfer history clearing", () => {
         expect(restored.snapshot()[0].state).toBe("error");
         expect(restored.snapshot()[0].file).toBeUndefined();
         await restored.clearHistory();
-        expect(fetch).toHaveBeenCalledWith(
+        expect(testFetch).toHaveBeenCalledWith(
             "/api/v1/transfers/history",
             expect.objectContaining({
                 body: JSON.stringify({
@@ -193,14 +203,11 @@ describe("manual transfer history clearing", () => {
     }
 
     it("clears saved history and local finished rows while keeping unfinished folders", async () => {
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async () => Response.json({ cleared: 3 })),
-        );
+        testFetch = vi.fn(async () => Response.json({ cleared: 3 }));
         const manager = managerForTest();
         const folder = seedHistory(manager);
         await manager.clearHistory();
-        expect(fetch).toHaveBeenCalledWith(
+        expect(testFetch).toHaveBeenCalledWith(
             "/api/v1/transfers/history",
             expect.objectContaining({
                 method: "DELETE",
@@ -221,13 +228,10 @@ describe("manual transfer history clearing", () => {
     });
 
     it("keeps browser history when the server cannot confirm clearing", async () => {
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async () =>
-                Response.json(
-                    { detail: "History could not be saved" },
-                    { status: 503 },
-                ),
+        testFetch = vi.fn(async () =>
+            Response.json(
+                { detail: "History could not be saved" },
+                { status: 503 },
             ),
         );
         const manager = managerForTest();
@@ -244,13 +248,8 @@ describe("manual transfer history clearing", () => {
         const pending = new Promise<Response>((resolve) => {
             resolvePoll = resolve;
         });
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async (url: string) =>
-                url === "/api/v1/jobs"
-                    ? pending
-                    : Response.json({ cleared: 1 }),
-            ),
+        testFetch = vi.fn(async (url: string) =>
+            url === "/api/v1/jobs" ? pending : Response.json({ cleared: 1 }),
         );
         const manager = managerForTest();
         const published = vi.fn();
@@ -274,7 +273,7 @@ describe("manual transfer history clearing", () => {
                     ],
                 }),
             );
-            await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+            await vi.waitFor(() => expect(testFetch).toHaveBeenCalledTimes(2));
             await vi.waitFor(() => expect(published).toHaveBeenCalled());
             expect(manager.snapshot()).toEqual([]);
         } finally {
@@ -283,24 +282,21 @@ describe("manual transfer history clearing", () => {
     });
 
     it("settles local progress when another browser clears the completed job", async () => {
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async () =>
-                Response.json({
-                    jobs: [
-                        {
-                            id: "cleared-elsewhere",
-                            name: "Uploading",
-                            kind: "upload",
-                            status: "completed",
-                            phase: "done",
-                            current: 1,
-                            total: 1,
-                            history_cleared: true,
-                        },
-                    ],
-                }),
-            ),
+        testFetch = vi.fn(async () =>
+            Response.json({
+                jobs: [
+                    {
+                        id: "cleared-elsewhere",
+                        name: "Uploading",
+                        kind: "upload",
+                        status: "completed",
+                        phase: "done",
+                        current: 1,
+                        total: 1,
+                        history_cleared: true,
+                    },
+                ],
+            }),
         );
         const manager = managerForTest();
         manager.addEntries(
@@ -338,16 +334,13 @@ describe("deletion progress", () => {
     it("shows accepted work immediately and retains completion first seen after it finished", async () => {
         const changes = vi.fn();
         window.addEventListener("tgdrive:files-changed", changes);
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async () =>
-                Response.json({
-                    jobs: [
-                        deletion("completed", "historic"),
-                        deletion("completed"),
-                    ],
-                }),
-            ),
+        testFetch = vi.fn(async () =>
+            Response.json({
+                jobs: [
+                    deletion("completed", "historic"),
+                    deletion("completed"),
+                ],
+            }),
         );
         const manager = managerForTest();
         try {
@@ -361,7 +354,7 @@ describe("deletion progress", () => {
             manager.dismissDeletionResult();
             expect(manager.deletionSnapshot().completed).toBe(0);
             manager.refreshJobs();
-            await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+            await vi.waitFor(() => expect(testFetch).toHaveBeenCalledTimes(2));
             expect(manager.deletionSnapshot().completed).toBe(0);
         } finally {
             manager.setEnabled(false);
@@ -370,9 +363,8 @@ describe("deletion progress", () => {
     });
 
     it("does not show success for historical completed jobs after a reload", async () => {
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async () => Response.json({ jobs: [deletion("completed")] })),
+        testFetch = vi.fn(async () =>
+            Response.json({ jobs: [deletion("completed")] }),
         );
         const manager = managerForTest();
         try {
@@ -398,18 +390,15 @@ describe("deletion progress", () => {
             const oldPoll = new Promise<Response>((resolve) => {
                 resolveOld = resolve;
             });
-            vi.stubGlobal(
-                "fetch",
-                vi.fn(async (url: string) => {
-                    if (url.endsWith("/retry"))
-                        return Response.json(deletion("queued"));
-                    polls++;
-                    if (polls === 2) return oldPoll;
-                    return Response.json({
-                        jobs: [polls === 1 ? failed : deletion("completed")],
-                    });
-                }),
-            );
+            testFetch = vi.fn(async (url: string) => {
+                if (url.endsWith("/retry"))
+                    return Response.json(deletion("queued"));
+                polls++;
+                if (polls === 2) return oldPoll;
+                return Response.json({
+                    jobs: [polls === 1 ? failed : deletion("completed")],
+                });
+            });
             const manager = managerForTest();
             const statuses: string[] = [];
             const changed = vi.fn();
@@ -456,7 +445,7 @@ describe("deletion progress", () => {
             .mockResolvedValueOnce(
                 Response.json({ jobs: [deletion("completed")] }),
             );
-        vi.stubGlobal("fetch", fetcher);
+        testFetch = fetcher;
         const manager = managerForTest();
         try {
             manager.trackDeletions([{ id: "deletion" }]);
@@ -596,22 +585,19 @@ describe("safe resume and browser persistence", () => {
         );
     });
     it("does not turn globally discovered transfers into local popup receipts", async () => {
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async () =>
-                Response.json({
-                    jobs: [
-                        {
-                            id: "another-device",
-                            kind: "upload",
-                            status: "running",
-                            phase: "uploading",
-                            current: 1,
-                            total: 4,
-                        },
-                    ],
-                }),
-            ),
+        testFetch = vi.fn(async () =>
+            Response.json({
+                jobs: [
+                    {
+                        id: "another-device",
+                        kind: "upload",
+                        status: "running",
+                        phase: "uploading",
+                        current: 1,
+                        total: 4,
+                    },
+                ],
+            }),
         );
         const manager = managerForTest();
         try {
@@ -642,32 +628,34 @@ describe("resumable HTTP upload protocol", () => {
         let report: ((bytes: number) => void) | undefined;
         let receipt: ((response: Response) => void) | undefined;
         const offsets: string[] = [];
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async (input: string, options: RequestInit = {}) => {
-                if (input === "/api/v1/jobs")
-                    return Response.json({ jobs: [] });
-                if (input.endsWith("/complete"))
-                    return Response.json({ id: "job" });
-                if (options.method === "HEAD")
-                    return new Response(null, {
-                        headers: { "Upload-Offset": "0", "Upload-Length": "8" },
-                    });
-                return Response.json({
-                    id: "u",
-                    offset: 0,
-                    total_size: 8,
-                    chunk_size: 8,
-                    checksums: [],
+        testFetch = vi.fn(async (input: string, options: RequestInit = {}) => {
+            if (input === "/api/v1/jobs") return Response.json({ jobs: [] });
+            if (input.endsWith("/complete"))
+                return Response.json({ id: "job" });
+            if (options.method === "HEAD")
+                return new Response(null, {
+                    headers: { "Upload-Offset": "0", "Upload-Length": "8" },
                 });
-            }),
-        );
-        const manager = new TransferManager(async (_url, options, progress) => {
-            offsets.push(new Headers(options.headers).get("Upload-Offset")!);
-            report = progress;
-            return new Promise<Response>((resolve) => {
-                receipt = resolve;
+            return Response.json({
+                id: "u",
+                offset: 0,
+                total_size: 8,
+                chunk_size: 8,
+                checksums: [],
             });
+        });
+        const manager = new TransferManager({
+            sendChunk: async (_url, options, progress) => {
+                offsets.push(
+                    new Headers(options.headers).get("Upload-Offset")!,
+                );
+                report = progress;
+                return new Promise<Response>((resolve) => {
+                    receipt = resolve;
+                });
+            },
+            api: testApi,
+            locks: testLocks,
         });
         try {
             manager.setEnabled(true);
@@ -735,54 +723,50 @@ describe("resumable HTTP upload protocol", () => {
         }[] = [];
         let offset = 0;
         let complete = false;
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async (input: string, options: RequestInit = {}) => {
-                const method = options.method || "GET";
-                const headers = new Headers(options.headers);
-                calls.push({
-                    url: input,
-                    method,
-                    offset: headers.get("Upload-Offset"),
-                    size: options.body instanceof Blob ? options.body.size : 0,
-                });
-                if (input === "/api/v1/jobs")
-                    return Response.json({ jobs: [] });
-                if (method === "POST" && input === "/api/v1/uploads")
-                    return Response.json({
-                        id: "upload",
-                        offset: 0,
-                        total_size: 8,
-                        chunk_size: 4,
-                    });
-                if (method === "HEAD")
-                    return new Response(null, {
-                        headers: {
-                            "Upload-Offset": String(offset),
-                            "Upload-Length": "8",
-                        },
-                    });
-                if (method === "PATCH") {
-                    expect(Number(headers.get("Upload-Offset"))).toBe(offset);
-                    offset += (options.body as Blob).size;
-                    return new Response(null, {
-                        status: 204,
-                        headers: { "Upload-Offset": String(offset) },
-                    });
-                }
-                if (input.endsWith("/complete")) {
-                    complete = true;
-                    return Response.json({ id: "job" });
-                }
+        testFetch = vi.fn(async (input: string, options: RequestInit = {}) => {
+            const method = options.method || "GET";
+            const headers = new Headers(options.headers);
+            calls.push({
+                url: input,
+                method,
+                offset: headers.get("Upload-Offset"),
+                size: options.body instanceof Blob ? options.body.size : 0,
+            });
+            if (input === "/api/v1/jobs") return Response.json({ jobs: [] });
+            if (method === "POST" && input === "/api/v1/uploads")
                 return Response.json({
                     id: "upload",
-                    offset,
+                    offset: 0,
                     total_size: 8,
                     chunk_size: 4,
-                    checksums: [],
                 });
-            }),
-        );
+            if (method === "HEAD")
+                return new Response(null, {
+                    headers: {
+                        "Upload-Offset": String(offset),
+                        "Upload-Length": "8",
+                    },
+                });
+            if (method === "PATCH") {
+                expect(Number(headers.get("Upload-Offset"))).toBe(offset);
+                offset += (options.body as Blob).size;
+                return new Response(null, {
+                    status: 204,
+                    headers: { "Upload-Offset": String(offset) },
+                });
+            }
+            if (input.endsWith("/complete")) {
+                complete = true;
+                return Response.json({ id: "job" });
+            }
+            return Response.json({
+                id: "upload",
+                offset,
+                total_size: 8,
+                chunk_size: 4,
+                checksums: [],
+            });
+        });
         const manager = managerForTest();
         try {
             manager.setEnabled(true);
@@ -812,34 +796,30 @@ describe("resumable HTTP upload protocol", () => {
     });
     it("does not complete a file when the server fails to acknowledge the chunk", async () => {
         let completed = false;
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async (input: string, options: RequestInit = {}) => {
-                if (input === "/api/v1/jobs")
-                    return Response.json({ jobs: [] });
-                if (options.method === "POST" && input === "/api/v1/uploads")
-                    return Response.json({
-                        id: "u",
-                        offset: 0,
-                        total_size: 4,
-                        chunk_size: 4,
-                    });
-                if (options.method === "HEAD")
-                    return new Response(null, {
-                        headers: { "Upload-Offset": "0", "Upload-Length": "4" },
-                    });
-                if (options.method === "PATCH")
-                    return new Response(null, { status: 204 });
-                if (input.endsWith("/complete")) completed = true;
+        testFetch = vi.fn(async (input: string, options: RequestInit = {}) => {
+            if (input === "/api/v1/jobs") return Response.json({ jobs: [] });
+            if (options.method === "POST" && input === "/api/v1/uploads")
                 return Response.json({
                     id: "u",
                     offset: 0,
                     total_size: 4,
                     chunk_size: 4,
-                    checksums: [],
                 });
-            }),
-        );
+            if (options.method === "HEAD")
+                return new Response(null, {
+                    headers: { "Upload-Offset": "0", "Upload-Length": "4" },
+                });
+            if (options.method === "PATCH")
+                return new Response(null, { status: 204 });
+            if (input.endsWith("/complete")) completed = true;
+            return Response.json({
+                id: "u",
+                offset: 0,
+                total_size: 4,
+                chunk_size: 4,
+                checksums: [],
+            });
+        });
         const manager = managerForTest();
         try {
             manager.setEnabled(true);
@@ -889,46 +869,42 @@ describe("ambiguous completion and verification cancellation", () => {
         };
         const accepted = { ...acknowledged, root_path: "/accepted/photos" };
         const manager = managerForTest();
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async (input: string, options: RequestInit = {}) => {
-                if (input === "/api/v1/jobs")
-                    return Response.json({ jobs: [] });
-                if (input === "/api/v1/uploads")
-                    return Response.json({
+        testFetch = vi.fn(async (input: string, options: RequestInit = {}) => {
+            if (input === "/api/v1/jobs") return Response.json({ jobs: [] });
+            if (input === "/api/v1/uploads")
+                return Response.json({
+                    id: "item",
+                    offset: 0,
+                    total_size: 4,
+                    chunk_size: 4,
+                    parent_id: "/moved/photos/child",
+                    folder_upload: acknowledged,
+                });
+            if (options.method === "PATCH") {
+                expect(manager.snapshot()[0]).toMatchObject({
+                    destination: "/moved/photos/child",
+                    folderUpload: acknowledged,
+                });
+                return new Response(null, {
+                    status: 204,
+                    headers: { "Upload-Offset": "4" },
+                });
+            }
+            if (input.endsWith("/complete"))
+                return Response.json({
+                    id: "item",
+                    job: {
                         id: "item",
-                        offset: 0,
-                        total_size: 4,
-                        chunk_size: 4,
-                        parent_id: "/moved/photos/child",
-                        folder_upload: acknowledged,
-                    });
-                if (options.method === "PATCH") {
-                    expect(manager.snapshot()[0]).toMatchObject({
-                        destination: "/moved/photos/child",
-                        folderUpload: acknowledged,
-                    });
-                    return new Response(null, {
-                        status: 204,
-                        headers: { "Upload-Offset": "4" },
-                    });
-                }
-                if (input.endsWith("/complete"))
-                    return Response.json({
-                        id: "item",
-                        job: {
-                            id: "item",
-                            status: "completed",
-                            phase: "completed",
-                            current: 4,
-                            total: 4,
-                            destination: "/accepted/photos/child",
-                            folder_upload: accepted,
-                        },
-                    });
-                throw new Error("Unexpected request " + input);
-            }),
-        );
+                        status: "completed",
+                        phase: "completed",
+                        current: 4,
+                        total: 4,
+                        destination: "/accepted/photos/child",
+                        folder_upload: accepted,
+                    },
+                });
+            throw new Error("Unexpected request " + input);
+        });
         try {
             manager.setEnabled(true);
             manager.addEntries(
@@ -959,54 +935,51 @@ describe("ambiguous completion and verification cancellation", () => {
 
     it("reattaches a server-accepted upload after its complete response is lost", async () => {
         let accepted = false;
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async (input: string, options: RequestInit = {}) => {
-                if (input === "/api/v1/jobs")
-                    return Response.json({
-                        jobs: accepted
-                            ? [
-                                  {
-                                      id: "same-id",
-                                      status: "running",
-                                      phase: "uploading",
-                                      current: 0,
-                                      total: 4,
-                                      name: "original.bin",
-                                      destination: "/",
-                                  },
-                              ]
-                            : [],
-                    });
-                if (options.method === "POST" && input === "/api/v1/uploads")
-                    return Response.json({
-                        id: "same-id",
-                        offset: 0,
-                        total_size: 4,
-                        chunk_size: 4,
-                    });
-                if (options.method === "HEAD")
-                    return new Response(null, {
-                        headers: { "Upload-Offset": "0", "Upload-Length": "4" },
-                    });
-                if (options.method === "PATCH")
-                    return new Response(null, {
-                        status: 204,
-                        headers: { "Upload-Offset": "4" },
-                    });
-                if (input.endsWith("/complete")) {
-                    accepted = true;
-                    throw new TypeError("network interrupted after acceptance");
-                }
+        testFetch = vi.fn(async (input: string, options: RequestInit = {}) => {
+            if (input === "/api/v1/jobs")
+                return Response.json({
+                    jobs: accepted
+                        ? [
+                              {
+                                  id: "same-id",
+                                  status: "running",
+                                  phase: "uploading",
+                                  current: 0,
+                                  total: 4,
+                                  name: "original.bin",
+                                  destination: "/",
+                              },
+                          ]
+                        : [],
+                });
+            if (options.method === "POST" && input === "/api/v1/uploads")
                 return Response.json({
                     id: "same-id",
                     offset: 0,
                     total_size: 4,
                     chunk_size: 4,
-                    checksums: [],
                 });
-            }),
-        );
+            if (options.method === "HEAD")
+                return new Response(null, {
+                    headers: { "Upload-Offset": "0", "Upload-Length": "4" },
+                });
+            if (options.method === "PATCH")
+                return new Response(null, {
+                    status: 204,
+                    headers: { "Upload-Offset": "4" },
+                });
+            if (input.endsWith("/complete")) {
+                accepted = true;
+                throw new TypeError("network interrupted after acceptance");
+            }
+            return Response.json({
+                id: "same-id",
+                offset: 0,
+                total_size: 4,
+                chunk_size: 4,
+                checksums: [],
+            });
+        });
         const manager = managerForTest();
         try {
             manager.setEnabled(true);
@@ -1044,37 +1017,34 @@ describe("ambiguous completion and verification cancellation", () => {
 });
 
 it("shows the server's actionable chunk error without persisting its details", async () => {
-    vi.stubGlobal(
-        "fetch",
-        vi.fn(async (input: string, options: RequestInit = {}) => {
-            if (input === "/api/v1/jobs") return Response.json({ jobs: [] });
-            if (options.method === "POST" && input === "/api/v1/uploads")
-                return Response.json({
-                    id: "quota",
-                    offset: 0,
-                    total_size: 4,
-                    chunk_size: 4,
-                });
-            if (options.method === "HEAD")
-                return new Response(null, {
-                    headers: { "Upload-Offset": "0", "Upload-Length": "4" },
-                });
-            if (options.method === "PATCH")
-                return Response.json(
-                    {
-                        detail: "Temporary Storage is full. Free disk space before retrying.",
-                    },
-                    { status: 507 },
-                );
+    testFetch = vi.fn(async (input: string, options: RequestInit = {}) => {
+        if (input === "/api/v1/jobs") return Response.json({ jobs: [] });
+        if (options.method === "POST" && input === "/api/v1/uploads")
             return Response.json({
                 id: "quota",
                 offset: 0,
                 total_size: 4,
                 chunk_size: 4,
-                checksums: [],
             });
-        }),
-    );
+        if (options.method === "HEAD")
+            return new Response(null, {
+                headers: { "Upload-Offset": "0", "Upload-Length": "4" },
+            });
+        if (options.method === "PATCH")
+            return Response.json(
+                {
+                    detail: "Temporary Storage is full. Free disk space before retrying.",
+                },
+                { status: 507 },
+            );
+        return Response.json({
+            id: "quota",
+            offset: 0,
+            total_size: 4,
+            chunk_size: 4,
+            checksums: [],
+        });
+    });
     const manager = managerForTest();
     try {
         manager.setEnabled(true);
@@ -1096,31 +1066,28 @@ it("shows the server's actionable chunk error without persisting its details", a
 it("opens the demo protection notice when a resumed upload chunk becomes read-only", async () => {
     const refused = vi.fn();
     window.addEventListener("tgdrive:demo-files-read-only", refused);
-    vi.stubGlobal(
-        "fetch",
-        vi.fn(async (input: string, options: RequestInit = {}) => {
-            if (input === "/api/v1/jobs") return Response.json({ jobs: [] });
-            if (options.method === "HEAD")
-                return new Response(null, {
-                    headers: { "Upload-Offset": "0", "Upload-Length": "4" },
-                });
-            if (options.method === "PATCH")
-                return Response.json(
-                    {
-                        code: "DEMO_FILES_READ_ONLY",
-                        detail: "Demo Files is read-only.",
-                    },
-                    { status: 403 },
-                );
-            return Response.json({
-                id: "protected-upload",
-                offset: 0,
-                total_size: 4,
-                chunk_size: 4,
-                checksums: [],
+    testFetch = vi.fn(async (input: string, options: RequestInit = {}) => {
+        if (input === "/api/v1/jobs") return Response.json({ jobs: [] });
+        if (options.method === "HEAD")
+            return new Response(null, {
+                headers: { "Upload-Offset": "0", "Upload-Length": "4" },
             });
-        }),
-    );
+        if (options.method === "PATCH")
+            return Response.json(
+                {
+                    code: "DEMO_FILES_READ_ONLY",
+                    detail: "Demo Files is read-only.",
+                },
+                { status: 403 },
+            );
+        return Response.json({
+            id: "protected-upload",
+            offset: 0,
+            total_size: 4,
+            chunk_size: 4,
+            checksums: [],
+        });
+    });
     const manager = managerForTest();
     try {
         manager.setEnabled(true);
@@ -1502,40 +1469,38 @@ describe("whole-batch recovery and bounded admission", () => {
 describe("independent browser receiving and Telegram backlog", () => {
     it("drains receipt handoffs after failures without stranding later files", async () => {
         const handoffs: string[] = [];
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async (input: string, options: RequestInit = {}) => {
-                if (input === "/api/v1/jobs")
-                    return Response.json({ jobs: [] });
-                if (input === "/api/v1/uploads") {
-                    const body = JSON.parse(String(options.body));
-                    return Response.json({
-                        id: body.name,
-                        offset: 0,
-                        total_size: 4,
-                        chunk_size: 4,
-                    });
-                }
-                if (input.endsWith("/complete")) {
-                    const id = input.split("/")[4];
-                    handoffs.push(id);
-                    return id === "file-0" || id === "file-1"
-                        ? Response.json(
-                              { detail: "Receipt verification unavailable" },
-                              { status: 503 },
-                          )
-                        : Response.json({ id });
-                }
-                throw new Error("Unexpected request: " + input);
-            }),
-        );
-        const manager = new TransferManager(
-            async () =>
+        testFetch = vi.fn(async (input: string, options: RequestInit = {}) => {
+            if (input === "/api/v1/jobs") return Response.json({ jobs: [] });
+            if (input === "/api/v1/uploads") {
+                const body = JSON.parse(String(options.body));
+                return Response.json({
+                    id: body.name,
+                    offset: 0,
+                    total_size: 4,
+                    chunk_size: 4,
+                });
+            }
+            if (input.endsWith("/complete")) {
+                const id = input.split("/")[4];
+                handoffs.push(id);
+                return id === "file-0" || id === "file-1"
+                    ? Response.json(
+                          { detail: "Receipt verification unavailable" },
+                          { status: 503 },
+                      )
+                    : Response.json({ id });
+            }
+            throw new Error("Unexpected request: " + input);
+        });
+        const manager = new TransferManager({
+            sendChunk: async () =>
                 new Response(null, {
                     status: 204,
                     headers: { "Upload-Offset": "4" },
                 }),
-        );
+            api: testApi,
+            locks: testLocks,
+        });
         try {
             manager.add(
                 Array.from(
@@ -1585,32 +1550,28 @@ describe("independent browser receiving and Telegram backlog", () => {
             total_size: 4,
             chunk_size: 4,
         };
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async (input: string, options: RequestInit = {}) => {
-                if (input === "/api/v1/jobs")
-                    return Response.json({ jobs: [] });
-                if (input === "/api/v1/uploads") {
-                    creations += 1;
-                    return new Promise<Response>((resolve) => {
-                        created = resolve;
-                    });
-                }
-                if (input.endsWith("/cancel")) {
-                    cancellations += 1;
-                    return Response.json({});
-                }
-                if (input.endsWith("/complete"))
-                    return Response.json({ id: "receipt" });
-                if (options.method === "HEAD") {
-                    checks += 1;
-                    return new Response(null, {
-                        headers: { "Upload-Offset": "0", "Upload-Length": "4" },
-                    });
-                }
-                return Response.json(snapshot);
-            }),
-        );
+        testFetch = vi.fn(async (input: string, options: RequestInit = {}) => {
+            if (input === "/api/v1/jobs") return Response.json({ jobs: [] });
+            if (input === "/api/v1/uploads") {
+                creations += 1;
+                return new Promise<Response>((resolve) => {
+                    created = resolve;
+                });
+            }
+            if (input.endsWith("/cancel")) {
+                cancellations += 1;
+                return Response.json({});
+            }
+            if (input.endsWith("/complete"))
+                return Response.json({ id: "receipt" });
+            if (options.method === "HEAD") {
+                checks += 1;
+                return new Response(null, {
+                    headers: { "Upload-Offset": "0", "Upload-Length": "4" },
+                });
+            }
+            return Response.json(snapshot);
+        });
         const send = vi.fn(
             async () =>
                 new Response(null, {
@@ -1618,7 +1579,11 @@ describe("independent browser receiving and Telegram backlog", () => {
                     headers: { "Upload-Offset": "4" },
                 }),
         );
-        const manager = new TransferManager(send);
+        const manager = new TransferManager({
+            sendChunk: send,
+            api: testApi,
+            locks: testLocks,
+        });
         const file = new File(["data"], "file");
         try {
             manager.setEnabled(true);
@@ -1646,24 +1611,24 @@ describe("independent browser receiving and Telegram backlog", () => {
     it("keeps a late-created receipt until its cancellation is confirmed", async () => {
         let created!: (response: Response) => void;
         let cancellations = 0;
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async (input: string) => {
-                if (input === "/api/v1/jobs")
-                    return Response.json({ jobs: [] });
-                if (input === "/api/v1/uploads")
-                    return new Promise<Response>((resolve) => {
-                        created = resolve;
-                    });
-                if (input.endsWith("/cancel")) {
-                    cancellations += 1;
-                    return Response.json({});
-                }
-                throw new Error("Unexpected request: " + input);
-            }),
-        );
+        testFetch = vi.fn(async (input: string) => {
+            if (input === "/api/v1/jobs") return Response.json({ jobs: [] });
+            if (input === "/api/v1/uploads")
+                return new Promise<Response>((resolve) => {
+                    created = resolve;
+                });
+            if (input.endsWith("/cancel")) {
+                cancellations += 1;
+                return Response.json({});
+            }
+            throw new Error("Unexpected request: " + input);
+        });
         const send = vi.fn();
-        const manager = new TransferManager(send);
+        const manager = new TransferManager({
+            sendChunk: send,
+            api: testApi,
+            locks: testLocks,
+        });
         try {
             manager.setEnabled(true);
             manager.add([new File(["data"], "file")], "/", 10);
@@ -1693,50 +1658,50 @@ describe("independent browser receiving and Telegram backlog", () => {
         const handoffs: string[] = [];
         const patched: string[] = [];
         const finishers: ((response: Response) => void)[] = [];
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async (input: string, options: RequestInit = {}) => {
-                if (input === "/api/v1/jobs")
-                    return Response.json({ jobs: [] });
-                if (input === "/api/v1/uploads") {
-                    const body = JSON.parse(String(options.body));
-                    return Response.json({
-                        id: body.name,
-                        offset: 0,
-                        total_size: 4,
-                        chunk_size: 4,
-                    });
-                }
-                const id = input.split("/")[4];
-                if (input.endsWith("/complete")) {
-                    handoffs.push(id);
-                    if (handoffs.length === 1)
-                        return Response.json(
-                            { detail: "Admission busy" },
-                            { status: 429, headers: { "Retry-After": "10" } },
-                        );
-                    return new Promise<Response>((resolve) =>
-                        finishers.push(resolve),
-                    );
-                }
-                if (options.method === "HEAD")
-                    return new Response(null, {
-                        headers: { "Upload-Offset": "0", "Upload-Length": "4" },
-                    });
+        testFetch = vi.fn(async (input: string, options: RequestInit = {}) => {
+            if (input === "/api/v1/jobs") return Response.json({ jobs: [] });
+            if (input === "/api/v1/uploads") {
+                const body = JSON.parse(String(options.body));
                 return Response.json({
-                    id,
+                    id: body.name,
                     offset: 0,
                     total_size: 4,
                     chunk_size: 4,
                 });
-            }),
-        );
-        const manager = new TransferManager(async (url) => {
-            patched.push(url.split("/")[4]);
-            return new Response(null, {
-                status: 204,
-                headers: { "Upload-Offset": "4" },
+            }
+            const id = input.split("/")[4];
+            if (input.endsWith("/complete")) {
+                handoffs.push(id);
+                if (handoffs.length === 1)
+                    return Response.json(
+                        { detail: "Admission busy" },
+                        { status: 429, headers: { "Retry-After": "10" } },
+                    );
+                return new Promise<Response>((resolve) =>
+                    finishers.push(resolve),
+                );
+            }
+            if (options.method === "HEAD")
+                return new Response(null, {
+                    headers: { "Upload-Offset": "0", "Upload-Length": "4" },
+                });
+            return Response.json({
+                id,
+                offset: 0,
+                total_size: 4,
+                chunk_size: 4,
             });
+        });
+        const manager = new TransferManager({
+            sendChunk: async (url) => {
+                patched.push(url.split("/")[4]);
+                return new Response(null, {
+                    status: 204,
+                    headers: { "Upload-Offset": "4" },
+                });
+            },
+            api: testApi,
+            locks: testLocks,
         });
         try {
             manager.add(
@@ -1768,42 +1733,42 @@ describe("independent browser receiving and Telegram backlog", () => {
         const finishers = new Map<string, (response: Response) => void>();
         let completing = 0;
         let maximumCompleting = 0;
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async (input: string, options: RequestInit = {}) => {
-                if (input === "/api/v1/jobs")
-                    return Response.json({ jobs: [] });
-                if (input === "/api/v1/uploads") {
-                    const body = JSON.parse(String(options.body));
-                    return Response.json({
-                        id: body.name,
-                        offset: 0,
-                        total_size: body.total_size,
-                        chunk_size: 4,
-                        checksums: [],
+        testFetch = vi.fn(async (input: string, options: RequestInit = {}) => {
+            if (input === "/api/v1/jobs") return Response.json({ jobs: [] });
+            if (input === "/api/v1/uploads") {
+                const body = JSON.parse(String(options.body));
+                return Response.json({
+                    id: body.name,
+                    offset: 0,
+                    total_size: body.total_size,
+                    chunk_size: 4,
+                    checksums: [],
+                });
+            }
+            const id = input.split("/")[4];
+            if (input.endsWith("/cancel")) return Response.json({});
+            if (input.endsWith("/complete")) {
+                completing += 1;
+                maximumCompleting = Math.max(maximumCompleting, completing);
+                return new Promise<Response>((resolve) => {
+                    finishers.set(id, (response) => {
+                        completing -= 1;
+                        resolve(response);
                     });
-                }
-                const id = input.split("/")[4];
-                if (input.endsWith("/cancel")) return Response.json({});
-                if (input.endsWith("/complete")) {
-                    completing += 1;
-                    maximumCompleting = Math.max(maximumCompleting, completing);
-                    return new Promise<Response>((resolve) => {
-                        finishers.set(id, (response) => {
-                            completing -= 1;
-                            resolve(response);
-                        });
-                    });
-                }
-                throw new Error("Unexpected receipt check: " + input);
-            }),
-        );
-        const manager = new TransferManager(async (url) => {
-            patched.push(url.split("/")[4]);
-            return new Response(null, {
-                status: 204,
-                headers: { "Upload-Offset": "4" },
-            });
+                });
+            }
+            throw new Error("Unexpected receipt check: " + input);
+        });
+        const manager = new TransferManager({
+            sendChunk: async (url) => {
+                patched.push(url.split("/")[4]);
+                return new Response(null, {
+                    status: 204,
+                    headers: { "Upload-Offset": "4" },
+                });
+            },
+            api: testApi,
+            locks: testLocks,
         });
         try {
             manager.add(
@@ -1854,35 +1819,33 @@ describe("independent browser receiving and Telegram backlog", () => {
     it("gives a newly added folder the next device slot before an older folder's backlog", async () => {
         const admitted: string[] = [];
         const patches = new Map<string, (response: Response) => void>();
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async (input: string, options: RequestInit = {}) => {
-                if (input === "/api/v1/jobs")
-                    return Response.json({ jobs: [] });
-                if (input === "/api/v1/uploads") {
-                    const body = JSON.parse(String(options.body));
-                    admitted.push(body.name);
-                    return Response.json({
-                        id: body.name,
-                        offset: 0,
-                        total_size: body.total_size,
-                        chunk_size: 4,
-                    });
-                }
-                if (input.endsWith("/complete"))
-                    return Response.json({ id: input.split("/")[4] });
-                throw new Error("Unexpected receipt check: " + input);
-            }),
-        );
-        const manager = new TransferManager(
-            (url, options) =>
+        testFetch = vi.fn(async (input: string, options: RequestInit = {}) => {
+            if (input === "/api/v1/jobs") return Response.json({ jobs: [] });
+            if (input === "/api/v1/uploads") {
+                const body = JSON.parse(String(options.body));
+                admitted.push(body.name);
+                return Response.json({
+                    id: body.name,
+                    offset: 0,
+                    total_size: body.total_size,
+                    chunk_size: 4,
+                });
+            }
+            if (input.endsWith("/complete"))
+                return Response.json({ id: input.split("/")[4] });
+            throw new Error("Unexpected receipt check: " + input);
+        });
+        const manager = new TransferManager({
+            sendChunk: (url, options) =>
                 new Promise<Response>((resolve, reject) => {
                     patches.set(url.split("/")[4], resolve);
                     options.signal.addEventListener("abort", () =>
                         reject(new DOMException("Upload paused", "AbortError")),
                     );
                 }),
-        );
+            api: testApi,
+            locks: testLocks,
+        });
         const entries = (prefix: string, count: number) =>
             Array.from({ length: count }, (_, i) => ({
                 file: new File(["data"], prefix + i),
@@ -1936,10 +1899,7 @@ describe("independent browser receiving and Telegram backlog", () => {
             current: 4,
             total: 4,
         }));
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async () => Response.json({ jobs })),
-        );
+        testFetch = vi.fn(async () => Response.json({ jobs }));
         const manager = managerForTest();
         try {
             manager.setEnabled(true);
@@ -1961,49 +1921,45 @@ describe("independent browser receiving and Telegram backlog", () => {
     });
     it("admits smaller files while larger files wait for staging space", async () => {
         const complete: string[] = [];
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async (input: string, options: RequestInit = {}) => {
-                if (input === "/api/v1/jobs")
-                    return Response.json({ jobs: [] });
-                if (input === "/api/v1/uploads") {
-                    const body = JSON.parse(String(options.body));
-                    if (body.name.startsWith("large"))
-                        return Response.json(
-                            { detail: "Not enough space" },
-                            { status: 507 },
-                        );
-                    return Response.json({
-                        id: body.name,
-                        offset: 0,
-                        total_size: body.total_size,
-                        chunk_size: 4,
-                        checksums: [],
-                    });
-                }
-                const id = input.split("/")[4];
-                if (options.method === "HEAD")
-                    return new Response(null, {
-                        headers: { "Upload-Offset": "0", "Upload-Length": "4" },
-                    });
-                if (options.method === "PATCH")
-                    return new Response(null, {
-                        status: 204,
-                        headers: { "Upload-Offset": "4" },
-                    });
-                if (input.endsWith("/complete")) {
-                    complete.push(id);
-                    return Response.json({ id });
-                }
+        testFetch = vi.fn(async (input: string, options: RequestInit = {}) => {
+            if (input === "/api/v1/jobs") return Response.json({ jobs: [] });
+            if (input === "/api/v1/uploads") {
+                const body = JSON.parse(String(options.body));
+                if (body.name.startsWith("large"))
+                    return Response.json(
+                        { detail: "Not enough space" },
+                        { status: 507 },
+                    );
                 return Response.json({
-                    id,
+                    id: body.name,
                     offset: 0,
-                    total_size: 4,
+                    total_size: body.total_size,
                     chunk_size: 4,
                     checksums: [],
                 });
-            }),
-        );
+            }
+            const id = input.split("/")[4];
+            if (options.method === "HEAD")
+                return new Response(null, {
+                    headers: { "Upload-Offset": "0", "Upload-Length": "4" },
+                });
+            if (options.method === "PATCH")
+                return new Response(null, {
+                    status: 204,
+                    headers: { "Upload-Offset": "4" },
+                });
+            if (input.endsWith("/complete")) {
+                complete.push(id);
+                return Response.json({ id });
+            }
+            return Response.json({
+                id,
+                offset: 0,
+                total_size: 4,
+                chunk_size: 4,
+                checksums: [],
+            });
+        });
         const manager = managerForTest();
         try {
             manager.add(
@@ -2036,46 +1992,47 @@ describe("independent browser receiving and Telegram backlog", () => {
         const slow = new Promise<void>((resolve) => {
             release = resolve;
         });
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async (input: string, options: RequestInit = {}) => {
-                if (input === "/api/v1/jobs")
-                    return Response.json(
-                        { detail: "Progress unavailable" },
-                        { status: 503 },
-                    );
-                if (input === "/api/v1/uploads")
-                    return Response.json({
-                        id: "receipt-" + ++receipts,
-                        offset: 0,
-                        total_size: 4,
-                        chunk_size: 4,
-                        checksums: [],
-                    });
-                if (options.method === "HEAD")
-                    return new Response(null, {
-                        headers: { "Upload-Offset": "0", "Upload-Length": "4" },
-                    });
-                const id = input.split("/")[4];
-                if (input.endsWith("/complete")) {
-                    completed.push(id);
-                    return Response.json({ id });
-                }
+        testFetch = vi.fn(async (input: string, options: RequestInit = {}) => {
+            if (input === "/api/v1/jobs")
+                return Response.json(
+                    { detail: "Progress unavailable" },
+                    { status: 503 },
+                );
+            if (input === "/api/v1/uploads")
                 return Response.json({
-                    id,
+                    id: "receipt-" + ++receipts,
                     offset: 0,
                     total_size: 4,
                     chunk_size: 4,
                     checksums: [],
                 });
-            }),
-        );
-        const manager = new TransferManager(async (url) => {
-            if (url.endsWith("receipt-1")) await slow;
-            return new Response(null, {
-                status: 204,
-                headers: { "Upload-Offset": "4" },
+            if (options.method === "HEAD")
+                return new Response(null, {
+                    headers: { "Upload-Offset": "0", "Upload-Length": "4" },
+                });
+            const id = input.split("/")[4];
+            if (input.endsWith("/complete")) {
+                completed.push(id);
+                return Response.json({ id });
+            }
+            return Response.json({
+                id,
+                offset: 0,
+                total_size: 4,
+                chunk_size: 4,
+                checksums: [],
             });
+        });
+        const manager = new TransferManager({
+            sendChunk: async (url) => {
+                if (url.endsWith("receipt-1")) await slow;
+                return new Response(null, {
+                    status: 204,
+                    headers: { "Upload-Offset": "4" },
+                });
+            },
+            api: testApi,
+            locks: testLocks,
         });
         try {
             manager.add(
@@ -2117,60 +2074,57 @@ describe("independent browser receiving and Telegram backlog", () => {
             kind: string;
         }[] = [];
         const offsets = new Map<string, number>();
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async (input: string, options: RequestInit = {}) => {
-                if (input === "/api/v1/jobs") return Response.json({ jobs });
-                if (input === "/api/v1/uploads" && options.method === "POST") {
-                    const id = "upload-" + ++receipts;
-                    offsets.set(id, 0);
-                    return Response.json({
-                        id,
-                        offset: 0,
-                        total_size: 4,
-                        chunk_size: 4,
-                    });
-                }
-                const id = input.split("/")[4];
-                if (options.method === "HEAD")
-                    return new Response(null, {
-                        headers: {
-                            "Upload-Offset": String(offsets.get(id)),
-                            "Upload-Length": "4",
-                        },
-                    });
-                if (options.method === "PATCH") {
-                    patching += 1;
-                    maxPatching = Math.max(maxPatching, patching);
-                    await Promise.resolve();
-                    offsets.set(id, 4);
-                    patching -= 1;
-                    return new Response(null, {
-                        status: 204,
-                        headers: { "Upload-Offset": "4" },
-                    });
-                }
-                if (input.endsWith("/complete")) {
-                    jobs.push({
-                        id,
-                        status: "running",
-                        phase: "uploading",
-                        current: 0,
-                        total: 4,
-                        kind: "upload",
-                    });
-                    complete += 1;
-                    return Response.json({ id });
-                }
+        testFetch = vi.fn(async (input: string, options: RequestInit = {}) => {
+            if (input === "/api/v1/jobs") return Response.json({ jobs });
+            if (input === "/api/v1/uploads" && options.method === "POST") {
+                const id = "upload-" + ++receipts;
+                offsets.set(id, 0);
                 return Response.json({
                     id,
-                    offset: offsets.get(id),
+                    offset: 0,
                     total_size: 4,
                     chunk_size: 4,
-                    checksums: [],
                 });
-            }),
-        );
+            }
+            const id = input.split("/")[4];
+            if (options.method === "HEAD")
+                return new Response(null, {
+                    headers: {
+                        "Upload-Offset": String(offsets.get(id)),
+                        "Upload-Length": "4",
+                    },
+                });
+            if (options.method === "PATCH") {
+                patching += 1;
+                maxPatching = Math.max(maxPatching, patching);
+                await Promise.resolve();
+                offsets.set(id, 4);
+                patching -= 1;
+                return new Response(null, {
+                    status: 204,
+                    headers: { "Upload-Offset": "4" },
+                });
+            }
+            if (input.endsWith("/complete")) {
+                jobs.push({
+                    id,
+                    status: "running",
+                    phase: "uploading",
+                    current: 0,
+                    total: 4,
+                    kind: "upload",
+                });
+                complete += 1;
+                return Response.json({ id });
+            }
+            return Response.json({
+                id,
+                offset: offsets.get(id),
+                total_size: 4,
+                chunk_size: 4,
+                checksums: [],
+            });
+        });
         const manager = managerForTest();
         try {
             manager.add(
@@ -2188,22 +2142,19 @@ describe("independent browser receiving and Telegram backlog", () => {
         }
     });
     it("preserves known URL origin when the server changes its job kind to upload", async () => {
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async () =>
-                Response.json({
-                    jobs: [
-                        {
-                            id: "remote",
-                            status: "running",
-                            phase: "uploading",
-                            current: 1,
-                            total: 4,
-                            kind: "upload",
-                        },
-                    ],
-                }),
-            ),
+        testFetch = vi.fn(async () =>
+            Response.json({
+                jobs: [
+                    {
+                        id: "remote",
+                        status: "running",
+                        phase: "uploading",
+                        current: 1,
+                        total: 4,
+                        kind: "upload",
+                    },
+                ],
+            }),
         );
         const manager = managerForTest();
         manager.addJob("remote", "URL file", "/", "remote");
@@ -2245,14 +2196,11 @@ it("continues device receipts while four recovered Telegram jobs are busy", asyn
         total: 4,
         kind: "remote",
     }));
-    vi.stubGlobal(
-        "fetch",
-        vi.fn(async (input: string) => {
-            if (input === "/api/v1/jobs") return Response.json({ jobs });
-            if (input === "/api/v1/uploads") receipts += 1;
-            throw new Error("synthetic stopped receipt");
-        }),
-    );
+    testFetch = vi.fn(async (input: string) => {
+        if (input === "/api/v1/jobs") return Response.json({ jobs });
+        if (input === "/api/v1/uploads") receipts += 1;
+        throw new Error("synthetic stopped receipt");
+    });
     const manager = managerForTest();
     try {
         manager.add([new File(["data"], "new")], "/", 10);
@@ -2281,7 +2229,7 @@ describe("Telegram backup protection", () => {
                 ],
             }),
         );
-        vi.stubGlobal("fetch", fetchMock);
+        testFetch = fetchMock;
         const manager = managerForTest();
         try {
             manager.setEnabled(true);
@@ -2303,13 +2251,10 @@ describe("Telegram backup protection", () => {
         }
     });
     it("reconciles a committed upload if cancellation races the checkpoint phase", async () => {
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async () =>
-                Response.json(
-                    { detail: "Already catalogued", code: "BACKUP_PENDING" },
-                    { status: 409 },
-                ),
+        testFetch = vi.fn(async () =>
+            Response.json(
+                { detail: "Already catalogued", code: "BACKUP_PENDING" },
+                { status: 409 },
             ),
         );
         const manager = managerForTest();
@@ -2320,14 +2265,8 @@ describe("Telegram backup protection", () => {
         expect(manager.snapshot()[0].error).toBeUndefined();
     });
     it("marks a transfer the server no longer knows as cancelled", async () => {
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async () =>
-                Response.json(
-                    { detail: "Transfer not found" },
-                    { status: 404 },
-                ),
-            ),
+        testFetch = vi.fn(async () =>
+            Response.json({ detail: "Transfer not found" }, { status: 404 }),
         );
         const manager = managerForTest();
         manager.addJob("stale-job", "old.mkv", "/");
@@ -2336,22 +2275,19 @@ describe("Telegram backup protection", () => {
         expect(manager.snapshot()[0].error).toBeUndefined();
     });
     it("labels a failed checkpoint as a backup retry, not an upload retry", async () => {
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async () =>
-                Response.json({
-                    jobs: [
-                        {
-                            id: "retry-job",
-                            status: "error",
-                            phase: "backup_pending",
-                            name: "safe.txt",
-                            current: 4,
-                            total: 4,
-                        },
-                    ],
-                }),
-            ),
+        testFetch = vi.fn(async () =>
+            Response.json({
+                jobs: [
+                    {
+                        id: "retry-job",
+                        status: "error",
+                        phase: "backup_pending",
+                        name: "safe.txt",
+                        current: 4,
+                        total: 4,
+                    },
+                ],
+            }),
         );
         const manager = managerForTest();
         try {
@@ -2449,10 +2385,7 @@ describe("deletion operation tracking", () => {
                 name: "Upload",
             },
         ];
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async () => Response.json({ jobs })),
-        );
+        testFetch = vi.fn(async () => Response.json({ jobs }));
         const manager = managerForTest();
         expect(manager.snapshot()).toEqual([]);
         try {
@@ -2474,23 +2407,20 @@ describe("deletion operation tracking", () => {
         "refreshes files only if a tracked deletion becoming %s changes Trash visibility",
         async (terminalStatus) => {
             let status = "running";
-            vi.stubGlobal(
-                "fetch",
-                vi.fn(async () =>
-                    Response.json({
-                        jobs: [
-                            {
-                                id: "delete-1",
-                                kind: "delete",
-                                status,
-                                phase: "deleting",
-                                current: 0,
-                                total: 10,
-                                name: "First",
-                            },
-                        ],
-                    }),
-                ),
+            testFetch = vi.fn(async () =>
+                Response.json({
+                    jobs: [
+                        {
+                            id: "delete-1",
+                            kind: "delete",
+                            status,
+                            phase: "deleting",
+                            current: 0,
+                            total: 10,
+                            name: "First",
+                        },
+                    ],
+                }),
             );
             const changed = vi.fn();
             window.addEventListener("tgdrive:files-changed", changed);
@@ -2525,44 +2455,41 @@ describe("connection restart admission", () => {
         let polls = 0;
         let receipts = 0;
         let complete = false;
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async (input: string, options: RequestInit = {}) => {
-                if (input === "/api/v1/jobs") {
-                    polls++;
-                    return Response.json({ jobs: [] });
-                }
-                if (input === "/api/v1/uploads" && options.method === "POST") {
-                    receipts++;
-                    return Response.json({
-                        id: "receipt",
-                        offset: 0,
-                        total_size: 4,
-                        chunk_size: 4,
-                    });
-                }
-                if (options.method === "HEAD")
-                    return new Response(null, {
-                        headers: { "Upload-Offset": "0", "Upload-Length": "4" },
-                    });
-                if (options.method === "PATCH")
-                    return new Response(null, {
-                        status: 204,
-                        headers: { "Upload-Offset": "4" },
-                    });
-                if (input.endsWith("/complete")) {
-                    complete = true;
-                    return Response.json({ id: "job" });
-                }
+        testFetch = vi.fn(async (input: string, options: RequestInit = {}) => {
+            if (input === "/api/v1/jobs") {
+                polls++;
+                return Response.json({ jobs: [] });
+            }
+            if (input === "/api/v1/uploads" && options.method === "POST") {
+                receipts++;
                 return Response.json({
                     id: "receipt",
                     offset: 0,
                     total_size: 4,
                     chunk_size: 4,
-                    checksums: [],
                 });
-            }),
-        );
+            }
+            if (options.method === "HEAD")
+                return new Response(null, {
+                    headers: { "Upload-Offset": "0", "Upload-Length": "4" },
+                });
+            if (options.method === "PATCH")
+                return new Response(null, {
+                    status: 204,
+                    headers: { "Upload-Offset": "4" },
+                });
+            if (input.endsWith("/complete")) {
+                complete = true;
+                return Response.json({ id: "job" });
+            }
+            return Response.json({
+                id: "receipt",
+                offset: 0,
+                total_size: 4,
+                chunk_size: 4,
+                checksums: [],
+            });
+        });
         const manager = managerForTest();
         try {
             manager.setAdmissionPaused(true);
@@ -2611,17 +2538,14 @@ it("cancels only uploads included in the confirmed selection", async () => {
 
 it("queues device files for automatic retry when staging is full", async () => {
     let receipts = 0;
-    vi.stubGlobal(
-        "fetch",
-        vi.fn(async (input: string) => {
-            if (input === "/api/v1/jobs") return Response.json({ jobs: [] });
-            receipts++;
-            return Response.json(
-                { detail: "Temporary Storage budget is full" },
-                { status: 507 },
-            );
-        }),
-    );
+    testFetch = vi.fn(async (input: string) => {
+        if (input === "/api/v1/jobs") return Response.json({ jobs: [] });
+        receipts++;
+        return Response.json(
+            { detail: "Temporary Storage budget is full" },
+            { status: 507 },
+        );
+    });
     const manager = managerForTest();
     try {
         manager.add(
@@ -2729,33 +2653,30 @@ describe("recovery records across reloads and open tabs", () => {
             localStorage.getItem("tgdrive.dismissed-jobs.v1:second-finished"),
         ).not.toBeNull();
         localStorage.setItem("tgdrive.dismissed-jobs.v1", "{invalid");
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async () =>
-                Response.json({
-                    jobs: [
-                        {
-                            id: "first-finished",
-                            status: "completed",
-                            phase: "Complete",
-                            current: 1,
-                            total: 1,
-                        },
-                        {
-                            id: "second-finished",
-                            status: "completed",
-                            phase: "Complete",
-                            current: 1,
-                            total: 1,
-                        },
-                    ],
-                }),
-            ),
+        testFetch = vi.fn(async () =>
+            Response.json({
+                jobs: [
+                    {
+                        id: "first-finished",
+                        status: "completed",
+                        phase: "Complete",
+                        current: 1,
+                        total: 1,
+                    },
+                    {
+                        id: "second-finished",
+                        status: "completed",
+                        phase: "Complete",
+                        current: 1,
+                        total: 1,
+                    },
+                ],
+            }),
         );
         const restored = managerForTest();
         try {
             restored.setEnabled(true);
-            await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+            await vi.waitFor(() => expect(testFetch).toHaveBeenCalledOnce());
             expect(restored.snapshot()).toEqual([]);
         } finally {
             restored.setEnabled(false);
@@ -2763,10 +2684,7 @@ describe("recovery records across reloads and open tabs", () => {
     });
 
     it("keeps another tab's acknowledged receipt through idle and stale snapshot writes", async () => {
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async () => Response.json({ jobs: [] })),
-        );
+        testFetch = vi.fn(async () => Response.json({ jobs: [] }));
         const first = managerForTest();
         const emptyTab = managerForTest();
         first.add([new File(["abcdefgh"], "source.txt")], "/", 10);
@@ -2783,7 +2701,7 @@ describe("recovery records across reloads and open tabs", () => {
         try {
             emptyTab.setEnabled(true);
             staleTab.setEnabled(true);
-            await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+            await vi.waitFor(() => expect(testFetch).toHaveBeenCalledTimes(2));
             emptyTab.setEnabled(false);
             staleTab.setEnabled(false);
             // Other rows can be added without replacing the acknowledged receipt.

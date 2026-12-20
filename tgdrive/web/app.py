@@ -75,7 +75,6 @@ from tgdrive.storage.catalog_shares import ShareDenied
 from tgdrive.storage.demo_files import (
     annotate,
     check_path,
-    check_transfer,
     request_policy,
 )
 from tgdrive.storage.file_parts import MAX_POSTER_BYTES
@@ -138,6 +137,13 @@ from tgdrive.web.schemas import (
     TrashRequest,
 )
 from tgdrive.web.share_links import share_unlock, unlock_cookie_name
+from tgdrive.web.transfer_api import (
+    cancel_transfer_operation,
+    lookup_transfer_by_request,
+    register_transfer_routes,
+    start_remote_transfer,
+    start_torrent_transfer,
+)
 
 logger = logging.getLogger(__name__)
 RECENT_WRITE_SECONDS = 600
@@ -909,39 +915,9 @@ def create_app(
         request: Request,
         _admin: Admin,
     ) -> dict[str, Any]:
-        check_path(_store(request), payload.path)
-        entry: TransferStart | None = None
-        if payload.client_request_id:
-            entry, created = starts.claim(
-                payload.client_request_id,
-                (
-                    "remote",
-                    payload.path,
-                    str(payload.url),
-                    payload.filename or "",
-                    str(payload.single_threaded),
-                ),
-            )
-            if not created:
-                snapshot = entry.snapshot()
-                return {"status": "ok", "id": snapshot["id"], "data": snapshot}
-        try:
-            manager = _transfers(request)
-            # Source DNS, headers and size admission belong to the cancellable
-            # server job. Return its identity without waiting on an external host.
-            record = await manager.start_remote(
-                url=str(payload.url),
-                destination=payload.path,
-                filename=payload.filename,
-                single_threaded=payload.single_threaded,
-            )
-        except Exception as exc:
-            if entry:
-                starts.fail(entry, str(exc) or type(exc).__name__)
-            raise
-        if entry and starts.bind(entry, record):
-            await manager.cancel_job(record.id)
-        return {"status": "ok", "id": record.id}
+        return await start_remote_transfer(
+            _store(request), _transfers(request), starts, payload
+        )
 
     @app.post("/api/startTorrentDownload")
     async def start_torrent(
@@ -949,38 +925,16 @@ def create_app(
         request: Request,
         _admin: Admin,
     ) -> dict[str, Any]:
-        check_path(_store(request), payload.path)
-        entry: TransferStart | None = None
-        if payload.client_request_id:
-            entry, created = starts.claim(
-                payload.client_request_id,
-                ("torrent", payload.path, payload.url, str(payload.select_files)),
-            )
-            if not created:
-                snapshot = entry.snapshot()
-                return {"status": "ok", "id": snapshot["id"], "data": snapshot}
-        try:
-            manager = _transfers(request)
-            record = await manager.start_torrent(
-                source=payload.url,
-                destination=payload.path,
-                select_files=payload.select_files,
-            )
-        except Exception as exc:
-            if entry:
-                starts.fail(entry, str(exc) or type(exc).__name__)
-            raise
-        if entry and starts.bind(entry, record):
-            await manager.cancel_job(record.id)
-        return {"status": "ok", "id": record.id}
+        return await start_torrent_transfer(
+            _store(request), _transfers(request), starts, payload
+        )
 
     @app.post("/api/getTransferByRequest")
     async def transfer_by_request(
         payload: TransferLookupRequest, request: Request, _admin: Admin
     ) -> dict[str, Any]:
         del request
-        snapshot = starts.get(payload.client_request_id).snapshot()
-        return {"status": "ok", "id": snapshot["id"], "data": snapshot}
+        return lookup_transfer_by_request(starts, payload)
 
     @app.post("/api/getTransferProgress")
     async def transfer_progress(
@@ -997,24 +951,9 @@ def create_app(
         request: Request,
         _admin: Admin,
     ) -> dict[str, Any]:
-        manager = _transfers(request)
-        cancel = getattr(manager, "cancel_job", manager.registry.cancel)
-        if payload.client_request_id:
-            try:
-                existing = starts.get(payload.client_request_id)
-            except RequestIdNotFound:
-                existing = None
-            # Refuse a committed upload before setting any cancellation intent.
-            if existing is not None and existing.record is not None:
-                check_transfer(_store(request), existing.record)
-                await cancel(existing.record.id)
-            entry = starts.cancel(payload.client_request_id)
-            snapshot = entry.snapshot()
-        else:
-            assert payload.id is not None
-            check_transfer(_store(request), manager.registry.get(payload.id))
-            snapshot = (await cancel(payload.id)).as_dict()
-        return {"status": "ok", "id": snapshot["id"], "data": snapshot}
+        return await cancel_transfer_operation(
+            _store(request), _transfers(request), starts, payload
+        )
 
     # Recent: at most one write per file per this many seconds, so a long video
     # (many range requests) costs one database write.
@@ -1672,6 +1611,13 @@ def create_app(
         get_store=_store,
         get_manager=_transfers,
         get_runtime=_runtime,
+    )
+    register_transfer_routes(
+        app,
+        require_admin=require_admin,
+        get_store=_store,
+        get_manager=_transfers,
+        starts=starts,
     )
     if (WEBSITE_DIR / "dist" / "assets").exists():
         app.mount(

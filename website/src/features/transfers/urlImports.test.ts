@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { api } from "../../shared/api";
 import { fromJob, TransferManager } from "./transfers";
+import { createTestTransferApi } from "./transferTestLocks";
 import type { Job } from "../../shared/types";
 
 const job: Job = {
@@ -39,9 +39,12 @@ afterEach(() => {
 });
 
 it("publishes an immediate source-check row while the start request is pending", async () => {
-    const response = deferred<{ status: string; id: string }>();
-    vi.spyOn(api, "remote").mockReturnValue(response.promise);
-    const manager = new TransferManager();
+    const response = deferred<{ id: string }>();
+    const manager = new TransferManager({
+        api: createTestTransferApi({
+            remote: () => response.promise,
+        }),
+    });
     manager.startRemote(
         "https://files.example/movie.mov?token=private",
         "/",
@@ -58,18 +61,22 @@ it("publishes an immediate source-check row while the start request is pending",
     expect(
         localStorage.getItem("tgdrive.uploads.v2:" + manager.snapshot()[0].key),
     ).not.toContain("token=private");
-    response.resolve({ status: "ok", id: job.id });
+    response.resolve({ id: job.id });
     await vi.waitFor(() => expect(manager.snapshot()[0].jobId).toBe(job.id));
 });
 
 it("cancels by request identity before the job ID arrives and ignores a late start", async () => {
-    const response = deferred<{ status: string; id: string }>();
-    vi.spyOn(api, "remote").mockReturnValue(response.promise);
-    const cancel = vi.spyOn(api, "cancelRemoteRequest").mockResolvedValue({
+    const response = deferred<{ id: string }>();
+    const cancel = vi.fn(async () => ({
         id: job.id,
         data: { ...job, status: "cancelled" },
+    }));
+    const manager = new TransferManager({
+        api: createTestTransferApi({
+            remote: () => response.promise,
+            cancelRemoteRequest: cancel,
+        }),
     });
-    const manager = new TransferManager();
     const key = manager.startRemote(
         "https://files.example/movie.mov",
         "/",
@@ -78,18 +85,22 @@ it("cancels by request identity before the job ID arrives and ignores a late sta
     );
     await manager.cancel(key);
     expect(cancel).toHaveBeenCalledWith(requestId);
-    response.resolve({ status: "ok", id: job.id });
+    response.resolve({ id: job.id });
     await Promise.resolve();
     await Promise.resolve();
     expect(manager.snapshot()[0].state).toBe("cancelled");
 });
 
 it("recovers a lost start response without posting a second import", async () => {
-    const post = vi
-        .spyOn(api, "remote")
-        .mockRejectedValue(new Error("response lost"));
-    vi.spyOn(api, "remoteRequest").mockResolvedValue({ id: job.id, data: job });
-    const manager = new TransferManager();
+    const post = vi.fn(async () => {
+        throw new Error("response lost");
+    });
+    const manager = new TransferManager({
+        api: createTestTransferApi({
+            remote: post,
+            remoteRequest: async () => ({ id: job.id, data: job }),
+        }),
+    });
     manager.startRemote(
         "https://files.example/movie.mov",
         "/",
@@ -102,9 +113,12 @@ it("recovers a lost start response without posting a second import", async () =>
 });
 
 it("merges a job found by polling before the start response", async () => {
-    const response = deferred<{ status: string; id: string }>();
-    vi.spyOn(api, "remote").mockReturnValue(response.promise);
-    const manager = new TransferManager();
+    const response = deferred<{ id: string }>();
+    const manager = new TransferManager({
+        api: createTestTransferApi({
+            remote: () => response.promise,
+        }),
+    });
     manager.startRemote(
         "https://files.example/movie.mov",
         "/",
@@ -112,7 +126,7 @@ it("merges a job found by polling before the start response", async () => {
         requestId,
     );
     manager.addJob(job.id, "movie.mov", "/", "remote");
-    response.resolve({ status: "ok", id: job.id });
+    response.resolve({ id: job.id });
     await vi.waitFor(() => expect(manager.snapshot()).toHaveLength(1));
     expect(manager.snapshot()[0].remoteRequestId).toBe(requestId);
 });

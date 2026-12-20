@@ -5,7 +5,11 @@ import {
     TransferManager,
 } from "./transfers";
 import type { UploadChunkTransport } from "./uploadTransport";
-import { stubDeviceLocks } from "./transferTestLocks";
+import {
+    createMemoryDeviceLocks,
+    createTransferApiFromHandler,
+    type MockHttpHandler,
+} from "./transferTestLocks";
 
 function deferred<T>() {
     let resolve!: (value: T) => void;
@@ -33,16 +37,24 @@ const received = (offset = 4) =>
         headers: { "Upload-Offset": String(offset) },
     });
 const managers: TransferManager[] = [];
+let testFetch: MockHttpHandler = async () => Response.json({ jobs: [] });
+let testLocks = createMemoryDeviceLocks();
+const testApi = createTransferApiFromHandler((url, options) =>
+    testFetch(url, options),
+);
 const managerForTest = (sendChunk?: UploadChunkTransport) => {
-    const manager = new TransferManager(
-        sendChunk || ((url, options) => fetch(url, options)),
-    );
+    const manager = new TransferManager({
+        sendChunk:
+            sendChunk || (async (url, options) => testFetch(url, options)),
+        api: testApi,
+        locks: testLocks,
+    });
     managers.push(manager);
     return manager;
 };
 
 beforeEach(() => {
-    stubDeviceLocks();
+    testLocks = createMemoryDeviceLocks();
     const values = new Map<string, string>();
     vi.stubGlobal("localStorage", {
         get length() {
@@ -70,9 +82,8 @@ describe("device upload scheduling", () => {
             const progress = deferred<Response>();
             let rejected = 0;
             let created = 0;
-            vi.stubGlobal(
-                "fetch",
-                vi.fn(async (url: string, options: RequestInit = {}) => {
+            testFetch = vi.fn(
+                async (url: string, options: RequestInit = {}) => {
                     if (url === "/api/v1/jobs") return progress.promise;
                     const isCreate = url === "/api/v1/uploads";
                     if (isCreate) created++;
@@ -101,7 +112,7 @@ describe("device upload scheduling", () => {
                     const id = url.split("/")[4];
                     if (url.endsWith("/complete")) return Response.json({ id });
                     return receipt(id);
-                }),
+                },
             );
             const manager = managerForTest();
             manager.add(
@@ -143,27 +154,23 @@ describe("device upload scheduling", () => {
         const snapshotStarted = deferred<void>();
         let chunks = 0;
         let completions = 0;
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async (url: string, options: RequestInit = {}) => {
-                if (url === "/api/v1/jobs") return Response.json({ jobs: [] });
-                if (url === "/api/v1/uploads")
-                    return receipt("cancelled-receipt");
-                if (url.endsWith("/cancel"))
-                    return Response.json({ state: "cancelled" });
-                if (options.method === "HEAD") return position();
-                if (options.method === "PATCH") {
-                    chunks++;
-                    return received();
-                }
-                if (url.endsWith("/complete")) {
-                    completions++;
-                    return Response.json({ id: "cancelled-receipt" });
-                }
-                snapshotStarted.resolve();
-                return snapshot.promise;
-            }),
-        );
+        testFetch = vi.fn(async (url: string, options: RequestInit = {}) => {
+            if (url === "/api/v1/jobs") return Response.json({ jobs: [] });
+            if (url === "/api/v1/uploads") return receipt("cancelled-receipt");
+            if (url.endsWith("/cancel"))
+                return Response.json({ state: "cancelled" });
+            if (options.method === "HEAD") return position();
+            if (options.method === "PATCH") {
+                chunks++;
+                return received();
+            }
+            if (url.endsWith("/complete")) {
+                completions++;
+                return Response.json({ id: "cancelled-receipt" });
+            }
+            snapshotStarted.resolve();
+            return snapshot.promise;
+        });
         const manager = managerForTest();
         manager.add([new File(["data"], "cancel.bin")], "/", 10);
         manager.snapshot()[0].uploadId = "cancelled-receipt";
@@ -192,9 +199,8 @@ describe("device upload scheduling", () => {
             const changes = vi.fn();
             window.addEventListener("tgdrive:files-changed", changes);
             let accepted = false;
-            vi.stubGlobal(
-                "fetch",
-                vi.fn(async (url: string, options: RequestInit = {}) => {
+            testFetch = vi.fn(
+                async (url: string, options: RequestInit = {}) => {
                     if (url === "/api/v1/jobs")
                         return Response.json({
                             jobs: accepted
@@ -220,7 +226,7 @@ describe("device upload scheduling", () => {
                         return completion.promise;
                     }
                     return receipt("already-completed");
-                }),
+                },
             );
             const manager = managerForTest();
             manager.add([new File(["data"], "complete.bin")], "/", 10);
@@ -266,36 +272,32 @@ describe("device upload scheduling", () => {
         vi.useFakeTimers();
         const progress = deferred<Response>();
         const attempts = new Map<string, number>();
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async (url: string, options: RequestInit = {}) => {
-                if (url === "/api/v1/jobs") return progress.promise;
-                if (url === "/api/v1/uploads") {
-                    const { name } = JSON.parse(String(options.body)) as {
-                        name: string;
-                    };
-                    const attempt = (attempts.get(name) || 0) + 1;
-                    attempts.set(name, attempt);
-                    if (name !== "small.bin" && attempt === 1)
-                        return Response.json(
-                            { detail: "Staging is full" },
-                            { status: 507 },
-                        );
-                    return receipt(name, name === "small.bin" ? 4 : 8);
-                }
-                const id = url.split("/")[4];
-                const size = id === "small.bin" ? 4 : 8;
-                if (options.method === "HEAD") return position(size);
-                if (options.method === "PATCH")
-                    return received(
-                        Number(
-                            new Headers(options.headers).get("Upload-Offset"),
-                        ) + (options.body as Blob).size,
+        testFetch = vi.fn(async (url: string, options: RequestInit = {}) => {
+            if (url === "/api/v1/jobs") return progress.promise;
+            if (url === "/api/v1/uploads") {
+                const { name } = JSON.parse(String(options.body)) as {
+                    name: string;
+                };
+                const attempt = (attempts.get(name) || 0) + 1;
+                attempts.set(name, attempt);
+                if (name !== "small.bin" && attempt === 1)
+                    return Response.json(
+                        { detail: "Staging is full" },
+                        { status: 507 },
                     );
-                if (url.endsWith("/complete")) return Response.json({ id });
-                return receipt(id, size);
-            }),
-        );
+                return receipt(name, name === "small.bin" ? 4 : 8);
+            }
+            const id = url.split("/")[4];
+            const size = id === "small.bin" ? 4 : 8;
+            if (options.method === "HEAD") return position(size);
+            if (options.method === "PATCH")
+                return received(
+                    Number(new Headers(options.headers).get("Upload-Offset")) +
+                        (options.body as Blob).size,
+                );
+            if (url.endsWith("/complete")) return Response.json({ id });
+            return receipt(id, size);
+        });
         const manager = managerForTest();
         manager.add(
             [
@@ -367,24 +369,21 @@ describe("device upload scheduling", () => {
                 options.signal.addEventListener("abort", abort, { once: true });
                 if (options.signal.aborted) abort();
             });
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async (url: string, options: RequestInit = {}) => {
-                if (url === "/api/v1/jobs") return Response.json({ jobs: [] });
-                if (url === "/api/v1/uploads") {
-                    const { name } = JSON.parse(String(options.body)) as {
-                        name: string;
-                    };
-                    return receipt(name);
-                }
-                if (url.endsWith("/cancel"))
-                    return Response.json({ state: "cancelled" });
-                if (options.method === "HEAD") return position();
-                const id = url.split("/")[4];
-                if (url.endsWith("/complete")) return Response.json({ id });
-                return receipt(id);
-            }),
-        );
+        testFetch = vi.fn(async (url: string, options: RequestInit = {}) => {
+            if (url === "/api/v1/jobs") return Response.json({ jobs: [] });
+            if (url === "/api/v1/uploads") {
+                const { name } = JSON.parse(String(options.body)) as {
+                    name: string;
+                };
+                return receipt(name);
+            }
+            if (url.endsWith("/cancel"))
+                return Response.json({ state: "cancelled" });
+            if (options.method === "HEAD") return position();
+            const id = url.split("/")[4];
+            if (url.endsWith("/complete")) return Response.json({ id });
+            return receipt(id);
+        });
         const manager = managerForTest(sendChunk);
         manager.add(
             Array.from(
@@ -428,16 +427,12 @@ describe("upload responsiveness", () => {
             vi.useFakeTimers();
             const chunk = deferred<Response>();
             let report: ((bytes: number) => void) | undefined;
-            vi.stubGlobal(
-                "fetch",
-                vi.fn(async (url: string) => {
-                    if (url === "/api/v1/jobs")
-                        return Response.json({ jobs: [] });
-                    if (url.endsWith("/cancel"))
-                        return Response.json({ state: "cancelled" });
-                    return receipt("progress");
-                }),
-            );
+            testFetch = vi.fn(async (url: string) => {
+                if (url === "/api/v1/jobs") return Response.json({ jobs: [] });
+                if (url.endsWith("/cancel"))
+                    return Response.json({ state: "cancelled" });
+                return receipt("progress");
+            });
             const manager = managerForTest((_url, _options, progress) => {
                 report = progress;
                 return chunk.promise;
@@ -500,21 +495,18 @@ describe("upload responsiveness", () => {
             const initial = deferred<Response>();
             let polls = 0;
             let created = 0;
-            vi.stubGlobal(
-                "fetch",
-                vi.fn(async (url: string) => {
-                    if (url === "/api/v1/jobs") {
-                        polls++;
-                        if (held && polls === 1) return initial.promise;
-                        return Response.json({ jobs: [] });
-                    }
-                    if (url === "/api/v1/uploads")
-                        return receipt("small-" + ++created);
-                    if (url.endsWith("/complete"))
-                        return Response.json({ id: url.split("/")[4] });
-                    return received();
-                }),
-            );
+            testFetch = vi.fn(async (url: string) => {
+                if (url === "/api/v1/jobs") {
+                    polls++;
+                    if (held && polls === 1) return initial.promise;
+                    return Response.json({ jobs: [] });
+                }
+                if (url === "/api/v1/uploads")
+                    return receipt("small-" + ++created);
+                if (url.endsWith("/complete"))
+                    return Response.json({ id: url.split("/")[4] });
+                return received();
+            });
             const manager = managerForTest();
             manager.add(
                 Array.from(
@@ -546,13 +538,10 @@ describe("upload responsiveness", () => {
         const nextChunk = deferred<Response>();
         let sent = 0;
         let created = 0;
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async (url: string) =>
-                url === "/api/v1/jobs"
-                    ? Response.json({ jobs: [] })
-                    : receipt("acknowledged-" + ++created, 8),
-            ),
+        testFetch = vi.fn(async (url: string) =>
+            url === "/api/v1/jobs"
+                ? Response.json({ jobs: [] })
+                : receipt("acknowledged-" + ++created, 8),
         );
         const manager = managerForTest(() =>
             ++sent === 1 ? firstChunk.promise : nextChunk.promise,
@@ -603,22 +592,19 @@ describe("upload responsiveness", () => {
             );
         localStorage.setItem("tgdrive.uploads.v2:broken", "{invalid");
         let current = 0;
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async () =>
-                Response.json({
-                    jobs: [
-                        {
-                            id: "job",
-                            kind: "upload",
-                            status: "running",
-                            phase: "uploading",
-                            total: 8,
-                            current,
-                        },
-                    ],
-                }),
-            ),
+        testFetch = vi.fn(async () =>
+            Response.json({
+                jobs: [
+                    {
+                        id: "job",
+                        kind: "upload",
+                        status: "running",
+                        phase: "uploading",
+                        total: 8,
+                        current,
+                    },
+                ],
+            }),
         );
         const manager = managerForTest();
         manager.setEnabled(true);
@@ -689,21 +675,18 @@ describe("upload responsiveness", () => {
         async (malformed) => {
             vi.useFakeTimers();
             let current = 0;
-            vi.stubGlobal(
-                "fetch",
-                vi.fn(async () =>
-                    Response.json({
-                        jobs: [
-                            {
-                                id: "job",
-                                status: "running",
-                                phase: "uploading",
-                                total: 8,
-                                current,
-                            },
-                        ],
-                    }),
-                ),
+            testFetch = vi.fn(async () =>
+                Response.json({
+                    jobs: [
+                        {
+                            id: "job",
+                            status: "running",
+                            phase: "uploading",
+                            total: 8,
+                            current,
+                        },
+                    ],
+                }),
             );
             const manager = managerForTest();
             manager.addJob("job", "source.bin", "/");
