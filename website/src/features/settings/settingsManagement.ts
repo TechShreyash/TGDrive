@@ -105,6 +105,7 @@ export function prepareConnectionUpdate(
             if (
                 !label ||
                 label.length > 80 ||
+                // oxlint-disable-next-line no-control-regex -- rejects control characters in labels
                 /[\u0000-\u001f\u007f-\u009f]/.test(label)
             )
                 throw new Error(

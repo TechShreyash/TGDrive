@@ -6,11 +6,14 @@
         "moduleResolution": "Bundler",
         "jsx": "react-jsx",
         "strict": true,
+        "noUnusedLocals": true,
+        "noUnusedParameters": true,
+        "noFallthroughCasesInSwitch": true,
         "skipLibCheck": true,
         "noEmit": true,
         "isolatedModules": true,
         "allowImportingTsExtensions": true,
         "types": ["vite/client"]
     },
-    "include": ["src", "vite.config.ts"]
+    "include": ["src", "vite.config.ts", "vitest.config.ts"]
 }

@@ -2678,17 +2678,18 @@ export class TransferManager {
                     item.error = "Progress connection lost. Trying again…";
             this.publish(false);
         } finally {
-            if (generation !== this.pollGeneration) return;
-            this.polling = false;
-            this.pollController = undefined;
-            if (this.refreshRequested && this.enabled) {
-                this.refreshRequested = false;
-                void this.poll();
-                return;
+            if (generation === this.pollGeneration) {
+                this.polling = false;
+                this.pollController = undefined;
+                if (this.refreshRequested && this.enabled) {
+                    this.refreshRequested = false;
+                    void this.poll();
+                } else {
+                    this.refreshRequested = false;
+                    if (this.enabled) void this.startNext();
+                    this.scheduleNextPoll();
+                }
             }
-            this.refreshRequested = false;
-            if (this.enabled) void this.startNext();
-            this.scheduleNextPoll();
         }
     }
 }

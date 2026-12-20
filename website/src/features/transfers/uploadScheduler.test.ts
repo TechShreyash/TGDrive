@@ -407,7 +407,7 @@ describe("device upload scheduling", () => {
         expect(active).toBe(BROWSER_RECEIVE_INITIAL_CONCURRENCY);
         expect(maximum).toBe(BROWSER_RECEIVE_INITIAL_CONCURRENCY);
         expect(manager.snapshot()[0].state).toBe("cancelled");
-        for (const finish of [...pending.values()]) finish();
+        for (const finish of Array.from(pending.values())) finish();
         await vi.waitFor(() =>
             expect(
                 manager.snapshot().filter((item) => Boolean(item.jobId)),

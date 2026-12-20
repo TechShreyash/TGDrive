@@ -1,0 +1,25 @@
+{
+    "$schema": "./node_modules/oxlint/configuration_schema.json",
+    "plugins": ["typescript", "react", "unicorn"],
+    "categories": {
+        "correctness": "error"
+    },
+    "rules": {
+        "react/rules-of-hooks": "error",
+        "react/exhaustive-deps": "warn",
+        "react/refs": "off",
+        "react/set-state-in-effect": "off",
+        "react/immutability": "off",
+        "react/purity": "off",
+        "react/preserve-manual-memoization": "off"
+    },
+    "overrides": [
+        {
+            "files": ["**/*.test.ts", "**/*.test.tsx"],
+            "rules": {
+                "react/rules-of-hooks": "off"
+            }
+        }
+    ],
+    "ignorePatterns": ["dist/**", "public/**", "vendor/**"]
+}

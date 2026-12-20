@@ -14,10 +14,6 @@ export function videoFramePeriod(element: PinnedMoviElement | null): number {
 
 type PresentationPlayer = PinnedMoviElement;
 
-function setText(element: Element | null | undefined, text: string) {
-    if (element && element.textContent !== text) element.textContent = text;
-}
-
 function compactPlayer(player: PresentationPlayer) {
     const width = player.shadowRoot?.host.clientWidth || 0;
     return width > 0 && width <= 720;
@@ -200,12 +196,11 @@ export function installVideoPresentation(constructor: typeof MoviElement) {
     const hideControls = prototype.hideControls;
     const checkFrozenVideo = prototype._checkFrozenVideo;
     prototype._checkFrozenVideo = function (now) {
-        const element = this;
-        const core = element.player;
+        const core = this.player;
         // The pinned engine checks for a freeze after 2.5s even when the next
         // frame normally takes longer. Let it keep its own timers and recovery.
         const interval =
-            (1000 * videoFramePeriod(element)) / (element.playbackRate || 1);
+            (1000 * videoFramePeriod(this)) / (this.playbackRate || 1);
         if (
             interval > 2500 &&
             this._frozenSince > 0 &&

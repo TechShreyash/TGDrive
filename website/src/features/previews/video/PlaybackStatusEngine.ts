@@ -1,5 +1,4 @@
 import {
-    codecError,
     formatPlaybackDiagnosticsReport,
     initialVideoLoadState,
     playbackWaitMessage,

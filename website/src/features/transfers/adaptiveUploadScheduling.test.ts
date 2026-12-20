@@ -127,7 +127,7 @@ async function runningUploads(count = 10, resumeFirstFile = false) {
         for (let second = 0; second < seconds; second++) {
             await vi.advanceTimersByTimeAsync(1000);
             const bytes = bytesPerStream(chunks.size);
-            for (const chunk of [...chunks.values()]) {
+            for (const chunk of Array.from(chunks.values())) {
                 chunk.sent = Math.min(FILE_SIZE - 1, chunk.sent + bytes);
                 chunk.progress(chunk.sent);
             }

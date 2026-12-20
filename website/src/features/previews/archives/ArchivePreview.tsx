@@ -30,6 +30,7 @@ export function archiveEntries(value: unknown): ArchiveEntry[] {
             entry.name.length > 1024 ||
             entry.name.startsWith("/") ||
             entry.name.includes("//") ||
+            // oxlint-disable-next-line no-control-regex -- rejects unsafe archive entry names
             /[\\\x00-\x1f]/.test(entry.name) ||
             entry.name
                 .split("/")

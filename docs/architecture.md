@@ -33,6 +33,8 @@ TGDrive prevents conflicting writes. For everyday actions, use the
 - [Thumbnail rendering internals](#thumbnail-rendering-internals)
 - [Database safety copies and security](#database-safety-copies-and-security)
 - [Diagnostic history](#diagnostic-history)
+- [Independent channel backup contracts](#independent-channel-backup-contracts)
+- [Selective PDF resources](#selective-pdf-resources)
 
 </details>
 
@@ -989,3 +991,81 @@ Checkpoints use ownership-fenced MongoDB transactions. Each hourly merge commits
 its aggregate and source-minute removal together; retrying does not add the same
 minutes twice.
 See [reading the Performance page](performance-tuning.md#read-the-performance-page).
+
+## Independent channel backup contracts
+
+<details>
+<summary>Journal guarantees and focused validation</summary>
+
+`replica_state.py` owns the private journal/authenticated capsule;
+`replica_transport.py` owns the independent bot and copy confirmation;
+`replica.py` coordinates recoverable catalog publication; `replica_api.py` and
+`ChannelBackup` expose owner/recovery controls.
+
+Keep copied media, mappings and protected revision consistent. Confirm both
+recovery metadata copies before advancing protection. Persist send identities
+before calls and reuse them after ambiguity. Restored catalogs must never replay
+old-channel jobs/deletions against new IDs. Preserve sources/prior state during activation.
+
+[Telegram account-wide random_id deduplication](https://core.telegram.org/api/updates#updatemessageid-updates)
+survives sessions. `RANDOM_ID_DUPLICATE` may mean the first send is in flight;
+retain the typed error and retry the same identity after a bounded wait. Verify
+typed update receipts and the destination document before journal confirmation.
+
+The offline transport/coordinator tests cover request pacing, fresh channel and
+document checks, bounded batch verification, ambiguous sends and durable waits:
+
+```bash
+uv run --frozen python -m pytest tests/replication/test_replica_transport.py tests/replication/test_replica.py -q
+```
+
+These tests use synthetic Telegram clients; they do not establish live Telegram
+rate limits or demonstrate production backup completion. Pacing and retry policy
+are documented in the [backup guide](backup-recovery.md#add-a-backup-channel).
+
+For the broader offline backup group, including journal rollback, pause races,
+session authorization waits, archive handoff and activation/bootstrap recovery:
+
+```bash
+TGDRIVE_MONGO_TESTS=0 uv run --frozen python -m pytest \
+  tests/replication/test_replica.py tests/replication/test_replica_transport.py \
+  tests/replication/test_replica_state.py tests/replication/test_replica_settings.py \
+  tests/replication/test_replica_errors.py tests/replication/test_replica_activation.py \
+  tests/replication/test_replica_activation_mongodb.py \
+  tests/replication/test_replica_api.py tests/replication/test_replica_deletion_barrier.py -q
+```
+
+The opt-in live MongoDB tests are skipped by this command. It makes no live
+Telegram requests and does not replace a recovery rehearsal.
+
+```bash
+TGDRIVE_E2E=1 uv run --frozen --group e2e python -m pytest tests/browser/test_browser_channel_backup.py -q
+```
+
+This uses real auth/API/UI with a synthetic replica service at 1440/390/320 px.
+It covers configuration, progress, pause/retry, exports and explicit recovery
+activation, not live copying or independent human-account ownership. Live tests
+need disposable private source/target channels and unrelated bots; rehearse both
+directions and database-only recovery without risking the only copy.
+
+</details>
+
+## Selective PDF resources
+
+The vendored PDF.js worker keeps image substreams sparse during parsing, defers image
+stream bodies in page resource discovery and loads a painted image's dependencies
+after dimension/size rejection and before decoding. Its recipe is
+`website/scripts/patch-pdf-worker.js`; version/source guards reject unknown inputs
+during deliberate vendor regeneration. Normal frontend commands use the pinned
+modified package. Review the recipe when updating PDF.js. Focused tests live in
+`website/scripts/check-pdf-worker.js`; the `shared` case in
+`tests/browser/test_browser_pdf_ranges.py` exercises a generated PDF with every page image
+in one shared resource dictionary. These are synthetic fixtures, not a guarantee
+for all PDFs or devices.
+
+`website/scripts/pdfjs-assets.ts` serves and emits matching local CMaps, standard
+fonts, color profiles and decoder WASM with their resource notices. These resources
+support additional character sets and image formats without an asset CDN. Keep
+sparse transport, page/image/pixel bounds and XFA/script restrictions intact.
+Password prompts pass only an in-memory value to PDF.js; passwords are never
+stored in browser preferences or sent to a TGDrive password endpoint.

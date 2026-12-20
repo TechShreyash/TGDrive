@@ -1172,10 +1172,11 @@ export default function FileBrowser({
                                         }}
                                         onChange={(event) => {
                                             const next = new Set(selected);
-                                            for (const item of visibleItems)
-                                                event.target.checked
-                                                    ? next.add(item.id)
-                                                    : next.delete(item.id);
+                                            for (const item of visibleItems) {
+                                                if (event.target.checked)
+                                                    next.add(item.id);
+                                                else next.delete(item.id);
+                                            }
                                             setSelected(next);
                                         }}
                                     />
@@ -1725,16 +1726,20 @@ export default function FileBrowser({
                                                                                     new Set(
                                                                                         selected,
                                                                                     );
-                                                                                for (const item of visibleItems)
-                                                                                    event
-                                                                                        .target
-                                                                                        .checked
-                                                                                        ? next.add(
-                                                                                              item.id,
-                                                                                          )
-                                                                                        : next.delete(
-                                                                                              item.id,
-                                                                                          );
+                                                                                for (const item of visibleItems) {
+                                                                                    if (
+                                                                                        event
+                                                                                            .target
+                                                                                            .checked
+                                                                                    )
+                                                                                        next.add(
+                                                                                            item.id,
+                                                                                        );
+                                                                                    else
+                                                                                        next.delete(
+                                                                                            item.id,
+                                                                                        );
+                                                                                }
                                                                                 setSelected(
                                                                                     next,
                                                                                 );

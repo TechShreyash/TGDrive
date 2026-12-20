@@ -1,6 +1,7 @@
 ---
 name: tgdrive-release
-description: Prepare a TGDrive release or version bump: choose and sync versions, open a release PR, tag vX.Y.Z, or draft a GitHub release.
+description: Prepare a TGDrive release or version bump, release PR, tag, or GitHub release.
+disable-model-invocation: true
 ---
 
 # TGDrive release

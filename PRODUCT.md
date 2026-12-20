@@ -1,7 +1,5 @@
 # TGDrive product brief
 
-<!-- impeccable:product-schema 1 -->
-
 ## Platform
 
 web

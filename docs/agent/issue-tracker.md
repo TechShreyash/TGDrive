@@ -1,11 +1,10 @@
 # GitHub issue tracker
 
 Issues and specs live in GitHub Issues for `TechShreyash/TGDrive`. Use `gh`
-from the checkout for all tracker operations. Before every write, confirm
-`gh api user --jq .login` returns `TechShreyash` and
-`gh repo view --json nameWithOwner --jq .nameWithOwner` returns
-`TechShreyash/TGDrive`. Follow [SECURITY.md](../../SECURITY.md) for security
-reports.
+from the checkout for tracker operations. Before every write, confirm `gh auth status`
+succeeds and `gh repo view --json nameWithOwner --jq .nameWithOwner` points to
+the intended repository (`TechShreyash/TGDrive` or your fork). Follow
+[SECURITY.md](../../SECURITY.md) for security reports.
 
 - Create a spec or ticket with `gh issue create --title "<title>" --body-file <file>`.
 - View a ticket with `gh issue view <number> --json number,title,body,labels,comments`.
@@ -39,21 +38,3 @@ If native relationships are unavailable, put `Part of #<parent>` and
 ## Pull requests as a triage surface
 
 **PRs as a request surface: no.**
-
-## Wayfinding
-
-Keep the map in an issue labelled `wayfinder:map`. Use sub-issues for tickets
-and label them `wayfinder:research`, `wayfinder:prototype`, `wayfinder:grilling`,
-or `wayfinder:task` (or list children in the map body when sub-issues are
-unavailable).
-
-Find the first open, unassigned child with no open blockers:
-
-~~~bash
-gh api --paginate repos/TechShreyash/TGDrive/issues/<map>/sub_issues \
-  --jq '.[] | select(.state == "open" and (.assignees | length) == 0 and .issue_dependencies_summary.blocked_by == 0) | "#\(.number) \(.title)"'
-~~~
-
-Claim it with `gh issue edit <number> --add-assignee @me`. Resolve it by posting
-the answer as a comment, closing the issue, and adding a context pointer (gist +
-link) under the map's `## Decisions so far` heading.

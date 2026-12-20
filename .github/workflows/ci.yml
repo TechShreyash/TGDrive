@@ -127,9 +127,11 @@ jobs:
             - name: Check authored frontend formatting
               run: npm run format:check --prefix website
 
-            - name: Typecheck, test, build, and audit frontend
+            - name: Lint, typecheck, test, build, and audit frontend
               run: |
+                  npm run lint --prefix website
                   npm run typecheck --prefix website
+                  npm run test:viewers --prefix website
                   npm test --prefix website
                   npm run build --prefix website
                   npm audit --prefix website --audit-level=high
@@ -375,4 +377,5 @@ jobs:
                   npm ci --prefix website
                   npm run build --prefix website
                   uv run --frozen python -m pytest
+                  npm run test:viewers --prefix website
                   npm test --prefix website

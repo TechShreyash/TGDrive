@@ -46,6 +46,7 @@ export function decodeMovText(data: Uint8Array): string | null {
         const value = new TextDecoder(encoding, { fatal: true })
             .decode(text.subarray(start))
             .replace(/\r\n?/g, "\n")
+            // oxlint-disable-next-line no-control-regex -- intentionally strips control bytes from subtitle cues
             .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "");
         return value.length <= MOVTEXT_LIMITS.cueCharacters ? value : null;
     } catch {

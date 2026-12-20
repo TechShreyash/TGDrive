@@ -16,6 +16,8 @@ from urllib.request import Request, urlopen
 
 import pytest
 
+from tests.support.frontend_dist import check_frontend_dist_fresh
+
 if os.environ.get("TGDRIVE_E2E") != "1":
     pytest.skip(
         "Set TGDRIVE_E2E=1 to run real Chromium E2E tests", allow_module_level=True
@@ -25,6 +27,8 @@ playwright = pytest.importorskip("playwright.sync_api")
 
 expect = playwright.expect
 ROOT = Path(__file__).resolve().parents[2]
+if _dist_error := check_frontend_dist_fresh(ROOT):
+    pytest.fail(_dist_error, pytrace=False)
 PASSWORD = "offline browser test password"
 CONTROL = {"x-fixture-control": "tgdrive-offline-browser-fixture"}
 ARTIFACTS = Path(os.environ.get("TGDRIVE_E2E_ARTIFACTS", ROOT / "cache/browser-e2e"))

@@ -14,7 +14,7 @@ through [Setup](setup.md). How to propose changes: [CONTRIBUTING.md](../CONTRIBU
 | Deploy code you changed | [Build from your checkout](setup.md#build-from-the-repository-dev-or-local-edits) · [Deploy a custom image](setup.md#deploy-your-custom-image-to-another-machine) |
 | Choose checks | [Validation commands](#validation-commands) · [Live Telegram](#live-telegram-testing) |
 | Find the code | [Repository/test map](#repository-map-and-test-map) · [Code conventions](#code-conventions) |
-| Preserve behavior | [Frontend](#frontend-contracts) · [Channel backups](#independent-channel-backup-contracts) · [Readers](#selective-pdf-resources) |
+| Preserve behavior | [Frontend](#frontend-contracts) · [Channel backups](architecture.md#independent-channel-backup-contracts) · [Readers](architecture.md#selective-pdf-resources) |
 | Prepare a release | [CI](#when-github-checks-run) · [Source releases](#source-releases) · [Release procedure](release.md) |
 | Update guides or captures | [Documentation policy](#documentation-maintenance) · [Media guide](assets/README.md) |
 
@@ -34,7 +34,7 @@ if another interpreter is selected, choose the workspace environment explicitly.
 Keep diagnostics enabled and use the shared Pyright configuration in
 `pyproject.toml`. The all-groups sync also installs the development-only
 `assets` group used by standalone asset scripts. Node 24.22 or newer (below 25)
-is required; CI uses Node 24.22.0 for Pyright.
+is required (`.nvmrc` pins `24.22.0`, matching CI).
 
 Native development needs `aria2c` on `PATH` for torrent imports and `qpdf` and
 `prlimit` for PDF password changes. Ubuntu packages are `aria2`, `qpdf`, and
@@ -81,18 +81,27 @@ fixture or its `/__test__` endpoints.
 
 ## Validation commands
 
-Choose what to run and report with [Verify a change](verify.md).
+Choose what to run and report with [Verify a change](verify.md). For everyday
+checks, use the unified runner from the repository root:
 
-Run relevant checks for a small change. Before release, run full validation and
-[artifact verification](release.md). Coverage requires opt-in isolated MongoDB;
+```bash
+bash scripts/check.sh fast      # Ruff, changed-file Pyright, oxlint, tsc, Prettier
+bash scripts/check.sh backend   # Ruff, full Pyright, pytest
+bash scripts/check.sh frontend  # Prettier, oxlint, tsc, test:viewers, Vitest, build
+bash scripts/check.sh full      # Offline CI-equivalent pass
+```
+
+Run relevant checks for a small change (use `uv run --frozen --all-groups pyright <files>`
+for fast targeted Python typechecking while iterating). Before release, run full
+validation and [artifact verification](release.md). Coverage requires opt-in isolated MongoDB;
 offline tests alone do not sufficiently exercise the production database.
 Commands below record no pass. Mocked requests and synthetic backends do not
 measure live Telegram/MongoDB throughput or certify deployment.
 
 | Change | Checks to include |
 | --- | --- |
-| Backend behavior | Focused Python tests; MongoDB tests for persistence changes |
-| Interface | Formatting, typecheck, frontend tests and build, and relevant Chromium workflows |
+| Backend behavior | Focused Python tests + targeted `pyright <files>`; MongoDB tests for persistence changes |
+| Interface | Formatting, `oxlint`, typecheck, Vitest (`npm run test:viewers` if viewer scripts changed), build, and relevant Chromium workflows |
 | Transfer/recovery | Retry, cancellation, interruption and ownership-loss cases |
 | Release | Full checks below, then a clean extracted archive |
 
@@ -112,10 +121,8 @@ For archive work, run the service, format, API and UI checks.
 ```bash
 uv run --frozen --all-groups python -m pytest -q \
   tests/transfers/test_archives.py tests/transfers/test_archive_formats.py tests/web/test_archives.py
-cd website
-npx vitest run src/features/files/archiveApi.test.ts src/features/transfers/archiveJobs.test.ts
-npm run build
-cd ..
+npx --prefix website vitest run src/features/files/archiveApi.test.ts src/features/transfers/archiveJobs.test.ts
+npm run build --prefix website
 TGDRIVE_E2E=1 uv run --frozen --group e2e python -m pytest -q \
   tests/browser/test_browser_archives.py
 ```
@@ -135,12 +142,12 @@ cancellation and handoff to fake Telegram.
 For torrent imports, include engine, destination, staging and history recovery:
 
 ```bash
-.venv/bin/python -m pytest -q tests/transfers/test_torrent.py \
+uv run --frozen python -m pytest -q tests/transfers/test_torrent.py \
   tests/transfers/test_torrent_imports.py tests/web/test_torrent_imports.py \
   tests/transfers/test_staging_admission.py tests/transfers/test_remote_job_recovery.py \
   tests/transfers/test_upload_destinations.py tests/transfers/test_transfer_history.py
 npm run build --prefix website
-TGDRIVE_E2E=1 .venv/bin/python -m pytest -q tests/browser/test_browser_torrent_import.py \
+TGDRIVE_E2E=1 uv run --frozen --group e2e python -m pytest -q tests/browser/test_browser_torrent_import.py \
   tests/browser/test_browser_e2e.py::test_keyboard_dialog_focus_and_unicode_search
 ```
 
@@ -153,9 +160,8 @@ uv run --frozen --all-groups python -m pytest -W error \
   tests/media/test_file_status.py tests/media/test_media_scheduler.py \
   tests/media/test_media_admission_priority.py tests/media/test_stream_delivery.py \
   tests/media/test_multipart_streaming.py tests/web/test_app.py -q
-cd website
-npx vitest run src/features/previews/Preview.test.ts
-npm run typecheck
+npx --prefix website vitest run src/features/previews/Preview.test.ts
+npm run check --prefix website
 ```
 
 These exercise cold-file sharing, priority/cancellation, thumbnail source reads,
@@ -179,7 +185,9 @@ temporary filesystem can fail replication and activation cases.
 ```bash
 uv lock --check
 npm run format:check --prefix website
+npm run lint --prefix website
 npm run typecheck --prefix website
+npm run test:viewers --prefix website
 npm test --prefix website
 npm run build --prefix website
 uv run --frozen --all-groups pyright
@@ -421,12 +429,13 @@ their fixes promptly and carry merged fixes back to `dev`.
 ## Code conventions
 
 Use the existing tool policies: Python follows the Ruff rules and 88-column limit
-in `pyproject.toml`; frontend TypeScript uses strict checking and the 80-column
-Prettier configuration in `website/.prettierrc.json`. Authored code uses four-space
+in `pyproject.toml`; frontend TypeScript uses strict checking (`website/tsconfig.json`),
+Oxlint (`website/.oxlintrc.json`), and the 80-column Prettier configuration in
+`website/.prettierrc.json`. Authored code uses four-space
 indentation. `.editorconfig` keeps UTF-8, LF and final newlines consistent across
-editors. Run `npm run format:check --prefix website` to check authored frontend
-source. CI runs the same check. `npm run format --prefix website` applies the
-formatter.
+editors. Run `npm run check --prefix website` and `npm run format:check --prefix website`
+to verify authored frontend source (CI runs the same checks). `npm run format --prefix website`
+applies the formatter.
 
 - Before adding a helper or abstraction, check the existing owner and its callers;
   reuse it when it covers the behavior. Keep a single-use change local unless a
@@ -730,81 +739,3 @@ guide's **Contents** links when adding, renaming or moving sections.
 <a name="agent-skills"></a>
 
 [Agent skill setup](agent/README.md#skills)
-
-## Independent channel backup contracts
-
-<details>
-<summary>Journal guarantees and focused validation</summary>
-
-`replica_state.py` owns the private journal/authenticated capsule;
-`replica_transport.py` owns the independent bot and copy confirmation;
-`replica.py` coordinates recoverable catalog publication; `replica_api.py` and
-`ChannelBackup` expose owner/recovery controls.
-
-Keep copied media, mappings and protected revision consistent. Confirm both
-recovery metadata copies before advancing protection. Persist send identities
-before calls and reuse them after ambiguity. Restored catalogs must never replay
-old-channel jobs/deletions against new IDs. Preserve sources/prior state during activation.
-
-[Telegram account-wide random_id deduplication](https://core.telegram.org/api/updates#updatemessageid-updates)
-survives sessions. `RANDOM_ID_DUPLICATE` may mean the first send is in flight;
-retain the typed error and retry the same identity after a bounded wait. Verify
-typed update receipts and the destination document before journal confirmation.
-
-The offline transport/coordinator tests cover request pacing, fresh channel and
-document checks, bounded batch verification, ambiguous sends and durable waits:
-
-```bash
-uv run --frozen python -m pytest tests/replication/test_replica_transport.py tests/replication/test_replica.py -q
-```
-
-These tests use synthetic Telegram clients; they do not establish live Telegram
-rate limits or demonstrate production backup completion. Pacing and retry policy
-are documented in the [backup guide](backup-recovery.md#add-a-backup-channel).
-
-For the broader offline backup group, including journal rollback, pause races,
-session authorization waits, archive handoff and activation/bootstrap recovery:
-
-```bash
-TGDRIVE_MONGO_TESTS=0 uv run --frozen python -m pytest \
-  tests/replication/test_replica.py tests/replication/test_replica_transport.py \
-  tests/replication/test_replica_state.py tests/replication/test_replica_settings.py \
-  tests/replication/test_replica_errors.py tests/replication/test_replica_activation.py \
-  tests/replication/test_replica_activation_mongodb.py \
-  tests/replication/test_replica_api.py tests/replication/test_replica_deletion_barrier.py -q
-```
-
-The opt-in live MongoDB tests are skipped by this command. It makes no live
-Telegram requests and does not replace a recovery rehearsal.
-
-```bash
-TGDRIVE_E2E=1 uv run --frozen --group e2e python -m pytest tests/browser/test_browser_channel_backup.py -q
-```
-
-This uses real auth/API/UI with a synthetic replica service at 1440/390/320 px.
-It covers configuration, progress, pause/retry, exports and explicit recovery
-activation, not live copying or independent human-account ownership. Live tests
-need disposable private source/target channels and unrelated bots; rehearse both
-directions and database-only recovery without risking the only copy.
-
-</details>
-
-## Selective PDF resources
-
-The vendored PDF.js worker keeps image substreams sparse during parsing, defers image
-stream bodies in page resource discovery and loads a painted image's dependencies
-after dimension/size rejection and before decoding. Its recipe is
-`website/scripts/patch-pdf-worker.js`; version/source guards reject unknown inputs
-during deliberate vendor regeneration. Normal frontend commands use the pinned
-modified package. Review the recipe when updating PDF.js. Focused tests live in
-`website/scripts/check-pdf-worker.js`; the `shared` case in
-`tests/browser/test_browser_pdf_ranges.py` exercises a generated PDF with every page image
-in one shared resource dictionary. These are synthetic fixtures, not a guarantee
-for all PDFs or devices.
-
-`website/scripts/pdfjs-assets.ts` serves and emits matching local CMaps, standard
-fonts, color profiles and decoder WASM with their resource notices. These resources
-support additional character sets and image formats without an asset CDN. Keep
-sparse transport, page/image/pixel bounds and XFA/script restrictions intact.
-Password prompts pass only an in-memory value to PDF.js; passwords are never
-stored in browser preferences or sent to a TGDrive password endpoint.
