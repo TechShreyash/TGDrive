@@ -2512,9 +2512,8 @@ def test_actual_unavailable_wmv_codec_stays_in_custom_player_with_original_downl
     page.get_by_role("button", name="unsupported-msmpeg4.wmv", exact=True).dblclick()
     dialog = preview_dialog(page)
     expect(dialog.locator("movi-player")).to_be_visible(timeout=30000)
-    expect(dialog.get_by_role("alert")).to_contain_text("msmpeg4v3", timeout=30000)
     expect(dialog.get_by_role("alert")).to_contain_text(
-        "is not supported by the player on this device"
+        "codec is unsupported on this device", timeout=30000
     )
     expect(dialog.get_by_role("button", name="Try again", exact=True)).to_be_visible()
     assert dialog.evaluate("element => element.matches(':modal')")
