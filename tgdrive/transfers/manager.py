@@ -201,6 +201,7 @@ class TransferManager:
             WeakValueDictionary()
         )
         self._archive_cleanup_pending: set[str] = set()
+        self._torrent_cleanup_pending: set[str] = set()
         self._settled_startup_uploads = False
         self._workspace_cleanup_lock = asyncio.Lock()
 
@@ -719,14 +720,18 @@ class TransferManager:
                 current=0,
                 total=selected_size,
             )
+            from tgdrive.transfers.workspace_runner import (
+                WorkspaceChildRunner,
+                WorkspaceChildSpec,
+            )
+
             completed = context.setdefault("torrent_completed", [])
-            completed_indexes = set(completed)
             uploaded_total = sum(manifest["files"][i]["size"] for i in completed)
-            for index, file in files.items():
-                if index in completed_indexes:
-                    continue
-                if record.cancel_event.is_set():
-                    raise TransferCancelled("Transfer cancelled")
+
+            async def make_resolve_child(
+                index: int = 0, file: dict[str, Any] | None = None
+            ) -> TransferRecord:
+                assert file is not None
                 path = PurePosixPath(file["path"])
                 target = (
                     tree["folders"]["/".join(path.parts[1:-1])] if tree else destination
@@ -737,10 +742,10 @@ class TransferManager:
                     )
                 identity = f"{record.id}_{index}"
                 try:
-                    child = self.registry.get(identity)
+                    return self.registry.get(identity)
                 except KeyError:
                     binding = await _worker(self.store.upload_destination, target)
-                    child = await self.registry.create(
+                    return await self.registry.create(
                         "queued",
                         total=file["size"],
                         transfer_id=identity,
@@ -755,33 +760,24 @@ class TransferManager:
                             size=file["size"],
                         ),
                     )
-                if child.status is TransferStatus.ERROR:
-                    await self.retry_job(child.id)
-                elif not child.terminal and (child.task is None or child.task.done()):
-                    await self._resume(child)
-                while child.task is not None and not child.task.done():
-                    if record.cancel_event.is_set():
-                        raise TransferCancelled("Transfer cancelled")
-                    uploaded = uploaded_total
-                    if child.phase in {"uploading", "finalizing", "backup_pending"}:
-                        uploaded += child.current
-                    await self.registry.update(
-                        record.id,
-                        current=uploaded,
-                        checkpoint_progress=False,
-                    )
-                    await asyncio.wait({child.task}, timeout=0.5)
-                if child.status is not TransferStatus.COMPLETED:
-                    raise TransferError(
-                        child.error or "A torrent file could not be uploaded"
-                    )
-                completed.append(index)
-                completed_indexes.add(index)
-                uploaded_total += file["size"]
-                await self.registry.update(
-                    record.id,
-                    current=uploaded_total,
+
+            specs = [
+                WorkspaceChildSpec(
+                    index=index,
+                    size=file["size"],
+                    resolve_child=partial(make_resolve_child, index=index, file=file),
+                    missing_error="A torrent file could not be uploaded",
                 )
+                for index, file in files.items()
+            ]
+            await WorkspaceChildRunner(
+                self,
+                record,
+                specs,
+                completed=completed,
+                initial_completed_bytes=uploaded_total,
+                directory=directory,
+            ).run()
             await self.registry.update(
                 record.id,
                 status=TransferStatus.COMPLETED,
@@ -811,7 +807,7 @@ class TransferManager:
             if record.cancel_event.is_set():
                 await self._cancel_torrent_children(record)
             if record.status in {TransferStatus.COMPLETED, TransferStatus.CANCELLED}:
-                self._discard_torrent_stage(record)
+                await self._discard_torrent_stage_async(record)
 
     async def select_torrent_files(
         self, job_id: str, indexes: list[int]
@@ -861,19 +857,52 @@ class TransferManager:
         if pending:
             await asyncio.shield(asyncio.gather(*pending, return_exceptions=True))
 
-    def _discard_torrent_stage(self, record: TransferRecord) -> None:
+    def _torrent_stage_removable(self, record: TransferRecord) -> bool:
         if record.status not in {TransferStatus.COMPLETED, TransferStatus.CANCELLED}:
-            return
-        if any(
+            return False
+        return not any(
             child.context.get("torrent_parent_id") == record.id
             and (
                 child.status not in {TransferStatus.COMPLETED, TransferStatus.CANCELLED}
                 or (child.task is not None and not child.task.done())
             )
             for child in self.registry.list()
+        )
+
+    async def _discard_torrent_stage_async(self, record: TransferRecord) -> None:
+        if (
+            not self._torrent_stage_removable(record)
+            or record.id in self._torrent_cleanup_pending
         ):
             return
-        shutil.rmtree(self.cache_dir / "torrents" / record.id, ignore_errors=True)
+        directory = self.cache_dir / "torrents" / record.id
+        self._torrent_cleanup_pending.add(record.id)
+        try:
+            async with self._workspace_cleanup_lock:
+                if await _worker(directory.exists):
+                    with suppress(OSError):
+                        await _worker(self._discard_interrupted_workspace, directory)
+        finally:
+            self._torrent_cleanup_pending.discard(record.id)
+
+    def _discard_torrent_stage(self, record: TransferRecord) -> None:
+        if (
+            not self._torrent_stage_removable(record)
+            or record.id in self._torrent_cleanup_pending
+        ):
+            return
+        directory = self.cache_dir / "torrents" / record.id
+        if not directory.exists():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            with suppress(OSError):
+                self._discard_interrupted_workspace(directory)
+            return
+        cleanup = loop.create_task(self._discard_torrent_stage_async(record))
+        self.registry._finalizers.add(cleanup)
+        cleanup.add_done_callback(self.registry._finalizer_done)
 
     @journalled
     async def start_remote(
@@ -1595,7 +1624,7 @@ class TransferManager:
         if record.context.get("source_kind") == "torrent":
             if record.status is TransferStatus.CANCELLED:
                 await self._cancel_torrent_children(record)
-                self._discard_torrent_stage(record)
+                await self._discard_torrent_stage_async(record)
             return record
         if (
             record.context.get("send_started")
@@ -1643,6 +1672,7 @@ class TransferManager:
         *,
         password: str | None = None,
         new_password: str | None = None,
+        demo_read_only: bool | None = None,
     ) -> TransferRecord:
         record = self.registry.get(job_id)
         if not record.terminal and record.task is not None and not record.task.done():
@@ -1680,7 +1710,7 @@ class TransferManager:
         }:
             record.context.pop("source_attempt", None)
             record.context.pop("source_retry_at", None)
-        record = await self.registry.retry(job_id)
+        record = await self.registry.retry(job_id, demo_read_only=demo_read_only)
         if record.context.get("cancel_requested"):
             record.cancel_event.set()
         await self._resume(record, archive_password=password, new_password=new_password)

@@ -71,7 +71,7 @@ async def test_transient_download_retries_reuse_reservation_and_release_slot(
         assert parent.phase == "source_retry_wait"
         assert parent.as_dict()["source_attempt"] == 2
         assert parent.as_dict()["retry_at"] > 0
-        durable = manager.registry._durable[parent.id]["context"]
+        durable = manager.registry._durable[parent.id]["lifecycle"]
         assert durable["source_attempt"] == 2
         assert durable["source_retry_at"] == parent.context["source_retry_at"]
         assert staging_usage(manager)[0] == 4

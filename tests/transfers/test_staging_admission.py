@@ -407,7 +407,10 @@ async def test_url_reserves_once_and_reports_live_written_bytes(
         expected = 64 if known else 100
         assert staging_usage(manager) == (expected, expected - current)
         assert manager.registry._durable[record.id]["current"] == 0
-        assert manager.registry._durable[record.id]["context"]["staging_written"] == 0
+        assert (
+            manager.registry._durable[record.id]["lifecycle"].get("staging_written", 0)
+            == 0
+        )
 
     monkeypatch.setattr(manager.remote, "_report_progress", observe)
     record = await manager.start_remote(

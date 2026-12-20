@@ -149,34 +149,43 @@ def capture_staging(manager, *, receipts=None, exclude=None) -> StagingSnapshot:
             reserved += item["total_size"]
             if item["state"] == "receiving":
                 remaining += max(0, item["total_size"] - item["offset"])
+    from tgdrive.transfers.lifecycle import WorkspaceJob, lifecycle_from_dict
+
     registry = getattr(manager, "registry", None)
     jobs = registry.staging_records() if registry is not None else ()
+    lifecycles = {
+        job.id: (
+            job.lifecycle
+            if hasattr(job, "lifecycle")
+            else lifecycle_from_dict(job.context)
+        )
+        for job in jobs
+    }
     owners = {
         job.id
         for job in jobs
-        if job.context.get("kind") in {"torrent", "extract"}
-        and job.context.get("staging_directory")
+        if isinstance((lc := lifecycles[job.id]), WorkspaceJob)
+        and lc.workspace_kind in {"torrent", "extract"}
+        and lc.parent_id is None
+        and lc.staging_directory
     }
     for job in jobs:
         if job.id in seen or job.id == exclude:
             continue
         seen.add(job.id)
-        context = job.context
-        if (
-            context.get("torrent_parent_id") in owners
-            or context.get("archive_parent_id") in owners
-        ):
+        lc = lifecycles[job.id]
+        if isinstance(lc, WorkspaceJob) and lc.parent_id in owners:
             continue
-        size = context.get("staging_size", 0)
-        path = context.get("local_path") or None
-        directory = context.get("staging_directory") or None
+        size = lc.staging_size
+        path = lc.local_path or None
+        directory = lc.staging_directory or None
         if size or path or directory:
             staged.append(
                 _StagedJob(
                     active=not job.terminal
                     or (job.task is not None and not job.task.done()),
                     size=size,
-                    written=context.get("staging_written", 0),
+                    written=lc.staging_written,
                     path=path,
                     directory=directory,
                 )

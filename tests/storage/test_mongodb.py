@@ -1367,7 +1367,7 @@ async def test_indexed_numbered_history_matches_legacy_across_rebuild_and_archiv
     await registry.update(created.id, status=TransferStatus.RUNNING)
     live = [registry.history_snapshot(record) for record in registry.list()]
     pending = HistoryQuery(limit=2)
-    legacy = registry._numbered_history(live, pending)
+    legacy = registry._history_store._numbered_history(live, pending)
     assert index.numbered(live, pending) is None
     # Reopen on the durable backfill cursor and complete the index.
     registry.close()
@@ -1397,9 +1397,9 @@ async def test_indexed_numbered_history_matches_legacy_across_rebuild_and_archiv
             aggregate = Mock(wraps=reopened_index.jobs.aggregate)
             counted.setattr(reopened_index.jobs, "aggregate", aggregate)
             options = replace(pending, query="nested")
-            assert reopened_index.numbered(live, options) == registry._numbered_history(
+            assert reopened_index.numbered(
                 live, options
-            )
+            ) == registry._history_store._numbered_history(live, options)
             archive_searches = [
                 call
                 for call in aggregate.call_args_list
@@ -1411,9 +1411,9 @@ async def test_indexed_numbered_history_matches_legacy_across_rebuild_and_archiv
             replace(pending, query="nested", page=10**22),
             replace(pending, query="nested", offset=10**22),
         ):
-            assert reopened_index.numbered(live, options) == registry._numbered_history(
+            assert reopened_index.numbered(
                 live, options
-            )
+            ) == registry._history_store._numbered_history(live, options)
 
         for status in ("all", "finished", "running", "completed", "error", "cancelled"):
             for query in ("", "strasse", "[*.txt]", "śummer", "nested", "no matches"):
@@ -1436,7 +1436,7 @@ async def test_indexed_numbered_history_matches_legacy_across_rebuild_and_archiv
                     assert reopened_index is not None
                     assert reopened_index.numbered(
                         live, options
-                    ) == registry._numbered_history(live, options)
+                    ) == registry._history_store._numbered_history(live, options)
 
         for status, query, expected in (
             (

@@ -169,7 +169,7 @@ async def test_unchanged_normalized_error_skips_write_but_keeps_other_commits(
         await registry.update(record.id, error=error)
         write.assert_called_once()
         saved = backend.db.jobs.find_one({"_id": record.id})["data"]
-        assert saved["context"]["sender"] == "storage-bot"
+        assert saved["lifecycle"]["sender"] == "storage-bot"
         assert saved["error"] == (error[:500] if error else None)
 
         await registry.update(record.id, phase="retry_wait", error=error)

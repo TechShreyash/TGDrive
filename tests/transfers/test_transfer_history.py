@@ -381,9 +381,9 @@ class HistoryMongo:
 
     def update_many(self, query, update):
         for identity in query["_id"]["$in"]:
-            self.rows[identity]["data"]["context"]["history_cleared"] = update["$set"][
-                "data.context.history_cleared"
-            ]
+            self.rows[identity]["data"].setdefault("lifecycle", {})[
+                "history_cleared"
+            ] = update["$set"]["data.lifecycle.history_cleared"]
 
 
 @pytest.fixture(params=["memory", "mongo"])

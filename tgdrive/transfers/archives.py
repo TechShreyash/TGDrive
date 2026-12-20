@@ -31,13 +31,13 @@ from tgdrive.transfers.archive_worker import (
     WorkerError,
     archive_format,
 )
-from tgdrive.transfers.manager import BackupPending, TransferCancelled, TransferError
+from tgdrive.transfers.manager import BackupPending, TransferCancelled
 from tgdrive.transfers.staging import (
     check_staging,
     pending_staging_claim,
     reserve_staging,
 )
-from tgdrive.transfers.tasks import TransferStatus
+from tgdrive.transfers.tasks import TransferRecord, TransferStatus
 from tgdrive.transfers.worker_process import (
     cancel_worker_tasks,
     start_worker,
@@ -1131,6 +1131,11 @@ async def _upload_extracted(manager, record, directory):
             binding = await _worker(manager.store.upload_destination, folders[""])
             context.update(destination=binding["path"], destination_id=binding["id"])
         await manager.registry.persist(record)
+    from tgdrive.transfers.workspace_runner import (
+        WorkspaceChildRunner,
+        WorkspaceChildSpec,
+    )
+
     files = context["archive_plan"]["files"]
     completed = context.setdefault("archive_completed", [])
     await manager.registry.update(
@@ -1140,15 +1145,12 @@ async def _upload_extracted(manager, record, directory):
         total=context["archive_plan"]["size"],
         current=sum(files[i]["size"] for i in completed),
     )
-    for index, file in enumerate(files):
-        if index in completed:
-            continue
-        if record.cancel_event.is_set():
-            raise TransferCancelled("Transfer cancelled")
+
+    async def make_resolve_child(index: int, file: dict) -> TransferRecord:
         await _destination(manager, record)
         identity = f"{record.id}_{index}"
         try:
-            child = manager.registry.get(identity)
+            return manager.registry.get(identity)
         except KeyError:
             relative, _, name = file["name"].rpartition("/")
             target = context["archive_folders"][relative]
@@ -1158,7 +1160,7 @@ async def _upload_extracted(manager, record, directory):
                 else "/"
             )
             binding = await _worker(manager.store.upload_destination, target)
-            child = await manager.registry.create(
+            return await manager.registry.create(
                 "queued",
                 total=file["size"],
                 transfer_id=identity,
@@ -1173,6 +1175,8 @@ async def _upload_extracted(manager, record, directory):
                     size=file["size"],
                 ),
             )
+
+    async def before_start(child) -> None:
         if (
             child.status is not TransferStatus.COMPLETED
             and not manager._metadata_committed(child)
@@ -1182,29 +1186,33 @@ async def _upload_extracted(manager, record, directory):
                 "Temporary extracted files are missing. Cancel this extraction "
                 "and start again."
             )
-        if child.status is TransferStatus.ERROR:
-            await manager.retry_job(child.id)
-        elif not child.terminal and (child.task is None or child.task.done()):
-            await manager._resume(child)
-        while child.task is not None and not child.task.done():
-            if record.cancel_event.is_set():
-                raise TransferCancelled("Transfer cancelled")
-            current = sum(files[i]["size"] for i in completed)
-            if child.phase in {"uploading", "finalizing", "backup_pending"}:
-                current += child.current
-            await manager.registry.update(
-                record.id, current=current, checkpoint_progress=False
-            )
-            await asyncio.wait({child.task}, timeout=0.5)
-        if child.status is not TransferStatus.COMPLETED:
-            raise TransferError(
-                child.error
-                or "An extracted file could not be uploaded. Retry the extraction."
-            )
-        completed.append(index)
-        context["staging_written"] = max(0, context["staging_written"] - file["size"])
-        context["staging_size"] = max(0, context["staging_size"] - file["size"])
+
+    async def on_complete(spec, _child) -> None:
+        context["staging_written"] = max(0, context["staging_written"] - spec.size)
+        context["staging_size"] = max(0, context["staging_size"] - spec.size)
         await manager.registry.persist(record)
+
+    specs = [
+        WorkspaceChildSpec(
+            index=index,
+            size=file["size"],
+            resolve_child=partial(make_resolve_child, index, file),
+            before_start=before_start,
+            on_complete=on_complete,
+            missing_error=(
+                "An extracted file could not be uploaded. Retry the extraction."
+            ),
+        )
+        for index, file in enumerate(files)
+    ]
+    await WorkspaceChildRunner(
+        manager,
+        record,
+        specs,
+        completed=completed,
+        initial_completed_bytes=sum(files[i]["size"] for i in completed),
+        directory=directory,
+    ).run()
     if manager._ensure_backup is not None:
         await manager._ensure_backup(manager.store.revision)
     await manager.registry.update(

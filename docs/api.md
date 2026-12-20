@@ -451,7 +451,17 @@ All routes are **Owner**.
 A job has `id`, `kind` (`upload`, `remote`, `delete`, `archive`, `extract`, …),
 `status` (`queued`, `running`, `cancelling`, `completed`, `error`, `cancelled`),
 `phase`, `current`/`total`, timestamps, nullable `speed_bytes_per_second` and
-`eta_seconds`, `queue` and `telegram_parts`. Treat unknown phases as normal; rates
+`eta_seconds`, `queue` and `telegram_parts`. Job snapshots also emit explicit
+structural stage fields so clients do not need to match display prose:
+
+- `stage_kind`: `upload`, `workspace`, `url_import`, `bot_intake`, or `delete`
+- `stage_state`: `queued`, `waiting`, `active`, `finalizing`, `cleanup_pending`, `completed`, `failed`, `interrupted`, or `cancelled`
+- `stage_phase`: the normalized machine phase identifier matching `phase`
+- `wait_reason`: nullable reason when waiting (`telegram_reconnect`, `staging_space`, `source_queue`, `retry_backoff`, `file_selection`, `backup_check`, `active_uploads`, `password_required`, `intake_review`, or `intake_cleanup`)
+- `workspace_kind`: nullable workspace type (`archive`, `extract`, `pdf_password`, or `torrent`)
+- `is_waiting`, `is_byte_transfer`, `is_terminal`, `is_retryable`: booleans derived from lifecycle state
+
+Treat unknown phases as normal; rates
 and ETAs cover only the current phase. A browser upload or remote import ended
 by a restart has `status: "error"`, `phase: "interrupted"` and
 `interrupted_upload_recovery: "start_again"`. Submit a new job to start again.

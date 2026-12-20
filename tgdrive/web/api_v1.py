@@ -804,13 +804,12 @@ def register_routes(
             queue = estimate(record.id) if callable(estimate) else None
         else:
             queue = queues.get(record.id)
+        lc = record.lifecycle
         result = record.as_dict() | {
-            "name": record.context.get("name") or "Transfer",
-            "kind": record.context.get(
-                "source_kind", record.context.get("kind", "upload")
-            ),
+            "name": lc.name or "Transfer",
+            "kind": record.history_kind,
             "queue": queue,
-            "destination": record.context.get("destination", "/"),
+            "destination": lc.destination or "/",
             "history_cleared": record.history_hidden,
         }
         if result["kind"] in {"archive", "extract", "pdf_password"}:
@@ -835,8 +834,7 @@ def register_routes(
         records = [
             record
             for record in get_manager(request).registry.list()
-            if not record.context.get("torrent_parent_id")
-            and not record.context.get("archive_parent_id")
+            if record.workspace_parent_id is None
         ]
         estimate = getattr(get_runtime(request).pool, "queue_estimates", None)
         queues = (
@@ -976,22 +974,15 @@ def register_routes(
         manager = get_manager(request)
         record = manager.registry.get(job_id)
         check_transfer(get_store(request), record)
-        record.context["demo_read_only"] = restricted_writes.get()
-        await manager.registry.persist(record)
+        kwargs: dict[str, Any] = {}
+        if payload and payload.password is not None:
+            kwargs["password"] = payload.password.get_secret_value()
+        if payload and payload.new_password is not None:
+            kwargs["new_password"] = payload.new_password.get_secret_value()
+        if settings.demo_mode:
+            kwargs["demo_read_only"] = restricted_writes.get()
         try:
-            password = payload.password if payload else None
-            new_password = payload.new_password if payload else None
-            retried = (
-                await manager.retry_job(
-                    job_id,
-                    password=password.get_secret_value() if password else None,
-                    new_password=new_password.get_secret_value()
-                    if new_password
-                    else None,
-                )
-                if password or new_password
-                else await manager.retry_job(job_id)
-            )
+            retried = await manager.retry_job(job_id, **kwargs)
             return job_snapshot(retried, request)
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc

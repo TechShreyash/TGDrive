@@ -142,7 +142,10 @@ async def test_first_job_write_contains_context_and_is_hidden_until_ack(
         release.set()
     job = await creating
     assert job.context["name"] == "synthetic.txt"
-    assert backend.db.jobs.find_one({"_id": job.id})["data"]["context"] == job.context
+    saved = backend.db.jobs.find_one({"_id": job.id})["data"]
+    assert saved["lifecycle"]["lifecycle_type"] == "device_upload"
+    assert saved["lifecycle"]["name"] == "synthetic.txt"
+    assert "context" not in saved
 
 
 async def test_clear_history_commits_only_display_state_during_job_activity(
@@ -233,7 +236,7 @@ async def test_cancel_flags_wait_for_ack_and_keep_parallel_part_references(
     entered, release = hold_write(
         monkeypatch,
         backend,
-        lambda row: row["context"].get("cancel_requested"),
+        lambda row: row["lifecycle"].get("cancel_requested"),
         fail=fail,
     )
     cancelling = asyncio.create_task(registry.cancel(job.id))
@@ -257,7 +260,7 @@ async def test_cancel_flags_wait_for_ack_and_keep_parallel_part_references(
     assert part["confirmed"]
     assert job.cancel_event.is_set() is (not fail)
     assert bool(job.context.get("cancel_requested")) is (not fail)
-    saved = backend.db.jobs.find_one({"_id": job.id})["data"]["context"]
+    saved = backend.db.jobs.find_one({"_id": job.id})["data"]["lifecycle"]
     assert saved["multipart_plan"]["parts"][0]["confirmed"]
     assert bool(saved.get("cancel_requested")) is (not fail)
 
@@ -282,7 +285,7 @@ async def test_complete_receipt_fails_if_process_stops_before_spawn(
     try:
         with pytest.raises(RuntimeError, match="before spawn"):
             await uploads.complete(receipt["id"])
-        saved = backend.db.jobs.find_one({"_id": receipt["id"]})["data"]["context"]
+        saved = backend.db.jobs.find_one({"_id": receipt["id"]})["data"]["lifecycle"]
         assert saved["kind"] == "upload"
         assert saved["name"] == "crash.bin"
         assert saved["size"] == 3

@@ -140,14 +140,14 @@ async def test_url_byte_progress_avoids_commits_but_keeps_recovery_changes_durab
     assert persist.call_count == 0
     assert record.as_dict()["current"] == 49
     assert record.as_dict()["speed_bytes_per_second"] == 1
-    assert registry._durable[record.id]["context"]["staging_written"] == 0
+    assert registry._durable[record.id]["lifecycle"].get("staging_written", 0) == 0
 
     # Reservation and dispatch identities still commit immediately, even when
     # advisory byte checkpoints are disabled by the URL pipeline.
     record.context.update(staging_size=200, sender="bot", random_id=123)
     await registry.update(record.id, current=50, checkpoint_progress=False)
     assert persist.call_count == 1
-    assert registry._durable[record.id]["context"]["random_id"] == 123
+    assert registry._durable[record.id]["lifecycle"]["random_id"] == 123
     await registry.update(
         record.id,
         status=TransferStatus.ERROR,
@@ -156,7 +156,7 @@ async def test_url_byte_progress_avoids_commits_but_keeps_recovery_changes_durab
     )
     assert persist.call_count == 2
     assert registry._durable[record.id]["current"] == 50
-    assert registry._durable[record.id]["context"]["staging_written"] == 49
+    assert registry._durable[record.id]["lifecycle"]["staging_written"] == 49
     registry.close()
 
 
@@ -266,7 +266,9 @@ async def test_waiting_url_does_not_extrapolate_a_completion_eta(clock, mode):
 async def test_source_retry_status_exposes_its_deadline_without_telegram_eta(clock):
     registry = TransferRegistry()
     record = await running(registry)
-    record.context.update(source_attempt=2, source_retry_at=clock.now + 4)
+    record.context.update(
+        source_kind="remote", source_attempt=2, source_retry_at=clock.now + 4
+    )
     await registry.update(record.id, phase="source_retry_wait", current=0)
     snapshot = record.as_dict()
     assert snapshot["source_attempt"] == 2

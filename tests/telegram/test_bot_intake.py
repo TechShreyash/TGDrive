@@ -782,7 +782,7 @@ async def test_explicit_provider_wait_is_durable_and_blocks_new_requests(tmp_pat
         assert manager.registry._mongo is not None
         saved = manager.registry._mongo.find_one({"_id": record.id})
         assert (
-            saved["data"]["context"]["bot_retry_at"] == record.context["bot_retry_at"]
+            saved["data"]["lifecycle"]["bot_retry_at"] == record.context["bot_retry_at"]
         )
         record.context["bot_retry_at"] = time.time() - 1
         await manager.registry.persist(record)

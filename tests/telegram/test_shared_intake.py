@@ -101,7 +101,7 @@ async def test_shared_receipt_distributes_chunks_and_cleans_only_its_copy(tmp_pa
     )
 
     async def dispatch(*args, **kwargs):
-        saved = manager.registry._durable[row.id]["context"]["bot_intake"]
+        saved = manager.registry._durable[row.id]["lifecycle"]["bot_intake"]
         assert saved["dispatched"] and saved["random_id"] == kwargs["random_id"]
         return await original_dispatch(*args, **kwargs)
 
