@@ -16,16 +16,13 @@ import { errorMessage } from "../../shared/api";
 import { Modal } from "../../shared/components";
 import { BatchTransfer } from "./BatchTransfer";
 import { deviceUploadMessage, needsDeviceUpload } from "./deviceUploadStatus";
+import { isFolderPickerSupported } from "./folderPickerSupport";
 import { summarizeBatches } from "./transferBatches";
 import {
     CollapsedTransferSummary,
     TransferPanelProgress,
 } from "./TransferPanelSummary";
-import {
-    isFolderPickerSupported,
-    isNonUpload,
-    projectPanelGroups,
-} from "./TransferProjection";
+import { isNonUpload, projectPanelGroups } from "./TransferProjection";
 import { botCleanupPending } from "./transferTasks";
 import {
     canCancelTransfer,
@@ -63,7 +60,7 @@ export default function TransferPanel({
     finishedEmpty?: ReactNode;
 }) {
     // The Transfers page is global; the floating receipt belongs to this browser.
-    items = expandedPage
+    const visibleItems = expandedPage
         ? items
         : items.filter((item) => item.initiatedHere === true);
     const collapsed =
@@ -85,10 +82,12 @@ export default function TransferPanel({
     const folderInput = useRef<HTMLInputElement>(null);
     const resumeKey = useRef("");
     const resumeBatch = useRef("");
-    const active = items.filter(isTransferActive).length;
+    const active = visibleItems.filter(isTransferActive).length;
     const unresolved =
         active > 0 ||
-        items.some((item) => item.state === "error" || botCleanupPending(item));
+        visibleItems.some(
+            (item) => item.state === "error" || botCleanupPending(item),
+        );
     const [floatingVisible, setFloatingVisible] = useState(unresolved);
     const attachPanel = useCallback(
         (panel: HTMLElement | null) => {
@@ -128,29 +127,39 @@ export default function TransferPanel({
         return () => clearInterval(timer);
     }, [active]);
     const batches = summarizeBatches(
-        items,
+        visibleItems,
         now,
         transfers.batchProgressSnapshot(),
     );
     useEffect(() => {
         if (!notice) return;
-        const batch = batches.find((batch) => batch.id === notice.batchId);
+        const currentBatches = summarizeBatches(
+            visibleItems,
+            Date.now(),
+            transfers.batchProgressSnapshot(),
+        );
+        const batch = currentBatches.find(
+            (current) => current.id === notice.batchId,
+        );
         const remaining = batch?.items.filter(
             (item) =>
                 !item.jobId && ["awaiting_file", "error"].includes(item.state),
         ).length;
         if (!batch?.pending || remaining !== notice.remaining) setNotice(null);
-    }, [items, notice]);
+    }, [visibleItems, notice]);
     const deviceUploadsPending =
-        items.some(needsDeviceUpload) ||
+        visibleItems.some(needsDeviceUpload) ||
         transfers.snapshot().some(needsDeviceUpload);
-    const deviceMessage = deviceUploadMessage(items, deviceUploadsPending);
+    const deviceMessage = deviceUploadMessage(
+        visibleItems,
+        deviceUploadsPending,
+    );
     const groups = projectPanelGroups(
         batches,
         expandedPage,
         Boolean(finishedControls),
     );
-    const cancellable = items.filter(canCancelTransfer);
+    const cancellable = visibleItems.filter(canCancelTransfer);
     const cancelAll = cancellable.length > 0 && (
         <button
             className="text-button"
@@ -168,7 +177,7 @@ export default function TransferPanel({
               ),
           ).length
         : 0;
-    const hasServerOperations = items.some(isNonUpload);
+    const hasServerOperations = visibleItems.some(isNonUpload);
     const operation = hasServerOperations ? "transfer" : "upload";
     const running = batches.filter((batch) => batch.active > 0).length;
     const queued = batches.filter((batch) => batch.queued > 0).length;
@@ -223,7 +232,7 @@ export default function TransferPanel({
         });
     };
     if (!expandedPage && !floatingVisible) return null;
-    if (!items.length && !finishedControls)
+    if (!visibleItems.length && !finishedControls)
         return expandedPage ? (
             <div className="empty-state">
                 <Upload size={40} aria-hidden="true" />

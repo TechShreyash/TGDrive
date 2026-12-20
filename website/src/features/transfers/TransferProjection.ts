@@ -29,24 +29,77 @@ import {
     type Transfer,
 } from "./transfers";
 
-const folderPickerSupport = new WeakMap<object, boolean>();
+const MAX_DATE_MS = 8.64e15;
 
-/** Detect webkitdirectory once per document instead of creating inputs per render. */
-export function isFolderPickerSupported(): boolean {
-    if (typeof document === "undefined") return false;
-    const cached = folderPickerSupport.get(document);
-    if (cached !== undefined) return cached;
-    const supported = "webkitdirectory" in document.createElement("input");
-    folderPickerSupport.set(document, supported);
-    return supported;
+export interface NormalizedStage {
+    kind: StageKind;
+    state: StageState;
+    phase: string;
+    waitReason: WaitReason | null;
+    workspaceKind: WorkspaceKind | null;
+    waiting: boolean;
 }
 
-export function stagePhaseOf(item: Transfer): string {
-    return item.stagePhase ?? item.stage ?? "";
+const WAIT_REASON_BY_PHASE: Record<string, WaitReason> = {
+    waiting_for_telegram: "telegram_reconnect",
+    waiting_for_staging: "staging_space",
+    retry_wait: "retry_backoff",
+    source_retry_wait: "retry_backoff",
+    backup_pending: "retry_backoff",
+    deletion_retry_pending: "retry_backoff",
+    torrent_select: "file_selection",
+    checking_backup: "backup_check",
+    waiting_for_uploads: "active_uploads",
+};
+
+const PHASE_LABELS: Record<string, string> = {
+    backup_pending: "Securing your drive backup in Telegram",
+    finalizing: "Publishing to the channel",
+    checking_source: "Checking source…",
+    torrent_metadata: "Reading torrent metadata…",
+    torrent_select: "Choose files to import",
+    torrent_uploading: "Importing files to Telegram",
+    rewriting_pdf: "Saving PDF password changes",
+    archiving: "Creating ZIP on the server",
+    extracting: "Extracting files on the server",
+    verifying: "Checking archive before saving",
+};
+
+const PRECHECK_PHASES = new Set([
+    "checking_source",
+    "source_retry_wait",
+    "torrent_metadata",
+]);
+
+function isValidTimestampMs(value: number | undefined): value is number {
+    return (
+        typeof value === "number" &&
+        Number.isFinite(value) &&
+        value > 0 &&
+        value <= MAX_DATE_MS
+    );
 }
 
-export function workspaceKindOf(item: Transfer): WorkspaceKind | null {
-    if (item.workspaceKind !== undefined) return item.workspaceKind;
+function isReceivedInDeviceStage(
+    item: Transfer,
+    deviceStage: boolean,
+): boolean {
+    return (
+        deviceStage &&
+        !needsDeviceUpload(item) &&
+        item.state !== "cancelled" &&
+        !uploadRestartFailed(item)
+    );
+}
+
+function canCancelRow(item: Transfer): boolean {
+    return (
+        canCancelTransfer(item) &&
+        (isTransferActive(item) || item.state === "error")
+    );
+}
+
+function deriveWorkspaceKind(item: Transfer): WorkspaceKind | null {
     switch (item.kind) {
         case "archive":
         case "extract":
@@ -58,68 +111,91 @@ export function workspaceKindOf(item: Transfer): WorkspaceKind | null {
     }
 }
 
+/** Single-point structural normalization: prefers server stage fields, falls back to machine enums only. */
+export function normalizeStage(item: Transfer): NormalizedStage {
+    const phase = item.stagePhase ?? item.stage ?? "";
+    const workspaceKind =
+        item.workspaceKind !== undefined
+            ? item.workspaceKind
+            : deriveWorkspaceKind(item);
+    const kind: StageKind =
+        item.stageKind ??
+        (item.kind === "delete"
+            ? "delete"
+            : item.kind === "telegram"
+              ? "bot_intake"
+              : item.kind === "remote"
+                ? "url_import"
+                : workspaceKind !== null
+                  ? "workspace"
+                  : "upload");
+    const waitReason: WaitReason | null =
+        item.waitReason !== undefined
+            ? item.waitReason
+            : item.botIntakeReviewRequired
+              ? "intake_review"
+              : item.botIntakeCleanupPending || phase === "bot_intake_cleanup"
+                ? "intake_cleanup"
+                : (WAIT_REASON_BY_PHASE[phase] ??
+                  (item.archivePasswordRequired &&
+                  phase !== "archiving" &&
+                  item.state !== "completed" &&
+                  item.state !== "cancelled"
+                      ? "password_required"
+                      : null));
+    const state: StageState =
+        item.stageState ??
+        (botCleanupPending(item) ||
+        phase === "cleanup_pending" ||
+        item.state === "cancelling"
+            ? "cleanup_pending"
+            : item.state === "completed"
+              ? "completed"
+              : item.state === "cancelled"
+                ? "cancelled"
+                : item.state === "error"
+                  ? phase === "interrupted"
+                      ? "interrupted"
+                      : "failed"
+                  : phase === "finalizing"
+                    ? "finalizing"
+                    : item.state === "queued" || item.serverStatus === "queued"
+                      ? "queued"
+                      : waitReason !== null &&
+                          waitReason !== "password_required"
+                        ? "waiting"
+                        : "active");
+    const waiting =
+        item.isWaiting !== undefined
+            ? item.isWaiting
+            : state === "queued" ||
+              state === "waiting" ||
+              state === "cleanup_pending";
+    return { kind, state, phase, waitReason, workspaceKind, waiting };
+}
+
+export function stagePhaseOf(item: Transfer): string {
+    return normalizeStage(item).phase;
+}
+
+export function workspaceKindOf(item: Transfer): WorkspaceKind | null {
+    return normalizeStage(item).workspaceKind;
+}
+
 export function stageKindOf(item: Transfer): StageKind {
-    if (item.stageKind) return item.stageKind;
-    if (item.kind === "delete") return "delete";
-    if (item.kind === "telegram") return "bot_intake";
-    if (item.kind === "remote") return "url_import";
-    if (workspaceKindOf(item) !== null) return "workspace";
-    return "upload";
+    return normalizeStage(item).kind;
 }
 
 export function waitReasonOf(item: Transfer): WaitReason | null {
-    if (item.waitReason !== undefined) return item.waitReason;
-    if (item.botIntakeReviewRequired) return "intake_review";
-    if (item.botIntakeCleanupPending || item.stage === "bot_intake_cleanup")
-        return "intake_cleanup";
-    switch (item.stage) {
-        case "waiting_for_telegram":
-            return "telegram_reconnect";
-        case "waiting_for_staging":
-            return "staging_space";
-        case "retry_wait":
-        case "source_retry_wait":
-        case "backup_pending":
-        case "deletion_retry_pending":
-            return "retry_backoff";
-        case "torrent_select":
-            return "file_selection";
-        case "checking_backup":
-            return "backup_check";
-        case "waiting_for_uploads":
-            return "active_uploads";
-        default:
-            return item.archivePasswordRequired &&
-                item.stage !== "archiving" &&
-                item.state !== "completed" &&
-                item.state !== "cancelled"
-                ? "password_required"
-                : null;
-    }
+    return normalizeStage(item).waitReason;
 }
 
 export function stageStateOf(item: Transfer): StageState {
-    if (item.stageState) return item.stageState;
-    if (
-        botCleanupPending(item) ||
-        item.stage === "cleanup_pending" ||
-        item.state === "cancelling"
-    )
-        return "cleanup_pending";
-    if (item.state === "completed") return "completed";
-    if (item.state === "cancelled") return "cancelled";
-    if (item.state === "error")
-        return item.stage === "interrupted" ? "interrupted" : "failed";
-    if (item.stage === "finalizing") return "finalizing";
-    if (item.state === "queued" || item.serverStatus === "queued")
-        return "queued";
-    const reason = waitReasonOf(item);
-    if (reason !== null && reason !== "password_required") return "waiting";
-    return "active";
+    return normalizeStage(item).state;
 }
 
 export function isNonUpload(item: Transfer): boolean {
-    const kind = stageKindOf(item);
+    const { kind } = normalizeStage(item);
     return kind !== "upload" && kind !== "bot_intake";
 }
 
@@ -133,22 +209,16 @@ export function isActiveTransferStage(item: Transfer): boolean {
 
 /** Structural waiting state; never inspects English status prose. */
 export function isWaitingStage(item: Transfer): boolean {
-    if (item.isWaiting !== undefined) return item.isWaiting;
-    const state = stageStateOf(item);
-    return (
-        state === "queued" || state === "waiting" || state === "cleanup_pending"
-    );
+    return normalizeStage(item).waiting;
 }
 
+/** Active source precheck only; waiting/retry states surface metrics and Retry in Xs instead. */
 export function isPrecheckingSource(item: Transfer): boolean {
-    const kind = stageKindOf(item);
-    const workspace = workspaceKindOf(item);
-    const phase = item.stagePhase ?? item.stage ?? "";
+    const { kind, workspaceKind, phase, waiting } = normalizeStage(item);
     return (
-        (kind === "url_import" || workspace === "torrent") &&
-        ["checking_source", "source_retry_wait", "torrent_metadata"].includes(
-            phase,
-        ) &&
+        !waiting &&
+        (kind === "url_import" || workspaceKind === "torrent") &&
+        PRECHECK_PHASES.has(phase) &&
         item.state === "uploading"
     );
 }
@@ -156,61 +226,46 @@ export function isPrecheckingSource(item: Transfer): boolean {
 export function isSourceWaiting(item: Transfer, now: number): boolean {
     return (
         isPrecheckingSource(item) &&
-        !isWaitingStage(item) &&
         transferStatus(item) !== "queued" &&
         now - (item.startedAt || item.createdAt || now) >= 5000
     );
 }
 
-function structuralStageLabel(item: Transfer): string {
-    const kind = stageKindOf(item);
-    const workspace = workspaceKindOf(item);
-    const phase = item.stagePhase ?? item.stage ?? "";
+function structuralStageLabel(item: Transfer, stage: NormalizedStage): string {
     if (item.state === "receiving") {
-        if (phase === "preparing") return "Preparing device upload";
-        if (phase === "confirming")
+        if (stage.phase === "preparing") return "Preparing device upload";
+        if (stage.phase === "confirming")
             return "Sent from device. Waiting for server confirmation";
         return "Uploading from your device";
     }
     if (item.state === "verifying") return "Checking original file";
-    if (kind === "delete") return "Deleting from Telegram";
-    if (phase === "backup_pending")
-        return "Securing your drive backup in Telegram";
-    if (phase === "finalizing") return "Publishing to the channel";
-    if (phase === "checking_source") return "Checking source…";
-    if (phase === "torrent_metadata") return "Reading torrent metadata…";
-    if (phase === "torrent_select") return "Choose files to import";
-    if (phase === "torrent_uploading") return "Importing files to Telegram";
-    if (phase === "downloading") {
-        if (kind === "bot_intake") return "Receiving from Telegram bot";
-        if (workspace === "torrent") return "Downloading from torrent peers";
-        if (workspace === "pdf_password") return "Reading PDF from your drive";
-        if (workspace === "archive" || workspace === "extract")
+    if (stage.kind === "delete") return "Deleting from Telegram";
+    if (stage.phase === "downloading") {
+        if (stage.kind === "bot_intake") return "Receiving from Telegram bot";
+        if (stage.workspaceKind === "torrent")
+            return "Downloading from torrent peers";
+        if (stage.workspaceKind === "pdf_password")
+            return "Reading PDF from your drive";
+        if (
+            stage.workspaceKind === "archive" ||
+            stage.workspaceKind === "extract"
+        )
             return "Reading archive from your drive";
         return "Downloading from URL";
     }
-    if (phase === "rewriting_pdf") return "Saving PDF password changes";
-    if (phase === "archiving") return "Creating ZIP on the server";
-    if (phase === "extracting") return "Extracting files on the server";
-    if (phase === "verifying") return "Checking archive before saving";
-    if (phase === "uploading") {
-        return workspace === "extract"
+    if (stage.phase === "uploading") {
+        return stage.workspaceKind === "extract"
             ? "Saving extracted files to Telegram"
             : "Uploading to Telegram";
     }
-    return item.phase;
+    return PHASE_LABELS[stage.phase] ?? item.phase;
 }
 
 export function stageGroupDescriptor(item: Transfer) {
-    const waiting = isWaitingStage(item);
-    const kind = stageKindOf(item);
-    const state = stageStateOf(item);
-    const phase = item.stagePhase ?? item.stage ?? "";
-    const reason = waitReasonOf(item);
-    const workspace = workspaceKindOf(item);
+    const stage = normalizeStage(item);
     const meter = transferStageProgress(item);
     // Only counters with comparable units and denominators can share a percentage.
-    const unit = waiting
+    const unit = stage.waiting
         ? "waiting"
         : meter.bytes?.total
           ? "known"
@@ -221,17 +276,17 @@ export function stageGroupDescriptor(item: Transfer) {
               : "unmeasured";
     const key = JSON.stringify([
         item.state,
-        kind,
-        workspace,
-        state,
-        phase,
-        reason,
+        stage.kind,
+        stage.workspaceKind,
+        stage.state,
+        stage.phase,
+        stage.waitReason,
         unit,
     ]);
     return {
         key,
-        label: waiting ? item.phase : structuralStageLabel(item),
-        waiting,
+        label: stage.waiting ? item.phase : structuralStageLabel(item, stage),
+        waiting: stage.waiting,
         device: item.state === "receiving",
     };
 }
@@ -328,7 +383,7 @@ export function projectProgressStages(batches: TransferBatch[], now: number) {
                 firstMeter.bytes?.total &&
                 (device ||
                     (!folder.device.pending &&
-                        (first.stagePhase ?? first.stage) === "uploading" &&
+                        stagePhaseOf(first) === "uploading" &&
                         folder.active === items.length &&
                         !folder.failed &&
                         !folder.awaiting &&
@@ -396,9 +451,7 @@ export function projectCollapsedSummary(
 ) {
     const hasServerOperations = batches.some((batch) =>
         batch.items.some(
-            (item) =>
-                isNonUpload(item) ||
-                (item.stagePhase ?? item.stage) === "downloading",
+            (item) => isNonUpload(item) || stagePhaseOf(item) === "downloading",
         ),
     );
     const activeStages = batches.map((batch) =>
@@ -473,20 +526,22 @@ export function projectCollapsedSummary(
 }
 
 export function projectTransferMetrics(item: Transfer, now: number) {
+    const stage = normalizeStage(item);
     const details = transferDetails(item, now);
-    const waiting = isWaitingStage(item);
     const retryIn =
-        waitReasonOf(item) === "retry_backoff" &&
+        stage.waitReason === "retry_backoff" &&
         item.retryAt != null &&
         Number.isFinite(item.retryAt)
             ? Math.ceil(item.retryAt - now / 1000)
             : 0;
     const bytes = transferStageProgress(item).bytes;
     const remaining =
-        bytes && !waiting ? remainingBytesHint(bytes.current, bytes.total) : "";
+        bytes && !stage.waiting
+            ? remainingBytesHint(bytes.current, bytes.total)
+            : "";
     return {
         details,
-        waiting,
+        waiting: stage.waiting,
         retryIn,
         remaining,
         isArchive: isArchiveTransfer(item),
@@ -502,6 +557,7 @@ export function projectTransferRow(
         hasOnLocate: boolean;
     },
 ) {
+    const stage = normalizeStage(item);
     const canRetry = canRetryTransfer(item);
     const canPromptForRetryPassword = Boolean(
         canRetry && item.archivePasswordRequired,
@@ -521,14 +577,9 @@ export function projectTransferRow(
         .slice(1, -1)
         .join(" / ");
     const meter = transferStageProgress(item);
-    const waiting = isWaitingStage(item);
     const status = transferStatus(item);
     const finished = status === "completed" || status === "cancelled";
-    const received =
-        options.deviceStage &&
-        !needsDeviceUpload(item) &&
-        item.state !== "cancelled" &&
-        !uploadRestartFailed(item);
+    const received = isReceivedInDeviceStage(item, options.deviceStage);
     const checkingSource = isPrecheckingSource(item);
     const sourceWaiting = isSourceWaiting(item, now);
     const liveMetrics =
@@ -540,20 +591,14 @@ export function projectTransferRow(
         !received &&
         !finished &&
         status !== "queued" &&
-        stageStateOf(item) !== "interrupted" &&
-        !waiting &&
+        stage.state !== "interrupted" &&
+        !stage.waiting &&
         meter.fraction !== undefined;
     const recordedAt = item.finishedAt || item.createdAt;
-    const validRecordedAt =
-        typeof recordedAt === "number" &&
-        Number.isFinite(recordedAt) &&
-        recordedAt > 0 &&
-        recordedAt <= 8.64e15;
+    const validRecordedAt = isValidTimestampMs(recordedAt);
     return {
         canRetry,
-        canCancel:
-            canCancelTransfer(item) &&
-            (isTransferActive(item) || item.state === "error"),
+        canCancel: canCancelRow(item),
         canLocate:
             options.hasOnLocate &&
             item.state === "completed" &&
@@ -565,7 +610,7 @@ export function projectTransferRow(
         displayLocation,
         relativeDirectory,
         meter,
-        waiting,
+        waiting: stage.waiting,
         status,
         finished,
         received,
@@ -573,7 +618,7 @@ export function projectTransferRow(
         sourceWaiting,
         liveMetrics,
         showPercent,
-        recordedAt,
+        recordedAt: validRecordedAt ? recordedAt : undefined,
         validRecordedAt,
     };
 }
@@ -637,13 +682,7 @@ export function projectBatch(
         batch.items.every((item) => item.state === "completed");
     const finishedTimes = batch.items
         .map((item) => item.finishedAt)
-        .filter(
-            (value): value is number =>
-                typeof value === "number" &&
-                Number.isFinite(value) &&
-                value > 0 &&
-                value <= 8.64e15,
-        );
+        .filter(isValidTimestampMs);
     const finishedAt =
         !batch.pending && finishedTimes.length === batch.count
             ? Math.max(...finishedTimes)
@@ -675,16 +714,14 @@ export function projectBatch(
             locationLabel = folderUploadLocationLabel(source) ?? locationLabel;
     }
     if (batch.cancelled === batch.count) locationLabel = "";
-    const received = (item: Transfer) =>
-        !needsDeviceUpload(item) &&
-        item.state !== "cancelled" &&
-        !uploadRestartFailed(item);
     const activeFile = (item: Transfer) =>
         isTransferActive(item) &&
         item.state !== "awaiting_file" &&
         (!deviceStage || needsDeviceUpload(item));
     const activeCount = batch.items.filter(activeFile).length;
-    const receivedCount = batch.items.filter(received).length;
+    const receivedCount = batch.items.filter((item) =>
+        isReceivedInDeviceStage(item, deviceStage),
+    ).length;
     const mixedStatuses =
         [
             activeCount,
@@ -702,7 +739,9 @@ export function projectBatch(
                     item.state === "error" ||
                     item.state === "awaiting_file")) ||
             (filter === "completed" &&
-                (deviceStage ? received(item) : item.state === "completed")) ||
+                (deviceStage
+                    ? isReceivedInDeviceStage(item, deviceStage)
+                    : item.state === "completed")) ||
             (filter === "cancelled" && item.state === "cancelled"),
     );
     const filters = [
@@ -742,11 +781,7 @@ export function projectBatch(
         displayRate: receiptComplete ? undefined : batch.displayRate,
         displayEta: receiptComplete ? undefined : batch.displayEta,
         mixedStatuses,
-        canCancel: batch.items.some(
-            (item) =>
-                canCancelTransfer(item) &&
-                (isTransferActive(item) || item.state === "error"),
-        ),
+        canCancel: batch.items.some(canCancelRow),
         needsFiles: batch.items.some(canChooseOriginal),
         canRetryFailed: batch.items.some(canRetryTransfer),
         filtered,

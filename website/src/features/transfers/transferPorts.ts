@@ -5,6 +5,8 @@ import type {
     UploadSnapshot,
 } from "../../shared/types";
 
+export type UploadCancelSnapshot = Partial<UploadSnapshot> & { state?: string };
+
 export interface TransferApiPort {
     jobs(signal?: AbortSignal): Promise<{ jobs: Job[] }>;
     clearTransferHistory(
@@ -24,7 +26,7 @@ export interface TransferApiPort {
         signal?: AbortSignal,
     ): Promise<{ offset: number; length: number }>;
     upload(id: string): Promise<UploadSnapshot>;
-    cancelUpload(id: string): Promise<unknown>;
+    cancelUpload(id: string): Promise<UploadCancelSnapshot>;
     completeUpload(id: string): Promise<{ id: string; job: Job }>;
     remote(
         url: string,
@@ -55,29 +57,7 @@ export interface DeviceLockPort {
     ): Promise<T>;
 }
 
-export const defaultTransferApiPort: TransferApiPort = {
-    jobs: (signal) => api.jobs(signal),
-    clearTransferHistory: (excludeFolders) =>
-        api.clearTransferHistory(excludeFolders),
-    cancelJob: (id) => api.cancelJob(id),
-    retryJob: (id, password, newPassword) =>
-        api.retryJob(id, password, newPassword),
-    reviewBotIntake: (id) => api.reviewBotIntake(id),
-    createUpload: (name, parent_id, total_size, folderUpload) =>
-        api.createUpload(name, parent_id, total_size, folderUpload),
-    uploadHead: (id, signal) => api.uploadHead(id, signal),
-    upload: (id) => api.upload(id),
-    cancelUpload: (id) => api.cancelUpload(id),
-    completeUpload: (id) => api.completeUpload(id),
-    remote: (url, path, singleThreaded, client_request_id) =>
-        api.remote(url, path, singleThreaded, client_request_id),
-    torrent: (url, path, client_request_id) =>
-        api.torrent(url, path, client_request_id),
-    chooseTorrentFiles: (id, files) => api.chooseTorrentFiles(id, files),
-    remoteRequest: (client_request_id) => api.remoteRequest(client_request_id),
-    cancelRemoteRequest: (client_request_id) =>
-        api.cancelRemoteRequest(client_request_id),
-};
+export const defaultTransferApiPort: TransferApiPort = api;
 
 export const defaultDeviceLockPort: DeviceLockPort = {
     available: () => Boolean(globalThis.navigator?.locks),

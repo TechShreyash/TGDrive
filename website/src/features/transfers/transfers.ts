@@ -567,29 +567,15 @@ export function fromJob(job: Job, previousKind?: string): Partial<Transfer> {
         reportedPercentage: job.percentage,
         error: job.error || undefined,
         stage: job.phase,
-        ...(job.stage_kind !== undefined ? { stageKind: job.stage_kind } : {}),
-        ...(job.stage_state !== undefined
-            ? { stageState: job.stage_state }
-            : {}),
-        ...(job.stage_phase !== undefined
-            ? { stagePhase: job.stage_phase }
-            : {}),
-        ...(job.wait_reason !== undefined
-            ? { waitReason: job.wait_reason }
-            : {}),
-        ...(job.workspace_kind !== undefined
-            ? { workspaceKind: job.workspace_kind }
-            : {}),
-        ...(job.is_waiting !== undefined ? { isWaiting: job.is_waiting } : {}),
-        ...(job.is_byte_transfer !== undefined
-            ? { isByteTransfer: job.is_byte_transfer }
-            : {}),
-        ...(job.is_terminal !== undefined
-            ? { isTerminal: job.is_terminal }
-            : {}),
-        ...(job.is_retryable !== undefined
-            ? { isRetryable: job.is_retryable }
-            : {}),
+        stageKind: job.stage_kind,
+        stageState: job.stage_state,
+        stagePhase: job.stage_phase,
+        waitReason: job.wait_reason,
+        workspaceKind: job.workspace_kind,
+        isWaiting: job.is_waiting,
+        isByteTransfer: job.is_byte_transfer,
+        isTerminal: job.is_terminal,
+        isRetryable: job.is_retryable,
         botIntakeCleanupPending: job.bot_intake_cleanup_pending,
         botIntakeReviewRequired: job.bot_intake_review_required,
         interruptedUploadRecovery: job.interrupted_upload_recovery,
@@ -1478,6 +1464,16 @@ export class TransferManager {
                 item.kind === "torrent"
                     ? "torrent_metadata"
                     : "checking_source";
+            item.stageKind =
+                item.kind === "torrent" ? "workspace" : "url_import";
+            item.stageState = "active";
+            item.stagePhase = item.stage;
+            item.waitReason = null;
+            item.workspaceKind = item.kind === "torrent" ? "torrent" : null;
+            item.isWaiting = false;
+            item.isByteTransfer = false;
+            item.isTerminal = false;
+            item.isRetryable = undefined;
             item.error = undefined;
         }
         this.publish();

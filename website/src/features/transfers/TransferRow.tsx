@@ -169,11 +169,13 @@ export function TransferRow({
             <div className="transfer-copy">
                 <div className="transfer-item-title">
                     <TransferFilename name={item.name} />
-                    {row.showPercent && !row.liveMetrics && (
-                        <span className="transfer-batch-percent">
-                            {formatProgressPercent(row.meter.fraction!)}
-                        </span>
-                    )}
+                    {row.showPercent &&
+                        !row.liveMetrics &&
+                        row.meter.fraction !== undefined && (
+                            <span className="transfer-batch-percent">
+                                {formatProgressPercent(row.meter.fraction)}
+                            </span>
+                        )}
                 </div>
                 {item.relativePath &&
                     !item.location?.available &&
@@ -236,11 +238,13 @@ export function TransferRow({
                     )}
                 {!row.checkingSource && (
                     <div className="transfer-row-details">
-                        {row.showPercent && row.liveMetrics && (
-                            <span className="transfer-batch-percent">
-                                {formatProgressPercent(row.meter.fraction!)}
-                            </span>
-                        )}
+                        {row.showPercent &&
+                            row.liveMetrics &&
+                            row.meter.fraction !== undefined && (
+                                <span className="transfer-batch-percent">
+                                    {formatProgressPercent(row.meter.fraction)}
+                                </span>
+                            )}
                         {(row.received ||
                             row.finished ||
                             row.status === "queued" ||
@@ -264,11 +268,11 @@ export function TransferRow({
                             )}
                         {showTimestamp &&
                             row.finished &&
-                            row.validRecordedAt && (
+                            row.recordedAt !== undefined && (
                                 <time
                                     className="transfer-history-time"
                                     dateTime={new Date(
-                                        row.recordedAt!,
+                                        row.recordedAt,
                                     ).toISOString()}
                                     title={new Intl.DateTimeFormat(undefined, {
                                         dateStyle: "full",

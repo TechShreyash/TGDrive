@@ -20,7 +20,6 @@ _SHELL_RECOVERY_ALLOWED_POSTS = frozenset(
         "/api/checkPassword",
         "/api/logout",
         "/api/cancelUpload",
-        "/api/v1/transfers/cancel",
     }
 )
 _REPLICA_RECOVERY_POSTS = frozenset(

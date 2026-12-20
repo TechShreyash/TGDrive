@@ -50,8 +50,8 @@ export default function TransferHistory({
         staleError,
         confirmClear,
         setConfirmClear,
+        closeConfirmClear,
         clearing,
-        clearingRef,
         clearError,
         setClearError,
         refreshing,
@@ -134,7 +134,8 @@ export default function TransferHistory({
                           ? "No Finished Transfers Yet"
                           : "No More Finished Transfers"
                       : "No " +
-                        filters.find((entry) => entry.key === filter)!.label +
+                        (filters.find((entry) => entry.key === filter)?.label ??
+                            "Matching") +
                         " Transfers"}
             </h2>
             <p>
@@ -208,9 +209,7 @@ export default function TransferHistory({
                 <Modal
                     title="Clear transfer history?"
                     initialFocus="#keep-transfer-history"
-                    onClose={() => {
-                        if (!clearingRef.current) setConfirmClear(false);
-                    }}
+                    onClose={closeConfirmClear}
                 >
                     <p>
                         Remove successful, failed and cancelled transfers from

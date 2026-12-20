@@ -77,7 +77,7 @@ afterEach(() => {
 
 function backend(created: ReturnType<typeof deferred<UploadSnapshot>>) {
     const createUpload = vi.fn(() => created.promise);
-    const cancelUpload = vi.fn(async () => ({ status: "cancelled" }));
+    const cancelUpload = vi.fn(async () => ({ state: "cancelled" }));
     const api = createTestTransferApi({
         jobs: async () => ({ jobs: [] }),
         createUpload,

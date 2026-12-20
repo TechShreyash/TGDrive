@@ -1,8 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError } from "../../shared/api";
 import {
     createMemoryDeviceLocks,
-    createTestTransferApi,
+    createTransferApiFromHandler,
 } from "./transferTestLocks";
 import { TransferManager } from "./transfers";
 import type { Job } from "../../shared/types";
@@ -37,66 +36,44 @@ async function deviceUpload() {
             sha256: "0102",
         })),
     });
-    const api = createTestTransferApi({
-        jobs: async () => {
-            requests.push("GET /api/v1/jobs");
-            return { jobs };
-        },
-        createUpload: async () => {
-            requests.push("POST /api/v1/uploads");
-            if (createStatus !== 201)
-                throw new ApiError("Creation interrupted", createStatus);
-            return receipt();
-        },
-        uploadHead: async (_id, signal) => {
-            requests.push("HEAD /api/v1/uploads/receipt");
-            if (headFailure) {
-                if (
-                    headFailure instanceof DOMException &&
-                    headFailure.name === "TimeoutError"
-                )
-                    throw new ApiError(
-                        "TGDrive did not confirm the upload position in time. Try Again.",
-                        408,
-                        "REQUEST_TIMEOUT",
-                    );
-                if (headFailure instanceof TypeError)
-                    throw new ApiError(headFailure.message);
-                throw headFailure;
-            }
+    const api = createTransferApiFromHandler(async (url, options = {}) => {
+        const method = options.method || "GET";
+        requests.push(method + " " + url);
+        if (url === "/api/v1/jobs") return Response.json({ jobs });
+        if (url === "/api/v1/uploads")
+            return createStatus === 201
+                ? Response.json(receipt(), { status: 201 })
+                : Response.json(
+                      { detail: "Creation interrupted" },
+                      { status: createStatus },
+                  );
+        if (method === "HEAD") {
+            if (headFailure) throw headFailure;
             if (headInterrupted)
-                throw new ApiError(
-                    "TGDrive stopped before this transfer finished. Start a new upload.",
-                    410,
-                    "UPLOAD_INTERRUPTED",
-                );
-            expect(signal).toBeInstanceOf(AbortSignal);
-            return { offset, length: 8 };
-        },
-        completeUpload: async () => {
-            requests.push("POST /api/v1/uploads/receipt/complete");
-            if (completionFailure)
-                throw new ApiError("Completion response lost");
-            return {
-                id: "receipt",
-                job: {
-                    id: "receipt",
-                    status: "queued",
-                    phase: "queued",
-                    current: 0,
-                    total: 8,
+                return new Response(null, {
+                    status: 410,
+                    headers: { "Upload-Error": "UPLOAD_INTERRUPTED" },
+                });
+            expect(options.signal).toBeInstanceOf(AbortSignal);
+            return new Response(null, {
+                headers: {
+                    "Upload-Offset": String(offset),
+                    "Upload-Length": "8",
                 },
-            };
-        },
-        cancelUpload: async () => {
-            requests.push("POST /api/v1/uploads/receipt/cancel");
-            return { state: "cancelled" };
-        },
-        upload: async () => {
-            requests.push("GET /api/v1/uploads/receipt");
+            });
+        }
+        if (url.endsWith("/complete")) {
+            if (completionFailure)
+                throw new TypeError("Completion response lost");
+            return Response.json({ id: "receipt" });
+        }
+        if (url.endsWith("/cancel"))
+            return Response.json({ state: "cancelled" });
+        if (url === "/api/v1/uploads/receipt") {
             if (inspectionOffset !== undefined) offset = inspectionOffset;
-            return receipt();
-        },
+            return Response.json(receipt());
+        }
+        throw new Error("Unexpected request: " + url);
     });
     const send: UploadChunkTransport = (_url, options) =>
         new Promise<Response>((resolve, reject) => {

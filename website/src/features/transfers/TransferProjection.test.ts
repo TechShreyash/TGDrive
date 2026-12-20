@@ -5,6 +5,7 @@ import {
     isPrecheckingSource,
     isSourceWaiting,
     isWaitingStage,
+    normalizeStage,
     projectCollapsedSummary,
     projectProgressStages,
     projectTransferMetrics,
@@ -77,8 +78,85 @@ describe("TransferProjection", () => {
             startedAt: 1000,
             phase: "Checking source…",
         });
-        expect(isPrecheckingSource(waitingQueue)).toBe(true);
+        expect(isPrecheckingSource(waitingQueue)).toBe(false);
         expect(isSourceWaiting(waitingQueue, 20000)).toBe(false);
+    });
+
+    it("keeps Retry in Xs visible and hides precheck spinner during source_retry_wait", () => {
+        const retryingSource = transfer({
+            kind: "remote",
+            stageKind: "url_import",
+            stageState: "waiting",
+            stagePhase: "source_retry_wait",
+            waitReason: "retry_backoff",
+            isWaiting: true,
+            retryAt: 30,
+            startedAt: 1000,
+        });
+        expect(isPrecheckingSource(retryingSource)).toBe(false);
+        const row = projectTransferRow(retryingSource, 10000, {
+            deviceStage: false,
+            hasOnLocate: false,
+        });
+        expect(row.checkingSource).toBe(false);
+        expect(row.waiting).toBe(true);
+        expect(projectTransferMetrics(retryingSource, 10000).retryIn).toBe(20);
+    });
+
+    it("clears stale structural stage fields when applying a partial job snapshot", () => {
+        const previous = transfer({
+            jobId: "j1",
+            state: "uploading",
+            stageKind: "url_import",
+            stageState: "waiting",
+            stagePhase: "source_retry_wait",
+            waitReason: "retry_backoff",
+            workspaceKind: null,
+            isWaiting: true,
+            isByteTransfer: false,
+            isTerminal: false,
+            isRetryable: false,
+        });
+        const updated = {
+            ...previous,
+            ...fromJob(
+                {
+                    id: "j1",
+                    status: "error",
+                    phase: "failed",
+                    current: 0,
+                    total: 1000,
+                },
+                "remote",
+            ),
+        };
+        expect(updated.isRetryable).toBeUndefined();
+        expect(updated.waitReason).toBeUndefined();
+        expect(updated.stageState).toBeUndefined();
+        expect(updated.isWaiting).toBeUndefined();
+        expect(
+            projectTransferRow(updated, 10000, {
+                deviceStage: false,
+                hasOnLocate: false,
+            }).canRetry,
+        ).toBe(true);
+    });
+
+    it("normalizes legacy/local transfers strictly from machine enums", () => {
+        const legacy = transfer({
+            kind: "torrent",
+            state: "uploading",
+            stage: "waiting_for_staging",
+            phase: "Active uploading text",
+        });
+        expect(normalizeStage(legacy)).toEqual({
+            kind: "workspace",
+            state: "waiting",
+            phase: "waiting_for_staging",
+            waitReason: "staging_space",
+            workspaceKind: "torrent",
+            waiting: true,
+        });
     });
 
     it("groups multi-item stages structurally instead of splitting English phase prose", () => {

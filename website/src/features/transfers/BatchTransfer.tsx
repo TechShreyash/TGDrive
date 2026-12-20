@@ -179,7 +179,10 @@ export function BatchTransfer({
                         className="icon-button transfer-batch-locate"
                         aria-label={"Show " + batch.name + " folder"}
                         title="Show Folder"
-                        onClick={() => onLocate(view.folderItem!, true)}
+                        onClick={() => {
+                            if (view.folderItem)
+                                onLocate(view.folderItem, true);
+                        }}
                     >
                         <FolderOpen size={18} />
                     </button>

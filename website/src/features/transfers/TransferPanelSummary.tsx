@@ -1,4 +1,4 @@
-import type { CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import {
     AlertCircle,
     Archive,
@@ -25,9 +25,17 @@ import {
 import { isTransferActive, transfers, type Transfer } from "./transfers";
 
 export function MobileTransferSummary({ items }: { items: Transfer[] }) {
-    const now = Date.now();
+    const owned = items.filter((item) => item.initiatedHere);
+    const active = owned.some(isTransferActive);
+    const [now, setNow] = useState(Date.now);
+    useEffect(() => {
+        if (!active) return;
+        setNow(Date.now());
+        const timer = setInterval(() => setNow(Date.now()), 1000);
+        return () => clearInterval(timer);
+    }, [active]);
     const batches = summarizeBatches(
-        items.filter((item) => item.initiatedHere),
+        owned,
         now,
         transfers.batchProgressSnapshot(),
     );

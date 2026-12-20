@@ -45,18 +45,22 @@ export function sessionExpiryHandler() {
         window.dispatchEvent(new Event("tgdrive:auth-required"));
     };
 }
+export type Fetcher = (url: string, options?: RequestInit) => Promise<Response>;
+
 export async function request<T>(
     url: string,
     body?: unknown,
     options: RequestInit & {
         timeoutMs?: number;
         notifySessionExpiry?: boolean;
+        fetcher?: Fetcher;
     } = {},
 ): Promise<T> {
     const expireSession = sessionExpiryHandler();
     const {
         timeoutMs = 60000,
         notifySessionExpiry = true,
+        fetcher = fetch,
         ...fetchOptions
     } = options;
     const headers = new Headers(fetchOptions.headers);
@@ -65,7 +69,7 @@ export async function request<T>(
     let response: Response;
     let text: string;
     try {
-        response = await fetch(url, {
+        response = await fetcher(url, {
             credentials: "same-origin",
             ...fetchOptions,
             headers,
@@ -162,6 +166,176 @@ export interface TransferHistoryContext {
     exclude_folders?: string[];
     offset?: number;
 }
+export function createTransferApiClient(fetcher: Fetcher = fetch) {
+    const send = <T>(url: string, body?: unknown, options: RequestInit = {}) =>
+        request<T>(url, body, { ...options, fetcher });
+    return {
+        jobs: (signal?: AbortSignal) =>
+            send<{ jobs: Job[] }>("/api/v1/jobs", undefined, {
+                cache: "no-store",
+                signal,
+            }),
+        clearTransferHistory: (excludeFolders: string[] = []) =>
+            send<{ cleared: number }>(
+                "/api/v1/transfers/history",
+                { exclude_folders: excludeFolders },
+                { method: "DELETE" },
+            ),
+        cancelJob: async (id: string) => ({
+            data: await send<Job>(
+                "/api/v1/jobs/" + encodeURIComponent(id) + "/cancel",
+                {},
+            ),
+        }),
+        retryJob: (id: string, password?: string, newPassword?: string) =>
+            send<Job>(
+                "/api/v1/jobs/" + encodeURIComponent(id) + "/retry",
+                password === undefined && newPassword === undefined
+                    ? {}
+                    : { password, new_password: newPassword },
+            ),
+        reviewBotIntake: (id: string) =>
+            send<Job>(
+                "/api/v1/jobs/" + encodeURIComponent(id) + "/review-bot-intake",
+                {},
+            ),
+        createUpload: (
+            name: string,
+            parent_id: string,
+            total_size: number,
+            folderUpload?: FolderUploadMetadata,
+        ) =>
+            send<UploadSnapshot>("/api/v1/uploads", {
+                name,
+                parent_id,
+                total_size,
+                ...(folderUpload ? { folder_upload: folderUpload } : {}),
+            }),
+        uploadHead: async (
+            id: string,
+            signal?: AbortSignal,
+        ): Promise<{ offset: number; length: number }> => {
+            const expireSession = sessionExpiryHandler();
+            const head = await fetcher(
+                "/api/v1/uploads/" + encodeURIComponent(id),
+                {
+                    method: "HEAD",
+                    credentials: "same-origin",
+                    signal: signal
+                        ? AbortSignal.any([signal, AbortSignal.timeout(60000)])
+                        : AbortSignal.timeout(60000),
+                },
+            ).catch((error) => {
+                if (
+                    error instanceof DOMException &&
+                    error.name === "TimeoutError"
+                )
+                    throw new ApiError(
+                        "TGDrive did not confirm the upload position in time. Try Again.",
+                        408,
+                        "REQUEST_TIMEOUT",
+                    );
+                if (error instanceof TypeError)
+                    throw new ApiError(errorMessage(error));
+                throw error;
+            });
+            if (!head.ok) {
+                expireSession(head.status);
+                if (
+                    head.status === 410 &&
+                    head.headers.get("Upload-Error") === "UPLOAD_INTERRUPTED"
+                )
+                    throw new ApiError(
+                        "TGDrive stopped before this transfer finished. Start a new upload.",
+                        head.status,
+                        "UPLOAD_INTERRUPTED",
+                    );
+                throw new ApiError(
+                    head.status === 404 || head.status === 410
+                        ? "This upload is no longer available. Start a new upload."
+                        : "Could not check the upload position. Try Again.",
+                    head.status,
+                    "",
+                    Math.max(0, Number(head.headers.get("Retry-After")) || 0),
+                );
+            }
+            const offsetHeader = head.headers.get("Upload-Offset");
+            const lengthHeader = head.headers.get("Upload-Length");
+            const offset =
+                offsetHeader === null || offsetHeader === ""
+                    ? NaN
+                    : Number(offsetHeader);
+            const length =
+                lengthHeader === null || lengthHeader === ""
+                    ? NaN
+                    : Number(lengthHeader);
+            if (
+                !Number.isSafeInteger(offset) ||
+                offset < 0 ||
+                !Number.isSafeInteger(length) ||
+                length < 0
+            )
+                throw new ApiError(
+                    "The server returned an invalid upload position.",
+                    head.status,
+                );
+            return { offset, length };
+        },
+        upload: (id: string) =>
+            send<UploadSnapshot>("/api/v1/uploads/" + encodeURIComponent(id)),
+        cancelUpload: (id: string) =>
+            send<UploadSnapshot & { state?: string }>(
+                "/api/v1/uploads/" + encodeURIComponent(id) + "/cancel",
+                {},
+            ),
+        completeUpload: (id: string) =>
+            send<{ id: string; job: Job }>(
+                "/api/v1/uploads/" + encodeURIComponent(id) + "/complete",
+                {},
+            ),
+        remote: (
+            url: string,
+            path: string,
+            singleThreaded: boolean,
+            client_request_id: string,
+        ) =>
+            send<{ id: string; data?: Job }>("/api/v1/transfers/url", {
+                url,
+                path,
+                singleThreaded,
+                client_request_id,
+            }),
+        torrent: (url: string, path: string, client_request_id: string) =>
+            send<{ id: string; data?: Job }>("/api/v1/transfers/torrent", {
+                url,
+                path,
+                client_request_id,
+                // Multi-file torrents pause after metadata so files can be chosen.
+                select_files: true,
+            }),
+        chooseTorrentFiles: (id: string, files: number[]) =>
+            send<Job>(
+                "/api/v1/jobs/" + encodeURIComponent(id) + "/torrent-files",
+                { files },
+            ),
+        remoteRequest: (client_request_id: string) =>
+            send<{ id: string; data: Job }>(
+                "/api/v1/transfers/requests/lookup",
+                {
+                    client_request_id,
+                },
+            ),
+        cancelRemoteRequest: (client_request_id: string) =>
+            send<{ id: string; data: Job }>("/api/v1/transfers/cancel", {
+                client_request_id,
+            }),
+    };
+}
+
+const defaultTransferApi = createTransferApiClient((url, options) =>
+    fetch(url, options),
+);
+
 export const api = {
     botUploadSettings: (signal?: AbortSignal) =>
         request<BotUploadSettings>("/api/v1/settings/bot-mode", undefined, {
@@ -434,17 +608,7 @@ export const api = {
             undefined,
             { method: "DELETE" },
         ),
-    jobs: (signal?: AbortSignal) =>
-        request<{ jobs: Job[] }>("/api/v1/jobs", undefined, {
-            cache: "no-store",
-            signal,
-        }),
-    clearTransferHistory: (excludeFolders: string[] = []) =>
-        request<{ cleared: number }>(
-            "/api/v1/transfers/history",
-            { exclude_folders: excludeFolders },
-            { method: "DELETE" },
-        ),
+    ...defaultTransferApi,
     transferTaskHistory: (
         status: string,
         page: number,
@@ -460,136 +624,6 @@ export const api = {
             },
         );
     },
-    cancelJob: async (id: string) => ({
-        data: await request<Job>(
-            "/api/v1/jobs/" + encodeURIComponent(id) + "/cancel",
-            {},
-        ),
-    }),
-    retryJob: (id: string, password?: string, newPassword?: string) =>
-        request<Job>(
-            "/api/v1/jobs/" + encodeURIComponent(id) + "/retry",
-            password === undefined && newPassword === undefined
-                ? {}
-                : { password, new_password: newPassword },
-        ),
-    reviewBotIntake: (id: string) =>
-        request<Job>(
-            "/api/v1/jobs/" + encodeURIComponent(id) + "/review-bot-intake",
-            {},
-        ),
-    createUpload: (
-        name: string,
-        parent_id: string,
-        total_size: number,
-        folderUpload?: FolderUploadMetadata,
-    ) =>
-        request<UploadSnapshot>("/api/v1/uploads", {
-            name,
-            parent_id,
-            total_size,
-            ...(folderUpload ? { folder_upload: folderUpload } : {}),
-        }),
-    uploadHead: async (
-        id: string,
-        signal?: AbortSignal,
-    ): Promise<{ offset: number; length: number }> => {
-        const expireSession = sessionExpiryHandler();
-        const head = await fetch("/api/v1/uploads/" + encodeURIComponent(id), {
-            method: "HEAD",
-            credentials: "same-origin",
-            signal: signal
-                ? AbortSignal.any([signal, AbortSignal.timeout(60000)])
-                : AbortSignal.timeout(60000),
-        }).catch((error) => {
-            if (error instanceof DOMException && error.name === "TimeoutError")
-                throw new ApiError(
-                    "TGDrive did not confirm the upload position in time. Try Again.",
-                    408,
-                    "REQUEST_TIMEOUT",
-                );
-            if (error instanceof TypeError)
-                throw new ApiError(errorMessage(error));
-            throw error;
-        });
-        if (!head.ok) {
-            expireSession(head.status);
-            if (
-                head.status === 410 &&
-                head.headers.get("Upload-Error") === "UPLOAD_INTERRUPTED"
-            )
-                throw new ApiError(
-                    "TGDrive stopped before this transfer finished. Start a new upload.",
-                    head.status,
-                    "UPLOAD_INTERRUPTED",
-                );
-            throw new ApiError(
-                head.status === 404 || head.status === 410
-                    ? "This upload is no longer available. Start a new upload."
-                    : "Could not check the upload position. Try Again.",
-                head.status,
-                "",
-                Math.max(0, Number(head.headers.get("Retry-After")) || 0),
-            );
-        }
-        const offsetHeader = head.headers.get("Upload-Offset");
-        const lengthHeader = head.headers.get("Upload-Length");
-        return {
-            offset:
-                offsetHeader === null || offsetHeader === ""
-                    ? NaN
-                    : Number(offsetHeader),
-            length:
-                lengthHeader === null || lengthHeader === ""
-                    ? NaN
-                    : Number(lengthHeader),
-        };
-    },
-    upload: (id: string) =>
-        request<UploadSnapshot>("/api/v1/uploads/" + encodeURIComponent(id)),
-    cancelUpload: (id: string) =>
-        request("/api/v1/uploads/" + encodeURIComponent(id) + "/cancel", {}),
-    completeUpload: (id: string) =>
-        request<{ id: string; job: Job }>(
-            "/api/v1/uploads/" + encodeURIComponent(id) + "/complete",
-            {},
-        ),
-    remote: (
-        url: string,
-        path: string,
-        singleThreaded: boolean,
-        client_request_id: string,
-    ) =>
-        request<{ id: string; data?: Job }>("/api/v1/transfers/url", {
-            url,
-            path,
-            singleThreaded,
-            client_request_id,
-        }),
-    torrent: (url: string, path: string, client_request_id: string) =>
-        request<{ id: string; data?: Job }>("/api/v1/transfers/torrent", {
-            url,
-            path,
-            client_request_id,
-            // Multi-file torrents pause after metadata so files can be chosen.
-            select_files: true,
-        }),
-    chooseTorrentFiles: (id: string, files: number[]) =>
-        request<Job>(
-            "/api/v1/jobs/" + encodeURIComponent(id) + "/torrent-files",
-            { files },
-        ),
-    remoteRequest: (client_request_id: string) =>
-        request<{ id: string; data: Job }>(
-            "/api/v1/transfers/requests/lookup",
-            {
-                client_request_id,
-            },
-        ),
-    cancelRemoteRequest: (client_request_id: string) =>
-        request<{ id: string; data: Job }>("/api/v1/transfers/cancel", {
-            client_request_id,
-        }),
 };
 export function errorMessage(error: unknown): string {
     return error instanceof Error

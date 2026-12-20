@@ -1,4 +1,10 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import {
+    useCallback,
+    useEffect,
+    useLayoutEffect,
+    useRef,
+    useState,
+} from "react";
 import { errorMessage } from "../../shared/api";
 import type { Job, TransferTaskHistoryPage } from "../../shared/types";
 import {
@@ -41,7 +47,9 @@ export function useTransferHistory({
     const clearingRef = useRef(false);
     const generation = useRef(0);
     const currentItems = useRef(items);
-    currentItems.current = items;
+    useEffect(() => {
+        currentItems.current = items;
+    }, [items]);
     const manual = useManualRefresh(onNotice);
     const context = JSON.stringify([filter, pageNumber, query]);
     const loadedContext = useRef<string | null>(null);
@@ -201,6 +209,10 @@ export function useTransferHistory({
         true,
     );
 
+    const closeConfirmClear = useCallback(() => {
+        if (!clearingRef.current) setConfirmClear(false);
+    }, []);
+
     return {
         filter,
         selectFilter,
@@ -211,8 +223,8 @@ export function useTransferHistory({
         staleError: loadedContext.current === context,
         confirmClear,
         setConfirmClear,
+        closeConfirmClear,
         clearing,
-        clearingRef,
         clearError,
         setClearError,
         refreshing: manual.refreshing,

@@ -67,6 +67,9 @@ class FakeTransfers:
     async def start_deletions(self, paths: list[str]):
         return [await self.start_deletion(path) for path in paths]
 
+    async def cancel_job(self, job_id: str):
+        return await self.registry.cancel(job_id)
+
     async def delete_telegram_messages(self, message_ids: list[int]) -> None:
         self.deleted_messages.extend(message_ids)
 
