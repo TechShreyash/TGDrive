@@ -145,6 +145,13 @@ export interface MarkedCounts {
     type_counts: Partial<Record<NodeType, number>>;
 }
 
+export interface CreatedFolder {
+    status: "ok";
+    id: string;
+    path: string;
+    name: string;
+}
+
 export interface BotUploadSettings {
     folder_path: string | null;
     resolved_path: string | null;
@@ -488,7 +495,7 @@ export const api = {
         });
     },
     folder: (path: string, name: string) =>
-        request("/api/v1/folders", { path, name }),
+        request<CreatedFolder>("/api/v1/folders", { path, name }),
     prepareFolderTree: (payload: FolderTreeRequest, signal?: AbortSignal) =>
         request<FolderTreeResponse>("/api/v1/folders/tree", payload, {
             signal,

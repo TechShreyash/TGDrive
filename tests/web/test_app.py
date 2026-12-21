@@ -246,9 +246,24 @@ def test_v1_folder_create_and_rename_with_legacy_adapters(
 
     created = client.post("/api/v1/folders", json={"path": "/", "name": "Alpha"})
     assert created.status_code == 200
-    assert created.json() == {"status": "ok"}
     folder = next(iter(store.list_directory("/").values()))
     folder_path = f"/{folder['id']}"
+    assert created.json() == {
+        "status": "ok",
+        "id": folder["id"],
+        "path": "/",
+        "name": "Alpha",
+    }
+
+    nested = client.post("/api/v1/folders", json={"path": folder_path, "name": "Child"})
+    assert nested.status_code == 200
+    child = next(iter(store.list_directory(folder_path).values()))
+    assert nested.json() == {
+        "status": "ok",
+        "id": child["id"],
+        "path": folder_path,
+        "name": "Child",
+    }
 
     renamed = client.post(
         "/api/v1/nodes/rename", json={"path": folder_path, "name": "Beta"}

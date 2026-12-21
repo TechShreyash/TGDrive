@@ -4,6 +4,9 @@ import { ArrowUp, ChevronRight, Folder, Move } from "lucide-react";
 import { api, ApiError, errorMessage } from "../../shared/api";
 import { itemPath, type DriveItem } from "../../shared/types";
 import { ErrorNotice, Modal, Spinner } from "../../shared/components";
+import InlineNewFolder, {
+    createdFolderCrumb,
+} from "../../shared/InlineNewFolder";
 import {
     breadcrumbsFromFolder,
     initialMoveTrail,
@@ -313,6 +316,18 @@ export default function MoveDialog({
                     </p>
                 )}
             </div>
+            {!listingFailed && (
+                <InlineNewFolder
+                    parentPath={path}
+                    disabled={busy || loading}
+                    onCreated={(created) =>
+                        selectDestination([
+                            ...trail,
+                            createdFolderCrumb(created),
+                        ])
+                    }
+                />
+            )}
             {!listingFailed && (
                 <NativeSelect
                     className="move-conflict"
