@@ -38,6 +38,10 @@ class DatabaseUnavailable(RuntimeError):
     pass
 
 
+class OwnershipHeld(DatabaseUnavailable):
+    pass
+
+
 _backends: dict[tuple[str, str], MongoBackend] = {}
 _directories: dict[Path, MongoBackend] = {}
 _guard = threading.RLock()
@@ -181,7 +185,7 @@ class MongoBackend:
                 return_document=ReturnDocument.AFTER,
             )
         except DuplicateKeyError:
-            raise DatabaseUnavailable(
+            raise OwnershipHeld(
                 "Another TGDrive installation is using this MongoDB database. "
                 "Stop the other installation before restarting this one."
             ) from None
@@ -191,7 +195,7 @@ class MongoBackend:
                 "authentication and write permissions."
             ) from None
         if not result or result.get("token") != token:
-            raise DatabaseUnavailable(
+            raise OwnershipHeld(
                 "Another TGDrive installation owns this MongoDB database. "
                 "Stop the other installation before restarting this one."
             )

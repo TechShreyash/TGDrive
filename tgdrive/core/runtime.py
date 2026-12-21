@@ -21,7 +21,7 @@ from tgdrive.observability.owner_logs import OwnerLogs
 from tgdrive.recovery.backup import RecoveryConflict
 from tgdrive.recovery.mongo_backup import MongoProtection
 from tgdrive.settings.bot_settings import get_bot_settings
-from tgdrive.storage.mongo import DatabaseUnavailable
+from tgdrive.storage.mongo import DatabaseUnavailable, OwnershipHeld
 from tgdrive.storage.mongo_store import MongoStore
 from tgdrive.telegram.bot_mode import BotMode
 from tgdrive.telegram.client_pool import ClientPool
@@ -42,6 +42,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 _worker = owned_worker
+
+OWNERSHIP_WAIT_SECONDS = 65.0
+OWNERSHIP_RETRY_INTERVAL = 2.0
 
 DriveMode = Literal[
     "ready",
@@ -243,7 +246,24 @@ class Runtime:
                 self.mongo.acquire()
                 self._mongo_acquired = True
 
-            await _worker(acquire)
+            deadline = time.monotonic() + OWNERSHIP_WAIT_SECONDS
+            waiting = False
+            while True:
+                try:
+                    await _worker(acquire)
+                    break
+                except OwnershipHeld:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise
+                    if not waiting:
+                        logger.info(
+                            "MongoDB drive ownership is held by another instance; "
+                            "waiting up to %.0fs for handoff",
+                            OWNERSHIP_WAIT_SECONDS,
+                        )
+                        waiting = True
+                    await asyncio.sleep(min(OWNERSHIP_RETRY_INTERVAL, remaining))
             logger.info("Checking MongoDB transaction support and write permissions")
             await _worker(self.mongo.transaction, self.mongo.fence)
 

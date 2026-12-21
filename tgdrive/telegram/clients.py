@@ -72,6 +72,8 @@ _worker = owned_worker
 
 _DOWNLOAD_REQUEST = 512 * 1024
 _DOWNLOAD_PREFETCH = 4
+STARTUP_TIMEOUT_SECONDS = 45.0
+DISCONNECT_TIMEOUT_SECONDS = 10.0
 
 __all__ = [
     "_DOWNLOAD_BLOCK",
@@ -195,37 +197,40 @@ class Client:
     async def start(self) -> None:
         if self._connection_task is not None and not self._connection_task.done():
             return
-        await self.native.connect()
         try:
-            if not await self.native.is_user_authorized():
-                if not self._token:
-                    raise TelegramConnectionError(
-                        "This Premium session is no longer authorized. Open "
-                        "Connections and sign in to the same account again, then "
-                        "retry.",
-                        "TELEGRAM_CREDENTIALS_REVOKED",
-                        client_name=self.name,
-                    )
-                await self.native.sign_in(bot_token=self._token)
-            me = await self._check_account()
-            self._authenticated_id = me.id
-            session_name = getattr(self.native.session, "filename", None)
-            if session_name:
-                await asyncio.to_thread(Path(session_name).chmod, 0o600)
-            if isinstance(self.native, MediaTelegramClient):
-                await self._refresh_main_endpoint()
-            deadline = None
-            if self._identity_pool is not None:
-                deadline = await self._saved_identity_deadline()
-                if deadline > time.time():
-                    await self._identity_pool.defer_client(self.name, deadline)
-            self._start_identity_refresh(seed=me, deadline=deadline)
-            self.connection_error = None
-            self._connection_task = asyncio.create_task(
-                self._watch_connection(), name=f"telegram-repair-{self.name}"
-            )
+            async with asyncio.timeout(STARTUP_TIMEOUT_SECONDS):
+                await self.native.connect()
+                if not await self.native.is_user_authorized():
+                    if not self._token:
+                        raise TelegramConnectionError(
+                            "This Premium session is no longer authorized. Open "
+                            "Connections and sign in to the same account again, then "
+                            "retry.",
+                            "TELEGRAM_CREDENTIALS_REVOKED",
+                            client_name=self.name,
+                        )
+                    await self.native.sign_in(bot_token=self._token)
+                me = await self._check_account()
+                self._authenticated_id = me.id
+                session_name = getattr(self.native.session, "filename", None)
+                if session_name:
+                    await asyncio.to_thread(Path(session_name).chmod, 0o600)
+                if isinstance(self.native, MediaTelegramClient):
+                    await self._refresh_main_endpoint()
+                deadline = None
+                if self._identity_pool is not None:
+                    deadline = await self._saved_identity_deadline()
+                    if deadline > time.time():
+                        await self._identity_pool.defer_client(self.name, deadline)
+                self._start_identity_refresh(seed=me, deadline=deadline)
+                self.connection_error = None
+                self._connection_task = asyncio.create_task(
+                    self._watch_connection(), name=f"telegram-repair-{self.name}"
+                )
         except BaseException:
-            await cast(Awaitable[None], self.native.disconnect())
+            with suppress(TimeoutError, Exception):
+                async with asyncio.timeout(DISCONNECT_TIMEOUT_SECONDS):
+                    await cast(Awaitable[None], self.native.disconnect())
             raise
 
     async def _check_account(self) -> types.User:

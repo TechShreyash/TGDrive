@@ -389,6 +389,10 @@ Use **Redeploy** to pull the newest image under your configured tag. Turn off
 Git auto-deploy to update on your own schedule. Preserve the existing Coolify
 application, variables and volumes when switching to the image-based Compose
 file. Older installations using `/compose.prebuilt.yaml` can keep that path.
+Because TGDrive enforces single-owner MongoDB locking, keep Coolify's UI
+healthcheck-gated zero-downtime rolling updates disabled (or stop the old
+container before gating on the new container's readiness) to avoid deadlocking
+on the ownership lock.
 [Coolify Compose guide](https://coolify.io/docs/applications/builds/docker-compose).
 
 ### Coolify with a manually built image

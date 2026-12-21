@@ -435,3 +435,31 @@ async def test_pool_applies_saved_cooldown_before_first_download_lease(
         async with pool.lease(download=True, media=True) as client:
             assert isinstance(client, clients.Client)
             assert client.name == "storage-bot-654321"
+
+
+@pytest.mark.asyncio
+async def test_client_start_times_out_and_bounds_disconnect_cleanup(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(clients, "STARTUP_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(clients, "DISCONNECT_TIMEOUT_SECONDS", 0.05)
+    client = clients.Client(
+        name="storage-bot-123456",
+        settings=settings(tmp_path, STRING_SESSIONS=""),
+        bot_token="123456:token",
+    )
+    disconnect_called = False
+
+    async def hung_connect():
+        await asyncio.Event().wait()
+
+    async def hung_disconnect():
+        nonlocal disconnect_called
+        disconnect_called = True
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(client.native, "connect", hung_connect)
+    monkeypatch.setattr(client.native, "disconnect", hung_disconnect)
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(client.start(), 2)
+    assert disconnect_called

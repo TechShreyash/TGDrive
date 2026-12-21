@@ -1327,3 +1327,88 @@ async def test_mongo_protection_verify_lineage_enforces_replica_block_and_channe
     await protection.verify_lineage(store)
     verify_channel.assert_awaited_once()
     assert calls == ["check_upload_allowed"]
+
+
+@pytest.mark.asyncio
+async def test_startup_waits_for_mongodb_ownership_handoff(
+    tmp_path: Path, mongo_backend, monkeypatch, caplog
+) -> None:
+    from tgdrive.core import runtime as runtime_mod
+    from tgdrive.storage.mongo import OwnershipHeld
+
+    monkeypatch.setattr(runtime_mod, "OWNERSHIP_WAIT_SECONDS", 2.0)
+    monkeypatch.setattr(runtime_mod, "OWNERSHIP_RETRY_INTERVAL", 0.01)
+    attempts = 0
+
+    def acquire():
+        nonlocal attempts
+        attempts += 1
+        if attempts < 3:
+            raise OwnershipHeld("Another TGDrive installation owns this database.")
+
+    mongo_backend.acquire.side_effect = acquire
+    config = settings(tmp_path)
+    config.resolved_data_dir.mkdir(parents=True)
+    store = new_store(config.resolved_data_dir / "drive")
+    app_runtime = Runtime(config, pool=cast(ClientPool, FakePool()))
+    app_runtime.remote = cast(RemoteClient, FakeRemote())
+    monkeypatch.setattr(app_runtime.backup, "restore", AsyncMock(return_value=store))
+    monkeypatch.setattr(app_runtime.backup, "start", lambda _store: None)
+    monkeypatch.setattr(app_runtime.backup, "stop", AsyncMock())
+    monkeypatch.setattr(runtime_module, "build_bot_mode_client", lambda _settings: None)
+    with caplog.at_level("INFO", logger="tgdrive.core.runtime"):
+        await app_runtime.start()
+    try:
+        assert attempts == 3
+        assert app_runtime.ready
+        assert app_runtime._mongo_acquired
+        assert "waiting up to 2s for handoff" in caplog.text
+    finally:
+        await app_runtime.stop()
+
+
+@pytest.mark.asyncio
+async def test_startup_rejects_after_ownership_wait_expires(
+    tmp_path: Path, mongo_backend, monkeypatch
+) -> None:
+    from tgdrive.core import runtime as runtime_mod
+    from tgdrive.storage.mongo import OwnershipHeld
+
+    monkeypatch.setattr(runtime_mod, "OWNERSHIP_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(runtime_mod, "OWNERSHIP_RETRY_INTERVAL", 0.01)
+    mongo_backend.acquire.side_effect = OwnershipHeld(
+        "Another TGDrive installation owns this database."
+    )
+    app_runtime = Runtime(settings(tmp_path), pool=cast(ClientPool, FakePool()))
+    with pytest.raises(DatabaseUnavailable, match="Another TGDrive installation"):
+        await app_runtime.start()
+    assert not app_runtime.ready
+    assert not app_runtime._mongo_acquired
+    assert mongo_backend.acquire.call_count >= 2
+
+
+@pytest.mark.asyncio
+async def test_startup_cancels_cleanly_while_waiting_for_ownership(
+    tmp_path: Path, mongo_backend, monkeypatch
+) -> None:
+    from tgdrive.core import runtime as runtime_mod
+    from tgdrive.storage.mongo import OwnershipHeld
+
+    monkeypatch.setattr(runtime_mod, "OWNERSHIP_WAIT_SECONDS", 60.0)
+    monkeypatch.setattr(runtime_mod, "OWNERSHIP_RETRY_INTERVAL", 5.0)
+    waiting = asyncio.Event()
+
+    def acquire():
+        waiting.set()
+        raise OwnershipHeld("Another TGDrive installation owns this database.")
+
+    mongo_backend.acquire.side_effect = acquire
+    app_runtime = Runtime(settings(tmp_path), pool=cast(ClientPool, FakePool()))
+    task = asyncio.create_task(app_runtime.start())
+    await asyncio.wait_for(waiting.wait(), 2)
+    await asyncio.sleep(0.01)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 2)
+    assert not app_runtime.ready
+    assert not app_runtime._mongo_acquired

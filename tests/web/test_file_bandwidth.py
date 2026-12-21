@@ -1,6 +1,5 @@
 import asyncio
 import time
-from contextlib import suppress
 
 import pytest
 from starlette.responses import Response
@@ -197,16 +196,78 @@ async def test_disconnect_releases_same_open_file_and_body_iterator(tmp_path, sp
             await upstream.put({"type": "http.disconnect"})
 
     response = _LeasedStreamingResponse(body(), release=release)
-    with suppress(asyncio.CancelledError):
-        await asyncio.wait_for(
-            FileBandwidthMiddleware(response, bandwidth=limits)(
-                scope("/api/v1/replica/file", spec=spec), upstream.get, send
-            ),
-            3,
-        )
+    await asyncio.wait_for(
+        FileBandwidthMiddleware(response, bandwidth=limits)(
+            scope("/api/v1/replica/file", spec=spec), upstream.get, send
+        ),
+        3,
+    )
     assert closed.is_set()
     assert content.closed
     assert limits.upload.snapshot()["waiting"] == 0
+
+
+@pytest.mark.asyncio
+async def test_disconnect_before_response_returns_cleanly_without_error():
+    bandwidth = FileBandwidth()
+    counters = TrafficCounters()
+    upstream = asyncio.Queue()
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def thumbnail(_request_scope, _receive, _send):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    async def send(_message):
+        pass
+
+    app = TrafficMiddleware(
+        FileBandwidthMiddleware(thumbnail, bandwidth=bandwidth), counters
+    )
+    task = asyncio.create_task(app(scope("/api/v1/thumbnail"), upstream.get, send))
+    await asyncio.wait_for(started.wait(), 3)
+    await upstream.put({"type": "http.disconnect"})
+    await asyncio.wait_for(task, 3)
+    assert cancelled.is_set()
+    assert counters.errors == 0
+    assert counters.active == 0
+
+
+@pytest.mark.asyncio
+async def test_outer_cancellation_propagates_even_after_disconnect():
+    bandwidth = FileBandwidth()
+    upstream = asyncio.Queue()
+    in_cleanup = asyncio.Event()
+    release_cleanup = asyncio.Event()
+
+    async def handler(_request_scope, _receive, _send):
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            in_cleanup.set()
+            await release_cleanup.wait()
+            raise
+
+    async def send(_message):
+        pass
+
+    task = asyncio.create_task(
+        FileBandwidthMiddleware(handler, bandwidth=bandwidth)(
+            scope("/api/v1/thumbnail"), upstream.get, send
+        )
+    )
+    await asyncio.sleep(0)
+    await upstream.put({"type": "http.disconnect"})
+    await asyncio.wait_for(in_cleanup.wait(), 3)
+    task.cancel()
+    release_cleanup.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 3)
 
 
 @pytest.mark.asyncio

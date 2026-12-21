@@ -159,9 +159,17 @@ class FileBandwidthMiddleware:
             )
             if pump.done() and not disconnected.is_set():
                 await pump
-            if disconnected.is_set() and not application.done():
-                application.cancel()
-            await application
+            if disconnected.is_set():
+                if not application.done():
+                    application.cancel()
+                try:
+                    await application
+                except asyncio.CancelledError:
+                    current = asyncio.current_task()
+                    if current is not None and current.cancelling() > 0:
+                        raise
+            else:
+                await application
         finally:
             for task in (pump, closed, application):
                 task.cancel()
