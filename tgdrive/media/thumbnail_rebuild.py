@@ -778,6 +778,12 @@ class ThumbnailRebuild:
                     maximum=max_bytes,
                     **capacity,
                 )
+                if kind == "thumbnail":
+                    thumbs += 1
+                elif kind == "poster":
+                    posters += 1
+                else:
+                    storyboards += 1
             elif kind == "thumbnail":
                 await asyncio.to_thread(
                     covers.save,
@@ -797,12 +803,7 @@ class ThumbnailRebuild:
                 )
                 if stored != content:
                     raise SourceLimit("Thumbnail cache is full or unavailable")
-            if kind == "thumbnail":
                 thumbs += 1
-            elif kind == "poster":
-                posters += 1
-            else:
-                storyboards += 1
         if updates or new_failures:
             setter = getattr(store, "set_file_previews", None)
             if callable(setter):
