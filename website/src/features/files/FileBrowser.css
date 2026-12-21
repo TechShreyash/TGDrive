@@ -663,8 +663,6 @@
 }
 .file-grid > ul {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
-    gap: 11px;
     list-style: none;
     margin: 0;
     padding: 0;
@@ -809,10 +807,6 @@
 }
 @media (max-width: 720px),
     (max-width: 1000px) and (max-height: 600px) and (pointer: coarse) {
-    .file-grid > ul {
-        grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
-        gap: 10px;
-    }
     .file-grid .item-actions > summary,
     .file-grid .actions-cell > .icon-button {
         width: 44px;
@@ -1153,10 +1147,6 @@
 }
 
 /* Grid: card with an inset tinted tile, a small type icon beside the name. */
-.file-grid > ul {
-    grid-template-columns: repeat(auto-fill, minmax(184px, 1fr));
-    gap: 14px;
-}
 .file-grid-section {
     grid-column: 1 / -1;
     margin: 10px 0 -2px;
@@ -1443,10 +1433,6 @@
 
 @media (max-width: 720px),
     (max-width: 1000px) and (max-height: 600px) and (pointer: coarse) {
-    .file-grid > ul {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 10px;
-    }
     .file-grid .file-tile-preview {
         margin: 5px 5px 0;
     }
@@ -1753,10 +1739,6 @@
     }
     .file-filter-chip svg {
         display: none;
-    }
-    .file-skeleton[data-layout="grid"] {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 10px;
     }
     .skeleton-block {
         height: 112px;

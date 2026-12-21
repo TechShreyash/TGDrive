@@ -16,6 +16,8 @@ See the [owner approval rules](../AGENTS.md#owner-approval-rules).
 - [Prepare the source release](#prepare-the-source-release)
 - [Verify a downloaded source archive](#verify-a-downloaded-source-archive)
 - [Fresh-install smoke checks](#fresh-install-smoke-checks)
+- [Owner-run device checklist](#owner-run-device-checklist)
+- [Upgrade notes](#upgrade-notes)
 
 ## Choose the deployment
 
@@ -181,3 +183,47 @@ Coolify, DNS/TLS, every codec/device or sustained throughput. Record what was ac
 procedure is not a claim that publication or all live checks have occurred.
 
 </details>
+
+## Owner-run device checklist
+
+Automated Chromium tests cannot verify real mobile feel, Safari quirks, or
+assistive speech output. Before promoting a release to `main`, check these on
+physical devices:
+
+- [ ] **Physical phone input:** tap, scroll, swipe, and long-press actions in
+  List and Grid views (including **Move**, selection mode, and action menus) on
+  a real phone; confirm touch targets feel responsive and do not accidentally
+  trigger scrolling or navigation.
+- [ ] **iOS Safari:** open **My Files**, switch List/Grid, play a video with a
+  **Poster** and **Storyboard**, open a PDF, and verify scrolling, safe-area
+  insets, modals, and the mobile navigation drawer.
+- [ ] **Software keyboards:** open search, **Rename**, inline **New Folder** in
+  **Move** / **Bot Mode**, and password prompts; confirm the on-screen keyboard
+  does not obscure the active input or submit button and dismisses cleanly.
+- [ ] **Screen-reader speech:** verify spoken labels and announcements with
+  VoiceOver (iOS/macOS) or TalkBack (Android) for file rows/tiles, selection
+  state, **Move** / **New Folder**, viewer controls, and regeneration progress
+  status.
+
+## Upgrade notes
+
+### Upgrading to v2.3
+
+TGDrive v2.3 stores **Thumbnails**, **Posters**, and **Storyboards** as
+encrypted Telegram documents (copied to the **Channel Replica** when enabled)
+and serves them from a shared **512 MiB disk LRU cache** with zero live
+rendering on tile requests.
+
+- **No automatic backfill on upgrade:** to avoid surprise bandwidth spikes,
+  existing v2.2 files keep showing their current disk cache, format icon, or
+  timestamp until you choose to regenerate them.
+- **Manual regeneration:** when ready, open **Settings → Cache → Thumbnails,
+  posters, and storyboards**, choose **Regenerate thumbnails, posters, and
+  storyboards**, pick **Missing or failed only** *(default)* to fill gaps or
+  **Everything (force)** to replace all assets, and click **Start
+  regeneration**. You can **Pause**, **Resume**, or **Cancel rebuild** at any
+  time.
+- **Bot-mode retention:** bots cannot delete replaced Telegram documents, so
+  forced regeneration only updates which document the catalog points to.
+- **Encrypted uploads:** encrypted uploads no longer fall back to Telegram's
+  built-in message thumbnail.
