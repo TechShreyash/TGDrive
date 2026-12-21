@@ -1,3 +1,190 @@
+/* Drained base dialog, folder-picker, and choice field rules from app/style.css. */
+
+.modal {
+    border: 0;
+    background: var(--surface);
+    color: var(--ink);
+    border-radius: 16px;
+    width: 480px;
+    max-width: calc(100vw - 32px);
+    max-height: calc(100dvh - 40px);
+    padding: 26px;
+    box-shadow: var(--dialog-shadow);
+    overflow: auto;
+}
+.modal::backdrop {
+    background: var(--scrim);
+}
+.modal-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 18px;
+}
+.modal-header h2 {
+    font-size: 20px;
+    margin: 5px 0;
+    overflow-wrap: anywhere;
+}
+.modal-header .icon-button {
+    margin: -4px -7px 0 0;
+}
+.modal p {
+    font-size: 13px;
+}
+.modal > p {
+    margin-bottom: 18px;
+}
+.dialog-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+    margin-top: 24px;
+}
+
+.folder-picker {
+    min-height: 88px;
+    max-height: min(230px, 32dvh);
+    overflow: auto;
+    margin: 12px 0 20px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 6px;
+}
+.folder-picker > button {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    text-align: left;
+    padding: 12px;
+    border-radius: 6px;
+}
+.folder-picker > button:hover {
+    background: var(--selected);
+}
+.folder-picker > button span {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.folder-picker > p {
+    padding: 20px 10px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.move-breadcrumbs {
+    display: flex;
+    flex-wrap: wrap;
+    max-height: 100px;
+    overflow: auto;
+}
+.move-breadcrumbs .text-button {
+    font-size: 12px;
+    padding: 5px;
+}
+.modal-wide {
+    width: 850px;
+}
+
+.share-expiry-options {
+    border: 0;
+    padding: 0;
+    margin: 20px 0;
+    min-width: 0;
+}
+.share-expiry-options legend {
+    padding: 0;
+    margin-bottom: 10px;
+    font-weight: 500;
+}
+.share-expiry-options > div {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+}
+.share-expiry-options button {
+    padding: 9px 4px;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    color: var(--ink);
+    border-radius: 8px;
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+}
+.share-expiry-options button:hover {
+    background: var(--hover);
+}
+.share-expiry-options button[aria-pressed="true"] {
+    border-color: var(--action);
+    background: var(--selected);
+    color: var(--on-action-soft);
+}
+
+/* Shared compact choice fields use the same themed, explicit controls. */
+.dialog-choice-options {
+    border: 0;
+    padding: 0;
+    margin: 20px 0;
+    min-width: 0;
+}
+.dialog-choice-options legend {
+    padding: 0;
+    margin-bottom: 10px;
+    font-weight: 500;
+}
+.dialog-choice-options > div {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+}
+.dialog-choice-options button {
+    min-height: 42px;
+    padding: 9px 12px;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    color: var(--ink);
+    border-radius: 8px;
+    font: inherit;
+    cursor: pointer;
+}
+.dialog-choice-options button:hover {
+    background: var(--hover);
+}
+.dialog-choice-options button[aria-pressed="true"] {
+    border-color: var(--action);
+    background: var(--selected);
+    color: var(--on-action-soft);
+}
+.dialog-choice-options p {
+    margin: 8px 0 0;
+    font-size: 12px;
+}
+
+@media (max-width: 720px),
+    (max-width: 1000px) and (max-height: 600px) and (pointer: coarse) {
+    .modal {
+        padding: 22px;
+        max-width: calc(100vw - 24px);
+    }
+    .modal-header h2 {
+        font-size: 18px;
+    }
+    .modal .dialog-actions {
+        gap: 8px;
+    }
+    .dialog-actions .primary-button,
+    .dialog-actions .secondary-button,
+    .dialog-actions .danger-button {
+        font-size: 12px;
+        padding: 10px 12px;
+    }
+}
+
 /*
  * Dialogs and notifications: icon-tile header, 46px fields with a soft focus
  * ring, quiet secondary actions, phone bottom sheets and status toasts.

@@ -1,3 +1,952 @@
+/* Drained base transfer panel and overview rules from app/style.css.
+ * Exact properties overridden by shared/refresh.css are omitted to preserve cascade. */
+
+.transfer-center {
+    position: fixed;
+    bottom: 20px;
+    right: 28px;
+    width: 408px;
+    max-width: calc(100vw - 32px);
+    background: var(--surface);
+    border-radius: 12px;
+    box-shadow: 0 6px 32px #18243b26;
+    z-index: 25;
+    overflow: hidden;
+}
+.transfer-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 12px 12px 12px 16px;
+    background: var(--hover);
+}
+.transfer-heading h2 {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    margin: 0;
+    font-size: 13px;
+}
+.transfer-heading .inline-actions {
+    gap: 0;
+}
+.transfer-heading .text-button {
+    font-size: 11px;
+    padding: 6px;
+}
+.transfer-heading .icon-button {
+    width: 29px;
+    height: 32px;
+}
+.transfer-list {
+    max-height: 360px;
+    overflow: auto;
+}
+.transfer-item {
+    display: flex;
+    gap: 12px;
+    padding: 16px 15px;
+    border-bottom: 1px solid var(--line-subtle);
+    align-items: flex-start;
+}
+.transfer-state-icon {
+    width: 22px;
+    color: var(--action);
+    padding-top: 1px;
+}
+.transfer-copy {
+    min-width: 0;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+.transfer-item-title {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+}
+.transfer-item-title .transfer-item-name {
+    flex: 1;
+    min-width: 0;
+}
+.transfer-item-title .transfer-batch-percent {
+    flex-shrink: 0;
+}
+.transfer-item-name {
+    font-size: 12px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-weight: 600;
+}
+.transfer-phase,
+.transfer-bytes {
+    font-size: 11px;
+    color: var(--muted);
+}
+.transfer-bytes {
+    font-variant-numeric: tabular-nums;
+}
+.transfer-error {
+    font-size: 11px;
+    color: var(--danger);
+    overflow-wrap: anywhere;
+}
+.transfer-item-actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+}
+.transfer-item-actions .text-button {
+    font-size: 11px;
+    padding: 5px;
+    white-space: normal;
+}
+.transfer-item-actions .icon-button {
+    width: 28px;
+    height: 30px;
+}
+.transfer-footer {
+    display: flex;
+    justify-content: flex-end;
+    padding: 4px 12px;
+    border-top: 1px solid var(--line-subtle);
+}
+.transfer-footer .text-button {
+    min-height: 36px;
+    font-size: 12px;
+}
+.transfer-help {
+    margin: 0;
+    padding: 12px 16px;
+    font-size: 10px;
+    color: var(--muted);
+    background: var(--canvas);
+}
+.transfer-page {
+    position: static;
+    width: 100%;
+    max-width: none;
+    box-shadow: none;
+    border: 1px solid var(--line);
+    margin-top: 20px;
+}
+.transfer-page .transfer-list {
+    max-height: none;
+}
+.transfer-page .transfer-item-name {
+    font-size: 13px;
+}
+.transfer-page .transfer-help {
+    font-size: 12px;
+}
+.transfer-item[data-status="completed"] .transfer-state-icon {
+    color: var(--success);
+}
+.transfer-item[data-status="error"] .transfer-state-icon {
+    color: var(--danger);
+}
+
+.transfer-metrics {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 3px 10px;
+    color: var(--muted);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+}
+
+.transfer-batch + .transfer-batch {
+    border-top: 1px solid var(--line);
+}
+.transfer-batch-summary {
+    padding: 16px;
+}
+.transfer-batch-title {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+.transfer-batch-title .transfer-state-icon {
+    display: flex;
+    flex-shrink: 0;
+    padding: 0;
+}
+.transfer-batch-name {
+    flex: 1;
+    min-width: 0;
+    font-size: 13px;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.transfer-batch-percent {
+    color: var(--muted);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+}
+.transfer-batch-status {
+    margin: 8px 0 10px;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.6;
+}
+.transfer-batch-summary > progress {
+    display: block;
+    width: 100%;
+    margin: 0 0 10px;
+    height: 6px;
+}
+.transfer-batch-metrics {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 3px 12px;
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 1.6;
+    font-variant-numeric: tabular-nums;
+}
+.transfer-batch-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 12px;
+    margin-top: 8px;
+}
+.transfer-batch-actions .text-button {
+    min-height: 40px;
+    padding: 6px 0;
+    font-size: 12px;
+}
+.transfer-batch-toggle {
+    margin-inline-end: auto;
+}
+.transfer-batch-files {
+    border-top: 1px solid var(--line);
+}
+.transfer-files-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 16px;
+    background: var(--canvas);
+    color: var(--muted);
+    font-size: 11px;
+}
+
+.transfer-filters {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    overflow-x: auto;
+    overscroll-behavior-inline: contain;
+    scrollbar-width: none;
+}
+.transfer-filters button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    flex-shrink: 0;
+    white-space: nowrap;
+}
+.transfer-filters button span {
+    font-variant-numeric: tabular-nums;
+    opacity: 0.85;
+}
+
+.transfer-relative-path {
+    color: var(--muted);
+    font-size: 11px;
+    overflow-wrap: anywhere;
+}
+.transfer-no-files {
+    margin: 0;
+    padding: 20px 16px;
+    color: var(--muted);
+    font-size: 12px;
+}
+.transfer-show-more {
+    width: 100%;
+    min-height: 44px;
+    padding: 10px 16px;
+    font-size: 12px;
+}
+.transfer-notice {
+    margin: 0;
+    padding: 12px 16px;
+    color: var(--ink);
+    background: var(--selected);
+    font-size: 12px;
+    line-height: 1.6;
+}
+.transfer-storage-warning {
+    display: block;
+    margin-top: 8px;
+    color: var(--danger);
+}
+.transfer-batch[data-status="attention"]
+    > .transfer-batch-summary
+    .transfer-state-icon {
+    color: var(--danger);
+}
+.transfer-batch[data-status="finished"]
+    > .transfer-batch-summary
+    .transfer-state-icon {
+    color: var(--success);
+}
+.transfer-page .transfer-batch-summary {
+    padding: 20px;
+}
+.transfer-page .transfer-batch-name {
+    font-size: 15px;
+}
+.transfer-page .transfer-batch-status,
+.transfer-page .transfer-batch-metrics {
+    font-size: 13px;
+}
+
+/* Transfer overview: compact rows, separated by the work that needs attention. */
+.transfer-center.transfer-page {
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    margin-top: 12px;
+    overflow: visible;
+}
+.transfer-category + .transfer-category {
+    margin-top: 16px;
+}
+.transfer-category-title {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    margin: 0;
+    padding: 10px 16px 8px;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 500;
+}
+.transfer-category-title > span {
+    font-variant-numeric: tabular-nums;
+}
+.transfer-page .transfer-category-title {
+    color: var(--ink);
+}
+.transfer-page .transfer-category-title > span {
+    color: var(--muted);
+    font-size: 12px;
+}
+.transfer-center .transfer-item {
+    gap: 10px;
+    padding: 12px 16px;
+}
+.transfer-page .transfer-item {
+    padding: 12px 8px;
+}
+.transfer-center .transfer-copy {
+    gap: 4px;
+}
+.transfer-center .transfer-item-name {
+    font-weight: 500;
+}
+.transfer-location {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+    color: var(--muted);
+}
+.transfer-row-details {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 14px;
+}
+.transfer-row-details .transfer-metrics {
+    display: contents;
+}
+.transfer-center .transfer-copy > progress {
+    margin: 3px 0;
+}
+.transfer-center .transfer-item[data-status="cancelled"] .transfer-state-icon {
+    color: var(--muted);
+}
+.transfer-center .transfer-batch-summary {
+    padding: 12px 16px;
+}
+.transfer-page .transfer-batch-summary {
+    padding: 12px 8px;
+}
+.transfer-center .transfer-batch-status,
+.transfer-center .transfer-batch-metrics {
+    margin-block: 5px;
+}
+.transfer-center .transfer-batch-summary > progress {
+    margin-block: 6px;
+}
+.transfer-center .transfer-batch-actions {
+    margin-top: 6px;
+}
+.transfer-category .transfer-item:last-child,
+.transfer-category .transfer-batch:last-child {
+    border-bottom: 0;
+}
+.transfer-page .transfer-item-name {
+    font-size: 13px;
+}
+.transfer-page .transfer-location,
+.transfer-page .transfer-bytes,
+.transfer-page .transfer-history-time,
+.transfer-page .transfer-phase {
+    font-size: 12px;
+}
+.transfer-category-title[hidden] {
+    display: none;
+}
+/* Use the transfer area's width, including inside expanded upload batches. */
+.transfer-page {
+    container-type: inline-size;
+}
+.transfer-page .transfer-relative-path,
+.transfer-page .transfer-history-time {
+    min-width: 0;
+}
+@container (min-width: 600px) {
+    .transfer-page .transfer-copy {
+        display: grid;
+        grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+        align-items: center;
+        column-gap: 20px;
+        row-gap: 4px;
+    }
+    .transfer-page .transfer-item-title {
+        grid-column: 1;
+        grid-row: 1;
+        min-width: 0;
+    }
+    .transfer-page .transfer-location {
+        grid-column: 2;
+        grid-row: 1;
+        min-width: 0;
+    }
+    .transfer-page
+        .transfer-copy:not(:has(.transfer-location))
+        > .transfer-item-title {
+        grid-column: 1 / -1;
+    }
+    .transfer-page .transfer-row-details,
+    .transfer-page .transfer-phase,
+    .transfer-page .transfer-copy > progress,
+    .transfer-page .transfer-error,
+    .transfer-page .transfer-relative-path {
+        grid-column: 1 / -1;
+        min-width: 0;
+    }
+    .transfer-page .transfer-row-details {
+        margin-top: 0;
+    }
+}
+@container (min-width: 900px) {
+    .transfer-page .transfer-item {
+        display: grid;
+        padding-block: 10px;
+        min-height: 48px;
+    }
+    .transfer-page .transfer-copy {
+        grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) 110px 160px;
+        min-height: 28px;
+    }
+    .transfer-page
+        .transfer-copy:not(:has(.transfer-location))
+        > .transfer-item-title {
+        grid-column: 1 / 3;
+    }
+    .transfer-page .transfer-row-details {
+        display: contents;
+    }
+    .transfer-page .transfer-row-details > .transfer-bytes {
+        grid-column: 3;
+        grid-row: 1;
+        text-align: end;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    .transfer-page .transfer-history-time {
+        grid-column: 4;
+        grid-row: 1;
+        text-align: end;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    .transfer-page .transfer-phase {
+        grid-column: 1;
+        grid-row: 2;
+    }
+    .transfer-page .transfer-row-details .transfer-metrics {
+        display: flex;
+        grid-column: 2 / -1;
+        grid-row: 2;
+        flex-wrap: wrap;
+        min-width: 0;
+    }
+    .transfer-page .transfer-copy > progress {
+        grid-row: 3;
+    }
+    .transfer-page .transfer-item-actions {
+        width: auto;
+        max-width: none;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+    }
+}
+
+.transfer-recovery {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 14px;
+    min-width: 0;
+    padding-block: 3px;
+}
+.transfer-recovery-message {
+    color: var(--muted);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+}
+.transfer-recovery .transfer-recovery-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    flex-shrink: 0;
+    min-height: 34px;
+    padding: 6px 11px;
+    font-size: 12px;
+    line-height: 18px;
+    border-radius: 8px;
+    white-space: nowrap;
+}
+@container (min-width: 600px) {
+    .transfer-page .transfer-recovery {
+        grid-column: 1 / -1;
+    }
+}
+@container (min-width: 900px) {
+    .transfer-page .transfer-recovery {
+        grid-row: 2;
+    }
+}
+
+.transfer-verification {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+.transfer-verification .spinner {
+    width: 13px;
+    height: 13px;
+    flex-shrink: 0;
+}
+
+/* Batch headers use the same compact rhythm as individual transfers. */
+.transfer-center .transfer-batch-summary {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: 12px;
+    row-gap: 4px;
+    min-width: 0;
+}
+.transfer-batch-title {
+    grid-column: 1;
+    grid-row: 1;
+    min-width: 0;
+    gap: 8px;
+}
+.transfer-center .transfer-batch-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-start;
+    flex: 1;
+    min-width: 0;
+    min-height: 28px;
+    gap: 6px;
+    padding: 0;
+    margin: 0;
+    text-align: start;
+}
+.transfer-batch-toggle > svg {
+    flex-shrink: 0;
+    color: var(--muted);
+}
+.transfer-center .transfer-batch-name {
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 20px;
+}
+.transfer-batch-count {
+    flex-shrink: 0;
+    white-space: nowrap;
+    color: var(--muted);
+    font-size: 11px;
+}
+.transfer-batch-location {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    padding-inline-start: 30px;
+    min-width: 0;
+    color: var(--muted);
+    font-size: 11px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.transfer-center .transfer-batch-metrics {
+    grid-column: 1;
+    grid-row: 3;
+    min-width: 0;
+    padding-inline-start: 30px;
+    margin: 0;
+}
+.transfer-batch-throughput {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    min-width: 0;
+}
+.transfer-batch-size {
+    font-variant-numeric: tabular-nums;
+}
+.transfer-batch-time {
+    grid-column: 2;
+    grid-row: 3;
+    min-width: 0;
+    color: var(--muted);
+    font-size: 11px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-align: end;
+}
+.transfer-center .transfer-batch-status {
+    grid-column: 1 / -1;
+    grid-row: 4;
+    margin: 0;
+    padding-inline-start: 30px;
+    font-size: 11px;
+    line-height: 1.5;
+}
+.transfer-center .transfer-batch-summary > progress {
+    grid-column: 1 / -1;
+    grid-row: 5;
+    margin: 3px 0 3px 30px;
+    width: calc(100% - 30px);
+}
+.transfer-center .transfer-batch-actions {
+    grid-column: 1 / -1;
+    grid-row: 6;
+    margin: 0;
+    padding-inline-start: 30px;
+}
+.transfer-batch-locate,
+.transfer-batch-cancel {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: end;
+}
+.transfer-batch[data-cancelled="true"]
+    > .transfer-batch-summary
+    .transfer-state-icon {
+    color: var(--muted);
+}
+.transfer-batch-files {
+    margin: 0 0 8px 22px;
+    border-top: 0;
+    border-inline-start: 1px solid var(--line-subtle);
+}
+.transfer-files-toolbar {
+    background: transparent;
+    padding-block: 6px;
+}
+.transfer-batch + .transfer-batch {
+    border-top-color: var(--line-subtle);
+}
+.transfer-page .transfer-batch {
+    border-bottom: 1px solid var(--line-subtle);
+}
+.transfer-page .transfer-batch + .transfer-batch {
+    border-top: 0;
+}
+@container (min-width: 900px) {
+    .transfer-page .transfer-batch-summary {
+        grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) 110px 160px 96px;
+        padding-block: 10px;
+        column-gap: 20px;
+        min-height: 48px;
+    }
+    .transfer-page .transfer-batch-location {
+        grid-column: 2;
+        grid-row: 1;
+        padding: 0;
+        font-size: 12px;
+    }
+    .transfer-page .transfer-batch-metrics {
+        display: contents;
+    }
+    .transfer-page .transfer-batch-size {
+        grid-column: 3;
+        grid-row: 1;
+        font-size: 12px;
+        text-align: end;
+        white-space: nowrap;
+    }
+    .transfer-page .transfer-batch-time {
+        grid-column: 4;
+        grid-row: 1;
+        font-size: 12px;
+    }
+    .transfer-page .transfer-batch-locate,
+    .transfer-page .transfer-batch-cancel {
+        grid-column: 5;
+        grid-row: 1;
+    }
+    .transfer-page .transfer-batch-status {
+        grid-column: 1;
+        grid-row: 2;
+        padding-inline-start: 30px;
+        font-size: 12px;
+    }
+    .transfer-page .transfer-batch-throughput {
+        grid-column: 2 / 5;
+        grid-row: 2;
+        font-size: 12px;
+    }
+    .transfer-page .transfer-batch-actions {
+        grid-row: 3;
+    }
+    .transfer-page .transfer-batch-summary > progress {
+        grid-row: 4;
+    }
+}
+@media (max-width: 480px) {
+    .transfer-batch-files {
+        margin-inline-start: 12px;
+    }
+    .transfer-center .transfer-batch-summary {
+        column-gap: 8px;
+    }
+    .transfer-batch-time {
+        white-space: normal;
+        overflow-wrap: anywhere;
+        max-width: 150px;
+    }
+}
+
+@container (min-width: 900px) {
+    .transfer-page
+        .transfer-batch:not([data-status="finished"])
+        .transfer-batch-size {
+        grid-column: 3 / 5;
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+}
+
+/* Disclosure is one stable target; navigation is a separate row action. */
+.transfer-center .transfer-batch-toggle {
+    border: 0;
+    background: transparent;
+    color: var(--ink);
+    border-radius: 6px;
+    font: inherit;
+    cursor: pointer;
+    padding: 4px 0;
+    min-height: 36px;
+    gap: 8px;
+}
+.transfer-batch-toggle:focus-visible {
+    outline: 2px solid var(--action);
+    outline-offset: 3px;
+}
+.transfer-batch-toggle .transfer-batch-name {
+    flex: 0 1 auto;
+    color: var(--ink);
+}
+.transfer-group-icon {
+    display: inline-flex;
+    flex-shrink: 0;
+    color: var(--icon);
+}
+.transfer-center .transfer-batch-summary:has(.transfer-batch-toggle:hover) {
+    background: var(--hover);
+}
+.transfer-batch[data-expanded="true"] > .transfer-batch-summary {
+    background: var(--surface-subtle);
+}
+.transfer-batch-files {
+    margin-inline-start: 28px;
+}
+.transfer-center .transfer-child {
+    padding-block: 8px;
+}
+@container (min-width:600px) {
+    .transfer-page .transfer-child .transfer-copy {
+        grid-template-columns: minmax(0, 1fr) 110px;
+    }
+    .transfer-page .transfer-child .transfer-item-title,
+    .transfer-page
+        .transfer-child
+        .transfer-copy:not(:has(.transfer-location))
+        > .transfer-item-title {
+        grid-column: 1;
+        grid-row: 1;
+    }
+    .transfer-page .transfer-child .transfer-location {
+        grid-column: 1;
+        grid-row: 2;
+    }
+    .transfer-page .transfer-child .transfer-phase {
+        grid-column: 1;
+        grid-row: 2;
+    }
+    .transfer-page
+        .transfer-child
+        .transfer-copy:has(.transfer-phase)
+        .transfer-location {
+        grid-row: 3;
+    }
+    .transfer-page .transfer-child .transfer-row-details {
+        display: contents;
+    }
+    .transfer-page .transfer-child .transfer-row-details > .transfer-bytes {
+        grid-column: 2;
+        grid-row: 1;
+        text-align: end;
+    }
+    .transfer-page .transfer-child .transfer-row-details .transfer-metrics {
+        display: flex;
+        grid-column: 1 / -1;
+        grid-row: 4;
+    }
+    .transfer-page .transfer-child .transfer-copy > progress {
+        grid-column: 1 / -1;
+        grid-row: 5;
+    }
+}
+@media (max-width: 720px),
+    (max-width: 1000px) and (max-height: 600px) and (pointer: coarse) {
+    .transfer-center .transfer-batch-toggle {
+        min-height: 44px;
+    }
+    .transfer-batch-files {
+        margin-inline-start: 14px;
+    }
+}
+
+@media (max-width: 720px),
+    (max-width: 1000px) and (max-height: 600px) and (pointer: coarse) {
+    .transfer-center {
+        bottom: 80px;
+        right: 14px;
+        max-width: calc(100vw - 28px);
+        width: 370px;
+    }
+    .transfer-list {
+        max-height: 240px;
+    }
+    .transfer-page {
+        width: 100%;
+        max-width: 100%;
+        margin-top: 15px;
+    }
+    .transfer-page .transfer-list {
+        max-height: none;
+    }
+    .transfer-heading {
+        padding: 10px 10px 10px 13px;
+    }
+    .transfer-heading h2 {
+        font-size: 12px;
+    }
+    .transfer-item {
+        padding: 13px 12px;
+        gap: 9px;
+    }
+    .transfer-help {
+        font-size: 10px;
+    }
+    .transfer-center .text-button {
+        min-height: 32px;
+    }
+    .transfer-metrics {
+        font-size: 11px;
+    }
+    .transfer-heading .icon-button {
+        width: 40px;
+        height: 40px;
+    }
+    .transfer-heading .text-button {
+        min-height: 40px;
+    }
+    .transfer-batch-summary,
+    .transfer-page .transfer-batch-summary {
+        padding: 14px;
+    }
+    .transfer-batch-actions .text-button {
+        min-height: 44px;
+    }
+    .transfer-item-actions .icon-button {
+        min-width: 40px;
+        min-height: 40px;
+    }
+    .transfer-filters button {
+        min-height: 44px;
+    }
+    .transfer-item-actions .icon-button,
+    .transfer-batch-locate,
+    .transfer-batch-cancel {
+        min-width: 44px;
+        min-height: 44px;
+    }
+    .transfer-item-actions {
+        flex-wrap: wrap;
+        justify-content: flex-end;
+        max-width: 88px;
+    }
+    .transfer-center .text-button {
+        min-height: 44px;
+    }
+}
+@media (max-width: 480px) {
+    .transfer-row-details {
+        gap: 4px 10px;
+    }
+    .transfer-page .transfer-item {
+        gap: 8px;
+    }
+    .transfer-page .transfer-item-actions {
+        flex-wrap: wrap;
+        max-width: 68px;
+    }
+    .transfer-batch-files {
+        margin-inline-start: 12px;
+    }
+    .transfer-center .transfer-batch-summary {
+        column-gap: 8px;
+    }
+    .transfer-batch-time {
+        white-space: normal;
+        overflow-wrap: anywhere;
+        max-width: 150px;
+    }
+}
+
 .transfer-center .transfer-bytes,
 .transfer-center .transfer-batch-percent,
 .transfer-center .transfer-metrics {

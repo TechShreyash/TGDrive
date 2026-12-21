@@ -1,3 +1,289 @@
+/* Drained base file browser, table, and action-menu rules from app/style.css.
+ * Exact properties overridden by shared/refresh.css are omitted to preserve cascade. */
+.file-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 8px;
+    min-height: 44px;
+    border-bottom: 1px solid var(--line);
+    font-size: 12px;
+    color: var(--muted);
+    padding: 0 0 8px;
+}
+.file-toolbar > span:first-child {
+    margin-inline-end: auto;
+}
+.selection-count {
+    font-weight: 600;
+}
+.toolbar-divider {
+    height: 20px;
+    width: 1px;
+    margin: 0 6px;
+}
+.file-table {
+    border-collapse: collapse;
+    width: 100%;
+    table-layout: fixed;
+}
+.file-table th {
+    text-align: left;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 500;
+    height: 36px;
+    border-bottom: 1px solid var(--line);
+}
+.file-table td {
+    height: 48px;
+    border-bottom: 1px solid var(--line-subtle);
+    font-size: 13px;
+}
+.file-table tr:hover td {
+    background: var(--canvas);
+}
+.file-table tr.selected td {
+    background: var(--selected);
+}
+.checkbox-cell {
+    width: 40px;
+    text-align: center !important;
+}
+.checkbox-cell input {
+    vertical-align: middle;
+}
+.name-cell {
+    position: relative;
+    padding: 0 12px 0 0;
+}
+.file-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--icon);
+    width: 32px;
+    height: 32px;
+    flex-shrink: 0;
+    vertical-align: middle;
+}
+.folder-icon {
+    color: var(--icon);
+}
+.file-name {
+    display: inline-block;
+    text-align: left;
+    font-size: 13px;
+    max-width: calc(100% - 38px);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    vertical-align: middle;
+    padding: 14px 5px;
+    color: var(--ink);
+    font-weight: 500;
+}
+.file-name:hover {
+    color: var(--ink);
+}
+.file-name:disabled {
+    opacity: 1;
+    cursor: default;
+}
+.file-name:disabled:hover {
+    text-decoration: none;
+    color: inherit;
+}
+.date-cell {
+    width: 128px;
+    color: var(--muted);
+}
+.size-cell {
+    width: 96px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+}
+.actions-cell {
+    width: 40px;
+    text-align: right;
+}
+.item-actions {
+    position: relative;
+    display: inline-block;
+}
+.item-actions summary {
+    list-style: none;
+    cursor: pointer;
+}
+.item-actions summary::-webkit-details-marker {
+    display: none;
+}
+.item-actions[open] summary {
+    background: var(--selected);
+}
+.action-menu {
+    position: fixed;
+    top: 134px;
+    left: 20px;
+    z-index: 41;
+    width: 224px;
+    max-width: calc(100vw - 24px);
+    color: var(--ink);
+}
+.action-menu:not([popover]) {
+    position: absolute;
+    right: 0;
+    left: auto;
+    top: 38px;
+}
+.action-menu button,
+.action-menu a {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    text-align: left;
+}
+.file-row:nth-last-child(-n + 3) .action-menu:not([popover]) {
+    top: auto;
+    bottom: 38px;
+}
+.file-row {
+    user-select: none;
+}
+.file-row .item-name-button {
+    font-size: 13px;
+    font-weight: 500;
+}
+.file-table tr.selected:hover td {
+    background: var(--selected-hover);
+}
+.file-icon[data-extension="pdf"] {
+    color: var(--file-pdf);
+}
+.file-icon:is(
+    [data-extension="jpg"],
+    [data-extension="png"],
+    [data-extension="webp"],
+    [data-extension="svg"],
+    [data-extension="jpeg"]
+) {
+    color: var(--file-image);
+}
+.file-icon:is(
+    [data-extension="mp4"],
+    [data-extension="mkv"],
+    [data-extension="webm"]
+) {
+    color: var(--file-video);
+}
+.file-icon:is(
+    [data-extension="doc"],
+    [data-extension="docx"],
+    [data-extension="txt"],
+    [data-extension="md"]
+) {
+    color: var(--file-document);
+}
+
+.file-checkbox-target {
+    margin: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+}
+
+.file-star-indicator {
+    flex: 0 0 auto;
+    color: var(--action);
+}
+.file-tile-format {
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 500;
+    letter-spacing: 0.02em;
+}
+.file-tile-preview:has(.file-tile-format) {
+    flex-direction: column;
+    gap: 8px;
+}
+@media (max-width: 1050px) {
+    .date-cell {
+        width: 120px;
+    }
+    .size-cell {
+        width: 75px;
+    }
+}
+@media (max-width: 720px),
+    (max-width: 1000px) and (max-height: 600px) and (pointer: coarse) {
+    .file-toolbar {
+        font-size: 12px;
+        flex-wrap: wrap;
+    }
+    .file-toolbar .text-button {
+        font-size: 12px;
+        padding: 7px;
+    }
+    .file-table .date-cell {
+        display: none;
+    }
+    .file-table .size-cell {
+        width: 64px;
+        font-size: 11px;
+    }
+    .checkbox-cell {
+        width: 30px;
+    }
+    .file-table th {
+        font-size: 10px;
+    }
+    .file-table td {
+        height: 60px;
+    }
+    .name-cell {
+        padding-right: 2px;
+    }
+    .file-icon {
+        width: 32px;
+    }
+    .file-icon svg {
+        width: 20px;
+    }
+    .file-name {
+        font-size: 13px;
+        max-width: calc(100% - 36px);
+        padding: 18px 3px;
+    }
+    .actions-cell {
+        width: 32px;
+    }
+    .actions-cell .icon-button {
+        width: 30px;
+        height: 36px;
+    }
+    .file-table .size-cell {
+        width: 76px;
+    }
+    .file-sort-trigger,
+    .file-sort-menu button {
+        min-height: 44px;
+    }
+    .column-sort-button {
+        min-width: 44px;
+    }
+    .file-selection-slot:has(input) {
+        flex-basis: 44px;
+        width: 44px;
+        height: 44px;
+    }
+    .file-checkbox-target {
+        min-width: 44px;
+        min-height: 44px;
+    }
+}
+
 .workspace.file-workspace {
     display: flex;
     flex-direction: column;

@@ -18,6 +18,14 @@ Playback of the uploaded video at its stored resolution using the uploaded bytes
 Creating a playback rendition by encoding the video or audio in a different
 format. Tracked for a future release in [issue #98](https://github.com/TechShreyash/TGDrive/issues/98).
 
+**Thumbnail**:
+The small preview image TGDrive generates for a file and stores in Telegram, shown in Grid, List and search.
+_Avoid_: Cover, preview image
+
+**Poster**:
+The large frame TGDrive generates for a video and stores in Telegram, shown in the player before playback starts. A video has both a **Thumbnail** and a **Poster**.
+_Avoid_: Cover, video thumbnail
+
 ## Recovery and admission
 
 **Primary Backup**:

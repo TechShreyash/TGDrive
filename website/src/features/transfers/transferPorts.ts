@@ -57,7 +57,25 @@ export interface DeviceLockPort {
     ): Promise<T>;
 }
 
+export interface RecoveryStoragePort {
+    readonly length: number;
+    key(index: number): string | null;
+    getItem(key: string): string | null;
+    setItem(key: string, value: string): void;
+    removeItem(key: string): void;
+}
+
 export const defaultTransferApiPort: TransferApiPort = api;
+
+export const defaultRecoveryStoragePort: RecoveryStoragePort = {
+    get length() {
+        return localStorage.length;
+    },
+    key: (index) => localStorage.key(index),
+    getItem: (key) => localStorage.getItem(key),
+    setItem: (key, value) => localStorage.setItem(key, value),
+    removeItem: (key) => localStorage.removeItem(key),
+};
 
 export const defaultDeviceLockPort: DeviceLockPort = {
     available: () => Boolean(globalThis.navigator?.locks),

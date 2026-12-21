@@ -1,23 +1,19 @@
-import {
-    ApiError,
-    errorMessage,
-    notifyDemoFilesReadOnly,
-    sessionExpiryHandler,
-} from "../../shared/api";
+import { ApiError, errorMessage } from "../../shared/api";
 import type {
     Job,
     StageKind,
     StageState,
     WaitReason,
     WorkspaceKind,
-    UploadSnapshot,
     TransferLocation,
     FolderUploadMetadata,
 } from "../../shared/types";
 import {
     defaultDeviceLockPort,
+    defaultRecoveryStoragePort,
     defaultTransferApiPort,
     type DeviceLockPort,
+    type RecoveryStoragePort,
     type TransferApiPort,
 } from "./transferPorts";
 import {
@@ -25,8 +21,6 @@ import {
     botIntakeBlocksRetry,
     canChooseOriginal,
     canRetryTransfer,
-    folderUploadFields,
-    isArchiveTransfer,
     isServerImport,
     transferTaskId,
     olderJobState,
@@ -38,10 +32,31 @@ import { BatchProgressTracker } from "./batchProgress";
 import { summarizeBatches } from "./transferBatches";
 import { sendUploadChunk, type UploadChunkTransport } from "./uploadTransport";
 import {
-    DeviceUploadConcurrency,
     INITIAL_DEVICE_UPLOAD_CONCURRENCY,
     MAX_DEVICE_UPLOAD_CONCURRENCY,
 } from "./deviceUploadConcurrency";
+import {
+    DeletionJobTracker,
+    type DeletionProgress,
+} from "./deletionJobTracker";
+import {
+    DeviceReceiptRunner,
+    verifyReceivedChunks,
+} from "./deviceReceiptRunner";
+import { fromJob, jobNeedsBotIntakeCleanup } from "./TransferProjection";
+import {
+    retainTransferBatches,
+    safeTransferMetadata,
+    TransferRecoveryStore,
+    type RecoverySnapshot,
+} from "./transferRecoveryStore";
+export {
+    fromJob,
+    retainTransferBatches,
+    safeTransferMetadata,
+    verifyReceivedChunks,
+    type DeletionProgress,
+};
 export type TransferState =
     | "queued"
     | "verifying"
@@ -109,219 +124,18 @@ export interface Transfer {
     location?: TransferLocation;
     torrentChoice?: { path: string; size: number }[];
 }
-const STORAGE_KEY = "tgdrive.uploads.v2";
-const STORAGE_PREFIX = STORAGE_KEY + ":";
-const DISMISSED_KEY = "tgdrive.dismissed-jobs.v1";
-const DISMISSED_PREFIX = DISMISSED_KEY + ":";
-function isRecoveryRecord(value: unknown, key: string): value is Transfer {
-    if (!value || typeof value !== "object") return false;
-    const row = value as Transfer;
-    return (
-        row.key === key &&
-        typeof row.name === "string" &&
-        typeof row.destination === "string" &&
-        Number.isFinite(row.size)
-    );
-}
-function readRecoveryRecords() {
-    // The current v2 array is a read-only seed until its rows are updated or cleared.
-    let seed: Transfer[] = [];
-    let invalid = false;
-    try {
-        const value: unknown = JSON.parse(
-            localStorage.getItem(STORAGE_KEY) || "[]",
-        );
-        if (!Array.isArray(value)) throw new Error("Invalid recovery array");
-        seed = value.filter((row) => row && typeof row.key === "string");
-        invalid = seed.length !== value.length;
-    } catch {
-        invalid = true;
-    }
-    const rows = new Map<string, Transfer>();
-    const add = (key: string, value: Transfer | null) => {
-        if (value === null) rows.delete(key);
-        else if (!value || typeof value !== "object") invalid = true;
-        else if (value.kind !== "delete" && value.initiatedHere === true) {
-            if (isRecoveryRecord(value, key)) rows.set(key, value);
-            else invalid = true;
-        }
-    };
-    for (const row of seed) add(row.key, row);
-    for (let index = 0; index < localStorage.length; index++) {
-        const key = localStorage.key(index);
-        if (!key?.startsWith(STORAGE_PREFIX)) continue;
-        try {
-            add(
-                key.slice(STORAGE_PREFIX.length),
-                JSON.parse(localStorage.getItem(key)!),
-            );
-        } catch {
-            invalid = true;
-        }
-    }
-    return { rows: [...rows.values()], seed, invalid };
-}
 // Device receipts have their own slots; Telegram work never holds one.
 export const BROWSER_RECEIVE_CONCURRENCY = MAX_DEVICE_UPLOAD_CONCURRENCY;
 export const BROWSER_RECEIVE_INITIAL_CONCURRENCY =
     INITIAL_DEVICE_UPLOAD_CONCURRENCY;
-const MAX_HISTORY_BATCHES = 30;
-const MAX_HISTORY_ROWS = 2000;
-// Receipt verification/handoff is control work, independent of payload slots.
-const RECEIPT_COMPLETION_CONCURRENCY = 2;
 const PROGRESS_UPDATE_MS = 250;
 const JOB_POLL_INTERVAL_MS = 1500;
-const DEVICE_RETRY_DELAYS_MS = [2000, 4000, 8000];
-const TRANSIENT_DEVICE_STATUSES = new Set([0, 408, 500, 502, 503, 504]);
 export interface UploadEntry {
     file: File;
     destination: string;
     relativePath?: string;
 }
 const terminal = new Set<TransferState>(["completed", "cancelled", "error"]);
-export function safeTransferMetadata(transfers: Transfer[]) {
-    return transfers.map(
-        ({
-            key,
-            name,
-            size,
-            lastModified,
-            destination,
-            relativePath,
-            folderUpload,
-            batchId,
-            batchName,
-            batchCreatedAt,
-            state,
-            phase,
-            current,
-            total,
-            uploadId,
-            jobId,
-            historyOnly,
-            interruptedUploadRecovery,
-            remoteRequestId,
-            kind,
-            initiatedHere,
-            createdAt,
-            startedAt,
-            finishedAt,
-        }) => ({
-            key,
-            name,
-            size,
-            lastModified,
-            destination,
-            relativePath,
-            folderUpload,
-            batchId,
-            batchName,
-            batchCreatedAt,
-            state,
-            phase,
-            current,
-            total,
-            uploadId,
-            jobId,
-            ...(historyOnly ? { historyOnly } : {}),
-            ...(interruptedUploadRecovery === "start_again"
-                ? { interruptedUploadRecovery }
-                : {}),
-            remoteRequestId,
-            kind,
-            initiatedHere,
-            createdAt,
-            startedAt,
-            finishedAt,
-        }),
-    );
-}
-export function retainTransferBatches(items: Transfer[]): Transfer[] {
-    const groups = new Map<string, Transfer[]>();
-    for (const item of items) {
-        const id = transferTaskId(item);
-        const batch = groups.get(id) || [];
-        batch.push(item);
-        groups.set(id, batch);
-    }
-    const keep = new Set<string>();
-    const finished: { id: string; rows: Transfer[]; time: number }[] = [];
-    for (const [id, rows] of groups) {
-        if (
-            rows.some(
-                (item) =>
-                    botCleanupPending(item) ||
-                    !["completed", "cancelled"].includes(item.state),
-            )
-        )
-            keep.add(id);
-        else
-            finished.push({
-                id,
-                rows,
-                time: Math.max(
-                    ...rows.map(
-                        (item) =>
-                            item.finishedAt ||
-                            item.batchCreatedAt ||
-                            item.createdAt ||
-                            0,
-                    ),
-                ),
-            });
-    }
-    finished.sort((a, b) => b.time - a.time);
-    let historyRows = 0;
-    for (const batch of finished.slice(0, MAX_HISTORY_BATCHES)) {
-        if (historyRows + batch.rows.length > MAX_HISTORY_ROWS) continue;
-        keep.add(batch.id);
-        historyRows += batch.rows.length;
-    }
-    return items.filter((item) => keep.has(transferTaskId(item)));
-}
-export async function verifyReceivedChunks(
-    file: File,
-    chunks: NonNullable<UploadSnapshot["checksums"]>,
-    offset: number,
-    progress: (bytes: number) => void = () => {},
-    signal?: AbortSignal,
-): Promise<void> {
-    let checked = 0;
-    for (const chunk of [...chunks].sort((a, b) => a.offset - b.offset)) {
-        if (signal?.aborted)
-            throw new DOMException("Upload paused", "AbortError");
-        if (chunk.offset >= offset) break;
-        if (
-            chunk.offset !== checked ||
-            chunk.size <= 0 ||
-            chunk.offset + chunk.size > offset
-        )
-            throw new Error(
-                "The server has incomplete resume information. Start a new upload.",
-            );
-        const digest = await crypto.subtle.digest(
-            "SHA-256",
-            await file
-                .slice(chunk.offset, chunk.offset + chunk.size)
-                .arrayBuffer(),
-        );
-        const hash = [...new Uint8Array(digest)]
-            .map((byte) => byte.toString(16).padStart(2, "0"))
-            .join("");
-        if (hash !== chunk.sha256)
-            throw new Error(
-                "This file differs from the original upload. Choose the original file or cancel and start again.",
-            );
-        if (signal?.aborted)
-            throw new DOMException("Upload paused", "AbortError");
-        checked += chunk.size;
-        progress(checked);
-    }
-    if (checked !== offset)
-        throw new Error(
-            "The server has incomplete resume information. Start a new upload.",
-        );
-}
 export function uploadBackupState(
     items: Transfer[],
 ): "pending" | "attention" | null {
@@ -352,325 +166,31 @@ function transferFileIsVisible(item: Transfer): boolean {
     return item.state === "completed" || item.stage === "backup_pending";
 }
 
-function jobNeedsBotIntakeCleanup(job: Job): boolean {
-    return (
-        job.wait_reason === "intake_review" ||
-        job.wait_reason === "intake_cleanup" ||
-        job.bot_intake_cleanup_pending === true ||
-        job.bot_intake_review_required === true ||
-        job.phase === "bot_intake_cleanup"
-    );
-}
-
-export function fromJob(job: Job, previousKind?: string): Partial<Transfer> {
-    const folderDestination = job.location?.folder_path || job.destination;
-    const state: TransferState =
-        job.status === "completed"
-            ? "completed"
-            : job.status === "cancelled"
-              ? "cancelled"
-              : job.status === "error" ||
-                  job.status === "failed" ||
-                  job.status === "interrupted"
-                ? "error"
-                : job.status === "cancelling" ||
-                    job.status === "cancel_requested"
-                  ? "cancelling"
-                  : "uploading";
-    let phase =
-        state === "error"
-            ? job.kind === "delete"
-                ? "Deletion failed. Retry to finish cleanup"
-                : job.phase === "backup_pending"
-                  ? "Backup Needs Attention. Retry to secure this file"
-                  : job.kind === "torrent"
-                    ? "Torrent import failed"
-                    : "Upload failed"
-            : state === "cancelled"
-              ? "Cancelled"
-              : state === "completed"
-                ? job.kind === "delete"
-                    ? "Permanently deleted"
-                    : "Available in your drive"
-                : state === "cancelling"
-                  ? "Cancelling and cleaning up"
-                  : job.kind === "delete"
-                    ? "Deleting from Telegram"
-                    : job.phase === "backup_pending"
-                      ? "Securing your drive backup in Telegram"
-                      : job.phase === "source_retry_wait"
-                        ? "Source interrupted · retrying automatically in " +
-                          Math.max(
-                              0,
-                              Math.ceil(
-                                  (job.retry_at || Date.now() / 1000) -
-                                      Date.now() / 1000,
-                              ),
-                          ) +
-                          "s · attempt " +
-                          (job.source_attempt || 2) +
-                          " of " +
-                          (job.source_max_attempts || 4)
-                        : job.phase === "retry_wait"
-                          ? "Waiting for Telegram · retries automatically"
-                          : ["checking_source", "downloading"].includes(
-                                  job.phase,
-                              ) && job.download_mode === "waiting_storage"
-                            ? "Waiting for temporary storage"
-                            : job.phase === "checking_source" &&
-                                job.download_mode === "queued"
-                              ? "Waiting for a source connection"
-                              : job.phase === "checking_source"
-                                ? job.status === "queued"
-                                    ? "Waiting to check source"
-                                    : "Checking source…"
-                                : job.phase === "downloading"
-                                  ? job.kind === "telegram"
-                                      ? "Receiving from Telegram bot"
-                                      : job.download_mode === "warm"
-                                        ? "Queued · receiving slowly"
-                                        : "Downloading from URL"
-                                  : job.phase === "finalizing"
-                                    ? "Publishing to the channel"
-                                    : job.status === "queued"
-                                      ? "Queued for Telegram"
-                                      : "Uploading to Telegram";
-    if (job.kind === "pdf_password") {
-        if (state === "error") phase = "PDF password change failed";
-        else if (state === "completed")
-            phase = "PDF copy available in your drive";
-        else if (job.phase === "downloading" && state === "uploading")
-            phase = "Reading PDF from your drive";
-        else if (job.phase === "rewriting_pdf" && state === "uploading")
-            phase = "Saving PDF password changes";
-    } else if (isArchiveTransfer(job)) {
-        if (state === "error")
-            phase =
-                job.kind === "archive"
-                    ? "ZIP creation failed"
-                    : "Extraction failed";
-        else if (state === "completed")
-            phase =
-                job.kind === "archive"
-                    ? "ZIP available in your drive"
-                    : "Extracted files available in your drive";
-        else if (state === "uploading") {
-            if (job.status === "queued") phase = "Queued on server";
-            else if (job.phase === "archiving")
-                phase = "Creating ZIP on the server";
-            else if (job.phase === "extracting")
-                phase = "Extracting files on the server";
-            else if (job.phase === "downloading")
-                phase = "Reading archive from your drive";
-            else if (job.phase === "verifying")
-                phase = "Checking archive before saving";
-            else if (job.phase === "uploading" && job.kind === "extract")
-                phase = "Saving extracted files to Telegram";
-        }
-    }
-    if (
-        state === "uploading" &&
-        (previousKind === "torrent" || job.kind === "torrent")
-    ) {
-        if (job.phase === "torrent_metadata")
-            phase =
-                job.status === "queued"
-                    ? "Waiting to read torrent"
-                    : "Reading torrent metadata…";
-        else if (job.phase === "torrent_select")
-            phase = "Choose files to import";
-        else if (job.phase === "downloading")
-            phase = "Downloading from torrent peers";
-        else if (job.phase === "torrent_uploading")
-            phase = "Importing files to Telegram";
-        if (job.torrent_files && job.phase === "torrent_uploading")
-            phase +=
-                " · " +
-                job.torrent_files.completed +
-                "/" +
-                job.torrent_files.total +
-                " files";
-    }
-    if (
-        state === "uploading" &&
-        job.status === "running" &&
-        ["uploading", "finalizing"].includes(job.phase) &&
-        job.telegram_parts &&
-        job.telegram_parts.total > 1
-    ) {
-        const { stored, total } = job.telegram_parts;
-        phase += " · " + stored + "/" + total + " Parts in Channel";
-    }
-    if (state === "uploading" && job.kind === "telegram") {
-        if (job.phase === "waiting_for_staging")
-            phase = "Waiting for temporary storage";
-        if (job.phase === "waiting_for_telegram")
-            phase = "Waiting for Telegram to reconnect";
-    }
-    if (state === "error" && job.phase === "interrupted")
-        phase =
-            job.interrupted_upload_recovery === "start_again"
-                ? "Failed · interrupted by restart"
-                : "Interrupted by restart";
-    if (state === "error" && job.phase === "bot_intake_timeout")
-        phase = "Bot import failed";
-    if (jobNeedsBotIntakeCleanup(job)) {
-        const cleanup = job.bot_intake_review_required
-            ? "temporary copy needs review"
-            : "temporary copy cleanup pending";
-        phase =
-            state === "completed"
-                ? "File saved · " + cleanup
-                : state === "cancelled"
-                  ? "Cancelled · " + cleanup
-                  : job.bot_intake_review_required
-                    ? "Bot import needs review"
-                    : "Bot import failed · " + cleanup;
-    }
-    if (job.phase === "bot_intake_reviewed") phase = "Intake channel reviewed";
-    if (job.queue && job.queue.position > 0) {
-        phase += " · Queue position " + job.queue.position;
-        if (job.queue.estimated_wait_seconds != null)
-            phase +=
-                " · about " +
-                Math.ceil(job.queue.estimated_wait_seconds) +
-                "s wait";
-    }
-    return {
-        state,
-        phase,
-        ...(job.kind === "torrent" ||
-        previousKind === "torrent" ||
-        isArchiveTransfer(job)
-            ? {
-                  size: job.total,
-                  ...(job.name ? { name: job.name, batchName: job.name } : {}),
-                  ...(job.destination ? { destination: job.destination } : {}),
-              }
-            : {}),
-        ...(job.folder_upload
-            ? {
-                  ...folderUploadFields(job.folder_upload),
-                  ...(folderDestination
-                      ? { destination: folderDestination }
-                      : {}),
-              }
-            : {}),
-        ...(job.location ? { location: job.location } : {}),
-        ...(previousKind === "remote" || previousKind === "torrent"
-            ? { kind: previousKind }
-            : job.kind
-              ? { kind: job.kind }
-              : {}),
-        current: job.current ?? 0,
-        total: job.total ?? 0,
-        reportedPercentage: job.percentage,
-        error: job.error || undefined,
-        stage: job.phase,
-        stageKind: job.stage_kind,
-        stageState: job.stage_state,
-        stagePhase: job.stage_phase,
-        waitReason: job.wait_reason,
-        workspaceKind: job.workspace_kind,
-        isWaiting: job.is_waiting,
-        isByteTransfer: job.is_byte_transfer,
-        isTerminal: job.is_terminal,
-        isRetryable: job.is_retryable,
-        botIntakeCleanupPending: job.bot_intake_cleanup_pending,
-        botIntakeReviewRequired: job.bot_intake_review_required,
-        interruptedUploadRecovery: job.interrupted_upload_recovery,
-        archivePasswordRequired: job.archive_password_required,
-        pdfPasswordOperation: job.pdf_password_operation,
-        torrentChoice: job.torrent_choice,
-        serverStatus: job.status,
-        historyOnly: job.retained === false,
-        ...(job.updated_at !== undefined
-            ? { jobUpdatedAt: job.updated_at }
-            : {}),
-        speedBytesPerSecond: job.speed_bytes_per_second,
-        etaSeconds: job.eta_seconds,
-        retryAt: job.retry_at,
-        progressUpdatedAt: job.progress_updated_at,
-        serverObservedAt: Date.now(),
-        ...(job.created_at ? { createdAt: job.created_at * 1000 } : {}),
-        ...(job.started_at ? { startedAt: job.started_at * 1000 } : {}),
-        ...(job.finished_at ? { finishedAt: job.finished_at * 1000 } : {}),
-    };
-}
-export interface DeletionProgress {
-    jobs: Job[];
-    completed: number;
-    error: string;
-}
-
-const deletionTerminal = new Set([
-    "completed",
-    "cancelled",
-    "error",
-    "failed",
-    "interrupted",
-]);
-
-function deletionReturnedToTrash({ status, phase }: Job) {
-    return (
-        status !== "completed" &&
-        phase !== "deletion_retry_pending" &&
-        deletionTerminal.has(status)
-    );
-}
-
-function deletionChangedTrashVisibility(before: Job | undefined, after: Job) {
-    return (
-        before !== undefined &&
-        deletionReturnedToTrash(before) !== deletionReturnedToTrash(after)
-    );
-}
-
 export interface TransferManagerDeps {
     sendChunk?: UploadChunkTransport;
     api?: TransferApiPort;
     locks?: DeviceLockPort;
+    storage?: RecoveryStoragePort;
 }
 
 export class TransferManager {
-    private readonly sendChunk: UploadChunkTransport;
     private readonly api: TransferApiPort;
     private readonly locks: DeviceLockPort;
-    recoveryWarning = "";
+    private readonly recovery: TransferRecoveryStore;
+    private readonly deletions: DeletionJobTracker;
+    private readonly receipts: DeviceReceiptRunner;
     private items: Transfer[] = [];
-    private deletionJobs: Job[] = [];
-    private noticedDeletions = new Set<string>();
-    private deletionVersion = 0;
-    private deletionUpdates = new Map<string, number>();
-    private deletionProgress: DeletionProgress = {
-        jobs: [],
-        completed: 0,
-        error: "",
-    };
     private listeners = new Set<() => void>();
     private batchProgress = new BatchProgressTracker();
     private enabled = false;
     private admissionPaused = false;
-    private receiving = new Set<string>();
-    private processing = new Set<string>();
-    private lastReceivingBatch: string | undefined;
-    private completing = 0;
-    private completionQueue: (() => void)[] = [];
-    private deviceConcurrency = new DeviceUploadConcurrency();
-    private concurrencyTimer: ReturnType<typeof setInterval> | undefined;
     private timer: ReturnType<typeof setTimeout> | undefined;
     private progressTimer: ReturnType<typeof setTimeout> | undefined;
-    private stagingTimer: ReturnType<typeof setTimeout> | undefined;
     private polling = false;
     private pollGeneration = 0;
     private pollController: AbortController | undefined;
     private lastPollAt = 0;
     private refreshRequested = false;
-    private stagingRetries = new Map<string, number>();
-    private deviceRetryAttempts = new Map<string, number>();
-    private admissionRetryAt = 0;
-    private dismissed = new Set<string>();
-    private persistedDismissed = new Set<string>();
     private historyRevision = 0;
     private remoteStarts = new Map<
         string,
@@ -683,72 +203,40 @@ export class TransferManager {
         }
     >();
     private remoteSubmitting = new Set<string>();
-    private persisted = new Map<string, string>();
-    private restoredRecovery = new Map<string, string>();
-    private recoverySeedKeys = new Set<string>();
-    private recoveryInvalid = false;
-    private historyStorageDirty = false;
     constructor(deps: TransferManagerDeps = {}) {
-        this.sendChunk = deps.sendChunk ?? sendUploadChunk;
+        const sendChunk = deps.sendChunk ?? sendUploadChunk;
         this.api = deps.api ?? defaultTransferApiPort;
         this.locks = deps.locks ?? defaultDeviceLockPort;
-        try {
-            const saved = readRecoveryRecords();
-            this.recoverySeedKeys = new Set(saved.seed.map((row) => row.key));
-            this.recoveryInvalid = saved.invalid;
-            this.restoredRecovery = new Map(
-                saved.rows.map((row) => [row.key, JSON.stringify(row)]),
-            );
-            if (saved.invalid)
-                this.recoveryWarning =
-                    "Some transfer recovery information could not be loaded. Valid saved transfers are still available.";
-            this.items = saved.rows.map((item) => ({
-                ...safeTransferMetadata([item])[0],
-                initiatedHere: true,
-                batchId: transferTaskId(item),
-                batchName:
-                    item.folderUpload?.name || item.batchName || item.name,
-                batchCreatedAt:
-                    (item.folderUpload
-                        ? item.folderUpload.created_at * 1000
-                        : 0) ||
-                    item.batchCreatedAt ||
-                    item.createdAt ||
-                    Date.now(),
-                state:
-                    item.jobId || (isServerImport(item) && item.remoteRequestId)
-                        ? item.state
-                        : terminal.has(item.state)
-                          ? item.state
-                          : isServerImport(item)
-                            ? "error"
-                            : "awaiting_file",
-                phase:
-                    isServerImport(item) &&
-                    item.remoteRequestId &&
-                    !item.jobId &&
-                    !terminal.has(item.state)
-                        ? "Checking import status…"
-                        : item.jobId
-                          ? item.phase
-                          : terminal.has(item.state)
-                            ? item.phase
-                            : isServerImport(item)
-                              ? "Import is missing its server job. Start a new import."
-                              : "Choose the original file to resume",
-            }));
-        } catch {
-            this.recoveryWarning =
-                "Your browser could not load transfer recovery information. Keep this tab open until device transfers finish.";
-        }
-        this.mergeDismissed();
-        this.persistedDismissed = new Set(this.dismissed);
-        this.persisted = new Map(
-            safeTransferMetadata(this.items).map((row) => [
-                row.key,
-                JSON.stringify(row),
-            ]),
+        this.recovery = new TransferRecoveryStore(
+            deps.storage ?? defaultRecoveryStoragePort,
         );
+        this.deletions = new DeletionJobTracker({
+            api: this.api,
+            onChange: () => this.publish(false),
+            onRefresh: () => this.refreshJobs(),
+        });
+        this.receipts = new DeviceReceiptRunner({
+            api: this.api,
+            locks: this.locks,
+            sendChunk,
+            isEnabled: () => this.enabled,
+            isAdmissionPaused: () => this.admissionPaused,
+            getItems: () => this.items,
+            update: (key, values) => this.update(key, values),
+            publish: (persist, changed) => this.publish(persist, changed),
+            reconcileDeviceTransfer: (item) =>
+                this.reconcileDeviceTransfer(item),
+            refreshJobs: () => this.refreshJobs(),
+            scheduleJobsRefresh: () => this.scheduleJobsRefresh(),
+            hasActiveWork: () => this.hasActiveWork(),
+        });
+        this.items = this.recovery.restore();
+    }
+    get recoveryWarning() {
+        return this.recovery.warning;
+    }
+    set recoveryWarning(value: string) {
+        this.recovery.warning = value;
     }
     subscribe = (listener: () => void) => {
         this.listeners.add(listener);
@@ -762,62 +250,16 @@ export class TransferManager {
         records?: Map<string, Transfer>,
         invalidRecords = false,
     ): boolean {
-        if (isServerImport(item)) return true;
-        let saved: Transfer | undefined;
-        let unreadable = false;
-        try {
-            if (records) saved = records.get(item.key);
-            else {
-                const recovery = readRecoveryRecords();
-                saved = recovery.rows.find((row) => row.key === item.key);
-                invalidRecords = recovery.invalid;
-            }
-            unreadable =
-                !saved &&
-                invalidRecords &&
-                localStorage.getItem(STORAGE_PREFIX + item.key) !== "null";
-        } catch {
-            this.recoveryWarning =
-                "Your browser could not read transfer recovery information. Keep this tab open until device transfers finish.";
-            if (!this.persisted.has(item.key)) return true;
-            throw new Error(
-                "Your browser could not read this transfer's recovery information. Restore browser storage access before resuming or cancelling it.",
-            );
-        }
-        if (!saved) {
-            if (!this.persisted.has(item.key)) return true;
-            if (unreadable) {
-                this.recoveryWarning =
-                    "Some transfer recovery information could not be loaded. Valid saved transfers are still available.";
-                throw new Error(
-                    "This transfer's saved recovery information is unreadable. Keep this tab open and restore browser storage before resuming or cancelling it.",
-                );
-            }
-            item.controller?.abort();
+        const result = this.recovery.reconcileDeviceTransfer(
+            item,
+            records,
+            invalidRecords,
+        );
+        if (result.removed) {
             this.items = this.items.filter((row) => row !== item);
             this.publish(false);
-            return false;
         }
-        const serialized = JSON.stringify(saved);
-        // Restoring a row changes its UI state, not the stored version seen by this tab.
-        if (
-            serialized !== this.persisted.get(item.key) &&
-            serialized !== this.restoredRecovery.get(item.key)
-        ) {
-            const uploadId = item.uploadId || saved.uploadId;
-            const jobId = item.jobId || saved.jobId;
-            Object.assign(item, safeTransferMetadata([saved])[0], {
-                uploadId,
-                jobId,
-            });
-            if (item.state !== "error") item.error = undefined;
-            if (item.jobId || ["completed", "cancelled"].includes(item.state))
-                item.file = undefined;
-            this.persisted.set(item.key, serialized);
-        }
-        if (serialized !== this.restoredRecovery.get(item.key))
-            this.restoredRecovery.delete(item.key);
-        return true;
+        return result.alive;
     }
     private deviceLock<T>(
         key: string,
@@ -827,99 +269,25 @@ export class TransferManager {
         return this.locks.run(key, work, signal);
     }
     private deviceStorageChanged = (event: StorageEvent) => {
-        if (
-            event.key === null ||
-            event.key === STORAGE_KEY ||
-            event.key === DISMISSED_KEY ||
-            event.key?.startsWith(DISMISSED_PREFIX)
-        )
-            this.historyStorageDirty = true;
-        if (!event.key?.startsWith(STORAGE_PREFIX)) return;
-        let state: TransferState | undefined;
-        try {
-            const saved = JSON.parse(event.newValue || "null");
-            if (
-                saved !== null &&
-                !isRecoveryRecord(saved, event.key.slice(STORAGE_PREFIX.length))
-            ) {
-                this.historyStorageDirty = true;
-                return;
-            }
-            if (
-                !saved ||
-                terminal.has(saved.state) ||
-                saved.state === "cancelling"
-            )
-                this.historyStorageDirty = true;
-            if (saved && !["cancelling", "cancelled"].includes(saved.state))
-                return;
-            state = saved?.state;
-        } catch {
-            this.historyStorageDirty = true;
-            return;
-        }
-        const item = this.items.find(
-            (row) => row.key === event.key!.slice(STORAGE_PREFIX.length),
-        );
-        if (!item || isServerImport(item)) return;
-        // Cancellation is a signal; another tab's older snapshot cannot replace this owner's IDs or offsets.
-        item.state = state || "cancelling";
-        item.phase = "Cancelling and cleaning up";
-        item.controller?.abort();
-        if (state === "cancelled") item.file = undefined;
-        if (!state) this.items = this.items.filter((row) => row !== item);
+        const result = this.recovery.handleStorageEvent(event, this.items);
+        if (!result.changed) return;
+        this.items = result.items;
         this.publish(false);
     };
     batchProgressSnapshot = () => this.batchProgress.snapshot();
-    deletionSnapshot = () => this.deletionProgress;
-    private updateDeletionProgress(error = "") {
-        this.deletionProgress = {
-            jobs: this.deletionJobs,
-            completed: this.deletionJobs.filter(
-                (job) =>
-                    job.status === "completed" &&
-                    this.noticedDeletions.has(job.id),
-            ).length,
-            error,
-        };
-    }
+    deletionSnapshot = () => this.deletions.snapshot();
     trackDeletions(jobs: Pick<Job, "id" | "name">[]) {
-        if (!jobs.length) return;
-        if (!this.deletionJobs.some((job) => !deletionTerminal.has(job.status)))
-            this.noticedDeletions.clear();
-        for (const job of jobs) {
-            const queued: Job = {
-                ...job,
-                kind: "delete",
-                status: "queued",
-                phase: "queued",
-                current: 0,
-                total: 0,
-            };
-            this.deletionJobs = [
-                ...this.deletionJobs.filter((old) => old.id !== job.id),
-                queued,
-            ];
-            this.noticedDeletions.add(job.id);
-            this.deletionUpdates.set(job.id, ++this.deletionVersion);
-        }
-        this.updateDeletionProgress();
-        this.publish(false);
-        this.refreshJobs();
+        this.deletions.track(jobs);
     }
     dismissDeletionResult = () => {
-        for (const job of this.deletionJobs)
-            if (job.status === "completed")
-                this.noticedDeletions.delete(job.id);
-        this.updateDeletionProgress(this.deletionProgress.error);
-        this.publish(false);
+        this.deletions.dismiss();
     };
     refreshJobs = () => {
         if (this.polling) this.refreshRequested = true;
         else void this.poll();
     };
     hasActiveWork = () =>
-        this.processing.size > 0 ||
+        this.receipts.hasProcessing() ||
         this.remoteSubmitting.size > 0 ||
         this.items.some(
             (item) =>
@@ -928,7 +296,7 @@ export class TransferManager {
                     (item.state !== "awaiting_file" &&
                         (item.file || item.uploadId || item.remoteRequestId))),
         ) ||
-        this.deletionJobs.some((job) => !deletionTerminal.has(job.status));
+        this.deletions.hasActive();
     private scheduleNextPoll() {
         clearTimeout(this.timer);
         if (!this.enabled) return;
@@ -965,77 +333,7 @@ export class TransferManager {
         );
     }
     async retryDeletion(id: string) {
-        if (
-            !this.deletionJobs.some(
-                (job) => job.id === id && job.kind === "delete",
-            )
-        )
-            return;
-        const job = await this.api.retryJob(id);
-        const previous = this.deletionJobs.find((old) => old.id === id);
-        this.deletionJobs = [
-            ...this.deletionJobs.filter((old) => old.id !== id),
-            job,
-        ];
-        this.noticedDeletions.add(id);
-        this.deletionUpdates.set(id, ++this.deletionVersion);
-        this.updateDeletionProgress();
-        this.publish(false);
-        if (deletionChangedTrashVisibility(previous, job))
-            window.dispatchEvent(
-                new CustomEvent("tgdrive:files-changed", {
-                    detail: { deletion: true },
-                }),
-            );
-        // A poll started before this retry must be followed by a fresh request.
-        this.refreshJobs();
-    }
-    private mergeDismissed(readStorage = true) {
-        if (readStorage) {
-            try {
-                let saved: unknown;
-                try {
-                    saved = JSON.parse(
-                        localStorage.getItem(DISMISSED_KEY) || "[]",
-                    );
-                } catch {
-                    /* Independent dismissal records remain readable. */
-                }
-                if (Array.isArray(saved))
-                    for (const id of saved)
-                        if (typeof id === "string") this.dismissed.add(id);
-                const records: [string, number][] = [];
-                for (let index = 0; index < localStorage.length; index++) {
-                    const key = localStorage.key(index);
-                    if (key?.startsWith(DISMISSED_PREFIX))
-                        records.push([
-                            key,
-                            Number(localStorage.getItem(key)) || 0,
-                        ]);
-                }
-                records.sort((a, b) => a[1] - b[1] || a[0].localeCompare(b[0]));
-                for (const [key] of records)
-                    this.dismissed.add(key.slice(DISMISSED_PREFIX.length));
-                this.dismissed = new Set([...this.dismissed].slice(-1000));
-            } catch {
-                /* Keep in-memory dismissals when browser storage is unavailable. */
-            }
-        }
-        const unfinished = new Set(
-            this.items
-                .filter(
-                    (item) => !["completed", "cancelled"].includes(item.state),
-                )
-                .map(transferTaskId),
-        );
-        this.items = this.items.filter(
-            (item) =>
-                !item.jobId ||
-                !this.dismissed.has(item.jobId) ||
-                botCleanupPending(item) ||
-                !["completed", "cancelled"].includes(item.state) ||
-                unfinished.has(transferTaskId(item)),
-        );
+        await this.deletions.retry(id);
     }
     private publish(persist = true, changed?: Transfer[]) {
         clearTimeout(this.progressTimer);
@@ -1049,118 +347,8 @@ export class TransferManager {
             for (const listener of this.listeners) listener();
             return;
         }
-        // Another tab may have cleared finished rows since the previous poll.
-        const previousSize = this.items.length;
-        const full = !changed || this.historyStorageDirty;
-        this.mergeDismissed(full);
-        const retained = retainTransferBatches(this.items);
-        const retainedKeys = new Set(retained.map((item) => item.key));
-        for (const item of this.items)
-            if (item.jobId && !retainedKeys.has(item.key))
-                this.dismissed.add(item.jobId);
-        this.items = [...retained];
-        try {
-            if (full || this.items.length !== previousSize) {
-                this.persistRecovery();
-                this.persistDismissed();
-                this.historyStorageDirty = false;
-            } else this.persistRecovery(changed!);
-            this.recoveryWarning = this.recoveryInvalid
-                ? "Some transfer recovery information could not be loaded. Valid saved transfers are still available."
-                : "";
-        } catch {
-            this.recoveryWarning =
-                "Your browser could not save transfer recovery information. Keep this tab open until device transfers finish.";
-        }
+        this.items = this.recovery.persist(this.items, changed);
         for (const listener of this.listeners) listener();
-    }
-    private persistRecovery(changed?: Transfer[]) {
-        let seed: Transfer[] = [];
-        if (!changed) {
-            const saved = readRecoveryRecords();
-            seed = saved.seed;
-            this.recoverySeedKeys = new Set(seed.map((row) => row.key));
-            this.recoveryInvalid = saved.invalid;
-        }
-        const seedKeys = this.recoverySeedKeys;
-        const remove = (key: string) => {
-            // A seed tombstone prevents a still-open tab restoring a cleared row.
-            if (seedKeys.has(key))
-                localStorage.setItem(STORAGE_PREFIX + key, "null");
-            else localStorage.removeItem(STORAGE_PREFIX + key);
-        };
-        for (const row of seed)
-            if (!row.initiatedHere || row.kind === "delete") remove(row.key);
-        const current = changed ? this.persisted : new Map<string, string>();
-        const removed = new Set<string>();
-        for (const row of safeTransferMetadata(changed || this.items)) {
-            if (!row.initiatedHere || row.kind === "delete") continue;
-            const stored = localStorage.getItem(STORAGE_PREFIX + row.key);
-            if (
-                stored === "null" ||
-                (this.persisted.has(row.key) &&
-                    stored === null &&
-                    !seedKeys.has(row.key))
-            ) {
-                removed.add(row.key);
-                current.delete(row.key);
-                continue;
-            }
-            if (changed && stored !== null) {
-                try {
-                    if (!isRecoveryRecord(JSON.parse(stored), row.key))
-                        this.recoveryInvalid = true;
-                } catch {
-                    this.recoveryInvalid = true;
-                }
-            }
-            const serialized = JSON.stringify(row);
-            if (serialized !== this.persisted.get(row.key))
-                localStorage.setItem(STORAGE_PREFIX + row.key, serialized);
-            current.set(row.key, serialized);
-        }
-        if (!changed)
-            for (const key of this.persisted.keys())
-                if (!current.has(key) && !removed.has(key)) remove(key);
-        this.items = this.items.filter((row) => !removed.has(row.key));
-        this.persisted = current;
-        if (changed) return;
-        const saved = readRecoveryRecords().rows;
-        const retained = new Set(
-            retainTransferBatches(saved).map((row) => row.key),
-        );
-        for (const row of saved) if (!retained.has(row.key)) remove(row.key);
-        if (
-            seed.length &&
-            seed.every(
-                (row) =>
-                    localStorage.getItem(STORAGE_PREFIX + row.key) !== null,
-            )
-        ) {
-            localStorage.removeItem(STORAGE_KEY);
-            for (const row of seed)
-                if (localStorage.getItem(STORAGE_PREFIX + row.key) === "null")
-                    localStorage.removeItem(STORAGE_PREFIX + row.key);
-            this.recoverySeedKeys.clear();
-        }
-    }
-    private persistDismissed() {
-        for (const id of this.dismissed)
-            if (
-                !this.persistedDismissed.has(id) &&
-                localStorage.getItem(DISMISSED_PREFIX + id) === null
-            )
-                localStorage.setItem(DISMISSED_PREFIX + id, String(Date.now()));
-        const records: [string, number][] = [];
-        for (let index = 0; index < localStorage.length; index++) {
-            const key = localStorage.key(index);
-            if (key?.startsWith(DISMISSED_PREFIX))
-                records.push([key, Number(localStorage.getItem(key)) || 0]);
-        }
-        records.sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-        for (const [key] of records.slice(1000)) localStorage.removeItem(key);
-        if (records.length >= 1000) localStorage.removeItem(DISMISSED_KEY);
-        this.persistedDismissed = new Set(this.dismissed);
     }
     private update(key: string, values: Partial<Transfer>) {
         const item = this.items.find((item) => item.key === key);
@@ -1211,10 +399,7 @@ export class TransferManager {
             clearTimeout(this.timer);
             clearTimeout(this.progressTimer);
             this.progressTimer = undefined;
-            clearTimeout(this.stagingTimer);
-            clearInterval(this.concurrencyTimer);
-            this.concurrencyTimer = undefined;
-            this.deviceConcurrency.pauseMeasurements(Date.now());
+            this.receipts.pause();
             for (const item of this.items) item.controller?.abort();
             return;
         }
@@ -1225,17 +410,15 @@ export class TransferManager {
                 "visibilitychange",
                 this.pollVisibilityChanged,
             );
-        this.historyStorageDirty = true;
+        this.recovery.historyStorageDirty = true;
         void this.poll();
-        void this.startNext();
+        void this.receipts.startNext();
     }
     setAdmissionPaused(paused: boolean) {
         if (this.admissionPaused === paused) return;
         this.admissionPaused = paused;
         if (paused) this.batchProgress.clear();
-        this.deviceConcurrency.pauseMeasurements(Date.now());
-        this.updateConcurrencyTimer();
-        if (!paused) void this.startNext();
+        this.receipts.admissionChanged(paused);
     }
     canQueue(count: number): boolean {
         const unfinished = new Set(
@@ -1317,7 +500,7 @@ export class TransferManager {
             });
         }
         this.publish();
-        void this.startNext();
+        void this.receipts.startNext();
         return rejected;
     }
     addJob(jobId: string, name: string, destination: string, kind = "upload") {
@@ -1555,20 +738,19 @@ export class TransferManager {
             throw new Error(
                 "Choose the same file name and size as the original upload.",
             );
-        this.deviceRetryAttempts.delete(key);
-        this.stagingRetries.delete(key);
+        this.receipts.clearRetryState(key);
         this.update(key, {
             file,
             state: "queued",
             error: undefined,
             phase: "Waiting to check the original file",
         });
-        void this.startNext();
+        void this.receipts.startNext();
     }
     async resumeBatchFiles(batchId: string, files: File[]) {
-        let recovery: ReturnType<typeof readRecoveryRecords>;
+        let recovery: RecoverySnapshot;
         try {
-            recovery = readRecoveryRecords();
+            recovery = this.recovery.readRecords();
         } catch {
             throw new Error(
                 "Your browser could not read transfer recovery information. Restore browser storage access before resuming this folder.",
@@ -1640,8 +822,7 @@ export class TransferManager {
                 finishedAt: undefined,
                 phase: "Waiting to check the original file",
             });
-            this.deviceRetryAttempts.delete(item.key);
-            this.stagingRetries.delete(item.key);
+            this.receipts.clearRetryState(item.key);
             matched += 1;
             selected.delete(key);
         }
@@ -1661,7 +842,7 @@ export class TransferManager {
         }
         if (matched) {
             this.publish();
-            void this.startNext();
+            void this.receipts.startNext();
         }
         return {
             matched,
@@ -1722,14 +903,13 @@ export class TransferManager {
                 this.update(key, { ...fromJob(job, item.kind), jobId: job.id });
             void this.poll();
         } else if (item.file) {
-            this.deviceRetryAttempts.delete(key);
-            this.stagingRetries.delete(key);
+            this.receipts.clearRetryState(key);
             this.update(key, {
                 state: "queued",
                 error: undefined,
                 phase: "Waiting to resume",
             });
-            void this.startNext();
+            void this.receipts.startNext();
         } else if (isServerImport(item)) {
             this.update(key, {
                 state: "uploading",
@@ -1752,8 +932,7 @@ export class TransferManager {
             !canCancelTransfer(item)
         )
             return;
-        this.stagingRetries.delete(item.key);
-        this.deviceRetryAttempts.delete(item.key);
+        this.receipts.clearRetryState(item.key);
         this.update(key, {
             state: "cancelling",
             phase: "Cancelling and cleaning up",
@@ -1765,7 +944,7 @@ export class TransferManager {
                 !this.reconcileDeviceTransfer(item) ||
                 !canCancelTransfer(item)
             ) {
-                void this.startNext();
+                void this.receipts.startNext();
                 return;
             }
             const dispatchedJobId = item.jobId;
@@ -1836,7 +1015,7 @@ export class TransferManager {
                 });
                 throw error;
             } finally {
-                void this.startNext();
+                void this.receipts.startNext();
             }
         };
         if (isServerImport(item) || !this.locks.available()) await cancel();
@@ -1849,7 +1028,7 @@ export class TransferManager {
                 !botCleanupPending(item) &&
                 ["completed", "cancelled"].includes(item.state)
             )
-                this.dismissed.add(item.jobId);
+                this.recovery.dismiss(item.jobId);
         const unfinished = new Set(
             this.items
                 .filter(
@@ -1943,570 +1122,6 @@ export class TransferManager {
             ),
         );
     }
-    private startNext() {
-        try {
-            if (!this.enabled || this.admissionPaused) return;
-            clearTimeout(this.stagingTimer);
-            if (Date.now() < this.admissionRetryAt) {
-                this.stagingTimer = setTimeout(
-                    () => this.startNext(),
-                    this.admissionRetryAt - Date.now(),
-                );
-                return;
-            }
-            this.startCompletions();
-            while (this.receiving.size < this.deviceConcurrency.limit) {
-                const eligible = this.items.filter(
-                    (item) =>
-                        item.state === "queued" &&
-                        item.file &&
-                        !this.processing.has(item.key) &&
-                        Date.now() >= (this.stagingRetries.get(item.key) || 0),
-                );
-                if (!eligible.length) break;
-                // Give each selection/folder a turn. A newly added folder can use the
-                // next free device slot without waiting behind an older folder's tail.
-                const batches = [...new Set(eligible.map(transferTaskId))];
-                const previous = batches.indexOf(this.lastReceivingBatch || "");
-                const nextBatch = batches[(previous + 1) % batches.length];
-                const item = eligible.find(
-                    (candidate) => transferTaskId(candidate) === nextBatch,
-                );
-                if (!item) break;
-                this.lastReceivingBatch = transferTaskId(item);
-                this.stagingRetries.delete(item.key);
-                this.receiving.add(item.key);
-                this.processing.add(item.key);
-                void this.receiveNext(item);
-            }
-            const retryTimes = this.items
-                .filter((item) => item.state === "queued" && item.file)
-                .map((item) => this.stagingRetries.get(item.key) || 0)
-                .filter((at) => at > Date.now());
-            if (retryTimes.length)
-                this.stagingTimer = setTimeout(
-                    () => this.startNext(),
-                    Math.max(0, Math.min(...retryTimes) - Date.now()),
-                );
-        } finally {
-            this.updateConcurrencyTimer();
-            if (this.hasActiveWork()) this.scheduleJobsRefresh();
-        }
-    }
-    private canMeasureDeviceUpload() {
-        return (
-            this.enabled &&
-            !this.admissionPaused &&
-            (typeof document === "undefined" ||
-                document.visibilityState !== "hidden")
-        );
-    }
-    private sampleDeviceConcurrency() {
-        const now = Date.now();
-        if (!this.canMeasureDeviceUpload()) {
-            this.deviceConcurrency.pauseMeasurements(now);
-            return;
-        }
-        const previous = this.deviceConcurrency.limit;
-        const hasBacklog =
-            now >= this.admissionRetryAt &&
-            this.items.some(
-                (item) =>
-                    item.state === "queued" &&
-                    item.file &&
-                    !this.processing.has(item.key) &&
-                    now >= (this.stagingRetries.get(item.key) || 0),
-            );
-        this.deviceConcurrency.sample(now, hasBacklog);
-        if (previous !== this.deviceConcurrency.limit) this.startNext();
-    }
-    private updateConcurrencyTimer() {
-        if (this.enabled && !this.admissionPaused && this.receiving.size) {
-            this.concurrencyTimer ??= setInterval(
-                () => this.sampleDeviceConcurrency(),
-                1000,
-            );
-            return;
-        }
-        clearInterval(this.concurrencyTimer);
-        this.concurrencyTimer = undefined;
-        this.deviceConcurrency.pauseMeasurements(Date.now());
-        if (
-            !this.receiving.size &&
-            !this.items.some(
-                (item) =>
-                    !item.jobId &&
-                    item.file &&
-                    !["completed", "cancelled"].includes(item.state),
-            )
-        )
-            this.deviceConcurrency.reset(Date.now());
-    }
-    private async sendDeviceChunk(
-        chunkId: string,
-        expectedOffset: number,
-        url: string,
-        options: Parameters<UploadChunkTransport>[1],
-        progress: Parameters<UploadChunkTransport>[2],
-    ) {
-        if (!this.canMeasureDeviceUpload())
-            this.deviceConcurrency.pauseMeasurements(Date.now());
-        this.deviceConcurrency.chunkStarted(
-            chunkId,
-            Date.now(),
-            options.body.size,
-        );
-        let confirmedBytes: number | undefined;
-        try {
-            const response = await this.sendChunk(url, options, (sent) => {
-                if (options.signal.aborted) return;
-                if (!this.canMeasureDeviceUpload())
-                    this.deviceConcurrency.pauseMeasurements(Date.now());
-                this.deviceConcurrency.chunkProgress(chunkId, sent, Date.now());
-                progress(sent);
-            });
-            if (
-                response.ok &&
-                Number(response.headers.get("Upload-Offset")) === expectedOffset
-            )
-                confirmedBytes = options.body.size;
-            return response;
-        } catch (error) {
-            if (error instanceof DOMException && error.name === "TimeoutError")
-                throw new ApiError(
-                    "TGDrive stopped confirming this upload. Try Again.",
-                    408,
-                    "REQUEST_TIMEOUT",
-                );
-            if (error instanceof TypeError)
-                throw new ApiError(errorMessage(error));
-            throw error;
-        } finally {
-            this.deviceConcurrency.chunkFinished(
-                chunkId,
-                Date.now(),
-                confirmedBytes,
-            );
-            this.sampleDeviceConcurrency();
-        }
-    }
-    private async receiveNext(item: Transfer) {
-        const controller = new AbortController();
-        item.controller = controller;
-        try {
-            await this.deviceLock(
-                item.key,
-                async () => {
-                    if (!this.reconcileDeviceTransfer(item)) return;
-                    if (
-                        item.jobId ||
-                        ["completed", "cancelled", "cancelling"].includes(
-                            item.state,
-                        )
-                    ) {
-                        this.publish(false);
-                        return;
-                    }
-                    if (!this.enabled || controller.signal.aborted)
-                        throw new DOMException("Upload paused", "AbortError");
-                    await this.receive(item, controller);
-                },
-                controller.signal,
-            );
-        } catch (error) {
-            try {
-                this.reconcileDeviceTransfer(item);
-            } catch (recoveryError) {
-                this.update(item.key, {
-                    state: "error",
-                    error: errorMessage(recoveryError),
-                });
-                return;
-            }
-            if (
-                this.enabled &&
-                !this.admissionPaused &&
-                !item.controller?.signal.aborted &&
-                !item.jobId &&
-                !["cancelling", "cancelled"].includes(item.state) &&
-                error instanceof ApiError &&
-                [0, 408, 429, 500, 502, 503, 504].includes(error.status)
-            )
-                this.deviceConcurrency.reportPressure(Date.now());
-            if (item.jobId) {
-                // The server can accept a receipt before its HTTP response is lost.
-                // Its polled job remains authoritative over late device-request errors.
-                this.refreshJobs();
-            } else if (
-                item.uploadId &&
-                !["cancelling", "cancelled"].includes(item.state) &&
-                error instanceof ApiError &&
-                error.status === 410 &&
-                error.code === "UPLOAD_INTERRUPTED"
-            ) {
-                this.update(item.key, {
-                    jobId: item.uploadId,
-                    file: undefined,
-                    state: "error",
-                    stage: "interrupted",
-                    phase: "Failed · interrupted by restart",
-                    interruptedUploadRecovery: "start_again",
-                    error: errorMessage(error),
-                });
-                this.refreshJobs();
-            } else if (
-                this.enabled &&
-                !this.admissionPaused &&
-                !item.controller?.signal.aborted &&
-                !["cancelling", "cancelled"].includes(item.state) &&
-                item.uploadId &&
-                item.file &&
-                error instanceof ApiError &&
-                (TRANSIENT_DEVICE_STATUSES.has(error.status) ||
-                    (error.status === 409 &&
-                        error.code === "UPLOAD_OFFSET_CHANGED")) &&
-                (this.deviceRetryAttempts.get(item.key) || 0) <
-                    DEVICE_RETRY_DELAYS_MS.length
-            ) {
-                // Retry only a known receipt: an unacknowledged creation may have
-                // succeeded, so automatically repeating its POST could create a second
-                // receipt. HEAD/checksums reconcile ambiguous PATCH/completion results.
-                const attempt = this.deviceRetryAttempts.get(item.key) || 0;
-                this.deviceRetryAttempts.set(item.key, attempt + 1);
-                this.stagingRetries.set(
-                    item.key,
-                    Date.now() +
-                        Math.max(
-                            DEVICE_RETRY_DELAYS_MS[attempt],
-                            error.retryAfter * 1000,
-                        ),
-                );
-                this.update(item.key, {
-                    state: "queued",
-                    stage: "retry_wait",
-                    phase: "Connection interrupted. Retrying automatically…",
-                    error: undefined,
-                });
-            } else if (
-                item.state !== "cancelling" &&
-                item.state !== "cancelled" &&
-                error instanceof ApiError &&
-                [429, 507].includes(error.status)
-            ) {
-                const retryAt =
-                    Date.now() + Math.max(5000, error.retryAfter * 1000);
-                if (error.status === 429)
-                    this.admissionRetryAt = Math.max(
-                        this.admissionRetryAt,
-                        retryAt,
-                    );
-                else this.stagingRetries.set(item.key, retryAt);
-                this.update(item.key, {
-                    state: "queued",
-                    phase: "Waiting for server space",
-                    stage: "retry_wait",
-                    error: undefined,
-                    ...(item.uploadId ? {} : { startedAt: undefined }),
-                });
-            } else if (
-                item.state !== "cancelling" &&
-                item.state !== "cancelled"
-            )
-                this.update(item.key, {
-                    state:
-                        error instanceof DOMException &&
-                        error.name === "AbortError"
-                            ? "awaiting_file"
-                            : "error",
-                    phase: "Upload paused",
-                    error: errorMessage(error),
-                });
-        } finally {
-            item.controller = undefined;
-            this.receiving.delete(item.key);
-            this.processing.delete(item.key);
-            this.startNext();
-        }
-    }
-    private async receive(item: Transfer, controller: AbortController) {
-        const file = item.file!;
-        const previouslyAcknowledged = item.current;
-        this.update(item.key, {
-            state: "receiving",
-            stage: "preparing",
-            phase: "Preparing device upload",
-            sentCurrent: undefined,
-        });
-        let snapshot: UploadSnapshot | undefined;
-        if (!item.uploadId) {
-            snapshot = await this.api.createUpload(
-                item.name,
-                item.destination,
-                item.size,
-                item.folderUpload,
-            );
-            // Cancellation can remove the row before creation returns. Retain the id
-            // on this operation as well so its late receipt can still be cleaned up.
-            item.uploadId = snapshot.id;
-            this.update(item.key, { uploadId: snapshot.id });
-        }
-        if (["cancelling", "cancelled"].includes(item.state)) {
-            // The cancelling tab owns cleanup after this operation releases its lock.
-            if (
-                item.uploadId &&
-                (item.state === "cancelled" || !this.items.includes(item))
-            )
-                await this.api.cancelUpload(item.uploadId);
-            return;
-        }
-        if (controller.signal.aborted)
-            throw new DOMException("Upload paused", "AbortError");
-        const id = item.uploadId!;
-        // Creation already returns the authoritative, empty receipt. Rechecking it
-        // with HEAD and GET adds two round trips to every small file unnecessarily.
-        let offset = snapshot ? snapshot.offset : 0;
-        let length = snapshot ? snapshot.total_size : 0;
-        if (!snapshot) {
-            const head = await this.api.uploadHead(id, controller.signal);
-            offset = head.offset;
-            length = head.length;
-        }
-        if (
-            !Number.isSafeInteger(offset) ||
-            offset < 0 ||
-            offset > file.size ||
-            !Number.isSafeInteger(length) ||
-            length !== file.size
-        )
-            throw new Error("The server returned an invalid upload position.");
-        snapshot ??= await this.api.upload(id);
-        if (item.jobId) return;
-        // A prior PATCH can commit between HEAD and this inspection. Its newer
-        // offset and checksum journal belong to one snapshot; never replay the old
-        // offset or combine it with a newer journal. A receipt cannot move backward.
-        if (
-            !Number.isSafeInteger(snapshot.offset) ||
-            snapshot.offset < offset ||
-            snapshot.offset > file.size ||
-            snapshot.total_size !== file.size
-        )
-            throw new Error("The server returned an invalid upload position.");
-        offset = snapshot.offset;
-        if (controller.signal.aborted)
-            throw new DOMException("Upload paused", "AbortError");
-        if (snapshot.folder_upload)
-            this.update(item.key, {
-                ...folderUploadFields(snapshot.folder_upload),
-                ...(snapshot.parent_id
-                    ? { destination: snapshot.parent_id }
-                    : {}),
-            });
-        if (offset) {
-            this.update(item.key, {
-                state: "verifying",
-                phase: "Checking the original file before resuming",
-                current: offset,
-                total: file.size,
-            });
-            await verifyReceivedChunks(
-                file,
-                snapshot.checksums || [],
-                offset,
-                undefined, // Hashing must not replace acknowledged upload progress.
-                controller.signal,
-            );
-        }
-        if (offset > previouslyAcknowledged)
-            this.deviceRetryAttempts.delete(item.key);
-        const chunkSize = snapshot.chunk_size;
-        if (
-            !Number.isSafeInteger(chunkSize) ||
-            chunkSize <= 0 ||
-            chunkSize > 32 * 1024 * 1024
-        )
-            throw new Error("The server returned an invalid chunk size.");
-        this.update(item.key, {
-            state: "receiving",
-            phase: "Uploading from your device",
-            stage: "sending",
-            current: offset,
-            sentCurrent: offset,
-            total: file.size,
-            error: undefined,
-        });
-        while (offset < file.size) {
-            if (controller.signal.aborted)
-                throw new DOMException("Upload paused", "AbortError");
-            const end = Math.min(offset + chunkSize, file.size);
-            const expireSession = sessionExpiryHandler();
-            const response = await this.sendDeviceChunk(
-                item.key + ":" + offset,
-                end,
-                "/api/v1/uploads/" + encodeURIComponent(id),
-                {
-                    method: "PATCH",
-                    credentials: "same-origin",
-                    headers: {
-                        "Content-Type": "application/octet-stream",
-                        "Upload-Offset": String(offset),
-                    },
-                    body: file.slice(offset, end),
-                    signal: controller.signal,
-                },
-                (sent) => {
-                    if (controller.signal.aborted || item.state !== "receiving")
-                        return;
-                    this.update(item.key, {
-                        sentCurrent: Math.max(
-                            item.sentCurrent ?? offset,
-                            offset + sent,
-                        ),
-                        ...(offset + sent >= file.size
-                            ? {
-                                  stage: "confirming",
-                                  phase: "Sent from device. Waiting for server confirmation",
-                              }
-                            : {}),
-                    });
-                },
-            );
-            if (!response.ok) {
-                expireSession(response.status);
-                let detail = "";
-                let code = "";
-                try {
-                    const failure = await response.json();
-                    if (typeof failure.detail === "string")
-                        detail = failure.detail.slice(0, 500);
-                    if (typeof failure.code === "string") code = failure.code;
-                } catch {
-                    /* A proxy may return a non-JSON error page. */
-                }
-                notifyDemoFilesReadOnly(code);
-                throw new ApiError(
-                    detail ||
-                        (response.status === 409
-                            ? "The upload position changed. Retry to safely resume."
-                            : response.status === 507
-                              ? "Temporary Storage is full. Free space or cancel a transfer, then retry."
-                              : "Sending this file was interrupted. Retry to resume."),
-                    response.status,
-                    code,
-                    Math.max(
-                        0,
-                        Number(response.headers.get("Retry-After")) || 0,
-                    ),
-                );
-            }
-            const nextOffset = Number(response.headers.get("Upload-Offset"));
-            if (nextOffset !== end)
-                throw new Error(
-                    "The server did not confirm this file chunk. Retry to check the upload position.",
-                );
-            offset = nextOffset;
-            this.deviceRetryAttempts.delete(item.key);
-            this.update(item.key, { current: offset, sentCurrent: offset });
-        }
-        if (controller.signal.aborted)
-            throw new DOMException("Upload paused", "AbortError");
-        this.update(item.key, {
-            phase: "Receipt complete. Preparing Telegram upload",
-            stage: "confirming",
-        });
-        // All payload bytes are acknowledged. Let another file send while receipt
-        // verification and durable Telegram admission finish in their bounded lane.
-        this.receiving.delete(item.key);
-        this.startNext();
-        await this.completeReceipt(item, controller);
-    }
-    private startCompletions() {
-        if (Date.now() < this.admissionRetryAt) return;
-        while (
-            this.completing < RECEIPT_COMPLETION_CONCURRENCY &&
-            this.completionQueue.length
-        )
-            this.completionQueue.shift()!();
-    }
-    private completeReceipt(item: Transfer, controller: AbortController) {
-        return new Promise<void>((resolve, reject) => {
-            let waiting = true;
-            const abort = () => {
-                if (!waiting) return;
-                waiting = false;
-                this.completionQueue = this.completionQueue.filter(
-                    (entry) => entry !== start,
-                );
-                reject(new DOMException("Upload paused", "AbortError"));
-            };
-            const start = () => {
-                if (!waiting) return;
-                waiting = false;
-                controller.signal.removeEventListener("abort", abort);
-                this.completing += 1;
-                // Do not abandon an admitted completion request on browser cancellation:
-                // the server may already own the job, so reconcile its response instead.
-                void this.finishReceipt(item)
-                    .then(resolve, reject)
-                    .finally(() => {
-                        this.completing -= 1;
-                        this.startCompletions();
-                    });
-            };
-            if (controller.signal.aborted) {
-                abort();
-                return;
-            }
-            controller.signal.addEventListener("abort", abort, { once: true });
-            this.completionQueue.push(start);
-            this.startCompletions();
-        });
-    }
-    private async finishReceipt(item: Transfer) {
-        const result = await this.api
-            .completeUpload(item.uploadId!)
-            .catch((error) => {
-                // Publish pressure before the completion lane can admit its next request.
-                if (error instanceof ApiError && error.status === 429)
-                    this.admissionRetryAt = Math.max(
-                        this.admissionRetryAt,
-                        Date.now() + Math.max(5000, error.retryAfter * 1000),
-                    );
-                throw error;
-            });
-        this.deviceRetryAttempts.delete(item.key);
-        this.stagingRetries.delete(item.key);
-        // Polling or cancellation can finish while the receipt response is in flight.
-        // Attach ownership without replacing that newer server/cancellation state.
-        if (
-            item.jobId ||
-            ["cancelling", "cancelled", "completed"].includes(item.state)
-        ) {
-            this.update(item.key, { jobId: result.id, file: undefined });
-        } else {
-            const accepted = result.job ? fromJob(result.job, item.kind) : {};
-            if (accepted.state && terminal.has(accepted.state))
-                accepted.finishedAt ??= Date.now();
-            this.update(item.key, {
-                jobId: result.id,
-                state: "uploading",
-                phase: "Queued for Telegram",
-                current: 0,
-                total: item.size,
-                file: undefined,
-                ...accepted,
-            });
-            if (
-                accepted.state === "completed" ||
-                accepted.stage === "backup_pending"
-            )
-                window.dispatchEvent(
-                    new CustomEvent("tgdrive:files-changed", {
-                        detail: { deletion: false },
-                    }),
-                );
-        }
-        this.scheduleJobsRefresh();
-    }
     private async poll() {
         if (!this.enabled || this.polling) return;
         clearTimeout(this.timer);
@@ -2530,44 +1145,20 @@ export class TransferManager {
                 this.remoteSubmitting.delete(item.key),
             );
         }
-        const deletionVersion = this.deletionVersion;
+        const deletionVersion = this.deletions.captureVersion();
         const historyRevision = this.historyRevision;
         try {
             const payload = await this.api.jobs(controller.signal);
             if (generation !== this.pollGeneration) return;
             let filesChanged = false;
-            const latestDeletions = new Map(
-                this.deletionJobs.map((job) => [job.id, job]),
+            const deletionChanged = this.deletions.reconcilePolledJobs(
+                payload.jobs,
+                deletionVersion,
             );
-            this.deletionJobs = payload.jobs
-                .filter((job) => job.kind === "delete")
-                .map((job) => {
-                    // Do not replace accepted work with a response captured before it started.
-                    if (
-                        (this.deletionUpdates.get(job.id) || 0) >
-                        deletionVersion
-                    )
-                        return latestDeletions.get(job.id) || job;
-                    this.deletionUpdates.delete(job.id);
-                    return job;
-                });
-            for (const [id, version] of this.deletionUpdates)
-                if (
-                    version > deletionVersion &&
-                    !this.deletionJobs.some((job) => job.id === id)
-                )
-                    this.deletionJobs.push(latestDeletions.get(id)!);
-            for (const job of this.deletionJobs)
-                if (!deletionTerminal.has(job.status))
-                    this.noticedDeletions.add(job.id);
-            this.updateDeletionProgress();
-            const deletionChanged = this.deletionJobs.some((job) =>
-                deletionChangedTrashVisibility(
-                    latestDeletions.get(job.id),
-                    job,
-                ),
+            this.items = this.recovery.mergeDismissed(
+                this.items,
+                this.recovery.historyStorageDirty,
             );
-            this.mergeDismissed(this.historyStorageDirty);
             const changed: Transfer[] = [];
             const clearedKeys = new Set<string>();
             for (const job of payload.jobs) {
@@ -2575,7 +1166,7 @@ export class TransferManager {
                 const cleanupPending = jobNeedsBotIntakeCleanup(job);
                 if (
                     job.kind === "delete" ||
-                    (this.dismissed.has(job.id) && !cleanupPending)
+                    (this.recovery.isDismissed(job.id) && !cleanupPending)
                 )
                     continue;
                 if (
@@ -2618,8 +1209,7 @@ export class TransferManager {
                     item.jobId = job.id;
                     item.file = undefined;
                 }
-                this.deviceRetryAttempts.delete(item.key);
-                this.stagingRetries.delete(item.key);
+                this.receipts.clearRetryState(item.key);
                 const wasVisible = transferFileIsVisible(item);
                 const createdAt = item.createdAt;
                 const startedAt = item.startedAt;
@@ -2666,13 +1256,7 @@ export class TransferManager {
                 );
         } catch {
             if (generation !== this.pollGeneration) return;
-            this.updateDeletionProgress(
-                this.deletionJobs.some(
-                    (job) => !deletionTerminal.has(job.status),
-                )
-                    ? "Could not check deletion progress. Retrying automatically…"
-                    : "",
-            );
+            this.deletions.recordPollError();
             for (const item of this.items)
                 if (item.jobId && !terminal.has(item.state))
                     item.error = "Progress connection lost. Trying again…";
@@ -2686,7 +1270,7 @@ export class TransferManager {
                     void this.poll();
                 } else {
                     this.refreshRequested = false;
-                    if (this.enabled) void this.startNext();
+                    if (this.enabled) void this.receipts.startNext();
                     this.scheduleNextPoll();
                 }
             }

@@ -1,3 +1,592 @@
+/* Drained base preview, PDF, text, file-details, and fullscreen rules from app/style.css. */
+
+/* A file is the workspace while it is open. Form dialogs remain compact. */
+.file-preview {
+    position: fixed;
+    inset: 0;
+    margin: 0;
+    width: 100vw;
+    height: 100dvh;
+    max-width: none;
+    max-height: none;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    overflow: hidden;
+    background: #202328;
+    color: #f1f3f6;
+    color-scheme: inherit;
+}
+.file-preview[open] {
+    display: flex;
+    flex-direction: column;
+}
+.file-preview::backdrop {
+    background: #15171b;
+}
+.file-preview :is(button, a, input, select):focus-visible {
+    outline-color: #b6c9ff;
+}
+.file-preview ::selection {
+    background: #385eaa;
+    color: #fff;
+}
+.preview-header {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 14px;
+    min-height: 60px;
+    padding: 6px 16px 6px 10px;
+    border-bottom: 1px solid #373b43;
+    background: #181b20;
+}
+.preview-header .icon-button {
+    width: 44px;
+    height: 44px;
+    color: #e7eaf0;
+    border-radius: 50%;
+}
+.preview-header .icon-button:hover {
+    background: #30343c;
+}
+.preview-header > .file-icon {
+    color: #c0d1ff;
+}
+.preview-heading {
+    min-width: 0;
+    flex: 1;
+}
+.preview-heading h2 {
+    margin: 0;
+    font-size: 15px;
+    line-height: 1.4;
+    font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.preview-heading > span {
+    color: #b3bbc8;
+    display: block;
+    margin-top: 3px;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+}
+.preview-download {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 9px;
+    min-height: 42px;
+    padding: 8px 14px;
+    border-radius: 8px;
+    color: #f1f3f6;
+    font-size: 13px;
+}
+.preview-download:hover {
+    background: #30343c;
+}
+.preview-quality {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 12px;
+    min-height: 52px;
+    padding: 6px 16px;
+    border-bottom: 1px solid #373b43;
+    background: #181b20;
+    color: #c3cbd7;
+    font-size: 14px;
+}
+.preview-quality select {
+    width: auto;
+    min-width: 120px;
+    max-width: min(60vw, 300px);
+    min-height: 40px;
+    margin: 0;
+    border-color: #505b6d;
+    background: #252d39;
+    color: #eef2fa;
+    color-scheme: dark;
+    font-size: 16px;
+}
+.preview-surface {
+    flex: 1 1 auto;
+    min-height: 0;
+    min-width: 0;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    overflow: hidden;
+    background: #202328;
+}
+.preview-surface-image {
+    padding: 24px;
+}
+.preview-surface > img,
+.preview-surface > video {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+}
+.preview-surface-image > img {
+    width: auto;
+    height: auto;
+    max-width: 100%;
+    max-height: 100%;
+}
+.preview-surface-video {
+    background: #080a0d;
+}
+.advanced-video,
+.advanced-player-host {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+}
+.advanced-player-host movi-player {
+    display: block;
+    width: 100%;
+    height: 100%;
+    max-height: none;
+}
+.preview-surface-audio {
+    padding: 24px;
+}
+.preview-surface > audio {
+    width: min(680px, 100%);
+}
+.preview-loading {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    justify-content: center;
+    color: #c0c7d3;
+    padding: 32px;
+}
+.file-preview .empty-state {
+    color: #f1f3f6;
+    max-width: 55ch;
+    padding: 32px 24px;
+}
+.file-preview .empty-state p {
+    color: #bdc5d2;
+}
+.file-preview .empty-state h3 {
+    font-size: 18px;
+    margin: 18px 0 10px;
+}
+.file-preview .empty-state .file-icon {
+    color: #c0d1ff;
+}
+.file-preview .secondary-button {
+    background: #30353e;
+    color: #f1f3f6;
+    border-color: #545c69;
+}
+.file-preview .secondary-button:hover {
+    background: #414854;
+}
+.preview-surface-text {
+    display: block;
+    background: #e7eaf0;
+}
+.text-preview {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    color: #202735;
+    background: #fff;
+    color-scheme: light;
+}
+.preview-document-toolbar {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 48px;
+    padding: 8px 24px;
+    border-bottom: 1px solid #3d424c;
+    color: #cbd2df;
+    background: #262a31;
+    font-size: 12px;
+}
+.preview-document-toolbar label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    font-weight: 400;
+}
+.text-preview pre {
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    overflow: auto;
+    margin: 0;
+    padding: 28px max(24px, calc((100% - 1280px) / 2));
+    font:
+        14px/1.75 ui-monospace,
+        SFMono-Regular,
+        Consolas,
+        monospace;
+    tab-size: 4;
+    color: #202735;
+}
+.text-preview pre.wrap-lines {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+.text-preview pre:focus-visible {
+    outline: 2px solid #4269ce;
+    outline-offset: -3px;
+}
+.preview-limit {
+    flex: 0 0 auto;
+    margin: 0;
+    padding: 9px 24px;
+    color: #d3d9e3;
+    background: #2d333d;
+    font-size: 12px;
+}
+.pdf-preview {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    width: 100%;
+    min-height: 0;
+}
+.preview-toolbar-slot {
+    flex: 0 0 auto;
+}
+.pdf-controls {
+    position: relative;
+}
+.pdf-options-toggle {
+    display: none;
+}
+.pdf-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    color: #d3d9e3;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+}
+.pdf-page-count {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.pdf-toolbar .inline-actions {
+    flex-wrap: nowrap;
+    gap: 3px;
+}
+.pdf-zoom {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+}
+.pdf-toolbar .icon-button,
+.pdf-fit {
+    min-width: 34px;
+    min-height: 34px;
+    color: #e4e9f2;
+    border-radius: 6px;
+}
+.pdf-toolbar .icon-button:hover,
+.pdf-fit:hover {
+    background: #3d4552;
+}
+.pdf-fit {
+    padding: 6px 10px;
+    font-size: 12px;
+}
+.pdf-scroll {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    background: #25292f;
+    outline: none;
+}
+.pdf-scroll:focus-visible {
+    outline: 2px solid #b6c9ff;
+    outline-offset: -3px;
+}
+.pdf-pages {
+    position: relative;
+    min-height: 100%;
+}
+.pdf-page {
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    padding: 0;
+    max-height: none;
+    overflow: hidden;
+    color: var(--ink);
+    background: var(--surface-subtle);
+    box-shadow: 0 4px 18px #0003;
+}
+.pdf-page canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    background: #fff;
+    color-scheme: only light;
+}
+.pdf-page-loading,
+.pdf-page-error {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-direction: column;
+    gap: 12px;
+    height: 100%;
+    padding: 24px;
+    color: var(--muted);
+    font-size: 13px;
+}
+.preview-pdf-error {
+    padding: 28px;
+    color: #e1e5ed;
+    text-align: center;
+}
+
+@media (max-width: 720px),
+    (max-width: 1000px) and (max-height: 600px) and (pointer: coarse) {
+    .preview-header {
+        gap: 8px;
+        min-height: 64px;
+        padding: max(8px, env(safe-area-inset-top)) 10px 8px;
+    }
+    .preview-header > .file-icon,
+    .preview-download > span {
+        display: none;
+    }
+    .preview-heading h2 {
+        font-size: 14px;
+    }
+    .preview-heading > span {
+        font-size: 10px;
+    }
+    .preview-download {
+        width: 44px;
+        height: 44px;
+        padding: 0;
+    }
+    .preview-surface-image,
+    .preview-surface-audio {
+        padding: 12px;
+    }
+    .preview-document-toolbar {
+        padding: 8px 12px;
+        gap: 10px;
+    }
+    .pdf-options-toggle {
+        display: inline-flex;
+    }
+    .preview-header-pdf .preview-heading > span {
+        display: none;
+    }
+    .pdf-zoom {
+        gap: 2px;
+    }
+    .text-preview pre {
+        padding: 18px 14px;
+        font-size: 13px;
+    }
+    .preview-footer {
+        align-items: flex-start;
+        flex-direction: column;
+    }
+}
+
+/* Unpreviewable files keep their list context and lead with the next action. */
+.file-preview.file-details {
+    margin: auto;
+    width: min(480px, calc(100vw - 32px));
+    height: fit-content;
+    max-height: calc(100dvh - 32px);
+    overflow: auto;
+    border-radius: 16px;
+    background: var(--surface);
+    color: var(--ink);
+    color-scheme: inherit;
+    box-shadow: var(--dialog-shadow);
+}
+.file-preview.file-details[open] {
+    display: block;
+}
+.file-details::backdrop {
+    background: var(--scrim);
+}
+.file-details .preview-header {
+    position: relative;
+    min-height: 0;
+    height: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+}
+.file-details .preview-close {
+    position: absolute;
+    top: 12px;
+    right: 12px;
+    color: var(--muted);
+}
+.file-details .preview-close:hover {
+    color: var(--ink);
+    background: var(--canvas);
+}
+.file-details-body {
+    padding: 42px 32px 20px;
+    text-align: center;
+}
+.file-details-icon {
+    display: flex;
+    justify-content: center;
+    margin-bottom: 18px;
+    color: var(--muted);
+}
+.file-details-icon .file-icon {
+    width: 52px;
+    height: 52px;
+}
+.file-details-icon svg {
+    width: 48px;
+    height: 48px;
+    stroke-width: 1.4;
+}
+.file-details-body h2 {
+    margin: 0;
+    font-size: 19px;
+    font-weight: 600;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+.file-details-body > p {
+    max-width: 38ch;
+    margin: 10px auto 24px;
+    color: var(--muted);
+    font-size: 14px;
+    line-height: 1.65;
+    overflow-wrap: anywhere;
+}
+.file-details-checking {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+}
+.file-details-metadata {
+    margin: 0 0 24px;
+    padding: 18px 0;
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    font-size: 13px;
+}
+.file-details-metadata > div {
+    display: flex;
+    justify-content: space-between;
+    gap: 20px;
+}
+.file-details-metadata dt {
+    color: var(--muted);
+}
+.file-details-metadata dd {
+    margin: 0;
+    color: var(--ink);
+    text-align: right;
+    overflow-wrap: anywhere;
+}
+.file-details-download {
+    width: 100%;
+    min-height: 48px;
+}
+.file-details :is(button, a):focus-visible {
+    outline-color: var(--action);
+}
+.file-details ::selection {
+    background: var(--selected);
+    color: var(--ink);
+}
+@media (max-width: 480px) {
+    .file-details-body {
+        padding: 40px 22px 16px;
+    }
+    .file-details-body h2 {
+        font-size: 18px;
+    }
+}
+
+.preview-fullscreen-surface {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #202328;
+}
+.preview-fullscreen-surface:fullscreen {
+    position: relative;
+    width: 100vw;
+    height: 100dvh;
+}
+.preview-header[hidden],
+.preview-quality[hidden] {
+    display: none;
+}
+.preview-fullscreen-surface > .preview-toolbar-toggle {
+    position: absolute;
+    z-index: 10;
+    /* Keep one stable target clear of the browser's fullscreen exit control. */
+    top: max(8px, env(safe-area-inset-top));
+    right: max(12px, env(safe-area-inset-right));
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border: 1px solid #535963;
+    border-radius: 8px;
+    background: #181b20;
+    color: #f1f3f6;
+    cursor: pointer;
+}
+.preview-toolbar-toggle:hover {
+    background: #30343c;
+}
+.preview-toolbar-toggle:focus-visible {
+    outline: 2px solid #f1f3f6;
+    outline-offset: -4px;
+}
+.file-details .preview-fullscreen-surface {
+    display: contents;
+}
+.preview-header .preview-fullscreen {
+    flex: 0 0 44px;
+}
+
 /*
  * File previews: three-zone reader toolbar (file, page, view), a themed details
  * dialog, and content-sized text, audio and image stages.

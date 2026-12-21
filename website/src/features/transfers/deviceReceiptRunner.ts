@@ -1,0 +1,717 @@
+import {
+    ApiError,
+    errorMessage,
+    notifyDemoFilesReadOnly,
+    sessionExpiryHandler,
+} from "../../shared/api";
+import type { UploadSnapshot } from "../../shared/types";
+import { DeviceUploadConcurrency } from "./deviceUploadConcurrency";
+import type { DeviceLockPort, TransferApiPort } from "./transferPorts";
+import { fromJob } from "./TransferProjection";
+import { folderUploadFields, transferTaskId } from "./transferTasks";
+import type { Transfer, TransferState } from "./transfers";
+import type { UploadChunkTransport } from "./uploadTransport";
+
+// Receipt verification/handoff is control work, independent of payload slots.
+const RECEIPT_COMPLETION_CONCURRENCY = 2;
+const DEVICE_RETRY_DELAYS_MS = [2000, 4000, 8000];
+const TRANSIENT_DEVICE_STATUSES = new Set([0, 408, 500, 502, 503, 504]);
+const TERMINAL_STATES = new Set<TransferState>([
+    "completed",
+    "cancelled",
+    "error",
+]);
+
+export async function verifyReceivedChunks(
+    file: File,
+    chunks: NonNullable<UploadSnapshot["checksums"]>,
+    offset: number,
+    progress: (bytes: number) => void = () => {},
+    signal?: AbortSignal,
+): Promise<void> {
+    let checked = 0;
+    for (const chunk of [...chunks].sort((a, b) => a.offset - b.offset)) {
+        if (signal?.aborted)
+            throw new DOMException("Upload paused", "AbortError");
+        if (chunk.offset >= offset) break;
+        if (
+            chunk.offset !== checked ||
+            chunk.size <= 0 ||
+            chunk.offset + chunk.size > offset
+        )
+            throw new Error(
+                "The server has incomplete resume information. Start a new upload.",
+            );
+        const digest = await crypto.subtle.digest(
+            "SHA-256",
+            await file
+                .slice(chunk.offset, chunk.offset + chunk.size)
+                .arrayBuffer(),
+        );
+        const hash = [...new Uint8Array(digest)]
+            .map((byte) => byte.toString(16).padStart(2, "0"))
+            .join("");
+        if (hash !== chunk.sha256)
+            throw new Error(
+                "This file differs from the original upload. Choose the original file or cancel and start again.",
+            );
+        if (signal?.aborted)
+            throw new DOMException("Upload paused", "AbortError");
+        checked += chunk.size;
+        progress(checked);
+    }
+    if (checked !== offset)
+        throw new Error(
+            "The server has incomplete resume information. Start a new upload.",
+        );
+}
+
+export interface DeviceReceiptHost {
+    api: Pick<
+        TransferApiPort,
+        | "createUpload"
+        | "uploadHead"
+        | "upload"
+        | "cancelUpload"
+        | "completeUpload"
+    >;
+    locks: DeviceLockPort;
+    sendChunk: UploadChunkTransport;
+    isEnabled(): boolean;
+    isAdmissionPaused(): boolean;
+    getItems(): Transfer[];
+    update(key: string, values: Partial<Transfer>): void;
+    publish(persist: boolean, changed?: Transfer[]): void;
+    reconcileDeviceTransfer(item: Transfer): boolean;
+    refreshJobs(): void;
+    scheduleJobsRefresh(): void;
+    hasActiveWork(): boolean;
+}
+
+export class DeviceReceiptRunner {
+    private readonly host: DeviceReceiptHost;
+    private receiving = new Set<string>();
+    private processing = new Set<string>();
+    private lastReceivingBatch: string | undefined;
+    private completing = 0;
+    private completionQueue: (() => void)[] = [];
+    private deviceConcurrency = new DeviceUploadConcurrency();
+    private concurrencyTimer: ReturnType<typeof setInterval> | undefined;
+    private stagingTimer: ReturnType<typeof setTimeout> | undefined;
+    private stagingRetries = new Map<string, number>();
+    private deviceRetryAttempts = new Map<string, number>();
+    private admissionRetryAt = 0;
+
+    constructor(host: DeviceReceiptHost) {
+        this.host = host;
+    }
+
+    hasProcessing(): boolean {
+        return this.processing.size > 0;
+    }
+
+    clearRetryState(key: string) {
+        this.deviceRetryAttempts.delete(key);
+        this.stagingRetries.delete(key);
+    }
+
+    pause() {
+        clearTimeout(this.stagingTimer);
+        clearInterval(this.concurrencyTimer);
+        this.concurrencyTimer = undefined;
+        this.deviceConcurrency.pauseMeasurements(Date.now());
+    }
+
+    admissionChanged(paused: boolean) {
+        this.deviceConcurrency.pauseMeasurements(Date.now());
+        this.updateConcurrencyTimer();
+        if (!paused) this.startNext();
+    }
+
+    startNext() {
+        try {
+            if (!this.host.isEnabled() || this.host.isAdmissionPaused()) return;
+            clearTimeout(this.stagingTimer);
+            if (Date.now() < this.admissionRetryAt) {
+                this.stagingTimer = setTimeout(
+                    () => this.startNext(),
+                    this.admissionRetryAt - Date.now(),
+                );
+                return;
+            }
+            this.startCompletions();
+            const items = this.host.getItems();
+            while (this.receiving.size < this.deviceConcurrency.limit) {
+                const eligible = items.filter(
+                    (item) =>
+                        item.state === "queued" &&
+                        item.file &&
+                        !this.processing.has(item.key) &&
+                        Date.now() >= (this.stagingRetries.get(item.key) || 0),
+                );
+                if (!eligible.length) break;
+                // Give each selection/folder a turn. A newly added folder can use the
+                // next free device slot without waiting behind an older folder's tail.
+                const batches = [...new Set(eligible.map(transferTaskId))];
+                const previous = batches.indexOf(this.lastReceivingBatch || "");
+                const nextBatch = batches[(previous + 1) % batches.length];
+                const item = eligible.find(
+                    (candidate) => transferTaskId(candidate) === nextBatch,
+                );
+                if (!item) break;
+                this.lastReceivingBatch = transferTaskId(item);
+                this.stagingRetries.delete(item.key);
+                this.receiving.add(item.key);
+                this.processing.add(item.key);
+                void this.receiveNext(item);
+            }
+            const retryTimes = items
+                .filter((item) => item.state === "queued" && item.file)
+                .map((item) => this.stagingRetries.get(item.key) || 0)
+                .filter((at) => at > Date.now());
+            if (retryTimes.length)
+                this.stagingTimer = setTimeout(
+                    () => this.startNext(),
+                    Math.max(0, Math.min(...retryTimes) - Date.now()),
+                );
+        } finally {
+            this.updateConcurrencyTimer();
+            if (this.host.hasActiveWork()) this.host.scheduleJobsRefresh();
+        }
+    }
+
+    private canMeasureDeviceUpload() {
+        return (
+            this.host.isEnabled() &&
+            !this.host.isAdmissionPaused() &&
+            (typeof document === "undefined" ||
+                document.visibilityState !== "hidden")
+        );
+    }
+
+    private sampleDeviceConcurrency() {
+        const now = Date.now();
+        if (!this.canMeasureDeviceUpload()) {
+            this.deviceConcurrency.pauseMeasurements(now);
+            return;
+        }
+        const previous = this.deviceConcurrency.limit;
+        const hasBacklog =
+            now >= this.admissionRetryAt &&
+            this.host
+                .getItems()
+                .some(
+                    (item) =>
+                        item.state === "queued" &&
+                        item.file &&
+                        !this.processing.has(item.key) &&
+                        now >= (this.stagingRetries.get(item.key) || 0),
+                );
+        this.deviceConcurrency.sample(now, hasBacklog);
+        if (previous !== this.deviceConcurrency.limit) this.startNext();
+    }
+
+    private updateConcurrencyTimer() {
+        if (
+            this.host.isEnabled() &&
+            !this.host.isAdmissionPaused() &&
+            this.receiving.size
+        ) {
+            this.concurrencyTimer ??= setInterval(
+                () => this.sampleDeviceConcurrency(),
+                1000,
+            );
+            return;
+        }
+        clearInterval(this.concurrencyTimer);
+        this.concurrencyTimer = undefined;
+        this.deviceConcurrency.pauseMeasurements(Date.now());
+        if (
+            !this.receiving.size &&
+            !this.host
+                .getItems()
+                .some(
+                    (item) =>
+                        !item.jobId &&
+                        item.file &&
+                        !["completed", "cancelled"].includes(item.state),
+                )
+        )
+            this.deviceConcurrency.reset(Date.now());
+    }
+
+    private async sendDeviceChunk(
+        chunkId: string,
+        expectedOffset: number,
+        url: string,
+        options: Parameters<UploadChunkTransport>[1],
+        progress: Parameters<UploadChunkTransport>[2],
+    ) {
+        if (!this.canMeasureDeviceUpload())
+            this.deviceConcurrency.pauseMeasurements(Date.now());
+        this.deviceConcurrency.chunkStarted(
+            chunkId,
+            Date.now(),
+            options.body.size,
+        );
+        let confirmedBytes: number | undefined;
+        try {
+            const response = await this.host.sendChunk(url, options, (sent) => {
+                if (options.signal.aborted) return;
+                if (!this.canMeasureDeviceUpload())
+                    this.deviceConcurrency.pauseMeasurements(Date.now());
+                this.deviceConcurrency.chunkProgress(chunkId, sent, Date.now());
+                progress(sent);
+            });
+            if (
+                response.ok &&
+                Number(response.headers.get("Upload-Offset")) === expectedOffset
+            )
+                confirmedBytes = options.body.size;
+            return response;
+        } catch (error) {
+            if (error instanceof DOMException && error.name === "TimeoutError")
+                throw new ApiError(
+                    "TGDrive stopped confirming this upload. Try Again.",
+                    408,
+                    "REQUEST_TIMEOUT",
+                );
+            if (error instanceof TypeError)
+                throw new ApiError(errorMessage(error));
+            throw error;
+        } finally {
+            this.deviceConcurrency.chunkFinished(
+                chunkId,
+                Date.now(),
+                confirmedBytes,
+            );
+            this.sampleDeviceConcurrency();
+        }
+    }
+
+    private async receiveNext(item: Transfer) {
+        const controller = new AbortController();
+        item.controller = controller;
+        try {
+            await this.host.locks.run(
+                item.key,
+                async () => {
+                    if (!this.host.reconcileDeviceTransfer(item)) return;
+                    if (
+                        item.jobId ||
+                        ["completed", "cancelled", "cancelling"].includes(
+                            item.state,
+                        )
+                    ) {
+                        this.host.publish(false);
+                        return;
+                    }
+                    if (!this.host.isEnabled() || controller.signal.aborted)
+                        throw new DOMException("Upload paused", "AbortError");
+                    await this.receive(item, controller);
+                },
+                controller.signal,
+            );
+        } catch (error) {
+            try {
+                this.host.reconcileDeviceTransfer(item);
+            } catch (recoveryError) {
+                this.host.update(item.key, {
+                    state: "error",
+                    error: errorMessage(recoveryError),
+                });
+                return;
+            }
+            if (
+                this.host.isEnabled() &&
+                !this.host.isAdmissionPaused() &&
+                !item.controller?.signal.aborted &&
+                !item.jobId &&
+                !["cancelling", "cancelled"].includes(item.state) &&
+                error instanceof ApiError &&
+                [0, 408, 429, 500, 502, 503, 504].includes(error.status)
+            )
+                this.deviceConcurrency.reportPressure(Date.now());
+            if (item.jobId) {
+                // The server can accept a receipt before its HTTP response is lost.
+                // Its polled job remains authoritative over late device-request errors.
+                this.host.refreshJobs();
+            } else if (
+                item.uploadId &&
+                !["cancelling", "cancelled"].includes(item.state) &&
+                error instanceof ApiError &&
+                error.status === 410 &&
+                error.code === "UPLOAD_INTERRUPTED"
+            ) {
+                this.host.update(item.key, {
+                    jobId: item.uploadId,
+                    file: undefined,
+                    state: "error",
+                    stage: "interrupted",
+                    phase: "Failed · interrupted by restart",
+                    interruptedUploadRecovery: "start_again",
+                    error: errorMessage(error),
+                });
+                this.host.refreshJobs();
+            } else if (
+                this.host.isEnabled() &&
+                !this.host.isAdmissionPaused() &&
+                !item.controller?.signal.aborted &&
+                !["cancelling", "cancelled"].includes(item.state) &&
+                item.uploadId &&
+                item.file &&
+                error instanceof ApiError &&
+                (TRANSIENT_DEVICE_STATUSES.has(error.status) ||
+                    (error.status === 409 &&
+                        error.code === "UPLOAD_OFFSET_CHANGED")) &&
+                (this.deviceRetryAttempts.get(item.key) || 0) <
+                    DEVICE_RETRY_DELAYS_MS.length
+            ) {
+                // Retry only a known receipt: an unacknowledged creation may have
+                // succeeded, so automatically repeating its POST could create a second
+                // receipt. HEAD/checksums reconcile ambiguous PATCH/completion results.
+                const attempt = this.deviceRetryAttempts.get(item.key) || 0;
+                this.deviceRetryAttempts.set(item.key, attempt + 1);
+                this.stagingRetries.set(
+                    item.key,
+                    Date.now() +
+                        Math.max(
+                            DEVICE_RETRY_DELAYS_MS[attempt],
+                            error.retryAfter * 1000,
+                        ),
+                );
+                this.host.update(item.key, {
+                    state: "queued",
+                    stage: "retry_wait",
+                    phase: "Connection interrupted. Retrying automatically…",
+                    error: undefined,
+                });
+            } else if (
+                item.state !== "cancelling" &&
+                item.state !== "cancelled" &&
+                error instanceof ApiError &&
+                [429, 507].includes(error.status)
+            ) {
+                const retryAt =
+                    Date.now() + Math.max(5000, error.retryAfter * 1000);
+                if (error.status === 429)
+                    this.admissionRetryAt = Math.max(
+                        this.admissionRetryAt,
+                        retryAt,
+                    );
+                else this.stagingRetries.set(item.key, retryAt);
+                this.host.update(item.key, {
+                    state: "queued",
+                    phase: "Waiting for server space",
+                    stage: "retry_wait",
+                    error: undefined,
+                    ...(item.uploadId ? {} : { startedAt: undefined }),
+                });
+            } else if (
+                item.state !== "cancelling" &&
+                item.state !== "cancelled"
+            )
+                this.host.update(item.key, {
+                    state:
+                        error instanceof DOMException &&
+                        error.name === "AbortError"
+                            ? "awaiting_file"
+                            : "error",
+                    phase: "Upload paused",
+                    error: errorMessage(error),
+                });
+        } finally {
+            item.controller = undefined;
+            this.receiving.delete(item.key);
+            this.processing.delete(item.key);
+            this.startNext();
+        }
+    }
+
+    private async receive(item: Transfer, controller: AbortController) {
+        const file = item.file!;
+        const previouslyAcknowledged = item.current;
+        this.host.update(item.key, {
+            state: "receiving",
+            stage: "preparing",
+            phase: "Preparing device upload",
+            sentCurrent: undefined,
+        });
+        let snapshot: UploadSnapshot | undefined;
+        if (!item.uploadId) {
+            snapshot = await this.host.api.createUpload(
+                item.name,
+                item.destination,
+                item.size,
+                item.folderUpload,
+            );
+            // Cancellation can remove the row before creation returns. Retain the id
+            // on this operation as well so its late receipt can still be cleaned up.
+            item.uploadId = snapshot.id;
+            this.host.update(item.key, { uploadId: snapshot.id });
+        }
+        if (["cancelling", "cancelled"].includes(item.state)) {
+            // The cancelling tab owns cleanup after this operation releases its lock.
+            if (
+                item.uploadId &&
+                (item.state === "cancelled" ||
+                    !this.host.getItems().includes(item))
+            )
+                await this.host.api.cancelUpload(item.uploadId);
+            return;
+        }
+        if (controller.signal.aborted)
+            throw new DOMException("Upload paused", "AbortError");
+        const id = item.uploadId!;
+        // Creation already returns the authoritative, empty receipt. Rechecking it
+        // with HEAD and GET adds two round trips to every small file unnecessarily.
+        let offset = snapshot ? snapshot.offset : 0;
+        let length = snapshot ? snapshot.total_size : 0;
+        if (!snapshot) {
+            const head = await this.host.api.uploadHead(id, controller.signal);
+            offset = head.offset;
+            length = head.length;
+        }
+        if (
+            !Number.isSafeInteger(offset) ||
+            offset < 0 ||
+            offset > file.size ||
+            !Number.isSafeInteger(length) ||
+            length !== file.size
+        )
+            throw new Error("The server returned an invalid upload position.");
+        snapshot ??= await this.host.api.upload(id);
+        if (item.jobId) return;
+        // A prior PATCH can commit between HEAD and this inspection. Its newer
+        // offset and checksum journal belong to one snapshot; never replay the old
+        // offset or combine it with a newer journal. A receipt cannot move backward.
+        if (
+            !Number.isSafeInteger(snapshot.offset) ||
+            snapshot.offset < offset ||
+            snapshot.offset > file.size ||
+            snapshot.total_size !== file.size
+        )
+            throw new Error("The server returned an invalid upload position.");
+        offset = snapshot.offset;
+        if (controller.signal.aborted)
+            throw new DOMException("Upload paused", "AbortError");
+        if (snapshot.folder_upload)
+            this.host.update(item.key, {
+                ...folderUploadFields(snapshot.folder_upload),
+                ...(snapshot.parent_id
+                    ? { destination: snapshot.parent_id }
+                    : {}),
+            });
+        if (offset) {
+            this.host.update(item.key, {
+                state: "verifying",
+                phase: "Checking the original file before resuming",
+                current: offset,
+                total: file.size,
+            });
+            await verifyReceivedChunks(
+                file,
+                snapshot.checksums || [],
+                offset,
+                undefined, // Hashing must not replace acknowledged upload progress.
+                controller.signal,
+            );
+        }
+        if (offset > previouslyAcknowledged)
+            this.deviceRetryAttempts.delete(item.key);
+        const chunkSize = snapshot.chunk_size;
+        if (
+            !Number.isSafeInteger(chunkSize) ||
+            chunkSize <= 0 ||
+            chunkSize > 32 * 1024 * 1024
+        )
+            throw new Error("The server returned an invalid chunk size.");
+        this.host.update(item.key, {
+            state: "receiving",
+            phase: "Uploading from your device",
+            stage: "sending",
+            current: offset,
+            sentCurrent: offset,
+            total: file.size,
+            error: undefined,
+        });
+        while (offset < file.size) {
+            if (controller.signal.aborted)
+                throw new DOMException("Upload paused", "AbortError");
+            const end = Math.min(offset + chunkSize, file.size);
+            const expireSession = sessionExpiryHandler();
+            const response = await this.sendDeviceChunk(
+                item.key + ":" + offset,
+                end,
+                "/api/v1/uploads/" + encodeURIComponent(id),
+                {
+                    method: "PATCH",
+                    credentials: "same-origin",
+                    headers: {
+                        "Content-Type": "application/octet-stream",
+                        "Upload-Offset": String(offset),
+                    },
+                    body: file.slice(offset, end),
+                    signal: controller.signal,
+                },
+                (sent) => {
+                    if (controller.signal.aborted || item.state !== "receiving")
+                        return;
+                    this.host.update(item.key, {
+                        sentCurrent: Math.max(
+                            item.sentCurrent ?? offset,
+                            offset + sent,
+                        ),
+                        ...(offset + sent >= file.size
+                            ? {
+                                  stage: "confirming",
+                                  phase: "Sent from device. Waiting for server confirmation",
+                              }
+                            : {}),
+                    });
+                },
+            );
+            if (!response.ok) {
+                expireSession(response.status);
+                let detail = "";
+                let code = "";
+                try {
+                    const failure = await response.json();
+                    if (typeof failure.detail === "string")
+                        detail = failure.detail.slice(0, 500);
+                    if (typeof failure.code === "string") code = failure.code;
+                } catch {
+                    /* A proxy may return a non-JSON error page. */
+                }
+                notifyDemoFilesReadOnly(code);
+                throw new ApiError(
+                    detail ||
+                        (response.status === 409
+                            ? "The upload position changed. Retry to safely resume."
+                            : response.status === 507
+                              ? "Temporary Storage is full. Free space or cancel a transfer, then retry."
+                              : "Sending this file was interrupted. Retry to resume."),
+                    response.status,
+                    code,
+                    Math.max(
+                        0,
+                        Number(response.headers.get("Retry-After")) || 0,
+                    ),
+                );
+            }
+            const nextOffset = Number(response.headers.get("Upload-Offset"));
+            if (nextOffset !== end)
+                throw new Error(
+                    "The server did not confirm this file chunk. Retry to check the upload position.",
+                );
+            offset = nextOffset;
+            this.deviceRetryAttempts.delete(item.key);
+            this.host.update(item.key, {
+                current: offset,
+                sentCurrent: offset,
+            });
+        }
+        if (controller.signal.aborted)
+            throw new DOMException("Upload paused", "AbortError");
+        this.host.update(item.key, {
+            phase: "Receipt complete. Preparing Telegram upload",
+            stage: "confirming",
+        });
+        // All payload bytes are acknowledged. Let another file send while receipt
+        // verification and durable Telegram admission finish in their bounded lane.
+        this.receiving.delete(item.key);
+        this.startNext();
+        await this.completeReceipt(item, controller);
+    }
+
+    private startCompletions() {
+        if (Date.now() < this.admissionRetryAt) return;
+        while (
+            this.completing < RECEIPT_COMPLETION_CONCURRENCY &&
+            this.completionQueue.length
+        )
+            this.completionQueue.shift()!();
+    }
+
+    private completeReceipt(item: Transfer, controller: AbortController) {
+        return new Promise<void>((resolve, reject) => {
+            let waiting = true;
+            const abort = () => {
+                if (!waiting) return;
+                waiting = false;
+                this.completionQueue = this.completionQueue.filter(
+                    (entry) => entry !== start,
+                );
+                reject(new DOMException("Upload paused", "AbortError"));
+            };
+            const start = () => {
+                if (!waiting) return;
+                waiting = false;
+                controller.signal.removeEventListener("abort", abort);
+                this.completing += 1;
+                // Do not abandon an admitted completion request on browser cancellation:
+                // the server may already own the job, so reconcile its response instead.
+                void this.finishReceipt(item)
+                    .then(resolve, reject)
+                    .finally(() => {
+                        this.completing -= 1;
+                        this.startCompletions();
+                    });
+            };
+            if (controller.signal.aborted) {
+                abort();
+                return;
+            }
+            controller.signal.addEventListener("abort", abort, { once: true });
+            this.completionQueue.push(start);
+            this.startCompletions();
+        });
+    }
+
+    private async finishReceipt(item: Transfer) {
+        const result = await this.host.api
+            .completeUpload(item.uploadId!)
+            .catch((error) => {
+                // Publish pressure before the completion lane can admit its next request.
+                if (error instanceof ApiError && error.status === 429)
+                    this.admissionRetryAt = Math.max(
+                        this.admissionRetryAt,
+                        Date.now() + Math.max(5000, error.retryAfter * 1000),
+                    );
+                throw error;
+            });
+        this.deviceRetryAttempts.delete(item.key);
+        this.stagingRetries.delete(item.key);
+        // Polling or cancellation can finish while the receipt response is in flight.
+        // Attach ownership without replacing that newer server/cancellation state.
+        if (
+            item.jobId ||
+            ["cancelling", "cancelled", "completed"].includes(item.state)
+        ) {
+            this.host.update(item.key, { jobId: result.id, file: undefined });
+        } else {
+            const accepted = result.job ? fromJob(result.job, item.kind) : {};
+            if (accepted.state && TERMINAL_STATES.has(accepted.state))
+                accepted.finishedAt ??= Date.now();
+            this.host.update(item.key, {
+                jobId: result.id,
+                state: "uploading",
+                phase: "Queued for Telegram",
+                current: 0,
+                total: item.size,
+                file: undefined,
+                ...accepted,
+            });
+            if (
+                accepted.state === "completed" ||
+                accepted.stage === "backup_pending"
+            )
+                window.dispatchEvent(
+                    new CustomEvent("tgdrive:files-changed", {
+                        detail: { deletion: false },
+                    }),
+                );
+        }
+        this.host.scheduleJobsRefresh();
+    }
+}

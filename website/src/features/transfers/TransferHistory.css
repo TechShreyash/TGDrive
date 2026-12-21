@@ -1,3 +1,35 @@
+/* Drained base transfer history rules from app/style.css. */
+.transfer-history-filters {
+    margin-top: 20px;
+    flex-wrap: wrap;
+    overflow: visible;
+    max-width: 100%;
+}
+.transfer-history-loading {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 40px 0;
+    color: var(--muted);
+}
+.transfer-history-time {
+    color: var(--muted);
+    font-size: 11px;
+}
+.transfer-history-more {
+    display: flex;
+    justify-content: center;
+    margin-top: 16px;
+}
+
+@media (max-width: 480px) {
+    .transfer-history-filters {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+}
+
 .transfer-history-toolbar {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;

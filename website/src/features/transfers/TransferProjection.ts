@@ -1,4 +1,5 @@
 import type {
+    Job,
     StageKind,
     StageState,
     WaitReason,
@@ -16,6 +17,7 @@ import {
     botCleanupPending,
     canChooseOriginal,
     canRetryTransfer,
+    folderUploadFields,
     folderUploadLocationLabel,
     isArchiveTransfer,
     isServerImport,
@@ -27,6 +29,7 @@ import {
     canCancelTransfer,
     isTransferActive,
     type Transfer,
+    type TransferState,
 } from "./transfers";
 
 const MAX_DATE_MS = 8.64e15;
@@ -844,4 +847,250 @@ export function projectPanelGroups(
                 group.count > 0 ||
                 (group.key === "finished" && hasFinishedControls),
         );
+}
+
+export function jobNeedsBotIntakeCleanup(job: Job): boolean {
+    return (
+        job.wait_reason === "intake_review" ||
+        job.wait_reason === "intake_cleanup" ||
+        job.bot_intake_cleanup_pending === true ||
+        job.bot_intake_review_required === true ||
+        job.phase === "bot_intake_cleanup"
+    );
+}
+
+export function fromJob(job: Job, previousKind?: string): Partial<Transfer> {
+    const folderDestination = job.location?.folder_path || job.destination;
+    const state: TransferState =
+        job.status === "completed"
+            ? "completed"
+            : job.status === "cancelled"
+              ? "cancelled"
+              : job.status === "error" ||
+                  job.status === "failed" ||
+                  job.status === "interrupted"
+                ? "error"
+                : job.status === "cancelling" ||
+                    job.status === "cancel_requested"
+                  ? "cancelling"
+                  : "uploading";
+    let phase =
+        state === "error"
+            ? job.kind === "delete"
+                ? "Deletion failed. Retry to finish cleanup"
+                : job.phase === "backup_pending"
+                  ? "Backup Needs Attention. Retry to secure this file"
+                  : job.kind === "torrent"
+                    ? "Torrent import failed"
+                    : "Upload failed"
+            : state === "cancelled"
+              ? "Cancelled"
+              : state === "completed"
+                ? job.kind === "delete"
+                    ? "Permanently deleted"
+                    : "Available in your drive"
+                : state === "cancelling"
+                  ? "Cancelling and cleaning up"
+                  : job.kind === "delete"
+                    ? "Deleting from Telegram"
+                    : job.phase === "backup_pending"
+                      ? "Securing your drive backup in Telegram"
+                      : job.phase === "source_retry_wait"
+                        ? "Source interrupted · retrying automatically in " +
+                          Math.max(
+                              0,
+                              Math.ceil(
+                                  (job.retry_at || Date.now() / 1000) -
+                                      Date.now() / 1000,
+                              ),
+                          ) +
+                          "s · attempt " +
+                          (job.source_attempt || 2) +
+                          " of " +
+                          (job.source_max_attempts || 4)
+                        : job.phase === "retry_wait"
+                          ? "Waiting for Telegram · retries automatically"
+                          : ["checking_source", "downloading"].includes(
+                                  job.phase,
+                              ) && job.download_mode === "waiting_storage"
+                            ? "Waiting for temporary storage"
+                            : job.phase === "checking_source" &&
+                                job.download_mode === "queued"
+                              ? "Waiting for a source connection"
+                              : job.phase === "checking_source"
+                                ? job.status === "queued"
+                                    ? "Waiting to check source"
+                                    : "Checking source…"
+                                : job.phase === "downloading"
+                                  ? job.kind === "telegram"
+                                      ? "Receiving from Telegram bot"
+                                      : job.download_mode === "warm"
+                                        ? "Queued · receiving slowly"
+                                        : "Downloading from URL"
+                                  : job.phase === "finalizing"
+                                    ? "Publishing to the channel"
+                                    : job.status === "queued"
+                                      ? "Queued for Telegram"
+                                      : "Uploading to Telegram";
+    if (job.kind === "pdf_password") {
+        if (state === "error") phase = "PDF password change failed";
+        else if (state === "completed")
+            phase = "PDF copy available in your drive";
+        else if (job.phase === "downloading" && state === "uploading")
+            phase = "Reading PDF from your drive";
+        else if (job.phase === "rewriting_pdf" && state === "uploading")
+            phase = "Saving PDF password changes";
+    } else if (isArchiveTransfer(job)) {
+        if (state === "error")
+            phase =
+                job.kind === "archive"
+                    ? "ZIP creation failed"
+                    : "Extraction failed";
+        else if (state === "completed")
+            phase =
+                job.kind === "archive"
+                    ? "ZIP available in your drive"
+                    : "Extracted files available in your drive";
+        else if (state === "uploading") {
+            if (job.status === "queued") phase = "Queued on server";
+            else if (job.phase === "archiving")
+                phase = "Creating ZIP on the server";
+            else if (job.phase === "extracting")
+                phase = "Extracting files on the server";
+            else if (job.phase === "downloading")
+                phase = "Reading archive from your drive";
+            else if (job.phase === "verifying")
+                phase = "Checking archive before saving";
+            else if (job.phase === "uploading" && job.kind === "extract")
+                phase = "Saving extracted files to Telegram";
+        }
+    }
+    if (
+        state === "uploading" &&
+        (previousKind === "torrent" || job.kind === "torrent")
+    ) {
+        if (job.phase === "torrent_metadata")
+            phase =
+                job.status === "queued"
+                    ? "Waiting to read torrent"
+                    : "Reading torrent metadata…";
+        else if (job.phase === "torrent_select")
+            phase = "Choose files to import";
+        else if (job.phase === "downloading")
+            phase = "Downloading from torrent peers";
+        else if (job.phase === "torrent_uploading")
+            phase = "Importing files to Telegram";
+        if (job.torrent_files && job.phase === "torrent_uploading")
+            phase +=
+                " · " +
+                job.torrent_files.completed +
+                "/" +
+                job.torrent_files.total +
+                " files";
+    }
+    if (
+        state === "uploading" &&
+        job.status === "running" &&
+        ["uploading", "finalizing"].includes(job.phase) &&
+        job.telegram_parts &&
+        job.telegram_parts.total > 1
+    ) {
+        const { stored, total } = job.telegram_parts;
+        phase += " · " + stored + "/" + total + " Parts in Channel";
+    }
+    if (state === "uploading" && job.kind === "telegram") {
+        if (job.phase === "waiting_for_staging")
+            phase = "Waiting for temporary storage";
+        if (job.phase === "waiting_for_telegram")
+            phase = "Waiting for Telegram to reconnect";
+    }
+    if (state === "error" && job.phase === "interrupted")
+        phase =
+            job.interrupted_upload_recovery === "start_again"
+                ? "Failed · interrupted by restart"
+                : "Interrupted by restart";
+    if (state === "error" && job.phase === "bot_intake_timeout")
+        phase = "Bot import failed";
+    if (jobNeedsBotIntakeCleanup(job)) {
+        const cleanup = job.bot_intake_review_required
+            ? "temporary copy needs review"
+            : "temporary copy cleanup pending";
+        phase =
+            state === "completed"
+                ? "File saved · " + cleanup
+                : state === "cancelled"
+                  ? "Cancelled · " + cleanup
+                  : job.bot_intake_review_required
+                    ? "Bot import needs review"
+                    : "Bot import failed · " + cleanup;
+    }
+    if (job.phase === "bot_intake_reviewed") phase = "Intake channel reviewed";
+    if (job.queue && job.queue.position > 0) {
+        phase += " · Queue position " + job.queue.position;
+        if (job.queue.estimated_wait_seconds != null)
+            phase +=
+                " · about " +
+                Math.ceil(job.queue.estimated_wait_seconds) +
+                "s wait";
+    }
+    return {
+        state,
+        phase,
+        ...(job.kind === "torrent" ||
+        previousKind === "torrent" ||
+        isArchiveTransfer(job)
+            ? {
+                  size: job.total,
+                  ...(job.name ? { name: job.name, batchName: job.name } : {}),
+                  ...(job.destination ? { destination: job.destination } : {}),
+              }
+            : {}),
+        ...(job.folder_upload
+            ? {
+                  ...folderUploadFields(job.folder_upload),
+                  ...(folderDestination
+                      ? { destination: folderDestination }
+                      : {}),
+              }
+            : {}),
+        ...(job.location ? { location: job.location } : {}),
+        ...(previousKind === "remote" || previousKind === "torrent"
+            ? { kind: previousKind }
+            : job.kind
+              ? { kind: job.kind }
+              : {}),
+        current: job.current ?? 0,
+        total: job.total ?? 0,
+        reportedPercentage: job.percentage,
+        error: job.error || undefined,
+        stage: job.phase,
+        stageKind: job.stage_kind,
+        stageState: job.stage_state,
+        stagePhase: job.stage_phase,
+        waitReason: job.wait_reason,
+        workspaceKind: job.workspace_kind,
+        isWaiting: job.is_waiting,
+        isByteTransfer: job.is_byte_transfer,
+        isTerminal: job.is_terminal,
+        isRetryable: job.is_retryable,
+        botIntakeCleanupPending: job.bot_intake_cleanup_pending,
+        botIntakeReviewRequired: job.bot_intake_review_required,
+        interruptedUploadRecovery: job.interrupted_upload_recovery,
+        archivePasswordRequired: job.archive_password_required,
+        pdfPasswordOperation: job.pdf_password_operation,
+        torrentChoice: job.torrent_choice,
+        serverStatus: job.status,
+        historyOnly: job.retained === false,
+        ...(job.updated_at !== undefined
+            ? { jobUpdatedAt: job.updated_at }
+            : {}),
+        speedBytesPerSecond: job.speed_bytes_per_second,
+        etaSeconds: job.eta_seconds,
+        retryAt: job.retry_at,
+        progressUpdatedAt: job.progress_updated_at,
+        serverObservedAt: Date.now(),
+        ...(job.created_at ? { createdAt: job.created_at * 1000 } : {}),
+        ...(job.started_at ? { startedAt: job.started_at * 1000 } : {}),
+        ...(job.finished_at ? { finishedAt: job.finished_at * 1000 } : {}),
+    };
 }
