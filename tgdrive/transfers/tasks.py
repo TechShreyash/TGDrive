@@ -83,7 +83,9 @@ def upload_effects(plan):
     if not isinstance(plan, dict) or not isinstance(plan.get("parts"), list):
         return []
     sidecars = [
-        plan[key] for key in ("poster", "thumbnail") if isinstance(plan.get(key), dict)
+        plan[key]
+        for key in ("poster", "thumbnail", "storyboard")
+        if isinstance(plan.get(key), dict)
     ]
     return plan["parts"] + sidecars
 

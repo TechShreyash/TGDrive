@@ -44,12 +44,12 @@ from tgdrive.core.security import (
     verify_password,
 )
 from tgdrive.media.port import MediaQueueFull
-from tgdrive.media.posters import load_poster
+from tgdrive.media.posters import load_poster, load_storyboard
 from tgdrive.media.previews import describe_media, describe_preview
 from tgdrive.media.thumbnails import ThumbnailCache, load_thumbnail
 from tgdrive.recovery.backup import RecoveryConflict
 from tgdrive.storage.demo_files import request_policy
-from tgdrive.storage.file_parts import MAX_POSTER_BYTES
+from tgdrive.storage.file_parts import MAX_POSTER_BYTES, MAX_STORYBOARD_BYTES
 from tgdrive.storage.mongo import DatabaseUnavailable
 from tgdrive.storage.mongo_store import MongoStore
 from tgdrive.telegram.client_pool import (
@@ -274,6 +274,7 @@ def create_app(
                 if runtime_logs is None:
                     cleanup.push_async_callback(logs.close)
                 cleanup.push_async_callback(app_runtime.stop)
+                cleanup.push_async_callback(_app.state.storyboards.close)
                 cleanup.push_async_callback(_app.state.posters.close)
                 cleanup.push_async_callback(_app.state.thumbnails.close)
                 cleanup.push_async_callback(_app.state.thumbnail_rebuild.close)
@@ -341,6 +342,7 @@ def create_app(
     register_owner_logs(app, logs)
     app.state.thumbnails = ThumbnailCache()
     app.state.posters = ThumbnailCache(max_image_bytes=MAX_POSTER_BYTES)
+    app.state.storyboards = ThumbnailCache(max_image_bytes=MAX_STORYBOARD_BYTES)
     app.state.zip_preview = ZipPreviewState()
     from tgdrive.media.generated_thumbnails import (
         CachedThumbnailRepair,
@@ -681,6 +683,7 @@ def create_app(
         describe_media=lambda **kwargs: describe_media(**kwargs),
         load_thumbnail=lambda **kwargs: load_thumbnail(**kwargs),
         load_poster=lambda **kwargs: load_poster(**kwargs),
+        load_storyboard=lambda **kwargs: load_storyboard(**kwargs),
     )
 
     app.include_router(build_legacy_router(context, starts=starts))

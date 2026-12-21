@@ -30,6 +30,7 @@ LIGHT_NODE_PROJECTION = {
     "parts": 0,
     "poster": 0,
     "thumbnail": 0,
+    "storyboard": 0,
     "preview_failures": 0,
     "tokens": 0,
 }
@@ -194,6 +195,7 @@ class CatalogGraph:
                 "up.parts": 0,
                 "up.poster": 0,
                 "up.thumbnail": 0,
+                "up.storyboard": 0,
                 "up.preview_failures": 0,
                 **(
                     {}
@@ -202,6 +204,7 @@ class CatalogGraph:
                         "parts": 0,
                         "poster": 0,
                         "thumbnail": 0,
+                        "storyboard": 0,
                         "preview_failures": 0,
                     }
                 ),
@@ -376,6 +379,8 @@ class CatalogGraph:
             result["poster"] = copy.deepcopy(node["poster"])
         if node.get("thumbnail"):
             result["thumbnail"] = copy.deepcopy(node["thumbnail"])
+        if node.get("storyboard"):
+            result["storyboard"] = copy.deepcopy(node["storyboard"])
         if node.get("preview_failures"):
             result["preview_failures"] = copy.deepcopy(node["preview_failures"])
         return result

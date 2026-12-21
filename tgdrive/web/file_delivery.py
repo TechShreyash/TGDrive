@@ -29,6 +29,7 @@ from tgdrive.media.port import (
 )
 from tgdrive.media.posters import (
     load_poster,
+    load_storyboard,
     load_thumbnail_document,
     poster_identity,
     thumbnail_identity,
@@ -111,6 +112,7 @@ class FileDeliveryHooks:
     describe_media: Callable[..., Awaitable[dict[str, object]]] = describe_media
     load_thumbnail: Callable[..., Awaitable[Thumbnail | None]] = load_thumbnail
     load_poster: Callable[..., Awaitable[Thumbnail | None]] = load_poster
+    load_storyboard: Callable[..., Awaitable[Thumbnail | None]] = load_storyboard
     load_thumbnail_document: Callable[..., Awaitable[Thumbnail | None]] = (
         load_thumbnail_document
     )
@@ -600,6 +602,83 @@ def build_file_delivery_router(
             return Response(status_code=304, headers=headers)
         return Response(image.content, media_type="image/jpeg", headers=headers)
 
+    @router.get("/api/v1/storyboard")
+    async def file_storyboard(
+        request: Request,
+        path: Annotated[str, Query(min_length=1)],
+        auth: Annotated[str | None, Query(max_length=512)] = None,
+    ) -> Response:
+        path, raw_data = await asyncio.to_thread(
+            service.authorized_file, request, path, auth
+        )
+        file_data = cast(dict[str, Any], raw_data)
+        headers = {"Cache-Control": "private, no-cache", "Vary": "Cookie"}
+
+        def storyboard_source(data: dict[str, Any]) -> object:
+            return stored_file_identity(data), data.get("storyboard")
+
+        authorize = service.file_access_check(
+            request, path, auth, file_data, source_identity=storyboard_source
+        )
+        request.scope[FILE_DELIVERY_CHECK] = authorize
+        storyboard = file_data.get("storyboard")
+        if storyboard is None:
+            await authorize()
+            return Response(status_code=204, headers=headers)
+        headers.update(
+            {
+                "X-Storyboard-Cols": str(storyboard["cols"]),
+                "X-Storyboard-Rows": str(storyboard["rows"]),
+                "X-Storyboard-Count": str(storyboard["count"]),
+                "X-Storyboard-Interval-Sec": str(storyboard["interval_sec"]),
+                "X-Storyboard-Tile-W": str(storyboard["tile_w"]),
+                "X-Storyboard-Tile-H": str(storyboard["tile_h"]),
+            }
+        )
+        key = (
+            settings.storage_channel,
+            storyboard["message_id"],
+            storyboard["size"],
+            storyboard["sha256"],
+            storyboard.get("document_id"),
+        )
+
+        async def load() -> Thumbnail | None:
+            from tgdrive.media.generated_thumbnails import preview_cache_dir
+
+            return await resolved_hooks.load_storyboard(
+                pool=context.runtime(request).pool,
+                channel_id=settings.storage_channel,
+                storyboard=storyboard,
+                directory=preview_cache_dir(settings.resolved_cache_dir),
+                authorize=authorize,
+                name=file_data["name"],
+            )
+
+        try:
+            image = await app.state.storyboards.get(
+                key,
+                load,
+                load_scope=service.image_load_scope(request, file_data["id"], auth),
+            )
+        except ThumbnailBusy:
+            await authorize()
+            return JSONResponse(
+                {
+                    "code": "STORYBOARD_BUSY",
+                    "detail": "Storyboard temporarily unavailable",
+                },
+                status_code=503,
+                headers={**headers, "Retry-After": "5"},
+            )
+        await authorize()
+        if image is None:
+            return Response(status_code=204, headers=headers)
+        headers["ETag"] = image.etag
+        if _not_modified(request, image.etag):
+            return Response(status_code=304, headers=headers)
+        return Response(image.content, media_type="image/jpeg", headers=headers)
+
     @router.get("/api/v1/media")
     async def file_media(
         request: Request,
@@ -626,6 +705,22 @@ def build_file_delivery_router(
             await recheck()
             raise HTTPException(404, exc.public_detail) from exc
         await recheck()
+        storyboard = file_data.get("storyboard")
+        if storyboard is not None:
+            result = {
+                **result,
+                "storyboard": {
+                    key: storyboard[key]
+                    for key in (
+                        "cols",
+                        "rows",
+                        "count",
+                        "interval_sec",
+                        "tile_w",
+                        "tile_h",
+                    )
+                },
+            }
         return result
 
     @router.api_route("/file", methods=["GET", "HEAD"])

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 # Native tools run with fixed argument lists and no shell; see render().
 import contextlib
+import json
 import math
 import os
 import secrets
@@ -53,8 +54,17 @@ AUDIO_FORMATS = {
 }
 MAX_BYTES = 64 * 1024
 MAX_POSTER_BYTES = 1024 * 1024
+MAX_STORYBOARD_BYTES = 512 * 1024
+STORYBOARD_MIN_DURATION = 15.0
+STORYBOARD_TILE_W = 160
+STORYBOARD_TILE_H = 90
+STORYBOARD_MAX_COLS = 10
+STORYBOARD_MAX_FRAMES = 100
+STORYBOARD_MIN_INTERVAL = 5.0
 VIDEO_IMAGES_MAGIC = b"TGDRVIMG"
 VIDEO_IMAGES_HEADER = struct.Struct("!8sII")
+STORYBOARD_MAGIC = b"TGDRVSTB"
+STORYBOARD_HEADER = struct.Struct("!8sII")
 ADDRESS_SPACE_BYTES = 768 * 1024**2
 LOCAL_SECONDS = 60
 STALL_SECONDS = 30
@@ -62,8 +72,8 @@ STALL_SECONDS = 30
 REMOTE_CEILING_SECONDS = 600
 
 
-def video_seek_time(path: Path | str, suffix: str, *, remote=False) -> str:
-    """Pick between 40% and 60%; unavailable duration keeps a bounded fallback."""
+def video_duration(path: Path | str, suffix: str, *, remote=False) -> float | None:
+    """Return finite positive duration in seconds via ffprobe, or None."""
     command = [
         "ffprobe",
         "-v",
@@ -91,9 +101,17 @@ def video_seek_time(path: Path | str, suffix: str, *, remote=False) -> str:
         )
         duration = float(result.stdout) if result.returncode == 0 else 0
         if math.isfinite(duration) and duration > 0:
-            return f"{duration * (40 + secrets.randbelow(21)) / 100:.3f}"
+            return duration
     except OSError, ValueError, subprocess.TimeoutExpired:
         pass
+    return None
+
+
+def video_seek_time(path: Path | str, suffix: str, *, remote=False) -> str:
+    """Pick between 40% and 60%; unavailable duration keeps a bounded fallback."""
+    duration = video_duration(path, suffix, remote=remote)
+    if duration is not None:
+        return f"{duration * (40 + secrets.randbelow(21)) / 100:.3f}"
     return "10"
 
 
@@ -319,6 +337,107 @@ def render_video_images(
     return thumbnail, poster
 
 
+def storyboard_layout(duration: float) -> dict[str, int | float]:
+    """Compute Storyboard grid layout for a video >= 15 s."""
+    interval_sec = max(STORYBOARD_MIN_INTERVAL, duration / STORYBOARD_MAX_FRAMES)
+    count = min(STORYBOARD_MAX_FRAMES, max(1, math.floor(duration / interval_sec)))
+    cols = min(STORYBOARD_MAX_COLS, count)
+    rows = math.ceil(count / cols)
+    return {
+        "cols": cols,
+        "rows": rows,
+        "count": count,
+        "interval_sec": round(interval_sec, 3),
+        "tile_w": STORYBOARD_TILE_W,
+        "tile_h": STORYBOARD_TILE_H,
+    }
+
+
+def render_storyboard(
+    path: Path, suffix: str
+) -> tuple[str, bytes, dict[str, int | float] | None]:
+    """Generate one JPEG Storyboard sprite sheet (<= 512 KiB) for videos >= 15 s."""
+    if suffix not in VIDEO_FORMATS or suffix == ".avif":
+        return "skipped", b"", None
+    duration = video_duration(path, suffix)
+    if duration is None:
+        return "failed", b"", None
+    if duration < STORYBOARD_MIN_DURATION:
+        return "skipped", b"", None
+    meta = storyboard_layout(duration)
+    vf = (
+        f"fps=1/{meta['interval_sec']},"
+        f"scale={STORYBOARD_TILE_W}:{STORYBOARD_TILE_H}:force_original_aspect_ratio=decrease,"
+        f"pad={STORYBOARD_TILE_W}:{STORYBOARD_TILE_H}:(ow-iw)/2:(oh-ih)/2,"
+        f"tile={meta['cols']}x{meta['rows']}"
+    )
+    deadline = time.monotonic() + LOCAL_SECONDS
+    for quality in (6, 10, 15, 22):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return "failed", b"", None
+        command = [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-threads",
+            "1",
+            "-filter_threads",
+            "1",
+            "-max_alloc",
+            "67108864",
+            "-protocol_whitelist",
+            "file,pipe",
+            "-f",
+            VIDEO_FORMATS[suffix],
+            "-skip_frame",
+            "nokey",
+            "-i",
+            str(path),
+            "-map",
+            "0:v:0",
+            "-an",
+            "-sn",
+            "-dn",
+            "-vf",
+            vf,
+            "-frames:v",
+            "1",
+            "-threads",
+            "1",
+            "-q:v",
+            str(quality),
+            "-f",
+            "image2pipe",
+            "-c:v",
+            "mjpeg",
+            "pipe:1",
+        ]
+        try:
+            # Fixed tool/flags and a resolved staged path; no shell parses input.
+            result = subprocess.run(  # noqa: S603  # nosec B603
+                command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=remaining,
+                check=False,
+            )
+        except OSError, subprocess.TimeoutExpired:
+            return "failed", b"", None
+        data = result.stdout
+        if (
+            result.returncode != 0
+            or not data.startswith(b"\xff\xd8\xff")
+            or not data.endswith(b"\xff\xd9")
+        ):
+            return "failed", b"", None
+        if len(data) <= MAX_STORYBOARD_BYTES:
+            return "ok", data, meta
+    return "failed", b"", None
+
+
 def main():
     try:
         import resource
@@ -338,9 +457,27 @@ def main():
     os.environ.update(PATH=os.defpath, LANG="C.UTF-8")
     mode = sys.argv[3] if len(sys.argv) > 3 else ""
     images = len(sys.argv) > 3 and sys.argv[-1] == "images"
-    renderer = render_video_images if images else render
-    if mode in {"remote", "background"} and hasattr(os, "nice"):
+    storyboard = len(sys.argv) > 3 and sys.argv[-1] == "storyboard"
+    if mode in {"remote", "background", "storyboard"} and hasattr(os, "nice"):
         os.nice(10)
+    if storyboard:
+        status, image, meta = render_storyboard(Path(sys.argv[1]), sys.argv[2])
+        payload_meta = (
+            json.dumps({"skipped": True}).encode()
+            if status == "skipped"
+            else json.dumps(meta).encode()
+            if status == "ok"
+            else b""
+        )
+        if status == "failed":
+            sys.exit(1)
+        sys.stdout.buffer.write(
+            STORYBOARD_HEADER.pack(STORYBOARD_MAGIC, len(payload_meta), len(image))
+            + payload_meta
+            + image
+        )
+        return
+    renderer = render_video_images if images else render
     if mode == "remote":
         from urllib.parse import urlsplit
 

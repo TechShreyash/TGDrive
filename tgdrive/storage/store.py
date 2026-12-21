@@ -20,6 +20,7 @@ from tgdrive.storage.file_parts import (
     validate_poster,
     validate_preview_failures,
     validate_sha256,
+    validate_storyboard,
     validate_thumbnail,
 )
 
@@ -184,6 +185,7 @@ class _FileNode:
     sha256: str | None = None
     poster: dict[str, Any] | None = None
     thumbnail: dict[str, Any] | None = None
+    storyboard: dict[str, Any] | None = None
     preview_failures: dict[str, str] | None = None
 
     def __post_init__(self) -> None:
@@ -203,13 +205,22 @@ class _FileNode:
                 self.parts, size=self.size, message_id=self.message_id
             )
         self.poster = validate_poster(
-            self.poster, message_id=self.message_id, parts=self.parts
+            self.poster,
+            message_id=self.message_id,
+            parts=self.parts,
         )
         self.thumbnail = validate_thumbnail(
             self.thumbnail,
             message_id=self.message_id,
             parts=self.parts,
             poster=self.poster,
+        )
+        self.storyboard = validate_storyboard(
+            self.storyboard,
+            message_id=self.message_id,
+            parts=self.parts,
+            poster=self.poster,
+            thumbnail=self.thumbnail,
         )
         self.preview_failures = validate_preview_failures(self.preview_failures)
 
@@ -264,6 +275,7 @@ def _parse_one(data: object) -> tuple[_Node, dict[str, Any]]:
             "starred",
             "poster",
             "thumbnail",
+            "storyboard",
             "preview_failures",
         }
         if not expected <= set(data) or set(data) - expected - optional:
@@ -285,6 +297,7 @@ def _parse_one(data: object) -> tuple[_Node, dict[str, Any]]:
             sha256=data.get("sha256"),
             poster=data.get("poster"),
             thumbnail=data.get("thumbnail"),
+            storyboard=data.get("storyboard"),
             preview_failures=data.get("preview_failures"),
         )
         return node, {}

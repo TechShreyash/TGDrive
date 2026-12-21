@@ -23,6 +23,8 @@ def node_messages(row):
         messages.add(row["poster"]["message_id"])
     if row.get("thumbnail"):
         messages.add(row["thumbnail"]["message_id"])
+    if row.get("storyboard"):
+        messages.add(row["storyboard"]["message_id"])
     return messages
 
 

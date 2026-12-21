@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import os
 import secrets
 import signal
@@ -20,6 +21,9 @@ from tgdrive.core.concurrency import await_owned, finish_owned, owned_worker
 from tgdrive.media.media_cache import write_checked_atomic
 from tgdrive.media.thumbnail_worker import (
     MAX_POSTER_BYTES,
+    MAX_STORYBOARD_BYTES,
+    STORYBOARD_HEADER,
+    STORYBOARD_MAGIC,
     VIDEO_FORMATS,
     VIDEO_IMAGES_HEADER,
     VIDEO_IMAGES_MAGIC,
@@ -462,6 +466,100 @@ async def generate_video_images(
     ):
         return None, None
     return small or None, poster or None
+
+
+STORYBOARD_TIMEOUT_SECONDS = 60
+
+
+async def generate_storyboard(
+    path: Path,
+    name: str,
+) -> tuple[str, bytes | None, dict[str, int | float] | None]:
+    """Generate a JPEG Storyboard sprite sheet via an isolated worker process.
+
+    Returns ("ok", jpeg_bytes, meta), ("skipped", None, None) for videos < 15 s,
+    or ("failed", None, None) on timeout/error.
+    """
+    suffix = Path(name).suffix.lower()
+    if suffix not in SUPPORTED:
+        return "skipped", None, None
+    slot = _background_slots.setdefault(
+        asyncio.get_running_loop(), asyncio.Semaphore(1)
+    )
+    try:
+        await asyncio.wait_for(slot.acquire(), timeout=STORYBOARD_TIMEOUT_SECONDS)
+    except TimeoutError:
+        return "failed", None, None
+    try:
+        process = None
+        try:
+            async with asyncio.timeout(STORYBOARD_TIMEOUT_SECONDS):
+                opening = asyncio.create_task(
+                    asyncio.create_subprocess_exec(
+                        sys.executable,
+                        "-m",
+                        "tgdrive.media.thumbnail_worker",
+                        str(await asyncio.to_thread(path.resolve)),
+                        suffix,
+                        "storyboard",
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.DEVNULL,
+                        start_new_session=os.name == "posix",
+                        env={
+                            "PATH": os.defpath,
+                            "LANG": "C.UTF-8",
+                            "PYTHONPATH": PROJECT_ROOT,
+                        },
+                    )
+                )
+                process, interrupted = await _finish_owned(opening)
+                if interrupted:
+                    raise asyncio.CancelledError
+                assert process is not None and process.stdout is not None
+                content = bytearray()
+                maximum = STORYBOARD_HEADER.size + 4096 + MAX_STORYBOARD_BYTES
+                while block := await process.stdout.read(8192):
+                    content.extend(block)
+                    if len(content) > maximum:
+                        return "failed", None, None
+                await process.wait()
+                data = bytes(content)
+                if process.returncode != 0 or len(data) < STORYBOARD_HEADER.size:
+                    return "failed", None, None
+                magic, meta_len, jpeg_len = STORYBOARD_HEADER.unpack_from(data)
+                if (
+                    magic != STORYBOARD_MAGIC
+                    or meta_len > 4096
+                    or jpeg_len > MAX_STORYBOARD_BYTES
+                    or len(data) != STORYBOARD_HEADER.size + meta_len + jpeg_len
+                ):
+                    return "failed", None, None
+                meta_end = STORYBOARD_HEADER.size + meta_len
+                meta = json.loads(data[STORYBOARD_HEADER.size : meta_end])
+                if not isinstance(meta, dict):
+                    return "failed", None, None
+                if meta.get("skipped") is True and jpeg_len == 0:
+                    return "skipped", None, None
+                image = data[meta_end:]
+                if (
+                    0 < len(image) <= MAX_STORYBOARD_BYTES
+                    and image.startswith(b"\xff\xd8\xff")
+                    and image.endswith(b"\xff\xd9")
+                ):
+                    return "ok", image, meta
+        except OSError, TimeoutError, ValueError:
+            pass
+        finally:
+            if process is not None:
+                with suppress(ProcessLookupError):
+                    if os.name == "posix":
+                        os.killpg(process.pid, signal.SIGKILL)
+                    elif process.returncode is None:
+                        process.kill()
+                await _owned_task(asyncio.create_task(process.wait()))
+    finally:
+        slot.release()
+    return "failed", None, None
 
 
 async def _generate(

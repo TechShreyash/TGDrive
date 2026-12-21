@@ -133,7 +133,7 @@ def _mapped_file_node(node: dict[str, Any], mapping: CopyMapping) -> dict[str, A
         mapped["parts"] = [
             {**part, "message_id": mapping.lookup(part["message_id"])} for part in parts
         ]
-    for key in ("poster", "thumbnail"):
+    for key in ("poster", "thumbnail", "storyboard"):
         sidecar = node.get(key)
         if sidecar:
             mapped[key] = {

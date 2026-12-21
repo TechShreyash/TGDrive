@@ -20,10 +20,13 @@ from tgdrive.core.concurrency import await_owned
 from tgdrive.media.port import MediaQueueFull
 from tgdrive.storage.file_parts import (
     MAX_POSTER_BYTES,
+    MAX_STORYBOARD_BYTES,
     MAX_THUMBNAIL_BYTES,
+    STORYBOARD_META_KEYS,
     validate_parts,
     validate_preview_failures,
     validate_sha256,
+    validate_storyboard_meta,
 )
 from tgdrive.telegram.client_pool import ClientPoolNotRunning, NoClientAvailable
 from tgdrive.telegram.connection_errors import TelegramConnectionError
@@ -50,8 +53,12 @@ def upload_image_paths(path):
     )
 
 
+def upload_storyboard_path(path):
+    return path.with_name(path.name + ".storyboard.jpg")
+
+
 def discard_upload_images(path):
-    for image in upload_image_paths(path):
+    for image in (*upload_image_paths(path), upload_storyboard_path(path)):
         image.unlink(missing_ok=True)
 
 
@@ -189,6 +196,7 @@ def _validate_plan(plan: Any, size: int, checksum: Any) -> None:
     for name, expected_index, max_bytes in (
         ("poster", -1, MAX_POSTER_BYTES),
         ("thumbnail", -2, MAX_THUMBNAIL_BYTES),
+        ("storyboard", -3, MAX_STORYBOARD_BYTES),
     ):
         sidecar = plan.get(name)
         if sidecar is not None:
@@ -202,6 +210,11 @@ def _validate_plan(plan: Any, size: int, checksum: Any) -> None:
                 or not 0 < sidecar["size"] <= max_bytes
             ):
                 raise TransferError(f"The {name} journal is invalid")
+            if name == "storyboard":
+                try:
+                    validate_storyboard_meta(sidecar)
+                except ValueError as exc:
+                    raise TransferError("The storyboard journal is invalid") from exc
             try:
                 validate_sha256(sidecar.get("sha256"), optional=False)
             except ValueError as exc:
@@ -305,11 +318,13 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
         _validate_plan(plan, size, context.get("sha256"))
         parts = plan["parts"]
         thumbnail_path, poster_path = upload_image_paths(local_path)
+        storyboard_path = upload_storyboard_path(local_path)
         from tgdrive.media.generated_thumbnails import (
             MAX_BYTES,
             SUPPORTED,
             _owned_disk_call,
             generate,
+            generate_storyboard,
             generate_video_images,
             preview_cache_dir,
             save,
@@ -318,15 +333,24 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
 
         suffix = Path(file_name).suffix.lower()
         is_video = suffix in VIDEO_FORMATS and suffix != ".avif"
+        existing_failures = plan.get("preview_failures") or {}
         needs_previews = (
             suffix in SUPPORTED
             and not plan.get("images_generated")
-            and not plan.get("preview_failures")
+            and not existing_failures
             and not plan.get("thumbnail")
             and (not is_video or not plan.get("poster"))
         )
+        needs_storyboard = (
+            is_video
+            and not plan.get("storyboard_checked")
+            and not plan.get("storyboard")
+            and "storyboard" not in existing_failures
+        )
 
-        def _make_sidecar_plan(index: int, content: bytes) -> dict[str, Any]:
+        def _make_sidecar_plan(
+            index: int, content: bytes, extra: dict[str, Any] | None = None
+        ) -> dict[str, Any]:
             return dict(
                 index=index,
                 offset=0,
@@ -338,7 +362,17 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
                 send_started=False,
                 message_id=None,
                 confirmed=False,
+                **(extra or {}),
             )
+
+        async def _generate_storyboard() -> tuple[
+            str, bytes | None, dict[str, int | float] | None
+        ]:
+            for _attempt in range(2):
+                status, image, meta = await generate_storyboard(local_path, file_name)
+                if status in {"ok", "skipped"}:
+                    return status, image, meta
+            return "failed", None, None
 
         async def _generate_previews() -> tuple[
             bytes | None, bytes | None, dict[str, str]
@@ -636,6 +670,9 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
         preview_task = (
             asyncio.create_task(_generate_previews()) if needs_previews else None
         )
+        storyboard_task = (
+            asyncio.create_task(_generate_storyboard()) if needs_storyboard else None
+        )
         workers = set()
         all_workers = set()
         try:
@@ -657,9 +694,10 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
                 for task in done:
                     task.result()
         except BaseException:
-            if preview_task is not None:
-                preview_task.cancel()
-                await asyncio.gather(preview_task, return_exceptions=True)
+            for bg_task in (preview_task, storyboard_task):
+                if bg_task is not None:
+                    bg_task.cancel()
+                    await asyncio.gather(bg_task, return_exceptions=True)
             for task in all_workers:
                 task.cancel()
             await asyncio.gather(*all_workers, return_exceptions=True)
@@ -700,7 +738,35 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
             if generated_any:
                 plan["images_generated"] = True
             if failures:
-                plan["preview_failures"] = failures
+                plan["preview_failures"] = {
+                    **(plan.get("preview_failures") or {}),
+                    **failures,
+                }
+            await persist()
+        if storyboard_task is not None:
+            try:
+                sb_status, sb_bytes, sb_meta = await storyboard_task
+            except Exception:
+                sb_status, sb_bytes, sb_meta = "failed", None, None
+            if sb_status == "ok" and sb_bytes and sb_meta:
+                try:
+                    await _owned_disk_call(
+                        _stage_image,
+                        storyboard_path,
+                        sb_bytes,
+                        settings=manager.settings,
+                        outstanding_bytes=staging_usage(manager)[1],
+                    )
+                    plan["storyboard"] = _make_sidecar_plan(-3, sb_bytes, sb_meta)
+                except OSError, StorageUnavailable:
+                    # Optional Storyboard staging must not fail the original upload.
+                    pass
+            elif sb_status == "failed":
+                plan["preview_failures"] = {
+                    **(plan.get("preview_failures") or {}),
+                    "storyboard": "generation_failed",
+                }
+            plan["storyboard_checked"] = True
             await persist()
         destination = await manager._check_destination_or_cancel(record, destination)
         sidecar_results: dict[str, dict[str, Any]] = {}
@@ -708,6 +774,7 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
         for kind, sidecar_path, sidecar_name in (
             ("thumbnail", thumbnail_path, "tgdrive-thumbnail.jpg"),
             ("poster", poster_path, "tgdrive-poster.jpg"),
+            ("storyboard", storyboard_path, "tgdrive-storyboard.jpg"),
         ):
             sidecar = plan.get(kind)
             if not sidecar:
@@ -758,10 +825,17 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
             }
             for p in parts
         ]
-        sidecar_fields = {
+        sidecar_fields: dict[str, Any] = {
             kind: {
                 key: doc[key]
-                for key in ("message_id", "size", "sha256", "document_id", "nonce")
+                for key in (
+                    "message_id",
+                    "size",
+                    "sha256",
+                    "document_id",
+                    "nonce",
+                    *(STORYBOARD_META_KEYS if kind == "storyboard" else ()),
+                )
                 if key in doc
             }
             for kind, doc in sidecar_results.items()
@@ -789,6 +863,7 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
         for kind, sidecar_path, maximum in (
             ("thumbnail", thumbnail_path, MAX_BYTES),
             ("poster", poster_path, MAX_POSTER_BYTES),
+            ("storyboard", storyboard_path, MAX_STORYBOARD_BYTES),
         ):
             doc = sidecar_results.get(kind)
             if not doc:

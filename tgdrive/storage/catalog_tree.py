@@ -40,6 +40,7 @@ from tgdrive.storage.file_parts import (
     validate_poster,
     validate_preview_failures,
     validate_sha256,
+    validate_storyboard,
     validate_thumbnail,
 )
 from tgdrive.storage.portable_catalog import PortableCatalog
@@ -306,6 +307,7 @@ class CatalogTreeDomain:
         sha256: str | None = None,
         poster: dict[str, Any] | None = None,
         thumbnail: dict[str, Any] | None = None,
+        storyboard: dict[str, Any] | None = None,
         preview_failures: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         if type(keep_both) is not bool:
@@ -319,6 +321,13 @@ class CatalogTreeDomain:
         thumbnail = validate_thumbnail(
             thumbnail, message_id=message_id, parts=parts, poster=poster
         )
+        storyboard = validate_storyboard(
+            storyboard,
+            message_id=message_id,
+            parts=parts,
+            poster=poster,
+            thumbnail=thumbnail,
+        )
         preview_failures = validate_preview_failures(preview_failures)
         return self._add_node(
             parent_path,
@@ -331,6 +340,7 @@ class CatalogTreeDomain:
             sha256,
             poster,
             thumbnail,
+            storyboard,
             preview_failures,
         )
 
@@ -349,6 +359,7 @@ class CatalogTreeDomain:
         sha256: str | None = None,
         poster: dict[str, Any] | None = None,
         thumbnail: dict[str, Any] | None = None,
+        storyboard: dict[str, Any] | None = None,
         preview_failures: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         name = _normalize_name(name)
@@ -373,6 +384,7 @@ class CatalogTreeDomain:
                         or result.get("sha256") != sha256
                         or result.get("poster") != poster
                         or result.get("thumbnail") != thumbnail
+                        or result.get("storyboard") != storyboard
                         or result.get("preview_failures") != preview_failures
                     ):
                         raise ValidationError(
@@ -406,6 +418,8 @@ class CatalogTreeDomain:
                 row["poster"] = copy.deepcopy(poster)
             if thumbnail:
                 row["thumbnail"] = copy.deepcopy(thumbnail)
+            if storyboard:
+                row["storyboard"] = copy.deepcopy(storyboard)
             if preview_failures:
                 row["preview_failures"] = copy.deepcopy(preview_failures)
             if kind == "file":

@@ -764,7 +764,7 @@ def _database_nodes(rows):
             for field in ("video_progress", "pdf_progress"):
                 if field in row:
                     values[field] = row[field]
-            for key in ("poster", "thumbnail", "preview_failures"):
+            for key in ("poster", "thumbnail", "storyboard", "preview_failures"):
                 if row.get(key) is not None:
                     values[key] = row[key]
         values["part_count"] = len(values.get("parts") or [None])

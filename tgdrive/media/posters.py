@@ -18,8 +18,10 @@ from tgdrive.media.port import (
 from tgdrive.media.thumbnails import Thumbnail, ThumbnailBusy
 from tgdrive.storage.file_parts import (
     MAX_POSTER_BYTES,
+    MAX_STORYBOARD_BYTES,
     MAX_THUMBNAIL_BYTES,
     validate_poster,
+    validate_storyboard,
     validate_thumbnail,
 )
 
@@ -39,6 +41,17 @@ def thumbnail_identity(data):
         poster=data.get("poster"),
     )
     return tuple(sorted(thumbnail.items())) if thumbnail is not None else None
+
+
+def storyboard_identity(data):
+    storyboard = validate_storyboard(
+        data.get("storyboard"),
+        message_id=data["message_id"],
+        parts=data.get("parts"),
+        poster=data.get("poster"),
+        thumbnail=data.get("thumbnail"),
+    )
+    return tuple(sorted(storyboard.items())) if storyboard is not None else None
 
 
 async def _load_sidecar(
@@ -134,5 +147,20 @@ async def load_thumbnail_document(
         authorize=authorize,
         max_bytes=MAX_THUMBNAIL_BYTES,
         purpose="thumbnail",
+        name=name,
+    )
+
+
+async def load_storyboard(
+    *, pool, channel_id, storyboard, directory, authorize, name=""
+):
+    return await _load_sidecar(
+        pool=pool,
+        channel_id=channel_id,
+        sidecar=storyboard,
+        directory=directory,
+        authorize=authorize,
+        max_bytes=MAX_STORYBOARD_BYTES,
+        purpose="storyboard",
         name=name,
     )

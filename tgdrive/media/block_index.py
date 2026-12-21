@@ -111,6 +111,7 @@ class MediaBlockIndex:
                     "original",
                     "poster",
                     "thumbnail",
+                    "storyboard",
                     "unknown",
                 }:
                     row["purpose"] = "unknown"
@@ -190,6 +191,7 @@ class MediaBlockIndex:
             "original",
             "poster",
             "thumbnail",
+            "storyboard",
             "unknown",
         }:
             raise ValueError("Invalid cached source purpose")

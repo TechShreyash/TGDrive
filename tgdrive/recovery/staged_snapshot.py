@@ -273,7 +273,7 @@ def _node(db, row, budget):
     if row["kind"] == "file":
         messages = [row["message_id"]]
         messages.extend(part["message_id"] for part in row.get("parts") or [])
-        for key in ("poster", "thumbnail"):
+        for key in ("poster", "thumbnail", "storyboard"):
             if row.get(key):
                 messages.append(row[key]["message_id"])
         _write_many(
@@ -677,7 +677,7 @@ class StagedSnapshot:
             row["message_id"] = remap(row["message_id"])
             for part in row.get("parts") or []:
                 part["message_id"] = remap(part["message_id"])
-            for key in ("poster", "thumbnail"):
+            for key in ("poster", "thumbnail", "storyboard"):
                 if row.get(key):
                     row[key]["message_id"] = remap(row[key]["message_id"])
         return row

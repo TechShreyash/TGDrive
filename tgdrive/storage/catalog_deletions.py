@@ -66,6 +66,7 @@ class CatalogDeletionDomain:
                     "parts": 1,
                     "poster": 1,
                     "thumbnail": 1,
+                    "storyboard": 1,
                 },
             ),
         )
@@ -318,6 +319,7 @@ class CatalogDeletionDomain:
                             "parts": 1,
                             "poster": 1,
                             "thumbnail": 1,
+                            "storyboard": 1,
                         }
                         plan = scratch.enter_context(
                             deletion_plan(

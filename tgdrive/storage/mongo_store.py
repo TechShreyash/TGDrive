@@ -179,6 +179,8 @@ class MongoStore:
             "poster.size": 1,
             "thumbnail.message_id": 1,
             "thumbnail.size": 1,
+            "storyboard.message_id": 1,
+            "storyboard.size": 1,
             "parts": {
                 "$map": {
                     "input": {
@@ -241,6 +243,13 @@ class MongoStore:
                             thumbnail.get("size"),
                             name,
                             "thumbnail",
+                        )
+                    if storyboard := row.get("storyboard"):
+                        add(
+                            storyboard.get("message_id"),
+                            storyboard.get("size"),
+                            name,
+                            "storyboard",
                         )
             finally:
                 cursor.close()
@@ -654,6 +663,7 @@ class MongoStore:
         sha256: str | None = None,
         poster: dict[str, Any] | None = None,
         thumbnail: dict[str, Any] | None = None,
+        storyboard: dict[str, Any] | None = None,
         preview_failures: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         return self._tree.add_file(
@@ -667,6 +677,7 @@ class MongoStore:
             sha256=sha256,
             poster=poster,
             thumbnail=thumbnail,
+            storyboard=storyboard,
             preview_failures=preview_failures,
         )
 

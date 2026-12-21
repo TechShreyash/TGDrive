@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Any
 
@@ -10,6 +11,13 @@ from tgdrive.core.errors import ValidationError
 MAX_FILE_SIZE = (1 << 63) - 1
 MAX_THUMBNAIL_BYTES = 64 * 1024
 MAX_POSTER_BYTES = 1024 * 1024
+MAX_STORYBOARD_BYTES = 512 * 1024
+STORYBOARD_MAX_COLS = 10
+STORYBOARD_MAX_ROWS = 10
+STORYBOARD_MAX_FRAMES = 100
+STORYBOARD_META_KEYS = frozenset(
+    {"cols", "rows", "count", "interval_sec", "tile_w", "tile_h"}
+)
 PREVIEW_FAILURE_KINDS = frozenset({"thumbnail", "poster", "storyboard"})
 _PART_KEYS = {"index", "offset", "size", "message_id", "sha256"}
 _OPTIONAL_KEYS = {"document_id", "nonce"}
@@ -42,10 +50,11 @@ def _validate_sidecar(
     parts: list[dict[str, Any]] | None = None,
     other_sidecars: list[dict[str, Any] | None]
     | tuple[dict[str, Any] | None, ...] = (),
+    extra_required: frozenset[str] = frozenset(),
 ) -> dict[str, Any] | None:
     if value is None:
         return None
-    required = {"message_id", "size", "sha256"}
+    required = {"message_id", "size", "sha256"} | extra_required
     if (
         not isinstance(value, dict)
         or not required <= value.keys()
@@ -82,12 +91,37 @@ def _validate_sidecar(
     return {**value, "sha256": validate_sha256(value["sha256"], optional=False)}
 
 
+def validate_storyboard_meta(value: dict[str, Any]) -> None:
+    """Validate Storyboard sprite-sheet grid layout metadata."""
+    cols, rows, count = value.get("cols"), value.get("rows"), value.get("count")
+    tile_w, tile_h = value.get("tile_w"), value.get("tile_h")
+    interval_sec = value.get("interval_sec")
+    if (
+        type(cols) is not int
+        or not 1 <= cols <= STORYBOARD_MAX_COLS
+        or type(rows) is not int
+        or not 1 <= rows <= STORYBOARD_MAX_ROWS
+        or type(count) is not int
+        or not 1 <= count <= cols * rows <= STORYBOARD_MAX_FRAMES
+        or type(tile_w) is not int
+        or tile_w <= 0
+        or type(tile_h) is not int
+        or tile_h <= 0
+        or not isinstance(interval_sec, (int, float))
+        or isinstance(interval_sec, bool)
+        or not math.isfinite(interval_sec)
+        or interval_sec <= 0
+    ):
+        raise ValidationError("storyboard grid metadata is invalid")
+
+
 def validate_poster(
     value: Any,
     *,
     message_id: int,
     parts: list[dict[str, Any]] | None = None,
     thumbnail: dict[str, Any] | None = None,
+    storyboard: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     return _validate_sidecar(
         "poster",
@@ -96,7 +130,7 @@ def validate_poster(
         max_label="1 MiB",
         message_id=message_id,
         parts=parts,
-        other_sidecars=[thumbnail],
+        other_sidecars=[thumbnail, storyboard],
     )
 
 
@@ -106,6 +140,7 @@ def validate_thumbnail(
     message_id: int,
     parts: list[dict[str, Any]] | None = None,
     poster: dict[str, Any] | None = None,
+    storyboard: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     return _validate_sidecar(
         "thumbnail",
@@ -114,8 +149,31 @@ def validate_thumbnail(
         max_label="64 KiB",
         message_id=message_id,
         parts=parts,
-        other_sidecars=[poster],
+        other_sidecars=[poster, storyboard],
     )
+
+
+def validate_storyboard(
+    value: Any,
+    *,
+    message_id: int,
+    parts: list[dict[str, Any]] | None = None,
+    poster: dict[str, Any] | None = None,
+    thumbnail: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    result = _validate_sidecar(
+        "storyboard",
+        value,
+        max_bytes=MAX_STORYBOARD_BYTES,
+        max_label="512 KiB",
+        message_id=message_id,
+        parts=parts,
+        other_sidecars=[poster, thumbnail],
+        extra_required=STORYBOARD_META_KEYS,
+    )
+    if result is not None:
+        validate_storyboard_meta(result)
+    return result
 
 
 def validate_preview_failures(value: Any) -> dict[str, str] | None:

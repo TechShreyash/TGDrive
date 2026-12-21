@@ -488,7 +488,9 @@ def parts_in(node):
     parts = node.get("parts") or [
         {"message_id": node["message_id"], "size": node["size"]}
     ]
-    sidecars = [node[key] for key in ("poster", "thumbnail") if node.get(key)]
+    sidecars = [
+        node[key] for key in ("poster", "thumbnail", "storyboard") if node.get(key)
+    ]
     return [*parts, *sidecars] if sidecars else parts
 
 
@@ -499,7 +501,7 @@ def remap_catalog(catalog, channel, mapping):
         node["message_id"] = mapping[str(old_anchor)]
         for part in node.get("parts", []):
             part["message_id"] = mapping[str(part["message_id"])]
-        for key in ("poster", "thumbnail"):
+        for key in ("poster", "thumbnail", "storyboard"):
             if node.get(key):
                 node[key]["message_id"] = mapping[str(node[key]["message_id"])]
     # Old jobs/deletion receipts are tied to their old channel. They must never

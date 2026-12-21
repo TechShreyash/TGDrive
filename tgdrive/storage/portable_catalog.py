@@ -147,6 +147,7 @@ class PortableCatalog:
                     "sha256",
                     "poster",
                     "thumbnail",
+                    "storyboard",
                     "preview_failures",
                 )
                 if key in node
@@ -224,6 +225,8 @@ class PortableCatalog:
                 value["poster"] = row["poster"]
             if row.get("thumbnail") is not None:
                 value["thumbnail"] = row["thumbnail"]
+            if row.get("storyboard") is not None:
+                value["storyboard"] = row["storyboard"]
             if row.get("preview_failures") is not None:
                 value["preview_failures"] = row["preview_failures"]
         else:
@@ -275,7 +278,13 @@ class PortableCatalog:
             parents: dict[str, str | None] = {}
             for row in nodes:
                 value = cls.portable_node(row)
-                for field in ("parts", "poster", "thumbnail", "preview_failures"):
+                for field in (
+                    "parts",
+                    "poster",
+                    "thumbnail",
+                    "storyboard",
+                    "preview_failures",
+                ):
                     if field in value:
                         value[field] = copy.deepcopy(value[field])
                 key = value["id"]
@@ -497,6 +506,8 @@ class PortableCatalog:
                         messages.add(current.poster["message_id"])
                     if current.thumbnail:
                         messages.add(current.thumbnail["message_id"])
+                    if current.storyboard:
+                        messages.add(current.storyboard["message_id"])
             if messages != set(intent["message_ids"]):
                 raise ValidationError(
                     "deletion references do not match retained subtree"

@@ -376,7 +376,7 @@ def write_staged_json(
                         row["message_id"] = mapping(int(row["message_id"]))
                         for part in row.get("parts") or []:
                             part["message_id"] = mapping(int(part["message_id"]))
-                        for key in ("poster", "thumbnail"):
+                        for key in ("poster", "thumbnail", "storyboard"):
                             if row.get(key):
                                 row[key]["message_id"] = mapping(
                                     int(row[key]["message_id"])
