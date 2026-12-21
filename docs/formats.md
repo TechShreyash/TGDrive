@@ -44,12 +44,16 @@ includes libarchive, the reader used for extraction.
 
 ## Torrents and magnet links
 
-Use a public HTTP(S) `.torrent` URL or a magnet link. TGDrive supports
-BitTorrent v1 and uses the v1 data in hybrid torrents. A v2-only torrent
-cannot be imported.
+Use a public HTTP(S) `.torrent` URL or a `magnet:?` link. TGDrive supports
+BitTorrent v1 and uses the v1 data in hybrid torrents. Local `.torrent` file
+uploads, bare infohashes, v2-only torrents, and IPv6 are unsupported.
 
-TGDrive discovers peers through IPv4 DHT and public UDP trackers. It ignores
-HTTP trackers and web seeds. Imports need reachable peers.
+| Feature | Support |
+| --- | --- |
+| Trackers | IP-pinned UDP trackers (direct) and HTTP/HTTPS trackers via TGDrive's loopback validating proxy. Mixed tracker lists skip unsafe or unreachable entries and proceed. |
+| Web seeds | HTTP/HTTPS `url-list` and magnet `ws=` via the loopback validating proxy (post-DNS and redirect-safe private-IP blocking). |
+| Peer discovery | IPv4 DHT (direct) plus supported trackers. Imports need reachable peers or web seeds. |
+| Padding & 0-byte files | BitTorrent padding files (`attr` containing `p`) and 0-byte files are omitted from the manifest and file picker. Torrents with zero non-empty, non-pad files fail clearly. |
 
 [Import a torrent](guides/import.md#import-a-torrent-or-magnet-link) ·
 [Torrent limits and API](api.md#torrent-imports)

@@ -280,7 +280,7 @@ All routes are **Owner**. Field meanings and limits are in
 | Method and route | Purpose | Notes and errors |
 | --- | --- | --- |
 | `GET /api/v1/settings/performance` | Owner preferences, revision, defaults, `auto_resource_limits` and `auto_free_space_reserve`; excludes managed live resource values | Live managed values are under `/api/v1/performance` → `tuning` |
-| `PATCH /api/v1/settings/performance` | `timezone`, `auto_preload`, `upload_split_mib`, `cache_ttl_seconds` and nullable `cache_disk_limit_bytes`, `cache_memory_limit_bytes`, `staging_limit_bytes`, `stream_memory_limit_bytes`, `protected_free_bytes`, `upload_limit_bytes_per_second`, `download_limit_bytes_per_second` ([bounds](reference.md#performance-and-cache-settings)) | Optional revision in `If-Match`; stale edits return `409`. Managed keys (including `max_file_size`, `staging_budget_bytes`, `min_free_bytes`) and unknown fields return `422` |
+| `PATCH /api/v1/settings/performance` | `timezone`, `auto_preload`, `max_concurrent_transfers` (`1–8`, default `2`), `upload_split_mib`, `cache_ttl_seconds` and nullable `cache_disk_limit_bytes`, `cache_memory_limit_bytes`, `staging_limit_bytes`, `stream_memory_limit_bytes`, `protected_free_bytes`, `upload_limit_bytes_per_second`, `download_limit_bytes_per_second` ([bounds](reference.md#performance-and-cache-settings)) | Optional revision in `If-Match`; stale edits return `409`. Managed keys (including `max_file_size`, `staging_budget_bytes`, `min_free_bytes`) and unknown fields return `422` |
 | `GET /api/v1/performance` | Live accounts, queues, `traffic`, `server`, `drive`/`database` readings, `management_stats`, `tuning` and `diagnosis` | Live samples reset on restart; includes staging reservation and disk capacity statistics (`management_stats`); recorded history/totals use the history route |
 | `GET /api/v1/performance/history` | `start`, `end` (Unix seconds, within 31 days): up to 360 bins plus lifetime `totals` | `422` bad range; `503` storage unavailable. Don't add the totals together |
 | `GET /api/v1/preloads` | Cached files, coverage as `[start, end)` intervals and jobs | |
@@ -645,11 +645,11 @@ cancel and retry. Job snapshots omit the source link.
 | Policy | Value |
 | --- | --- |
 | Engine | `aria2c` on `PATH`; included in Docker |
-| Concurrency | `MAX_CONCURRENT_TRANSFERS` engines (default 2) |
+| Concurrency | Live **Concurrent transfers** setting (`max_concurrent_transfers`, `1–8`, default `2`, seeded from `MAX_CONCURRENT_TRANSFERS`) |
 | Sources | [Torrent and magnet compatibility](formats.md#torrents-and-magnet-links) |
 | Metadata | `.torrent` up to 256 MiB input; decoded complexity and parser-worker limits also apply. Magnet lookup times out after 120 seconds |
-| File choice | With `select_files: true`, the job waits in `torrent_select` with `torrent_choice`; send indexes to `/torrent-files` |
-| Peers | TGDrive skips trackers that fail DNS or return any non-public IPv4 address. See [peer discovery support](formats.md#torrents-and-magnet-links). |
+| File choice | With `select_files: true`, the job waits in `torrent_select` with `torrent_choice`; send indexes to `/torrent-files`. Padding (`attr` containing `p`) and 0-byte files are omitted; piece-count validation still checks the full declared torrent length, true 1-based `select-file` indexes are preserved, empty subfolders for omitted entries are not created, and torrents with zero non-empty, non-pad files fail clearly |
+| Peers | HTTP/HTTPS trackers and web seeds (`url-list` and magnet `ws=`) route through TGDrive's loopback validating HTTP/`CONNECT` proxy (post-DNS and redirect-safe private-IP blocking); IP-pinned UDP trackers and IPv4 DHT stay direct. Mixed tracker lists skip unsafe or unreachable entries and proceed. See [peer discovery support](formats.md#torrents-and-magnet-links). |
 | Stall | Five minutes without progress fails with a retry option |
 | Automatic retry | Typed timeout/network interruptions only; four total attempts with 15/30/60-second waits. Waiting releases the download slot while retaining staging and file selection |
 | Terminal failures / manual retry | No-peer stalls and permanent peer, disk or input errors need owner action. Verified pieces and already uploaded files are kept. Manual retry starts a fresh attempt budget. |

@@ -56,6 +56,7 @@ after confirmation. See [rebuild progress and limits](thumbnails.md#rebuild-exis
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
+| Concurrent transfers | 2 | Live limit (`1–8`, seeded from `MAX_CONCURRENT_TRANSFERS`) for simultaneous URL full-speed downloads, torrent imports, uploads, and chunk receivers. Applies immediately without restarting while pressure scaling stays active. |
 | File split size | 2000 MiB | TGDrive's maximum document size for every account. Choose 1–2000 (0 also uses 2000). Uploads with a saved plan keep their document sizes. |
 
 | Resource control | Auto | When to change it |
@@ -71,8 +72,8 @@ the new ceiling, other reservations and actual free space. Encrypted bot imports
 reserve their declared size when their turn starts and share this budget with
 browser uploads and other imports. Queued bot files hold source metadata rather
 than reserving disk for the whole batch. An active bot import waits for staging
-space before downloading; cancelling it releases its place. Startup values set uploads per bot, URL
-downloads and Telegram request ceilings. **Bot uploads** (folder and encryption) also live on this page. [Staging policy](performance.md#automatic-tuning).
+space before downloading; cancelling it releases its place. Startup values set uploads per bot
+and Telegram request ceilings. **Bot uploads** (folder and encryption) also live on this page. [Staging policy](performance.md#automatic-tuning).
 
 **File transfer speeds** has two independent controls: **Upload from server**
 for outgoing file payloads and **Download to server** for incoming file payloads.

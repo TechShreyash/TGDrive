@@ -51,13 +51,15 @@ You can close the tab once the job starts. Keep TGDrive running.
 
 A source can advertise byte ranges with `Accept-Ranges: bytes`. TGDrive also needs a known file size, a strong `ETag`, and valid partial responses. **Compatibility Mode** uses one connection from the start.
 
+Up to 8 extra waiting URL imports open immediately as warm connections paced at 64 KiB/s (with 32 MiB staging windows), even when background admission is at 1 or a preview is active. Only full-speed promotion waits for a background slot.
+
 [URL import limits](../performance.md#url-import-intake)
 
 </details>
 
 ## Import a torrent or magnet link
 
-Use a `magnet:?` link or a public HTTP(S) download link to a `.torrent` file. If you have a local `.torrent` file, get a magnet link or download URL from the publisher. [Supported torrents](../formats.md#torrents-and-magnet-links)
+Use a `magnet:?` link or a public HTTP(S) download link to a `.torrent` file. Local `.torrent` file uploads, bare infohashes, BitTorrent v2-only torrents, and IPv6 are unsupported; get a magnet link or download URL from the publisher. [Supported torrents](../formats.md#torrents-and-magnet-links)
 
 1. Open the destination folder and choose **New → Import torrent**.
 2. Paste the link and choose **Start Import**.
@@ -66,7 +68,7 @@ Use a `magnet:?` link or a public HTTP(S) download link to a `.torrent` file. If
 | Torrent | What happens |
 | --- | --- |
 | **Single file** | The download starts automatically and saves the file in your chosen folder. |
-| **Multiple files or folders** | Choose **Choose files** in **Transfers**. All files start selected. Untick anything you want to skip, then choose **Import N files**. TGDrive makes a folder for the torrent and keeps the subfolders of the files you selected. |
+| **Multiple files or folders** | Choose **Choose files** in **Transfers**. All selectable files start selected (padding and 0-byte files are omitted, and empty subfolders for omitted entries are not created). Untick anything you want to skip, then choose **Import N files**. TGDrive makes a folder for the torrent and keeps the subfolders of the files you selected. |
 
 ![The torrent file picker with two files selected and a third file unchecked](../assets/guides/torrent-files.jpg)
 

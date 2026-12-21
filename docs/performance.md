@@ -367,8 +367,10 @@ There is no overall time limit: a source that sends no new bytes for
 retries continue while the server runs. A server restart ends unfinished imports.
 Neither mode can exceed the source, route or server capacity.
 
-Full-speed URL downloads have a configured startup ceiling of **2** by default;
-[automatic resource sizing](#automatic-tuning) preserves that ceiling.
+Full-speed URL downloads use the live **Concurrent transfers** limit
+(`max_concurrent_transfers`, `1–8`, default **2**, seeded from
+`MAX_CONCURRENT_TRANSFERS`) in **Settings → Performance**; it updates without
+restarting while `BackgroundAdmission` pressure scaling stays active.
 This limit covers source retrieval; Telegram upload has its own
 scheduling. Eligible waiting jobs are promoted in arrival order. A job that cannot
 reserve its full staging requirement stays slow while another eligible job can run.
@@ -376,8 +378,10 @@ reserve its full staging requirement stays slow while another eligible job can r
 Waiting sources use one stream paced at **64 KiB/s** each, shown as **Queued ·
 receiving slowly**. Open source jobs are bounded to the configured full-speed limit
 plus **8**; further jobs show **Waiting for a source connection**. Waiting sources
+open immediately even when background admission is at 1 or a preview is active, and
 reserve **32 MiB** staging windows as needed, capped by the file size; full-speed
-jobs reserve their entire known size, or the admitted maximum for unknown lengths.
+jobs acquire a background slot (released on retry backoff) and reserve their entire
+known size, or the admitted maximum for unknown lengths.
 **Waiting for temporary storage** pauses reads until space becomes available.
 Promotion preserves received bytes and can switch the remaining body to ranges.
 Slow reception can help with idle timeouts, but does **not** extend signed-token

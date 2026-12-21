@@ -73,7 +73,7 @@ modules from their owning package; package initializers do not load services.
 
 | Package | Responsibility |
 | --- | --- |
-| `core/` | Configuration, lifecycle (`DriveAdmission`), concurrency (`SingleFlight`, `owned_worker`), security, errors and deployment policy |
+| `core/` | Configuration, lifecycle (`DriveAdmission`), concurrency (`SingleFlight`, `ResizableSemaphore`, `owned_worker`), security, errors and deployment policy |
 | `web/` | Application factory, route admission (`admission.py`), HTTP routes (`api_v1.py`, `reader_progress.py`, `transfer_api.py`, `media_streaming.py`, `thumbnail_api.py`, `file_requests.py`), schemas, guards and share links |
 | `storage/` | Catalog facade (`mongo_store.py`), fenced `CatalogSession`, `PortableCatalog`, schema/domain collaborators (`catalog_*.py`), `reader_progress.py` and file-part records |
 | `telegram/` | Client pools, origin admission (`origin_admission.py`), channel state, account identity and bot commands/mode |
@@ -524,12 +524,22 @@ of every Telegram-side effect.
 
 URL starts return a job before source I/O. Source retrieval has its own scheduler,
 staging file and storage claims, and releases its slot before Telegram upload.
+Warm connections (up to 8 extra links paced at 64 KiB/s) open immediately even
+when background admission is at 1 or a preview is active. `background_slot()`
+gates full-speed URL downloads only and is released on retry backoff.
 [URL intake](performance.md#url-import-intake) defines promotion, range checks,
 fallback/retry cleanup and expiry limits.
 
 Torrent imports use a durable parent job and a private `aria2c` subprocess.
+HTTP/HTTPS trackers and HTTP/HTTPS web seeds (`url-list` and magnet `ws=`) route
+through TGDrive's loopback validating HTTP/`CONNECT` proxy (`--http-proxy` /
+`--https-proxy`) with post-DNS and redirect-safe private-IP blocking; IP-pinned
+UDP trackers and IPv4 DHT stay direct. See
+[ADR 0004](adr/0004-aria2-loopback-validating-proxy.md).
 Guarded HTTP retrieval or magnet discovery yields bounded metadata; validated
-paths and shared staging admission precede payload download. Sanitized metadata
+paths (omitting padding and 0-byte files while preserving true 1-based
+`select-file` indexes and validating piece counts against the full declared
+length) and shared staging admission precede payload download. Sanitized metadata
 is cached per job so retries keep the same torrent identity. The engine verifies
 pieces, stops seeding on completion and exits before Telegram uploading begins.
 For folder torrents, idempotent tree preparation preserves hierarchy; stable
@@ -539,6 +549,11 @@ duplicate byte claims and duplicate history rows. Browser closure does not stop
 server work. Typed timeout/network interruptions have a finite automatic retry
 budget; waiting releases the download slot while preserving staging, selection
 and request identity during the server run. See [torrent limits](api.md#torrent-imports).
+
+The live **Concurrent transfers** setting (`max_concurrent_transfers`, `1–8`,
+default `2`, seeded from `MAX_CONCURRENT_TRANSFERS`) updates URL full-speed,
+torrent, upload, and chunk-receiver limits in place through `ResizableSemaphore`
+without restarting, while `BackgroundAdmission` pressure scaling stays active.
 
 On startup, unfinished URL and torrent imports and their unfinished torrent
 children become Failed. The journal preserves completed rows. Startup removes
