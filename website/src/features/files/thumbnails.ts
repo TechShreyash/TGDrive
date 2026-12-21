@@ -2,7 +2,9 @@ import { itemPath, type DriveItem } from "../../shared/types";
 
 export const MAX_THUMBNAIL_BYTES = 128 * 1024;
 export const THUMBNAIL_CONCURRENCY = 4;
-export const THUMBNAIL_PENDING = 32;
+export const THUMBNAIL_MAX_RETRIES = 3;
+const BASE_BACKOFF_MS = 500;
+const MAX_BACKOFF_MS = 5000;
 const candidates = new Set([
     "mp3",
     "flac",
@@ -29,6 +31,7 @@ const candidates = new Set([
     "mov",
     "avi",
     "wmv",
+    "asf",
     "m4v",
     "mpeg",
     "mpg",
@@ -46,78 +49,121 @@ export function thumbnailUrl(item: DriveItem, auth: string): string {
         new URLSearchParams({ path: itemPath(item), ...(auth ? { auth } : {}) })
     );
 }
-let active = 0;
-const queue: (() => void)[] = [];
-function drain() {
-    while (active < THUMBNAIL_CONCURRENCY && queue.length) queue.shift()!();
+export function viewportPriority(
+    rect: Pick<DOMRectReadOnly, "top" | "bottom" | "left">,
+    viewportHeight: number,
+): number {
+    if (rect.bottom >= 0 && rect.top <= viewportHeight)
+        return Math.max(0, rect.top) * 10000 + Math.max(0, rect.left);
+    const distance =
+        rect.top > viewportHeight ? rect.top - viewportHeight : -rect.bottom;
+    return 1_000_000_000 + distance;
 }
-function limited<T>(signal: AbortSignal, task: () => Promise<T>): Promise<T> {
+type QueueEntry = {
+    start: () => void;
+    priority: () => number;
+};
+let active = 0;
+const queue: QueueEntry[] = [];
+function drain() {
+    while (active < THUMBNAIL_CONCURRENCY && queue.length) {
+        let bestIndex = 0;
+        let bestScore = queue[0]!.priority();
+        for (let i = 1; i < queue.length; i++) {
+            const score = queue[i]!.priority();
+            if (score < bestScore) {
+                bestScore = score;
+                bestIndex = i;
+            }
+        }
+        queue.splice(bestIndex, 1)[0]!.start();
+    }
+}
+function limited<T>(
+    signal: AbortSignal,
+    priority: () => number,
+    task: () => Promise<T>,
+): Promise<T> {
     return new Promise((resolve, reject) => {
+        const entry: QueueEntry = {
+            priority,
+            start: () => {
+                signal.removeEventListener("abort", cancelled);
+                if (signal.aborted) {
+                    cancelled();
+                    return;
+                }
+                active++;
+                void task()
+                    .then(resolve, reject)
+                    .finally(() => {
+                        active--;
+                        drain();
+                    });
+            },
+        };
         const cancelled = () => {
-            const index = queue.indexOf(start);
+            const index = queue.indexOf(entry);
             if (index >= 0) queue.splice(index, 1);
             reject(new DOMException("Thumbnail cancelled", "AbortError"));
-        };
-        const start = () => {
-            signal.removeEventListener("abort", cancelled);
-            if (signal.aborted) {
-                cancelled();
-                return;
-            }
-            active++;
-            void task()
-                .then(resolve, reject)
-                .finally(() => {
-                    active--;
-                    drain();
-                });
         };
         if (signal.aborted) {
             cancelled();
             return;
         }
-        if (queue.length >= THUMBNAIL_PENDING) {
-            reject(
-                new DOMException(
-                    "Thumbnail queue is busy",
-                    "QuotaExceededError",
-                ),
-            );
+        signal.addEventListener("abort", cancelled, { once: true });
+        queue.push(entry);
+        drain();
+    });
+}
+function backoffDelay(attempt: number): number {
+    return Math.min(BASE_BACKOFF_MS * 2 ** attempt, MAX_BACKOFF_MS);
+}
+function waitForRetry(delayMs: number, signal: AbortSignal): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+        if (signal.aborted) {
+            reject(new DOMException("Thumbnail cancelled", "AbortError"));
             return;
         }
-        signal.addEventListener("abort", cancelled, { once: true });
-        queue.push(start);
-        drain();
+        const cancel = () => {
+            clearTimeout(timer);
+            reject(new DOMException("Thumbnail cancelled", "AbortError"));
+        };
+        const timer = setTimeout(() => {
+            signal.removeEventListener("abort", cancel);
+            resolve();
+        }, delayMs);
+        signal.addEventListener("abort", cancel, { once: true });
     });
 }
 export async function fetchThumbnail(
     url: string,
     signal: AbortSignal,
+    priority: () => number = () => Number.POSITIVE_INFINITY,
 ): Promise<string | null> {
-    const first = await fetchThumbnailOnce(url, signal);
-    if (typeof first !== "number") return first;
-    // Wait outside the request queue so other visible files can load.
-    await new Promise<void>((resolve, reject) => {
-        signal.throwIfAborted();
-        const cancel = () => {
-            clearTimeout(timer);
-            reject(signal.reason);
-        };
-        const timer = setTimeout(() => {
-            signal.removeEventListener("abort", cancel);
-            resolve();
-        }, first);
-        signal.addEventListener("abort", cancel, { once: true });
-    });
-    const retry = await fetchThumbnailOnce(url, signal);
-    return typeof retry === "number" ? null : retry;
+    for (let attempt = 0; attempt <= THUMBNAIL_MAX_RETRIES; attempt++) {
+        let delayMs: number;
+        try {
+            const result = await fetchThumbnailOnce(url, signal, priority);
+            if (typeof result !== "number") return result;
+            delayMs = result >= 0 ? result : backoffDelay(attempt);
+        } catch (error) {
+            if (signal.aborted) throw error;
+            delayMs = backoffDelay(attempt);
+        }
+        if (attempt === THUMBNAIL_MAX_RETRIES) return null;
+        // Wait outside the request queue so other visible files can load.
+        await waitForRetry(delayMs, signal);
+    }
+    return null;
 }
 
 async function fetchThumbnailOnce(
     url: string,
     signal: AbortSignal,
+    priority: () => number,
 ): Promise<string | number | null> {
-    return limited(signal, async () => {
+    return limited(signal, priority, async () => {
         const response = await fetch(url, {
             credentials: "same-origin",
             headers: { Accept: "image/jpeg, image/png, image/webp" },
@@ -127,12 +173,14 @@ async function fetchThumbnailOnce(
         });
         if (response.status === 503) {
             await response.body?.cancel();
-            const retryAfter = Number(response.headers.get("retry-after") ?? 2);
-            return Number.isFinite(retryAfter) &&
-                retryAfter >= 0 &&
-                retryAfter <= 5
-                ? retryAfter * 1000
-                : null;
+            const header = response.headers.get("retry-after");
+            const retryAfter =
+                header !== null && header.trim() !== ""
+                    ? Number(header)
+                    : Number.NaN;
+            return Number.isFinite(retryAfter) && retryAfter >= 0
+                ? Math.min(retryAfter * 1000, MAX_BACKOFF_MS)
+                : -1;
         }
         const mime = response.headers
             .get("content-type")
