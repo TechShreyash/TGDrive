@@ -35,6 +35,7 @@ export const preferences: PerformancePreferences = {
     revision: '"revision-one"',
     timezone: "Asia/Kolkata",
     auto_preload: true,
+    max_concurrent_transfers: 2,
     upload_split_mib: 2000,
     upload_limit_bytes_per_second: null,
     download_limit_bytes_per_second: null,
@@ -155,6 +156,32 @@ describe("performance settings and HTTP boundaries", () => {
                     preferences,
                 ),
             ).toThrow("File split size");
+        },
+    );
+    it("saves concurrent transfers within the transfers category", () => {
+        const draft = {
+            ...performanceDraft(preferences),
+            max_concurrent_transfers: "4",
+        };
+        expect(
+            performanceChanges(
+                performanceCategoryDraft(draft, preferences, "transfers"),
+                preferences,
+            ),
+        ).toEqual({ max_concurrent_transfers: 4 });
+    });
+    it.each(["", "0", "-1", "1.5", "9", "abc"])(
+        "rejects an invalid concurrent transfers value %s",
+        (value) => {
+            expect(() =>
+                performanceChanges(
+                    {
+                        ...performanceDraft(preferences),
+                        max_concurrent_transfers: value,
+                    },
+                    preferences,
+                ),
+            ).toThrow("Concurrent transfers");
         },
     );
     it("rejects unknown timezones without coercion", () => {

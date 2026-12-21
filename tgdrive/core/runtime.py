@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Literal
 
 from pymongo.errors import PyMongoError
 
-from tgdrive.core.concurrency import journalled, owned_worker
+from tgdrive.core.concurrency import ResizableSemaphore, journalled, owned_worker
 from tgdrive.core.config import Settings
 from tgdrive.media.media_reader import MediaReadCache, set_media_cache_for
 from tgdrive.observability.owner_logs import OwnerLogs
@@ -144,6 +144,7 @@ class Runtime:
     replica: ChannelReplica
     governor: Governor
     traffic: TrafficCounters | None = None
+    chunk_receivers: ResizableSemaphore | None = None
 
     def __init__(
         self,

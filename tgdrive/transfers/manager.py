@@ -17,7 +17,7 @@ from weakref import WeakValueDictionary
 import aiofiles
 from fastapi import UploadFile
 
-from tgdrive.core.concurrency import journalled, owned_worker
+from tgdrive.core.concurrency import ResizableSemaphore, journalled, owned_worker
 from tgdrive.core.config import Settings
 from tgdrive.core.errors import (
     DriveError,
@@ -179,8 +179,8 @@ class TransferManager:
         self._check_upload_allowed = check_upload_allowed
         self.cache_dir = settings.resolved_cache_dir
         self.cache_dir.mkdir(parents=True, exist_ok=True)
-        self._semaphore = asyncio.Semaphore(settings.max_concurrent_transfers)
-        self._torrent_slots = asyncio.Semaphore(settings.max_concurrent_transfers)
+        self._semaphore = ResizableSemaphore(settings.max_concurrent_transfers)
+        self._torrent_slots = ResizableSemaphore(settings.max_concurrent_transfers)
         self._pending_staging: dict[str, int] = {}
         self._bot_receipt_locks: WeakValueDictionary[str, asyncio.Lock] = (
             WeakValueDictionary()

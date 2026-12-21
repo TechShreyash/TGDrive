@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from collections.abc import Callable, Coroutine, Iterable
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -194,3 +195,68 @@ def fair_group_ranks[G](groups: Iterable[G], last: object) -> dict[G, int]:
         start = order.index(last) + 1  # type: ignore[arg-type]
         order = order[start:] + order[:start]
     return {group: index for index, group in enumerate(order)}
+
+
+class ResizableSemaphore:
+    """Async slot limiter whose limit can be adjusted live in FIFO order."""
+
+    def __init__(self, limit: int) -> None:
+        if type(limit) is not int or limit < 1:
+            raise ValueError("Concurrency limit must be an integer >= 1")
+        self._limit = limit
+        self._active = 0
+        self._waiters: deque[asyncio.Future[None]] = deque()
+
+    @property
+    def limit(self) -> int:
+        return self._limit
+
+    @property
+    def _value(self) -> int:
+        return max(0, self._limit - self._active)
+
+    def locked(self) -> bool:
+        return self._active >= self._limit
+
+    def _wake_waiters(self) -> None:
+        while self._active < self._limit and self._waiters:
+            waiter = self._waiters.popleft()
+            if not waiter.done():
+                self._active += 1
+                waiter.set_result(None)
+
+    def set_limit(self, new_limit: int) -> None:
+        if type(new_limit) is not int or new_limit < 1:
+            raise ValueError("Concurrency limit must be an integer >= 1")
+        self._limit = new_limit
+        self._wake_waiters()
+
+    async def acquire(self) -> bool:
+        if not self._waiters and self._active < self._limit:
+            self._active += 1
+            return True
+        waiter: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self._waiters.append(waiter)
+        try:
+            await waiter
+            return True
+        except BaseException:
+            if waiter.done() and not waiter.cancelled():
+                self.release()
+            else:
+                with suppress(ValueError):
+                    self._waiters.remove(waiter)
+            raise
+
+    def release(self) -> None:
+        if self._active <= 0:
+            raise ValueError("ResizableSemaphore released too many times")
+        self._active -= 1
+        self._wake_waiters()
+
+    async def __aenter__(self) -> ResizableSemaphore:
+        await self.acquire()
+        return self
+
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.release()

@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.requests import ClientDisconnect
 
+from tgdrive.core.concurrency import ResizableSemaphore
 from tgdrive.storage.demo_files import (
     check_path,
     check_receipt,
@@ -117,7 +118,15 @@ def build_transfers_router(
     router = APIRouter()
     settings = context.settings
     admin = [Depends(context.require_admin)]
-    chunk_receivers = asyncio.Semaphore(settings.max_concurrent_transfers)
+
+    def chunk_receivers(request: Request) -> ResizableSemaphore:
+        runtime = context.runtime(request)
+        limiter = getattr(runtime, "chunk_receivers", None)
+        if limiter is None:
+            limiter = ResizableSemaphore(settings.max_concurrent_transfers)
+            if hasattr(runtime, "__dict__"):
+                runtime.chunk_receivers = limiter
+        return limiter
 
     def uploads(request: Request) -> ResumableUploads:
         manager = context.transfers(request)
@@ -180,7 +189,7 @@ def build_transfers_router(
             check_receipt(
                 context.store(request), uploads(request).get_unchecked(upload_id)
             )
-        async with chunk_receivers:
+        async with chunk_receivers(request):
             body = bytearray()
             try:
                 async for part in request.stream():

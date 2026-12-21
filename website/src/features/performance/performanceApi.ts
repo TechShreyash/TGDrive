@@ -15,6 +15,7 @@ export function resourceBytes(bytes: number) {
 export interface PerformancePolicy {
     timezone: string;
     auto_preload: boolean;
+    max_concurrent_transfers: number;
     upload_split_mib: number;
     cache_ttl_seconds?: number;
     stream_memory_limit_bytes?: number | null;
@@ -61,6 +62,15 @@ export const numericPreferences: {
         appDefault: 24,
         unitLabel: "hours",
         help: "Expires after inactivity. Default: 24 hours (1 day). Reusing a chunk refreshes expiry; space pressure may evict it sooner.",
+    },
+    {
+        key: "max_concurrent_transfers",
+        label: "Concurrent transfers",
+        unit: 1,
+        min: 1,
+        max: 8,
+        appDefault: 2,
+        help: "Simultaneous URL downloads, torrent imports, and upload slots. Applies immediately without restarting.",
     },
     {
         key: "upload_split_mib",
@@ -159,6 +169,7 @@ export function performanceCategoryKeys(
         ...(category === "cache"
             ? ["auto_preload" as const, "cache_ttl_seconds" as const]
             : [
+                  "max_concurrent_transfers" as const,
                   "upload_split_mib" as const,
                   ...speedLimits.map((item) => item.key),
               ]),
@@ -183,8 +194,10 @@ export function performanceDraft(saved: PerformancePolicy): PerformanceDraft {
             key,
             String(
                 (saved[key] ??
-                    (key === "cache_ttl_seconds" ? appDefault * unit : 0)) /
-                    unit,
+                    (key === "cache_ttl_seconds" ||
+                    key === "max_concurrent_transfers"
+                        ? appDefault * unit
+                        : 0)) / unit,
             ),
         ]),
         ...resourceLimits.map(({ key, unit, zeroMode }) => [

@@ -284,3 +284,104 @@ def test_fair_admission_turns_and_group_ranks():
         "gamma": 1,
         "alpha": 2,
     }
+
+
+async def test_resizable_semaphore_limits_lowers_and_raises_fifo():
+    from tgdrive.core.concurrency import ResizableSemaphore
+
+    limiter = ResizableSemaphore(2)
+    assert limiter.limit == 2
+    assert limiter._value == 2
+    assert not limiter.locked()
+
+    order: list[str] = []
+    release_first = asyncio.Event()
+    release_second = asyncio.Event()
+    started = {name: asyncio.Event() for name in ("a", "b", "c", "d")}
+
+    async def hold(name: str, gate: asyncio.Event) -> None:
+        async with limiter:
+            started[name].set()
+            order.append(name)
+            await gate.wait()
+
+    a = asyncio.create_task(hold("a", release_first))
+    b = asyncio.create_task(hold("b", release_second))
+    await started["a"].wait()
+    await started["b"].wait()
+    assert limiter.locked()
+    assert limiter._value == 0
+
+    # Lowering while active lets both holders finish without cancellation.
+    limiter.set_limit(1)
+    assert limiter.limit == 1
+    assert limiter.locked()
+    assert limiter._value == 0
+
+    c = asyncio.create_task(hold("c", asyncio.Event()))
+    d = asyncio.create_task(hold("d", asyncio.Event()))
+    await asyncio.sleep(0)
+    assert not started["c"].is_set()
+    assert not started["d"].is_set()
+
+    # Releasing one holder still leaves 1 active == new limit 1; c stays queued.
+    release_first.set()
+    await a
+    await asyncio.sleep(0)
+    assert not started["c"].is_set()
+    assert limiter.locked()
+
+    # Raising the limit wakes queued waiters immediately in FIFO order.
+    limiter.set_limit(3)
+    await asyncio.wait_for(started["c"].wait(), 1)
+    await asyncio.wait_for(started["d"].wait(), 1)
+    assert order == ["a", "b", "c", "d"]
+
+    release_second.set()
+    c.cancel()
+    d.cancel()
+    await asyncio.gather(b, c, d, return_exceptions=True)
+    assert limiter._value == 3
+    assert not limiter.locked()
+
+
+async def test_resizable_semaphore_cancel_while_waiting_does_not_leak():
+    from tgdrive.core.concurrency import ResizableSemaphore
+
+    limiter = ResizableSemaphore(1)
+    await limiter.acquire()
+
+    waiting = asyncio.create_task(limiter.acquire())
+    await asyncio.sleep(0)
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+
+    limiter.release()
+    assert limiter._value == 1
+    assert not limiter.locked()
+
+    # Also test cancellation right after a slot is granted before resumption.
+    await limiter.acquire()
+    granted = asyncio.create_task(limiter.acquire())
+    await asyncio.sleep(0)
+    limiter.release()
+    granted.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await granted
+    assert limiter._value == 1
+    assert not limiter.locked()
+
+
+def test_resizable_semaphore_rejects_invalid_limits():
+    from tgdrive.core.concurrency import ResizableSemaphore
+
+    for bad in (0, -1, True, 1.5, "2"):
+        with pytest.raises(ValueError):
+            ResizableSemaphore(bad)  # type: ignore[arg-type]
+
+    limiter = ResizableSemaphore(2)
+    for bad in (0, -2, False, 2.5):
+        with pytest.raises(ValueError):
+            limiter.set_limit(bad)  # type: ignore[arg-type]
+    assert limiter.limit == 2

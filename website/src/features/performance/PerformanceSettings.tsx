@@ -229,7 +229,7 @@ export default function PerformanceSettings({
                 category === "cache"
                     ? "Cache settings saved."
                     : category === "transfers"
-                      ? "Transfer settings saved. Speed limits apply to ongoing transfers; existing files keep their split plan."
+                      ? "Transfer settings saved. Speed limits and concurrency apply to ongoing transfers; existing files keep their split plan."
                       : "Timezone saved for this installation.",
             );
             setConflict(false);
@@ -648,6 +648,18 @@ export default function PerformanceSettings({
                                         </div>
                                     </div>
                                 ))}
+                            </Fieldset>
+                            <Fieldset
+                                className="performance-setting-group"
+                                legend="Concurrency"
+                            >
+                                {numericPreferences
+                                    .filter(
+                                        (value) =>
+                                            value.key ===
+                                            "max_concurrent_transfers",
+                                    )
+                                    .map(field)}
                             </Fieldset>
                             <Fieldset
                                 className="performance-setting-group"

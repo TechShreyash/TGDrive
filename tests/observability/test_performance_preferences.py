@@ -158,6 +158,7 @@ def test_owner_api_resource_policy_and_share_capability(tmp_path, mongo_backend)
                 "staging_limit_bytes",
                 "stream_memory_limit_bytes",
                 "protected_free_bytes",
+                "max_concurrent_transfers",
             }
             assert result.json()["documentation_url"].endswith("/docs/configuration.md")
             assert result.headers["cache-control"] == "no-store"
@@ -696,3 +697,97 @@ async def test_legacy_effective_resource_values_never_seed_owner_ceilings(
         assert settings.cache_disk_bytes == 10 * 1024**3
     finally:
         await state.preloads.close()
+
+
+async def test_max_concurrent_transfers_clamps_env_and_applies_live(
+    tmp_path, mongo_backend
+):
+    from tgdrive.core.concurrency import ResizableSemaphore
+    from tgdrive.transfers.remote_scheduler import URLDownloadScheduler
+
+    settings = make_settings(tmp_path)
+    settings.max_concurrent_transfers = 12
+    scheduler = URLDownloadScheduler(2)
+    manager = SimpleNamespace(
+        _semaphore=ResizableSemaphore(2),
+        _torrent_slots=ResizableSemaphore(2),
+        uploads=SimpleNamespace(slots=ResizableSemaphore(2)),
+        remote=SimpleNamespace(scheduler=scheduler),
+    )
+    chunk_receivers = ResizableSemaphore(2)
+    state = runtime(mongo_backend)
+    state.transfers = manager
+    state.chunk_receivers = chunk_receivers
+
+    service = PerformanceSettings(settings, state)
+    try:
+        initial = await service.snapshot()
+        assert initial["max_concurrent_transfers"] == 8
+        assert manager._semaphore.limit == 8
+        assert manager._torrent_slots.limit == 8
+        assert manager.uploads.slots.limit == 8
+        assert chunk_receivers.limit == 8
+        assert scheduler.full_speed_limit == 8
+
+        updated = await service.save(
+            {"max_concurrent_transfers": 4}, expected=initial["revision"]
+        )
+        assert updated["max_concurrent_transfers"] == 4
+        assert service.settings.max_concurrent_transfers == 4
+        assert manager._semaphore.limit == 4
+        assert manager._torrent_slots.limit == 4
+        assert manager.uploads.slots.limit == 4
+        assert chunk_receivers.limit == 4
+        assert scheduler.full_speed_limit == 4
+
+        # Unrelated governor-style _apply update must not reset the scheduler.
+        await service._apply(
+            service.value.model_copy(update={"remote_download_concurrency": 2})
+        )
+        assert scheduler.full_speed_limit == 4
+        assert manager._semaphore.limit == 4
+
+        from pydantic import ValidationError
+
+        for invalid in (0, 9, True, 2.5, "4"):
+            with pytest.raises(ValidationError):
+                await service.save({"max_concurrent_transfers": invalid})
+    finally:
+        await state.preloads.close()
+
+
+def test_max_concurrent_transfers_api_validation(tmp_path, mongo_backend):
+    settings = make_settings(tmp_path)
+    store = new_store(tmp_path / "drive", backend=mongo_backend)
+    app_runtime = FakeRuntime(store)
+    app_runtime.pool = runtime().pool
+    app = create_app(settings, runtime=app_runtime)
+    try:
+        with TestClient(app, base_url="https://testserver") as client:
+            login(client)
+            url = "/api/v1/settings/performance"
+            initial = client.get(url)
+            assert initial.status_code == 200
+            assert initial.json()["max_concurrent_transfers"] == 2
+            assert initial.json()["defaults"]["max_concurrent_transfers"] == 2
+
+            for bad in (0, 9, True, 1.5, "3"):
+                res = client.patch(
+                    url,
+                    json={"max_concurrent_transfers": bad},
+                    headers={"If-Match": initial.headers["etag"]},
+                )
+                assert res.status_code == 422
+
+            res = client.patch(
+                url,
+                json={"max_concurrent_transfers": 5},
+                headers={"If-Match": initial.headers["etag"]},
+            )
+            assert res.status_code == 200
+            assert res.json()["max_concurrent_transfers"] == 5
+    finally:
+        if hasattr(app_runtime, "preloads"):
+            import asyncio
+
+            asyncio.run(app_runtime.preloads.close())

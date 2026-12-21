@@ -31,6 +31,7 @@ class PerformancePreferences(BaseModel):
     auto_preload: bool = True
     preload_max_jobs: int = Field(default=2, ge=1)
     remote_download_concurrency: int = Field(default=2, ge=1)
+    max_concurrent_transfers: int = Field(default=2, ge=1, le=8)
     telegram_upload_pipeline: int = Field(default=4, ge=1)
     telegram_request_limit: int = Field(default=8, ge=1)
     telegram_parts_per_second: int = Field(default=48, ge=1)
@@ -83,6 +84,9 @@ class PerformanceSettings:
         initial = PerformancePreferences().model_dump()
         initial.update(
             {key: getattr(settings, key) for key in initial if hasattr(settings, key)}
+        )
+        initial["max_concurrent_transfers"] = max(
+            1, min(8, int(getattr(settings, "max_concurrent_transfers", 2)))
         )
         initial["max_file_size"] = (
             settings.max_file_size or settings.staging_budget_bytes
@@ -168,6 +172,19 @@ class PerformanceSettings:
                 value.download_limit_bytes_per_second,
             )
         manager = getattr(self.runtime, "transfers", None)
+        uploads = getattr(manager, "uploads", None) or getattr(
+            self.runtime, "uploads", None
+        )
+        chunk_receivers = getattr(self.runtime, "chunk_receivers", None)
+        for limiter in (
+            getattr(manager, "_semaphore", None),
+            getattr(manager, "_torrent_slots", None),
+            getattr(uploads, "slots", None),
+            chunk_receivers,
+        ):
+            set_limit = getattr(limiter, "set_limit", None)
+            if callable(set_limit):
+                set_limit(value.max_concurrent_transfers)
         remote = getattr(manager, "remote", None) or getattr(
             self.runtime, "remote", None
         )
@@ -176,9 +193,9 @@ class PerformanceSettings:
             remote.min_free_bytes = value.min_free_bytes
             scheduler = getattr(remote, "scheduler", None)
             if scheduler is not None and (
-                not self._loaded or "remote_download_concurrency" in changed
+                not self._loaded or "max_concurrent_transfers" in changed
             ):
-                await scheduler.configure(value.remote_download_concurrency)
+                await scheduler.configure(value.max_concurrent_transfers)
         if pool is None or not hasattr(pool, "__dict__"):
             self.value = value
             return
