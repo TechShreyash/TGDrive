@@ -5,17 +5,9 @@ import {
     useRef,
     useState,
     type CSSProperties,
-    type MouseEvent as ReactMouseEvent,
     type ReactNode,
     type SetStateAction,
 } from "react";
-import {
-    createChange,
-    createSelection,
-    definePrimitive,
-    type ChangeDetails,
-} from "@ui-sdk/core";
-import { usePrimitive } from "@ui-sdk/react/primitive";
 import { useMediaQuery } from "@mantine/hooks";
 import {
     Select,
@@ -39,22 +31,14 @@ import {
     Move,
     Trash2,
     RefreshCw,
-    Download,
-    Server,
     ChevronRight,
     ChevronLeft,
-    MoreHorizontal,
-    Pencil,
-    Eye,
-    Link,
     List,
     LayoutGrid,
     ArrowUp,
     ArrowDown,
     SquareCheck,
     Archive,
-    FolderArchive,
-    LockKeyhole,
     Image,
     FileText,
     Music,
@@ -62,32 +46,20 @@ import {
 } from "lucide-react";
 import type { ActionDialogState } from "./ActionDialog";
 import {
-    itemPath,
-    fileUrl,
     formatBytes,
     formatDate,
     formatShortDate,
     type DriveItem,
     type Directory,
     type NodeType,
-    type Share,
 } from "../../shared/types";
-import { api, MARKED_PAGE_SIZE } from "../../shared/api";
-import { shareExpired } from "../shares/SharesView";
-import { fileKind, FileIcon, Spinner } from "../../shared/components";
+import { MARKED_PAGE_SIZE } from "../../shared/api";
+import { FileIcon, Spinner } from "../../shared/components";
 import SortMenu from "./SortMenu";
 import FileThumbnail from "./FileThumbnail";
 import type { ReaderProgressMode } from "../previews/ReaderProgress";
-import {
-    loadServerVideoPositions,
-    readLocalVideoPositions,
-    videoPositionChange,
-    VIDEO_POSITION_CHANGED,
-    type VideoPosition,
-} from "../previews/video/videoProgressHelpers";
 import { thumbnailCandidate } from "./thumbnails";
 import "./FileBrowser.css";
-import { isExtractableArchive } from "./archiveApi";
 import { COMPACT_LAYOUT_QUERY } from "../../shared/responsive";
 import {
     DEFAULT_FILE_SORT,
@@ -97,96 +69,14 @@ import {
     type SortOrder,
 } from "./fileSorting";
 import { filterGroup, type FileFilter } from "./fileFilters";
+import SelectAllCheckbox from "./SelectAllCheckbox";
+import FileRowActions from "./FileRowActions";
+import { hideItemMenus, useItemContextMenu } from "./useItemContextMenu";
+import { useFileRowEnrichment } from "./useFileRowEnrichment";
+import { ROW_CONTROL, useFileSelection } from "./useFileSelection";
+
 export type { FileFilter };
 export { filterGroup };
-
-const contextAnchors = new WeakMap<
-    HTMLDetailsElement,
-    {
-        invoker: HTMLElement;
-        pointer?: { x: number; y: number };
-        originalBounds: DOMRect;
-    }
->();
-
-function itemMenuInvoker(details: HTMLDetailsElement) {
-    return (
-        contextAnchors.get(details)?.invoker ?? details.querySelector("summary")
-    );
-}
-
-function positionItemMenu(details: HTMLDetailsElement) {
-    const panel = details.querySelector<HTMLElement>(".action-menu");
-    if (!panel || !panel.showPopover) return;
-    if (!details.open) {
-        contextAnchors.delete(details);
-        if (panel.matches(":popover-open")) panel.hidePopover();
-        return;
-    }
-    const bounds = itemMenuInvoker(details)?.getBoundingClientRect();
-    if (!bounds) return;
-    const context = contextAnchors.get(details);
-    panel.style.maxHeight = Math.max(0, window.innerHeight - 24) + "px";
-    if (!panel.matches(":popover-open")) panel.showPopover();
-    const menu = panel.getBoundingClientRect();
-    const left =
-        context?.pointer?.x ??
-        (context ? bounds.left : bounds.right - menu.width);
-    const bottom = context?.pointer?.y ?? bounds.bottom;
-    const top = context?.pointer?.y ?? bounds.top;
-    const roomBelow = window.innerHeight - bottom - 18;
-    panel.style.left =
-        Math.max(12, Math.min(left, window.innerWidth - menu.width - 12)) +
-        "px";
-    panel.style.top =
-        Math.max(
-            12,
-            roomBelow >= menu.height ? bottom + 6 : top - menu.height - 6,
-        ) + "px";
-}
-
-function ItemActions({
-    name,
-    contextOnly = false,
-    children,
-}: {
-    name: string;
-    contextOnly?: boolean;
-    children: ReactNode;
-}) {
-    return (
-        <details
-            className={
-                "item-actions" + (contextOnly ? " public-context-actions" : "")
-            }
-            name="file-actions"
-            onBlur={({ currentTarget, relatedTarget }) => {
-                if (
-                    currentTarget.open &&
-                    relatedTarget instanceof Node &&
-                    !currentTarget.contains(relatedTarget)
-                ) {
-                    currentTarget.open = false;
-                    positionItemMenu(currentTarget);
-                }
-            }}
-            onToggle={({ currentTarget, target }) => {
-                if (target === currentTarget) positionItemMenu(currentTarget);
-            }}
-        >
-            <summary
-                className="icon-button"
-                aria-label={"Actions for " + name}
-                hidden={contextOnly}
-            >
-                <MoreHorizontal size={20} aria-hidden="true" />
-            </summary>
-            <div className="action-menu" popover="manual">
-                {children}
-            </div>
-        </details>
-    );
-}
 
 const FILE_FILTERS: [FileFilter, string, typeof Folder | null][] = [
     ["all", "All", null],
@@ -203,35 +93,6 @@ const EMPTY_FILTER_TITLES: Record<NodeType, string> = {
     audio: "No Audio Here",
     other: "No Other Files Here",
 };
-const TOUCH_HOLD_MS = 500;
-const TOUCH_MOVE_PX = 10;
-const ROW_CONTROL =
-    "button:not(.item-name-button),a,input,label,summary,details";
-
-const fileSelection = definePrimitive({
-    name: "file-selection",
-    options: { value: "list", order: "list", onValueChange: "callback" },
-    controlled: ["value"],
-    state: (options: {
-        value: string[];
-        order: string[];
-        onValueChange: (
-            value: string[],
-            details: ChangeDetails<"item-press">,
-        ) => void;
-    }) => ({ value: options.value }),
-    sync: (options) => ({ value: options.value }),
-    api: (context) => {
-        const change = createChange(context);
-        return createSelection(context, {
-            key: "value",
-            order: () => context.options().order,
-            multiple: () => true,
-            set: (value, details) => change("value", value, details),
-        });
-    },
-    slots: (slot) => ({ root: slot({}) }),
-});
 
 function rowDate(item: DriveItem, recent: boolean) {
     return (recent && item.active_at) || item.upload_date;
@@ -264,14 +125,6 @@ function MobileFileMetadata({
     );
 }
 
-function hideItemMenus() {
-    document
-        .querySelectorAll<HTMLDetailsElement>(".item-actions[open]")
-        .forEach((menu) => {
-            menu.open = false;
-            positionItemMenu(menu);
-        });
-}
 export default function FileBrowser({
     directory,
     listingKey,
@@ -390,72 +243,6 @@ export default function FileBrowser({
         };
     };
 }) {
-    const [activeShares, setActiveShares] = useState<Share[]>([]);
-    useEffect(() => {
-        let ignore = false;
-        if (isPublic || isTrash) {
-            setActiveShares([]);
-            return;
-        }
-        void api
-            .shares()
-            .then((result) => {
-                if (!ignore) setActiveShares(result.shares);
-            })
-            .catch(() => {
-                if (!ignore) setActiveShares([]);
-            });
-        return () => {
-            ignore = true;
-        };
-    }, [shareRefreshKey, isPublic, isTrash]);
-    const [shareTick, tickShares] = useState(0);
-    useEffect(() => {
-        if (!activeShares.length) return;
-        const timer = setInterval(() => tickShares((n) => n + 1), 30000);
-        return () => clearInterval(timer);
-    }, [activeShares]);
-    const shareIndex = useMemo(() => {
-        const active = activeShares.filter((share) => !shareExpired(share));
-        return {
-            ids: new Set(active.map((share) => share.node_id)),
-            paths: new Set(
-                active.map((share) => share.path.replace(/\/+$/, "")),
-            ),
-        };
-    }, [activeShares, shareTick]);
-    const sharing = (item: DriveItem) => {
-        let path = itemPath(item);
-        if (shareIndex.ids.has(item.id) || shareIndex.paths.has(path))
-            return "Shared by Link";
-        while (path.includes("/")) {
-            path = path.slice(0, path.lastIndexOf("/"));
-            if (shareIndex.paths.has(path))
-                return "Shared Through Parent Folder";
-        }
-        return "";
-    };
-    const [selected, setSelected] = useState<Set<string>>(new Set());
-    const [selectionMode, setSelectionMode] = useState<
-        "manual" | "shortcut" | null
-    >(null);
-    const selectButton = useRef<HTMLButtonElement>(null);
-    const doneSelectingButton = useRef<HTMLButtonElement>(null);
-    const pointerKind = useRef("");
-    const touchHold = useRef<{
-        id: number;
-        x: number;
-        y: number;
-        timer: number;
-    } | null>(null);
-    const suppressHoldClick = useRef(false);
-    const cancelTouchHold = useCallback(() => {
-        if (!touchHold.current) return;
-        window.clearTimeout(touchHold.current.timer);
-        touchHold.current = null;
-    }, []);
-    const selectionActive = useRef(false);
-    selectionActive.current = !!selectionMode || selected.size > 0;
     const [localSort, setLocalSort] = useState<FileSort>(DEFAULT_FILE_SORT);
     const [localOrder, setLocalOrder] = useState<SortOrder>(
         defaultSortOrder(DEFAULT_FILE_SORT),
@@ -476,6 +263,55 @@ export default function FileBrowser({
         }
         return "list";
     });
+    const [pageState, setPageState] = useState({
+        key: listingKey,
+        restore: pageRestore,
+        page: pageRestore.page,
+    });
+    const pageChanged =
+        pageState.key !== listingKey || pageState.restore !== pageRestore;
+    const localPage = pageChanged
+        ? pageState.restore !== pageRestore
+            ? pageRestore.page
+            : 0
+        : pageState.page;
+    useEffect(() => {
+        setPageState((current) => {
+            if (current.key === listingKey && current.restore === pageRestore) {
+                return current;
+            }
+            const nextPage =
+                current.restore !== pageRestore ? pageRestore.page : 0;
+            return { key: listingKey, restore: pageRestore, page: nextPage };
+        });
+    }, [listingKey, pageRestore]);
+    const setPage = useCallback(
+        (update: SetStateAction<number>) => {
+            setPageState((current) => {
+                const basePage =
+                    current.key !== listingKey ||
+                    current.restore !== pageRestore
+                        ? current.restore !== pageRestore
+                            ? pageRestore.page
+                            : 0
+                        : current.page;
+                const page =
+                    typeof update === "function" ? update(basePage) : update;
+                if (
+                    current.key === listingKey &&
+                    current.restore === pageRestore &&
+                    page === current.page
+                ) {
+                    return current;
+                }
+                return { key: listingKey, restore: pageRestore, page };
+            });
+        },
+        [listingKey, pageRestore],
+    );
+    const cursor = paging?.cursor;
+    const page = cursor?.page ?? localPage;
+
     const sort = paging?.sort || searchSort || localSort;
     const order = paging?.order || searchOrder || localOrder;
     const setOrder = (value: SortOrder) => {
@@ -510,89 +346,17 @@ export default function FileBrowser({
         } catch {}
         hideItemMenus();
     };
-    const [pageState, setPageState] = useState({
-        key: listingKey,
-        restore: pageRestore,
-        page: pageRestore.page,
-    });
-    let localPage = pageState.page;
-    if (pageState.key !== listingKey || pageState.restore !== pageRestore) {
-        localPage = pageState.restore !== pageRestore ? pageRestore.page : 0;
-        setPageState({
-            key: listingKey,
-            restore: pageRestore,
-            page: localPage,
-        });
-    }
-    const setPage = useCallback((update: SetStateAction<number>) => {
-        setPageState((current) => {
-            const page =
-                typeof update === "function" ? update(current.page) : update;
-            return page === current.page ? current : { ...current, page };
-        });
-    }, []);
-    const cursor = paging?.cursor;
-    const page = cursor?.page ?? localPage;
-    const [selectedRecords, setSelectedRecords] = useState(
-        new Map<string, DriveItem>(),
-    );
-    useEffect(() => {
-        setSelected(new Set());
-        setSelectedRecords(new Map());
-        setSelectionMode(null);
-    }, [selectionKey, selectionReset]);
-    useEffect(() => cancelTouchHold, [listingKey, cancelTouchHold]);
-    useEffect(() => {
-        const escape = (event: KeyboardEvent) => {
-            if (
-                event.key !== "Escape" ||
-                document.querySelector("dialog[open]") ||
-                (event.target as HTMLElement).closest(
-                    "input:not([type=checkbox]),textarea,[role=menu]",
-                )
-            )
-                return;
-            const openMenu = document.querySelector<HTMLDetailsElement>(
-                ".item-actions[open]",
-            );
-            if (openMenu) {
-                event.preventDefault();
-                const invoker = itemMenuInvoker(openMenu);
-                hideItemMenus();
-                invoker?.focus({ preventScroll: true });
-                return;
-            }
-            if (!selectionActive.current) return;
-            event.preventDefault();
-            const row =
-                (event.target as HTMLElement).closest<HTMLElement>(
-                    ".file-row",
-                ) || document.querySelector<HTMLElement>(".file-row.selected");
-            const item =
-                row?.querySelector<HTMLButtonElement>(".item-name-button");
-            setSelected(new Set());
-            setSelectionMode(null);
-            // Selection checkboxes disappear on Escape. Return keyboard focus to a
-            // surviving control instead of letting the browser focus the whole scroller.
-            requestAnimationFrame(() => {
-                const target = item?.isConnected ? item : selectButton.current;
-                target?.focus({ preventScroll: true });
-            });
-        };
-        document.addEventListener("keydown", escape);
-        return () => document.removeEventListener("keydown", escape);
-    }, []);
+
+    const pagedRows = paging?.rows;
     const allItems = useMemo(() => {
-        if (paging)
-            return paging.rows.filter((item): item is DriveItem =>
-                Boolean(item),
-            );
+        if (pagedRows)
+            return pagedRows.filter((item): item is DriveItem => Boolean(item));
         const items = (
             searchItems || Object.values(directory.contents || {})
         ).slice();
         return searchPagination ? items : sortDriveItems(items, sort, order);
     }, [
-        paging?.rows,
+        pagedRows,
         directory.contents,
         searchItems,
         searchPagination,
@@ -600,21 +364,13 @@ export default function FileBrowser({
         order,
     ]);
     const onPage = paging?.onPage;
-    const pagedRows = paging?.rows;
     // Rows also change after refreshes, which may drop a page loaded by offset.
     useEffect(() => {
         if (!loading) onPage?.(page);
     }, [onPage, page, pagedRows, loading]);
     const keepsSelection = !!cursor;
     useEffect(() => {
-        if (keepsSelection) return;
-        // Retain browsing state on refresh, dropping only selections that disappeared.
-        const ids = new Set(allItems.map((item) => item.id));
-        setSelected((current) => {
-            const next = new Set([...current].filter((id) => ids.has(id)));
-            return next.size === current.size ? current : next;
-        });
-        if (loading) return;
+        if (keepsSelection || loading) return;
         setPage((current) =>
             Math.min(
                 current,
@@ -624,23 +380,7 @@ export default function FileBrowser({
                 ),
             ),
         );
-    }, [allItems, paging?.total, keepsSelection, loading, setPage]);
-    useEffect(() => {
-        if (!keepsSelection) return;
-        setSelectedRecords((previous) => {
-            const next = new Map<string, DriveItem>();
-            for (const id of selected) {
-                const record = previous.get(id);
-                if (record) next.set(id, record);
-            }
-            for (const row of allItems)
-                if (selected.has(row.id)) next.set(row.id, row);
-            return next.size === previous.size &&
-                [...next].every(([id, row]) => previous.get(id) === row)
-                ? previous
-                : next;
-        });
-    }, [allItems, keepsSelection, selected]);
+    }, [allItems.length, paging?.total, keepsSelection, loading, setPage]);
     useEffect(() => {
         const list = document.querySelector<HTMLElement>(".file-list-scroll");
         const scroller = window.matchMedia(COMPACT_LAYOUT_QUERY).matches
@@ -648,67 +388,7 @@ export default function FileBrowser({
             : list;
         scroller?.scrollTo({ top: 0 });
     }, [page, listingKey, layout]);
-    const highlighted = useRef("");
-    useEffect(() => {
-        if (!highlightId) {
-            highlighted.current = "";
-            return;
-        }
-        if (loading) return;
-        const target = JSON.stringify([
-            listingKey,
-            highlightId,
-            sort,
-            order,
-            layout,
-        ]);
-        if (highlighted.current === target) return;
-        const index = (cursor?.rows ?? paging?.rows ?? allItems).findIndex(
-            (item) => item?.id === highlightId,
-        );
-        if (index < 0) return;
-        const targetPage = cursor ? page : Math.floor(index / 100);
-        if (page !== targetPage) {
-            setPage(targetPage);
-            return;
-        }
-        if (!onReturnFocus) {
-            setSelected(new Set([highlightId]));
-            setSelectionMode(null);
-        }
-        const frame = requestAnimationFrame(() => {
-            const row = document.querySelector<HTMLElement>(
-                '[data-item-id="' + CSS.escape(highlightId) + '"]',
-            );
-            if (!row) return;
-            highlighted.current = target;
-            row.scrollIntoView({
-                block: onReturnFocus ? "nearest" : "center",
-            });
-            if (!onReturnFocus || !row.contains(document.activeElement)) {
-                row.querySelector<HTMLButtonElement>(
-                    ".item-name-button",
-                )?.focus({
-                    preventScroll: true,
-                });
-            }
-            onReturnFocus?.();
-        });
-        return () => cancelAnimationFrame(frame);
-    }, [
-        allItems,
-        paging?.rows,
-        listingKey,
-        highlightId,
-        page,
-        onReturnFocus,
-        loading,
-        cursor,
-        setPage,
-        sort,
-        order,
-        layout,
-    ]);
+
     const [localFilter, setLocalFilter] = useState<FileFilter>("all");
     useEffect(() => setLocalFilter("all"), [listingKey]);
     const filter = paging?.filter || localFilter;
@@ -735,21 +415,30 @@ export default function FileBrowser({
     }, [allItems]);
     // Counts need every row; a partly loaded folder offers every type and
     // remembers the types it found when it was last fully loaded.
-    const knownGroups = useRef<{
+    const [knownGroups, setKnownGroups] = useState<{
         key: string;
         counts: Map<FileFilter, number>;
     } | null>(null);
-    if (paging?.complete && paging.filter === "all")
-        knownGroups.current = { key: paging.folderKey, counts: filterCounts };
+    const pagingCompleteAll = Boolean(
+        paging?.complete && paging.filter === "all",
+    );
+    const pagingFolderKey = paging?.folderKey ?? "";
+    useEffect(() => {
+        if (pagingCompleteAll && pagingFolderKey) {
+            setKnownGroups({ key: pagingFolderKey, counts: filterCounts });
+        }
+    }, [pagingCompleteAll, pagingFolderKey, filterCounts]);
     const chipCounts = cursor
         ? cursor.typeCounts
             ? new Map(Object.entries(cursor.typeCounts) as [NodeType, number][])
             : null
         : !paging
           ? filterCounts
-          : knownGroups.current?.key === paging.folderKey
-            ? knownGroups.current.counts
-            : null;
+          : pagingCompleteAll
+            ? filterCounts
+            : knownGroups?.key === paging.folderKey
+              ? knownGroups.counts
+              : null;
     const availableFilters = FILE_FILTERS.filter(
         ([value]) =>
             !(isRecent && value === "folder") &&
@@ -758,14 +447,6 @@ export default function FileBrowser({
                 chipCounts.has(value) ||
                 value === filter),
     );
-    const changeFilter = (value: FileFilter) => {
-        if (value === filter) return;
-        hideItemMenus();
-        setSelected(new Set());
-        setSelectionMode(null);
-        setFilter(value);
-        setPage(0);
-    };
     const [showListingProgress, setShowListingProgress] = useState(false);
     useEffect(() => {
         setShowListingProgress(false);
@@ -846,228 +527,138 @@ export default function FileBrowser({
                 ? []
                 : (pageSlots as DriveItem[])
             : filteredItems.slice(page * 100, (page + 1) * 100));
-    const selectedIds = useMemo(() => [...selected], [selected]);
-    const visibleIds = visibleItems.map((item) => item.id);
-    const { api: selection } = usePrimitive(fileSelection, {
-        value: selectedIds,
-        order: visibleIds,
-        onValueChange: (ids, details) => {
-            const event = details.event;
-            const acrossPages =
-                keepsSelection && event instanceof MouseEvent && event.shiftKey
-                    ? selectedIds.filter((id) => !visibleIds.includes(id))
-                    : [];
-            setSelected(new Set([...acrossPages, ...ids]));
-        },
+
+    const { sharing, visibleVideoProgress } = useFileRowEnrichment({
+        visibleItems,
+        listingKey,
+        shareRefreshKey,
+        isPublic,
+        isTrash,
+        loading,
+        error,
+        progressMode,
     });
-    const resultOffset = searchPagination?.offset;
-    useEffect(() => {
-        selection.setAnchor(null);
-    }, [selection, listingKey, page, filter, sort, order, resultOffset]);
-    const chosen = allItems.filter((item) => selected.has(item.id));
-    if (keepsSelection) {
-        const loadedIds = new Set(chosen.map((item) => item.id));
-        for (const id of selected) {
-            const record = selectedRecords.get(id);
-            if (!loadedIds.has(id) && record) chosen.push(record);
-        }
-    }
-    const videoIds =
-        loading || error || isTrash
-            ? []
-            : visibleItems
-                  .filter(
-                      (item) =>
-                          item.type === "file" &&
-                          fileKind(item.name) === "video",
-                  )
-                  .map((item) => item.id);
-    const videoMode = isPublic ? "share" : progressMode;
-    const videoKey = JSON.stringify([listingKey, videoMode, videoIds]);
-    const [videoProgress, setVideoProgress] = useState<{
-        key: string;
-        values: Map<string, VideoPosition>;
-    }>({ key: "", values: new Map() });
-    const visibleVideoProgress =
-        videoProgress.key === videoKey ? videoProgress.values : undefined;
-    useEffect(() => {
-        if (!videoMode || videoMode === "unavailable" || !videoIds.length)
-            return;
-        const controller = new AbortController();
-        const ids = new Set(videoIds);
-        const changed = new Set<string>();
-        const rows = new Map(
-            videoProgress.key === videoKey ? videoProgress.values : [],
-        );
-        const publish = () =>
-            setVideoProgress({ key: videoKey, values: new Map(rows) });
-        const saved = (event: Event) => {
-            const value = videoPositionChange(event);
-            if (
-                controller.signal.aborted ||
-                !value ||
-                value.mode !== videoMode ||
-                !ids.has(value.fileId)
-            )
-                return;
-            changed.add(value.fileId);
-            rows.set(value.fileId, value.position);
-            publish();
-        };
-        window.addEventListener(VIDEO_POSITION_CHANGED, saved);
-        const merge = (snapshot: Record<string, VideoPosition>) => {
-            if (controller.signal.aborted) return;
-            for (const id of ids) {
-                if (changed.has(id)) continue;
-                if (Object.hasOwn(snapshot, id)) rows.set(id, snapshot[id]);
-                else rows.delete(id);
-            }
-            publish();
-        };
-        if (videoMode === "server")
-            void loadServerVideoPositions(videoIds, controller.signal)
-                .then(merge)
-                .catch(() => {});
-        else merge(readLocalVideoPositions(videoIds, videoMode));
-        return () => {
-            controller.abort();
-            window.removeEventListener(VIDEO_POSITION_CHANGED, saved);
-        };
-    }, [videoKey, shareRefreshKey]);
-    const closeItemMenus = () => {
-        const details =
-            document.activeElement?.closest<HTMLDetailsElement>(
-                ".item-actions",
-            );
-        const invoker = details && itemMenuInvoker(details);
-        hideItemMenus();
-        invoker?.focus({ preventScroll: true });
-    };
-    const openContextMenu = (
-        row: HTMLElement,
-        item: DriveItem,
-        pointer?: { x: number; y: number },
-    ) => {
-        const details = row.querySelector<HTMLDetailsElement>(".item-actions");
-        const invoker = row.querySelector<HTMLElement>(".item-name-button");
-        if (!details || !invoker) return false;
-        hideItemMenus();
-        contextAnchors.set(details, {
-            invoker,
-            pointer,
-            originalBounds: invoker.getBoundingClientRect(),
-        });
-        if (!isPublic && !selectionMode)
-            selection.choose(item.id, { reason: "item-press" });
-        details.open = true;
-        positionItemMenu(details);
-        details
-            .querySelector<HTMLElement>(
-                ".action-menu :is(button, a):not([disabled])",
-            )
-            ?.focus({ preventScroll: true });
-        return true;
-    };
+
+    const {
+        selected,
+        selectionMode,
+        chosen,
+        pointerKind,
+        selectButton,
+        doneSelectingButton,
+        setSelected,
+        setSelectionMode,
+        clearSelection,
+        enterManualSelection,
+        exitSelection,
+        cancelTouchHold,
+        toggleItem,
+        chooseItem,
+        openPrimary,
+        clickItem,
+        rowPointerHandlers,
+    } = useFileSelection({
+        allItems,
+        visibleItems,
+        listingKey,
+        selectionKey,
+        selectionReset,
+        keepsSelection,
+        isPublic,
+        page,
+        filter,
+        sort,
+        order,
+        resultOffset: searchPagination?.offset,
+        onOpen,
+        isTrash,
+        onTouchHoldStart: hideItemMenus,
+    });
+
+    const { closeItemMenus, openContextMenu } = useItemContextMenu({
+        isPublic,
+        selectionMode,
+        chooseItem,
+        onScroll: cancelTouchHold,
+    });
+
     const showDialog = (dialog: ActionDialogState) => {
         closeItemMenus();
         onDialog(dialog);
     };
-    const openPrimary = (item: DriveItem) => {
-        if (isTrash) return;
-        setSelected(new Set());
-        setSelectionMode(null);
-        onOpen(item);
-    };
-    const clickItem = (
-        event: ReactMouseEvent<HTMLElement>,
-        item: DriveItem,
-    ) => {
-        if ((event.target as Element).closest(ROW_CONTROL)) return;
-        const mouse = pointerKind.current === "mouse" && event.detail > 0;
-        const toggleKey = event.ctrlKey || event.metaKey;
-        if (
-            mouse &&
-            event.detail > 1 &&
-            selectionMode !== "manual" &&
-            !event.shiftKey &&
-            !toggleKey
-        )
-            return;
 
-        if (mouse) {
-            event.currentTarget
-                .querySelector<HTMLButtonElement>(".item-name-button")
-                ?.focus({ preventScroll: true });
-        }
-
-        const details = {
-            reason: "item-press" as const,
-            event: event.nativeEvent,
-        };
-        if (!isPublic && mouse && (event.shiftKey || toggleKey)) {
-            event.preventDefault();
-            const anchor = selection.anchor();
-            if (anchor && !visibleIds.includes(anchor))
-                selection.setAnchor(null);
-            if (event.shiftKey)
-                selection.extend(item.id, { ...details, additive: toggleKey });
-            else selection.toggle(item.id, details);
-            if (selectionMode !== "manual") setSelectionMode("shortcut");
-        } else if (!isPublic && selectionMode === "manual") {
-            selection.toggle(item.id, details);
-        } else if (mouse) {
-            if (!isPublic) {
-                selection.choose(item.id, details);
-                setSelectionMode(null);
-            }
-        } else {
-            openPrimary(item);
-        }
-    };
+    const highlighted = useRef("");
     useEffect(() => {
-        const close = (event: MouseEvent) => {
-            if (!(event.target as Element).closest(".item-actions"))
-                hideItemMenus();
-        };
-        const reposition = (event: Event) => {
-            cancelTouchHold();
-            if ((event.target as Element)?.closest?.(".action-menu")) return;
-            document
-                .querySelectorAll<HTMLDetailsElement>(".item-actions[open]")
-                .forEach((details) => {
-                    const context = contextAnchors.get(details);
-                    const bounds =
-                        itemMenuInvoker(details)?.getBoundingClientRect();
-                    const list = details
-                        .closest(".file-list-scroll")
-                        ?.getBoundingClientRect();
-                    if (
-                        !bounds ||
-                        (context?.pointer &&
-                            (bounds.top !== context.originalBounds.top ||
-                                bounds.left !== context.originalBounds.left)) ||
-                        bounds.bottom <= Math.max(0, list?.top ?? 0) ||
-                        bounds.top >=
-                            Math.min(
-                                window.innerHeight,
-                                list?.bottom ?? window.innerHeight,
-                            )
-                    ) {
-                        details.open = false;
-                    }
-                    positionItemMenu(details);
+        if (!highlightId) {
+            highlighted.current = "";
+            return;
+        }
+        if (loading) return;
+        const target = JSON.stringify([
+            listingKey,
+            highlightId,
+            sort,
+            order,
+            layout,
+        ]);
+        if (highlighted.current === target) return;
+        const index = (cursor?.rows ?? pagedRows ?? allItems).findIndex(
+            (item) => item?.id === highlightId,
+        );
+        if (index < 0) return;
+        const targetPage = cursor ? page : Math.floor(index / 100);
+        if (page !== targetPage) {
+            setPage(targetPage);
+            return;
+        }
+        if (!onReturnFocus) {
+            setSelected(new Set([highlightId]));
+            setSelectionMode(null);
+        }
+        const frame = requestAnimationFrame(() => {
+            const row = document.querySelector<HTMLElement>(
+                '[data-item-id="' + CSS.escape(highlightId) + '"]',
+            );
+            if (!row) return;
+            highlighted.current = target;
+            row.scrollIntoView({
+                block: onReturnFocus ? "nearest" : "center",
+            });
+            if (!onReturnFocus || !row.contains(document.activeElement)) {
+                row.querySelector<HTMLButtonElement>(
+                    ".item-name-button",
+                )?.focus({
+                    preventScroll: true,
                 });
-        };
-        document.addEventListener("click", close);
-        window.addEventListener("resize", hideItemMenus);
-        window.addEventListener("scroll", reposition, true);
-        return () => {
-            document.removeEventListener("click", close);
-            window.removeEventListener("resize", hideItemMenus);
-            window.removeEventListener("scroll", reposition, true);
-            hideItemMenus();
-        };
-    }, [cancelTouchHold]);
+            }
+            onReturnFocus?.();
+        });
+        return () => cancelAnimationFrame(frame);
+    }, [
+        allItems,
+        pagedRows,
+        listingKey,
+        highlightId,
+        page,
+        onReturnFocus,
+        loading,
+        cursor,
+        setPage,
+        setSelected,
+        setSelectionMode,
+        sort,
+        order,
+        layout,
+    ]);
+
+    const changeFilter = (value: FileFilter) => {
+        if (value === filter) return;
+        hideItemMenus();
+        clearSelection();
+        setFilter(value);
+        setPage(0);
+    };
+
     const groupedGrid =
         layout === "grid" &&
         !searchPagination &&
@@ -1083,56 +674,9 @@ export default function FileBrowser({
     const CollectionBody = layout === "grid" ? "ul" : "tbody";
     const Row = layout === "grid" ? "li" : "tr";
     const Cell = layout === "grid" ? "div" : "td";
+
     return (
-        <div
-            className="file-browser"
-            onPointerDownCapture={(event) => {
-                cancelTouchHold();
-                pointerKind.current = event.pointerType;
-                if (!event.isPrimary) return;
-                suppressHoldClick.current = false;
-                if (isPublic || selectionMode || event.pointerType !== "touch")
-                    return;
-                const target = event.target as Element;
-                if (target.closest(ROW_CONTROL)) return;
-                const row = target.closest<HTMLElement>(".file-row");
-                const itemId = row?.dataset.itemId;
-                if (!row || !itemId) return;
-                touchHold.current = {
-                    id: event.pointerId,
-                    x: event.clientX,
-                    y: event.clientY,
-                    timer: window.setTimeout(() => {
-                        if (!row.isConnected) return;
-                        suppressHoldClick.current = true;
-                        hideItemMenus();
-                        setSelected(new Set([itemId]));
-                        setSelectionMode("manual");
-                    }, TOUCH_HOLD_MS),
-                };
-            }}
-            onPointerMoveCapture={(event) => {
-                const hold = touchHold.current;
-                if (hold?.id !== event.pointerId) return;
-                if (
-                    Math.hypot(event.clientX - hold.x, event.clientY - hold.y) >
-                    TOUCH_MOVE_PX
-                )
-                    cancelTouchHold();
-            }}
-            onPointerCancelCapture={cancelTouchHold}
-            onPointerUpCapture={cancelTouchHold}
-            onContextMenuCapture={(event) => {
-                if (touchHold.current || suppressHoldClick.current)
-                    event.preventDefault();
-            }}
-            onClickCapture={(event) => {
-                if (!suppressHoldClick.current || event.detail === 0) return;
-                suppressHoldClick.current = false;
-                event.preventDefault();
-                event.stopPropagation();
-            }}
-        >
+        <div className="file-browser" {...rowPointerHandlers}>
             <div
                 className="file-toolbar"
                 data-selection={selectionMode && !isPublic ? "true" : undefined}
@@ -1146,41 +690,12 @@ export default function FileBrowser({
                             aria-label="Selection actions"
                         >
                             {layout === "grid" && (
-                                <label className="grid-select-all file-checkbox-target">
-                                    <input
-                                        type="checkbox"
-                                        aria-label="Select All Files on This Page"
-                                        checked={
-                                            visibleItems.length > 0 &&
-                                            visibleItems.every((item) =>
-                                                selected.has(item.id),
-                                            )
-                                        }
-                                        ref={(input) => {
-                                            if (input) {
-                                                const count =
-                                                    visibleItems.filter(
-                                                        (item) =>
-                                                            selected.has(
-                                                                item.id,
-                                                            ),
-                                                    ).length;
-                                                input.indeterminate =
-                                                    count > 0 &&
-                                                    count < visibleItems.length;
-                                            }
-                                        }}
-                                        onChange={(event) => {
-                                            const next = new Set(selected);
-                                            for (const item of visibleItems) {
-                                                if (event.target.checked)
-                                                    next.add(item.id);
-                                                else next.delete(item.id);
-                                            }
-                                            setSelected(next);
-                                        }}
-                                    />
-                                </label>
+                                <SelectAllCheckbox
+                                    className="grid-select-all"
+                                    visibleItems={visibleItems}
+                                    selected={selected}
+                                    onChange={setSelected}
+                                />
                             )}
                             <span className="selection-count" role="status">
                                 {chosen.length} selected
@@ -1189,15 +704,7 @@ export default function FileBrowser({
                                 ref={doneSelectingButton}
                                 type="button"
                                 className="text-button"
-                                onClick={() => {
-                                    setSelected(new Set());
-                                    setSelectionMode(null);
-                                    requestAnimationFrame(() =>
-                                        selectButton.current?.focus({
-                                            preventScroll: true,
-                                        }),
-                                    );
-                                }}
+                                onClick={exitSelection}
                             >
                                 Done
                             </button>
@@ -1322,17 +829,7 @@ export default function FileBrowser({
                                                     ? "Select files and folders"
                                                     : "Shift-click for a range. Ctrl-click or Command-click to toggle an item."
                                             }
-                                            onClick={() => {
-                                                setSelectionMode("manual");
-                                                setSelected(new Set());
-                                                requestAnimationFrame(() =>
-                                                    doneSelectingButton.current?.focus(
-                                                        {
-                                                            preventScroll: true,
-                                                        },
-                                                    ),
-                                                );
-                                            }}
+                                            onClick={enterManualSelection}
                                         >
                                             <SquareCheck
                                                 size={18}
@@ -1680,73 +1177,17 @@ export default function FileBrowser({
                                                     {!isPublic &&
                                                         selectionMode && (
                                                             <span className="file-selection-slot">
-                                                                {selectionMode && (
-                                                                    <label className="file-checkbox-target">
-                                                                        <input
-                                                                            type="checkbox"
-                                                                            aria-label="Select All Files on This Page"
-                                                                            ref={(
-                                                                                input,
-                                                                            ) => {
-                                                                                if (
-                                                                                    input
-                                                                                ) {
-                                                                                    const count =
-                                                                                        visibleItems.filter(
-                                                                                            (
-                                                                                                item,
-                                                                                            ) =>
-                                                                                                selected.has(
-                                                                                                    item.id,
-                                                                                                ),
-                                                                                        ).length;
-                                                                                    input.indeterminate =
-                                                                                        count >
-                                                                                            0 &&
-                                                                                        count <
-                                                                                            visibleItems.length;
-                                                                                }
-                                                                            }}
-                                                                            checked={
-                                                                                visibleItems.length >
-                                                                                    0 &&
-                                                                                visibleItems.every(
-                                                                                    (
-                                                                                        item,
-                                                                                    ) =>
-                                                                                        selected.has(
-                                                                                            item.id,
-                                                                                        ),
-                                                                                )
-                                                                            }
-                                                                            onChange={(
-                                                                                event,
-                                                                            ) => {
-                                                                                const next =
-                                                                                    new Set(
-                                                                                        selected,
-                                                                                    );
-                                                                                for (const item of visibleItems) {
-                                                                                    if (
-                                                                                        event
-                                                                                            .target
-                                                                                            .checked
-                                                                                    )
-                                                                                        next.add(
-                                                                                            item.id,
-                                                                                        );
-                                                                                    else
-                                                                                        next.delete(
-                                                                                            item.id,
-                                                                                        );
-                                                                                }
-                                                                                setSelected(
-                                                                                    next,
-                                                                                );
-                                                                            }}
-                                                                        />
-                                                                    </label>
-                                                                )}
+                                                                <SelectAllCheckbox
+                                                                    visibleItems={
+                                                                        visibleItems
+                                                                    }
+                                                                    selected={
+                                                                        selected
+                                                                    }
+                                                                    onChange={
+                                                                        setSelected
+                                                                    }
+                                                                />
                                                             </span>
                                                         )}
                                                     <span
@@ -1857,105 +1298,116 @@ export default function FileBrowser({
                                             : undefined
                                     }
                                 >
-                                    {visibleItems.flatMap((item, index) => [
-                                        gridSection(item, index),
-                                        <Row
-                                            key={item.id}
-                                            className={
-                                                "file-row " +
-                                                (selected.has(item.id)
-                                                    ? "selected"
-                                                    : "")
-                                            }
-                                            data-item-id={item.id}
-                                            data-kind={item.type}
-                                            style={
-                                                {
-                                                    "--i": Math.min(index, 14),
-                                                } as CSSProperties
-                                            }
-                                            onClick={(event) =>
-                                                clickItem(event, item)
-                                            }
-                                            onContextMenu={(event) => {
-                                                if (
-                                                    pointerKind.current ===
-                                                        "touch" ||
-                                                    (
-                                                        event.target as Element
-                                                    ).closest(
-                                                        "a,input,label,.action-menu",
+                                    {visibleItems.flatMap((item, index) => {
+                                        const itemShare =
+                                            !isPublic && !isTrash
+                                                ? sharing(item)
+                                                : "";
+                                        const rowLocation = [
+                                            "My Files",
+                                            ...(item.parent_names || []),
+                                        ].join(" / ");
+                                        return [
+                                            gridSection(item, index),
+                                            <Row
+                                                key={item.id}
+                                                className={
+                                                    "file-row " +
+                                                    (selected.has(item.id)
+                                                        ? "selected"
+                                                        : "")
+                                                }
+                                                data-item-id={item.id}
+                                                data-kind={item.type}
+                                                style={
+                                                    {
+                                                        "--i": Math.min(
+                                                            index,
+                                                            14,
+                                                        ),
+                                                    } as CSSProperties
+                                                }
+                                                onClick={(event) =>
+                                                    clickItem(event, item)
+                                                }
+                                                onContextMenu={(event) => {
+                                                    if (
+                                                        pointerKind.current ===
+                                                            "touch" ||
+                                                        (
+                                                            event.target as Element
+                                                        ).closest(
+                                                            "a,input,label,.action-menu",
+                                                        )
                                                     )
-                                                )
-                                                    return;
-                                                if (
-                                                    openContextMenu(
-                                                        event.currentTarget,
-                                                        item,
-                                                        {
-                                                            x: event.clientX,
-                                                            y: event.clientY,
-                                                        },
+                                                        return;
+                                                    if (
+                                                        openContextMenu(
+                                                            event.currentTarget,
+                                                            item,
+                                                            {
+                                                                x: event.clientX,
+                                                                y: event.clientY,
+                                                            },
+                                                        )
                                                     )
-                                                )
-                                                    event.preventDefault();
-                                            }}
-                                            onKeyDown={(event) => {
-                                                if (
-                                                    (event.key ===
-                                                        "ContextMenu" ||
-                                                        (event.shiftKey &&
-                                                            event.key ===
-                                                                "F10")) &&
-                                                    (
-                                                        event.target as Element
-                                                    ).closest(
-                                                        ".item-name-button, summary",
-                                                    ) &&
-                                                    openContextMenu(
-                                                        event.currentTarget,
-                                                        item,
+                                                        event.preventDefault();
+                                                }}
+                                                onKeyDown={(event) => {
+                                                    if (
+                                                        (event.key ===
+                                                            "ContextMenu" ||
+                                                            (event.shiftKey &&
+                                                                event.key ===
+                                                                    "F10")) &&
+                                                        (
+                                                            event.target as Element
+                                                        ).closest(
+                                                            ".item-name-button, summary",
+                                                        ) &&
+                                                        openContextMenu(
+                                                            event.currentTarget,
+                                                            item,
+                                                        )
                                                     )
-                                                )
-                                                    event.preventDefault();
-                                            }}
-                                            onDoubleClick={(event) => {
-                                                if (
-                                                    selectionMode ===
-                                                        "manual" ||
-                                                    event.shiftKey ||
-                                                    event.ctrlKey ||
-                                                    event.metaKey ||
-                                                    pointerKind.current !==
-                                                        "mouse" ||
-                                                    (
-                                                        event.target as Element
-                                                    ).closest(ROW_CONTROL)
-                                                )
-                                                    return;
-                                                openPrimary(item);
-                                            }}
-                                        >
-                                            {layout === "grid" &&
-                                                item.type !== "folder" && (
-                                                    <FileThumbnail
-                                                        item={item}
-                                                        progress={visibleVideoProgress?.get(
-                                                            item.id,
-                                                        )}
-                                                        auth={auth}
-                                                        disabled={isTrash}
-                                                        paused={
-                                                            thumbnailsPaused
-                                                        }
-                                                    />
-                                                )}
-                                            <Cell className="name-cell">
-                                                <div className="name-cell-content">
-                                                    {!isPublic &&
-                                                        selectionMode && (
-                                                            <span className="file-selection-slot">
-                                                                {selectionMode && (
+                                                        event.preventDefault();
+                                                }}
+                                                onDoubleClick={(event) => {
+                                                    if (
+                                                        selectionMode ===
+                                                            "manual" ||
+                                                        event.shiftKey ||
+                                                        event.ctrlKey ||
+                                                        event.metaKey ||
+                                                        pointerKind.current !==
+                                                            "mouse" ||
+                                                        (
+                                                            event.target as Element
+                                                        ).closest(ROW_CONTROL)
+                                                    )
+                                                        return;
+                                                    openPrimary(item);
+                                                }}
+                                            >
+                                                {layout === "grid" &&
+                                                    item.type !== "folder" && (
+                                                        <FileThumbnail
+                                                            item={item}
+                                                            progress={visibleVideoProgress?.get(
+                                                                item.id,
+                                                            )}
+                                                            auth={auth}
+                                                            disabled={isTrash}
+                                                            paused={
+                                                                thumbnailsPaused
+                                                            }
+                                                        />
+                                                    )}
+                                                <Cell className="name-cell">
+                                                    <div className="name-cell-content">
+                                                        {!isPublic &&
+                                                            selectionMode && (
+                                                                <span className="file-selection-slot">
                                                                     <label className="file-checkbox-target">
                                                                         <input
                                                                             type="checkbox"
@@ -1967,615 +1419,179 @@ export default function FileBrowser({
                                                                                 item.id,
                                                                             )}
                                                                             onChange={() =>
-                                                                                selection.toggle(
+                                                                                toggleItem(
                                                                                     item.id,
-                                                                                    {
-                                                                                        reason: "item-press",
-                                                                                    },
                                                                                 )
                                                                             }
                                                                         />
                                                                     </label>
-                                                                )}
-                                                            </span>
-                                                        )}
-                                                    {layout === "list" &&
-                                                    thumbnailCandidate(item) ? (
-                                                        <FileThumbnail
-                                                            item={item}
-                                                            progress={visibleVideoProgress?.get(
-                                                                item.id,
+                                                                </span>
                                                             )}
-                                                            auth={auth}
-                                                            disabled={isTrash}
-                                                            paused={
-                                                                thumbnailsPaused
-                                                            }
-                                                            compact
-                                                        />
-                                                    ) : (
-                                                        <FileIcon
-                                                            name={item.name}
-                                                            folder={
-                                                                item.type ===
-                                                                "folder"
-                                                            }
-                                                            inline={
-                                                                layout ===
-                                                                "grid"
-                                                            }
-                                                        />
-                                                    )}
-                                                    <div className="file-name-details">
-                                                        <div className="file-title-line">
-                                                            <button
-                                                                className="file-name item-name-button"
-                                                                onFocus={() =>
-                                                                    onItemFocus(
-                                                                        item.id,
-                                                                    )
+                                                        {layout === "list" &&
+                                                        thumbnailCandidate(
+                                                            item,
+                                                        ) ? (
+                                                            <FileThumbnail
+                                                                item={item}
+                                                                progress={visibleVideoProgress?.get(
+                                                                    item.id,
+                                                                )}
+                                                                auth={auth}
+                                                                disabled={
+                                                                    isTrash
                                                                 }
-                                                                aria-keyshortcuts="Shift+F10"
-                                                                title={
-                                                                    item.name
+                                                                paused={
+                                                                    thumbnailsPaused
                                                                 }
-                                                            >
-                                                                {item.name}
-                                                            </button>
-                                                            {!isPublic &&
-                                                                ((!isStarred &&
-                                                                    item.starred) ||
-                                                                    (!isTrash &&
-                                                                        sharing(
-                                                                            item,
-                                                                        )) ||
-                                                                    item.read_only) && (
-                                                                    <span className="file-item-status">
-                                                                        {item.read_only && (
-                                                                            <span
-                                                                                className="file-status-label demo-files-read-only-label"
-                                                                                title="Read-only in the public demo"
-                                                                            >
-                                                                                Read-only
-                                                                            </span>
-                                                                        )}
-                                                                        {!isStarred &&
-                                                                            item.starred && (
-                                                                                <span className="file-status-label file-status-starred">
-                                                                                    Starred
+                                                                compact
+                                                            />
+                                                        ) : (
+                                                            <FileIcon
+                                                                name={item.name}
+                                                                folder={
+                                                                    item.type ===
+                                                                    "folder"
+                                                                }
+                                                                inline={
+                                                                    layout ===
+                                                                    "grid"
+                                                                }
+                                                            />
+                                                        )}
+                                                        <div className="file-name-details">
+                                                            <div className="file-title-line">
+                                                                <button
+                                                                    className="file-name item-name-button"
+                                                                    onFocus={() =>
+                                                                        onItemFocus(
+                                                                            item.id,
+                                                                        )
+                                                                    }
+                                                                    aria-keyshortcuts="Shift+F10"
+                                                                    title={
+                                                                        item.name
+                                                                    }
+                                                                >
+                                                                    {item.name}
+                                                                </button>
+                                                                {!isPublic &&
+                                                                    ((!isStarred &&
+                                                                        item.starred) ||
+                                                                        itemShare ||
+                                                                        item.read_only) && (
+                                                                        <span className="file-item-status">
+                                                                            {item.read_only && (
+                                                                                <span
+                                                                                    className="file-status-label demo-files-read-only-label"
+                                                                                    title="Read-only in the public demo"
+                                                                                >
+                                                                                    Read-only
                                                                                 </span>
                                                                             )}
-                                                                        {!isTrash &&
-                                                                            sharing(
-                                                                                item,
-                                                                            ) && (
+                                                                            {!isStarred &&
+                                                                                item.starred && (
+                                                                                    <span className="file-status-label file-status-starred">
+                                                                                        Starred
+                                                                                    </span>
+                                                                                )}
+                                                                            {itemShare && (
                                                                                 <span
                                                                                     className="file-status-label file-status-shared"
-                                                                                    title={sharing(
-                                                                                        item,
-                                                                                    )}
+                                                                                    title={
+                                                                                        itemShare
+                                                                                    }
                                                                                 >
                                                                                     Shared
                                                                                 </span>
                                                                             )}
-                                                                    </span>
+                                                                        </span>
+                                                                    )}
+                                                            </div>
+                                                            {layout ===
+                                                                "list" &&
+                                                                compact && (
+                                                                    <MobileFileMetadata
+                                                                        item={
+                                                                            item
+                                                                        }
+                                                                        recent={
+                                                                            isRecent
+                                                                        }
+                                                                    />
                                                                 )}
+                                                            {(isSearch ||
+                                                                isTrash ||
+                                                                isStarred ||
+                                                                isRecent) && (
+                                                                <span
+                                                                    className="search-result-location"
+                                                                    title={
+                                                                        rowLocation
+                                                                    }
+                                                                >
+                                                                    {isTrash
+                                                                        ? "Deleted from: "
+                                                                        : ""}
+                                                                    {
+                                                                        rowLocation
+                                                                    }
+                                                                </span>
+                                                            )}
                                                         </div>
-                                                        {layout === "list" &&
-                                                            compact && (
-                                                                <MobileFileMetadata
-                                                                    item={item}
-                                                                    recent={
-                                                                        isRecent
-                                                                    }
-                                                                />
+                                                        {item.type ===
+                                                            "folder" &&
+                                                            (layout ===
+                                                                "grid" ||
+                                                                !compact) && (
+                                                                <span className="sr-only">
+                                                                    Folder
+                                                                </span>
                                                             )}
-                                                        {(isSearch ||
-                                                            isTrash ||
-                                                            isStarred ||
-                                                            isRecent) && (
-                                                            <span
-                                                                className="search-result-location"
-                                                                title={[
-                                                                    "My Files",
-                                                                    ...(item.parent_names ||
-                                                                        []),
-                                                                ].join(" / ")}
-                                                            >
-                                                                {isTrash
-                                                                    ? "Deleted from: "
-                                                                    : ""}
-                                                                {[
-                                                                    "My Files",
-                                                                    ...(item.parent_names ||
-                                                                        []),
-                                                                ].join(" / ")}
-                                                            </span>
-                                                        )}
                                                     </div>
-                                                    {item.type === "folder" &&
-                                                        (layout === "grid" ||
-                                                            !compact) && (
-                                                            <span className="sr-only">
-                                                                Folder
-                                                            </span>
-                                                        )}
-                                                </div>
-                                            </Cell>
-                                            {layout === "list" && (
-                                                <>
-                                                    <Cell className="date-cell">
-                                                        {formatDate(
-                                                            rowDate(
-                                                                item,
-                                                                isRecent,
-                                                            ),
-                                                        )}
-                                                    </Cell>
-                                                    <Cell className="size-cell">
-                                                        {item.type === "folder"
-                                                            ? "—"
-                                                            : formatBytes(
-                                                                  item.size,
-                                                              )}
-                                                    </Cell>
-                                                </>
-                                            )}
-                                            <Cell className="actions-cell">
-                                                {isPublic ? (
+                                                </Cell>
+                                                {layout === "list" && (
                                                     <>
-                                                        <a
-                                                            className="icon-button"
-                                                            href={
-                                                                item.type ===
-                                                                "file"
-                                                                    ? fileUrl(
-                                                                          itemPath(
-                                                                              item,
-                                                                          ),
-                                                                          auth,
-                                                                          true,
-                                                                      )
-                                                                    : "/?" +
-                                                                      new URLSearchParams(
-                                                                          {
-                                                                              path:
-                                                                                  "/share_" +
-                                                                                  itemPath(
-                                                                                      item,
-                                                                                  ).slice(
-                                                                                      1,
-                                                                                  ),
-                                                                              auth,
-                                                                          },
-                                                                      )
-                                                            }
-                                                            download={
-                                                                item.type ===
-                                                                "file"
-                                                                    ? item.name
-                                                                    : undefined
-                                                            }
-                                                            aria-label={
-                                                                (item.type ===
-                                                                "file"
-                                                                    ? "Download "
-                                                                    : "Open ") +
-                                                                item.name
-                                                            }
-                                                            onClick={
-                                                                item.type ===
-                                                                "folder"
-                                                                    ? (
-                                                                          event,
-                                                                      ) => {
-                                                                          event.preventDefault();
-                                                                          onOpen(
-                                                                              item,
-                                                                          );
-                                                                      }
-                                                                    : undefined
-                                                            }
-                                                        >
-                                                            {item.type ===
-                                                            "file" ? (
-                                                                <Download
-                                                                    size={18}
-                                                                />
-                                                            ) : (
-                                                                <ChevronRight
-                                                                    size={18}
-                                                                />
-                                                            )}
-                                                        </a>
-                                                        <ItemActions
-                                                            name={item.name}
-                                                            contextOnly
-                                                        >
-                                                            <button
-                                                                onClick={() => {
-                                                                    closeItemMenus();
-                                                                    onOpen(
-                                                                        item,
-                                                                    );
-                                                                }}
-                                                            >
-                                                                <Eye
-                                                                    size={16}
-                                                                    aria-hidden="true"
-                                                                />{" "}
-                                                                Open
-                                                            </button>
-                                                            {item.type ===
-                                                                "file" && (
-                                                                <a
-                                                                    href={fileUrl(
-                                                                        itemPath(
-                                                                            item,
-                                                                        ),
-                                                                        auth,
-                                                                        true,
-                                                                    )}
-                                                                    download={
-                                                                        item.name
-                                                                    }
-                                                                    onClick={
-                                                                        closeItemMenus
-                                                                    }
-                                                                >
-                                                                    <Download
-                                                                        size={
-                                                                            16
-                                                                        }
-                                                                        aria-hidden="true"
-                                                                    />{" "}
-                                                                    Download
-                                                                </a>
-                                                            )}
-                                                        </ItemActions>
-                                                    </>
-                                                ) : (
-                                                    <ItemActions
-                                                        name={item.name}
-                                                    >
-                                                        {compact && (
-                                                            <p className="file-action-name">
-                                                                {item.name}
-                                                            </p>
-                                                        )}
-                                                        {isTrash ? (
-                                                            <>
-                                                                <button
-                                                                    onClick={() => {
-                                                                        closeItemMenus();
-                                                                        onAction(
-                                                                            "restore",
-                                                                            [
-                                                                                item,
-                                                                            ],
-                                                                        );
-                                                                    }}
-                                                                >
-                                                                    <RefreshCw
-                                                                        size={
-                                                                            16
-                                                                        }
-                                                                    />{" "}
-                                                                    Restore
-                                                                </button>
-                                                                <hr />
-                                                                <button
-                                                                    className="danger-text"
-                                                                    onClick={() =>
-                                                                        showDialog(
-                                                                            {
-                                                                                type: "delete",
-                                                                                items: [
-                                                                                    item,
-                                                                                ],
-                                                                            },
-                                                                        )
-                                                                    }
-                                                                >
-                                                                    <Trash2
-                                                                        size={
-                                                                            16
-                                                                        }
-                                                                    />{" "}
-                                                                    Delete
-                                                                    Permanently
-                                                                </button>
-                                                            </>
-                                                        ) : (
-                                                            <>
-                                                                <button
-                                                                    onClick={() => {
-                                                                        closeItemMenus();
-                                                                        onOpen(
-                                                                            item,
-                                                                        );
-                                                                    }}
-                                                                >
-                                                                    <Eye
-                                                                        size={
-                                                                            16
-                                                                        }
-                                                                    />{" "}
-                                                                    Open
-                                                                </button>
-                                                                {item.type ===
-                                                                    "file" && (
-                                                                    <>
-                                                                        <a
-                                                                            href={fileUrl(
-                                                                                itemPath(
-                                                                                    item,
-                                                                                ),
-                                                                                "",
-                                                                                true,
-                                                                            )}
-                                                                            download={
-                                                                                item.name
-                                                                            }
-                                                                            onClick={
-                                                                                closeItemMenus
-                                                                            }
-                                                                        >
-                                                                            <Download
-                                                                                size={
-                                                                                    16
-                                                                                }
-                                                                            />{" "}
-                                                                            Download
-                                                                        </a>
-                                                                        <button
-                                                                            onClick={() =>
-                                                                                showDialog(
-                                                                                    {
-                                                                                        type: "download-link",
-                                                                                        item,
-                                                                                    },
-                                                                                )
-                                                                            }
-                                                                        >
-                                                                            <Link
-                                                                                size={
-                                                                                    16
-                                                                                }
-                                                                            />{" "}
-                                                                            Copy
-                                                                            Download
-                                                                            Link
-                                                                        </button>
-                                                                        <button
-                                                                            title="Cache the whole file on the server for faster streaming and downloads"
-                                                                            onClick={() =>
-                                                                                showDialog(
-                                                                                    {
-                                                                                        type: "prepare",
-                                                                                        item,
-                                                                                    },
-                                                                                )
-                                                                            }
-                                                                        >
-                                                                            <Server
-                                                                                size={
-                                                                                    16
-                                                                                }
-                                                                                aria-hidden="true"
-                                                                            />{" "}
-                                                                            Preload
-                                                                            file
-                                                                        </button>
-                                                                    </>
-                                                                )}
-                                                                <hr />
-                                                                {onLocate && (
-                                                                    <button
-                                                                        onClick={() => {
-                                                                            closeItemMenus();
-                                                                            onLocate(
-                                                                                item,
-                                                                            );
-                                                                        }}
-                                                                    >
-                                                                        <FolderOpen
-                                                                            size={
-                                                                                16
-                                                                            }
-                                                                            aria-hidden="true"
-                                                                        />{" "}
-                                                                        Show in
-                                                                        Folder
-                                                                    </button>
-                                                                )}
-                                                                {onStar && (
-                                                                    <button
-                                                                        onClick={() => {
-                                                                            closeItemMenus();
-                                                                            onStar(
-                                                                                item,
-                                                                            );
-                                                                        }}
-                                                                    >
-                                                                        <Star
-                                                                            size={
-                                                                                16
-                                                                            }
-                                                                            fill={
-                                                                                item.starred
-                                                                                    ? "currentColor"
-                                                                                    : "none"
-                                                                            }
-                                                                        />
-                                                                        {item.starred
-                                                                            ? "Remove from Starred"
-                                                                            : "Add to Starred"}
-                                                                    </button>
-                                                                )}
-                                                                {item.type ===
-                                                                    "file" &&
-                                                                    item.name
-                                                                        .toLowerCase()
-                                                                        .endsWith(
-                                                                            ".pdf",
-                                                                        ) && (
-                                                                        <button
-                                                                            disabled={
-                                                                                item.read_only ||
-                                                                                directory.read_only
-                                                                            }
-                                                                            onClick={() =>
-                                                                                showDialog(
-                                                                                    {
-                                                                                        type: "pdf-password",
-                                                                                        item,
-                                                                                    },
-                                                                                )
-                                                                            }
-                                                                        >
-                                                                            <LockKeyhole
-                                                                                size={
-                                                                                    16
-                                                                                }
-                                                                                aria-hidden="true"
-                                                                            />{" "}
-                                                                            PDF
-                                                                            password
-                                                                        </button>
-                                                                    )}
-                                                                {isExtractableArchive(
+                                                        <Cell className="date-cell">
+                                                            {formatDate(
+                                                                rowDate(
                                                                     item,
-                                                                ) && (
-                                                                    <button
-                                                                        disabled={
-                                                                            item.read_only ||
-                                                                            directory.read_only
-                                                                        }
-                                                                        onClick={() =>
-                                                                            showDialog(
-                                                                                {
-                                                                                    type: "extract",
-                                                                                    item,
-                                                                                },
-                                                                            )
-                                                                        }
-                                                                    >
-                                                                        <FolderArchive
-                                                                            size={
-                                                                                16
-                                                                            }
-                                                                            aria-hidden="true"
-                                                                        />{" "}
-                                                                        Extract
-                                                                        archive
-                                                                    </button>
-                                                                )}
-                                                                <button
-                                                                    disabled={
-                                                                        item.read_only ||
-                                                                        directory.read_only
-                                                                    }
-                                                                    onClick={() =>
-                                                                        showDialog(
-                                                                            {
-                                                                                type: "archive",
-                                                                                items: [
-                                                                                    item,
-                                                                                ],
-                                                                            },
-                                                                        )
-                                                                    }
-                                                                >
-                                                                    <Archive
-                                                                        size={
-                                                                            16
-                                                                        }
-                                                                        aria-hidden="true"
-                                                                    />{" "}
-                                                                    Create ZIP
-                                                                </button>
-                                                                <button
-                                                                    onClick={() =>
-                                                                        showDialog(
-                                                                            {
-                                                                                type: "rename",
-                                                                                item,
-                                                                            },
-                                                                        )
-                                                                    }
-                                                                >
-                                                                    <Pencil
-                                                                        size={
-                                                                            16
-                                                                        }
-                                                                    />{" "}
-                                                                    Rename
-                                                                </button>
-                                                                <button
-                                                                    onClick={() =>
-                                                                        showDialog(
-                                                                            {
-                                                                                type: "move",
-                                                                                items: [
-                                                                                    item,
-                                                                                ],
-                                                                            },
-                                                                        )
-                                                                    }
-                                                                >
-                                                                    <Move
-                                                                        size={
-                                                                            16
-                                                                        }
-                                                                    />{" "}
-                                                                    Move
-                                                                </button>
-                                                                <button
-                                                                    onClick={() =>
-                                                                        showDialog(
-                                                                            {
-                                                                                type: "share",
-                                                                                item,
-                                                                            },
-                                                                        )
-                                                                    }
-                                                                >
-                                                                    <Link
-                                                                        size={
-                                                                            16
-                                                                        }
-                                                                    />{" "}
-                                                                    Share Link
-                                                                </button>
-                                                                <hr />
-                                                                <button
-                                                                    className="danger-text"
-                                                                    onClick={() => {
-                                                                        closeItemMenus();
-                                                                        onAction(
-                                                                            "trash",
-                                                                            [
-                                                                                item,
-                                                                            ],
-                                                                        );
-                                                                    }}
-                                                                >
-                                                                    <Trash2
-                                                                        size={
-                                                                            16
-                                                                        }
-                                                                    />{" "}
-                                                                    Move to
-                                                                    Trash
-                                                                </button>
-                                                            </>
-                                                        )}
-                                                    </ItemActions>
+                                                                    isRecent,
+                                                                ),
+                                                            )}
+                                                        </Cell>
+                                                        <Cell className="size-cell">
+                                                            {item.type ===
+                                                            "folder"
+                                                                ? "—"
+                                                                : formatBytes(
+                                                                      item.size,
+                                                                  )}
+                                                        </Cell>
+                                                    </>
                                                 )}
-                                            </Cell>
-                                        </Row>,
-                                    ])}
+                                                <Cell className="actions-cell">
+                                                    <FileRowActions
+                                                        item={item}
+                                                        isPublic={isPublic}
+                                                        isTrash={isTrash}
+                                                        compact={compact}
+                                                        auth={auth}
+                                                        directoryReadOnly={Boolean(
+                                                            directory.read_only,
+                                                        )}
+                                                        onOpen={onOpen}
+                                                        onLocate={onLocate}
+                                                        onStar={onStar}
+                                                        onAction={onAction}
+                                                        showDialog={showDialog}
+                                                        closeItemMenus={
+                                                            closeItemMenus
+                                                        }
+                                                    />
+                                                </Cell>
+                                            </Row>,
+                                        ];
+                                    })}
                                 </CollectionBody>
                             </Collection>
                         </div>
