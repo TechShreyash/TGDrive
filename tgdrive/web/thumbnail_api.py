@@ -14,6 +14,7 @@ from tgdrive.media.thumbnail_rebuild import ThumbnailRebuild
 class RebuildRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     confirmed: Literal[True]
+    mode: Literal["missing_or_failed", "force"] = "missing_or_failed"
 
 
 def register_thumbnail_routes(app, settings, require_admin):
@@ -34,7 +35,18 @@ def register_thumbnail_routes(app, settings, require_admin):
     )
     async def start(body: RebuildRequest):
         try:
-            return await manager.start()
+            return await manager.start(mode=body.mode)
+        except MediaUnavailableError as error:
+            raise HTTPException(503, str(error)) from None
+
+    @app.post("/api/v1/settings/thumbnails/rebuild/pause", dependencies=dependencies)
+    async def pause():
+        return await manager.pause()
+
+    @app.post("/api/v1/settings/thumbnails/rebuild/resume", dependencies=dependencies)
+    async def resume():
+        try:
+            return await manager.resume()
         except MediaUnavailableError as error:
             raise HTTPException(503, str(error)) from None
 

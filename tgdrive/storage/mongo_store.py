@@ -681,5 +681,12 @@ class MongoStore:
             preview_failures=preview_failures,
         )
 
+    def set_file_previews(
+        self,
+        path: str,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        return self._tree.set_file_previews(path, **kwargs)
+
     def create_folder(self, parent_path: str, name: str) -> dict[str, Any]:
         return self._tree.create_folder(parent_path, name)

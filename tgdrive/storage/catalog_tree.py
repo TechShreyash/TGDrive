@@ -18,6 +18,7 @@ from tgdrive.core.errors import (
     DuplicateNameError,
     InvalidPathError,
     NotDirectoryError,
+    NotFileError,
     NotFoundError,
     RootMutationError,
     TrashedItemError,
@@ -60,6 +61,8 @@ from tgdrive.storage.store import (
     _validate_file_rename,
     _validate_id,
 )
+
+_UNSET: Any = object()
 
 
 class CatalogTreeDomain:
@@ -343,6 +346,78 @@ class CatalogTreeDomain:
             storyboard,
             preview_failures,
         )
+
+    def set_file_previews(
+        self,
+        path: str,
+        *,
+        thumbnail: dict[str, Any] | None = _UNSET,
+        poster: dict[str, Any] | None = _UNSET,
+        storyboard: dict[str, Any] | None = _UNSET,
+        preview_failures: dict[str, str] | None = _UNSET,
+    ) -> dict[str, Any]:
+        """Update sidecar preview pointers on a file without deleting old messages."""
+        with self._session.transaction(write=True):
+            node, resolved_path, chain_nodes = self._graph.resolve(path)
+            if node["kind"] != "file":
+                raise NotFileError("Preview pointers apply only to files")
+            self._graph.ensure_mutable(chain_nodes)
+            next_poster = node.get("poster") if poster is _UNSET else poster
+            next_thumbnail = node.get("thumbnail") if thumbnail is _UNSET else thumbnail
+            next_storyboard = (
+                node.get("storyboard") if storyboard is _UNSET else storyboard
+            )
+            next_failures = (
+                node.get("preview_failures")
+                if preview_failures is _UNSET
+                else preview_failures
+            )
+            message_id = node["message_id"]
+            parts = node.get("parts")
+            next_poster = validate_poster(
+                next_poster,
+                message_id=message_id,
+                parts=parts,
+            )
+            next_thumbnail = validate_thumbnail(
+                next_thumbnail,
+                message_id=message_id,
+                parts=parts,
+                poster=next_poster,
+            )
+            next_storyboard = validate_storyboard(
+                next_storyboard,
+                message_id=message_id,
+                parts=parts,
+                poster=next_poster,
+                thumbnail=next_thumbnail,
+            )
+            next_failures = validate_preview_failures(next_failures)
+            to_set: dict[str, Any] = {}
+            to_unset: dict[str, str] = {}
+            for key, value in (
+                ("poster", next_poster),
+                ("thumbnail", next_thumbnail),
+                ("storyboard", next_storyboard),
+                ("preview_failures", next_failures),
+            ):
+                if value is None:
+                    to_unset[key] = ""
+                    node.pop(key, None)
+                else:
+                    to_set[key] = value
+                    node[key] = value
+            update: dict[str, Any] = {}
+            if to_set:
+                update["$set"] = to_set
+            if to_unset:
+                update["$unset"] = to_unset
+            if update:
+                self._session.db.nodes.update_one(
+                    {"_id": node["_id"]}, update, session=self._session.session
+                )
+                self._session.bump()
+            return self._graph.file_record(node, resolved_path)
 
     def create_folder(self, parent_path: str, name: str) -> dict[str, Any]:
         return self._add_node(parent_path, name, None)
