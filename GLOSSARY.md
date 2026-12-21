@@ -23,8 +23,12 @@ The small preview image TGDrive generates for a file and stores in Telegram, sho
 _Avoid_: Cover, preview image
 
 **Poster**:
-The large frame TGDrive generates for a video and stores in Telegram, shown in the player before playback starts. A video has both a **Thumbnail** and a **Poster**.
+The large frame TGDrive generates for a video and stores in Telegram, shown in the player before playback starts. A video has a **Thumbnail**, a **Poster**, and a **Storyboard**.
 _Avoid_: Cover, video thumbnail
+
+**Storyboard**:
+The single JPEG sprite sheet of up to 100 frames TGDrive generates for a video and stores in Telegram, used for timeline hover previews and chapter cards.
+_Avoid_: Timeline preview, scrub preview, sprite sheet
 
 ## Recovery and admission
 

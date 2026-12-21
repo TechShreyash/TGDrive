@@ -28,6 +28,18 @@ matching commands from the canonical check matrix in
 Run static checks and isolated tests directly from the checkout; run live
 TGDrive checks only on an owner-approved hosted or isolated deployment.
 
+## What to test automatically vs. with humans
+
+- **Write automated tests only for deterministic logic:** state machines,
+  cache eviction, validation, request queues, UI interactions, and real local
+  decoder smoke checks (e.g., `ffmpeg` / `pdftoppm`). Keep existing CI green.
+- **Skip new fake-Telegram transport tests and synthetic E2E runs** that try to
+  simulate real Telegram rate limits, large real-world media, or mobile/browser
+  feel—mocks give false confidence there.
+- **Hand off real-world validation to humans:** after a spec is implemented,
+  produce a short, plain-English tester message (what changed, concrete checks
+  with real files, and what to report) for the owner and support group.
+
 <a name="hosted-product-checks"></a>
 
 ## Maintainer: hosted product checks
