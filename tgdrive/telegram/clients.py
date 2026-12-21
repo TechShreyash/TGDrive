@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import copy
 import hashlib
 import inspect
 import io
@@ -13,12 +12,11 @@ import mimetypes
 import secrets
 import time
 from collections import deque
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import nullcontext, suppress
 from functools import partial
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any, Protocol, TypedDict, cast
+from typing import Any, Protocol, TypedDict, cast, overload
 
 from telethon import events, functions, types, utils
 from telethon.errors import (
@@ -51,6 +49,20 @@ from tgdrive.telegram.connection_errors import (
     TelegramConnectionError,
     connection_problem,
 )
+from tgdrive.telegram.media_types import (
+    _DOWNLOAD_BLOCK,
+    BotModeProtocol,
+    MediaDescription,
+    MediaDescriptor,
+    ProgressCallback,
+    TelegramMediaSelection,
+    TelegramMessage,
+    _block_identity,
+    _document_info,
+    _media_options,
+    _photo_size,
+    _variant_id,
+)
 from tgdrive.telegram.telethon_client import MediaTelegramClient
 from tgdrive.transfers.bandwidth import payload_timeout, provider_timeout
 from tgdrive.transfers.file_window import FileWindow
@@ -58,9 +70,28 @@ from tgdrive.transfers.file_window import FileWindow
 log = logging.getLogger(__name__)
 _worker = owned_worker
 
-_DOWNLOAD_BLOCK = 1024**2
 _DOWNLOAD_REQUEST = 512 * 1024
 _DOWNLOAD_PREFETCH = 4
+
+__all__ = [
+    "_DOWNLOAD_BLOCK",
+    "BotModeProtocol",
+    "Client",
+    "MediaDescription",
+    "MediaDescriptor",
+    "ProgressCallback",
+    "TelegramMediaSelection",
+    "TelegramMessage",
+    "_block_identity",
+    "_document_info",
+    "_media_options",
+    "_photo_size",
+    "_variant_id",
+    "build_bot_mode_client",
+    "build_client_pool",
+    "classify_telethon_error",
+    "client_entries",
+]
 
 _BlockCache = BlockCache
 _client_block_cache = client_block_cache
@@ -75,6 +106,11 @@ def classify_telethon_error(error: BaseException) -> MediaErrorInfo | None:
     return None
 
 
+class _NamedFile(Protocol):
+    @property
+    def name(self) -> str | Path: ...
+
+
 class _UploadSource(Protocol):
     def read(self, size: int, /) -> bytes: ...
 
@@ -83,203 +119,6 @@ class _UploadSource(Protocol):
 
 class _CaptionOptions(TypedDict, total=False):
     caption: str
-
-
-def _block_identity(message: Any, index: int) -> tuple[tuple[Any, ...], int] | None:
-    native = getattr(message, "native", message)
-    target = (
-        message.download_media
-        if isinstance(message, TelegramMediaSelection)
-        else native
-    )
-    document = (
-        target
-        if isinstance(target, types.Document)
-        else getattr(target, "document", None)
-    )
-    if isinstance(document, types.Document):
-        identity = ("document", document.id, document.size)
-        size = document.size
-    else:
-        photo = (
-            target
-            if isinstance(target, types.Photo)
-            else getattr(target, "photo", None)
-        )
-        if not isinstance(photo, types.Photo) or not photo.sizes:
-            return None
-        rendition = photo.sizes[-1]
-        size = _photo_size(rendition)
-        if size is None:
-            return None
-        identity = ("photo", photo.id, rendition.type, size)
-    expected = min(_DOWNLOAD_BLOCK, max(0, size - index * _DOWNLOAD_BLOCK))
-    if not expected:
-        return None
-    return ((getattr(native, "chat_id", None), native.id, *identity, index), expected)
-
-
-def _variant_id(message: Any, identity: str) -> str:
-    native = getattr(message, "native", message)
-    value = f"{getattr(native, 'chat_id', None)}:{native.id}:{identity}".encode()
-    return "v-" + hashlib.sha256(value).hexdigest()[:24]
-
-
-def _document_info(document: Any, *, original: bool, identity: str) -> dict[str, Any]:
-    video = next(
-        (
-            item
-            for item in document.attributes
-            if isinstance(item, types.DocumentAttributeVideo)
-        ),
-        None,
-    )
-    width = video.w if video else None
-    height = video.h if video else None
-    return dict(
-        id=identity,
-        label="Original" if original else f"{height}p" if height else "Video variant",
-        width=width,
-        height=height,
-        duration=video.duration if video else None,
-        size=document.size,
-        mime_type=document.mime_type,
-        is_original=original,
-    )
-
-
-def _photo_size(size: Any) -> int | None:
-    if isinstance(size, types.PhotoSize):
-        return size.size
-    if isinstance(size, types.PhotoSizeProgressive):
-        return max(size.sizes, default=0)
-    if isinstance(size, types.PhotoCachedSize):
-        return len(size.bytes)
-    return None
-
-
-def _media_options(message: Any) -> list[tuple[dict[str, Any], Any]]:
-    native = getattr(message, "native", message)
-    document = getattr(native, "document", None)
-    if isinstance(document, types.Document):
-        options = [
-            (_document_info(document, original=True, identity="original"), native)
-        ]
-        for alternate in (
-            getattr(getattr(native, "media", None), "alt_documents", None) or []
-        ):
-            if not isinstance(alternate, types.Document) or alternate.id == document.id:
-                continue
-            identity = _variant_id(message, f"document:{alternate.id}")
-            options.append(
-                (
-                    _document_info(alternate, original=False, identity=identity),
-                    alternate,
-                )
-            )
-        return options
-    photo = getattr(native, "photo", None)
-    if not isinstance(photo, types.Photo):
-        return []
-    sizes = [
-        size
-        for size in photo.sizes
-        if isinstance(
-            size, (types.PhotoSize, types.PhotoSizeProgressive, types.PhotoCachedSize)
-        )
-        and _photo_size(size)
-    ]
-    if not sizes:
-        return []
-    options = []
-    for index, size in enumerate(reversed(sizes)):
-        original = index == 0
-        identity = (
-            "original"
-            if original
-            else _variant_id(message, f"photo:{photo.id}:{size.type}")
-        )
-        selected = copy.copy(photo)
-        selected_sizes: list[types.TypePhotoSize] = [size]
-        selected.sizes = selected_sizes
-        info = dict(
-            id=identity,
-            label="Original" if original else f"{size.w}x{size.h}",
-            width=size.w,
-            height=size.h,
-            duration=None,
-            size=_photo_size(size),
-            mime_type="image/jpeg",
-            is_original=original,
-        )
-        options.append((info, selected))
-    return options
-
-
-class TelegramMediaSelection:
-    """A selected rendition tied to its source message, without changing storage."""
-
-    def __init__(self, message: Any, descriptor: dict[str, Any], media: Any) -> None:
-        self.source_message = getattr(message, "source_message", message)
-        self.native = getattr(message, "native", message)
-        self.variant_id = descriptor["id"]
-        self.download_media = media
-        self.id = self.native.id
-        metadata = SimpleNamespace(
-            file_size=descriptor["size"],
-            file_name=None,
-            mime_type=descriptor["mime_type"],
-        )
-        self.photo = metadata if isinstance(media, types.Photo) else None
-        self.document = metadata if self.photo is None else None
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self.native, name)
-
-
-class TelegramMessage:
-    def __init__(self, client: Client, message: Any) -> None:
-        self._client = client
-        self.native = message
-        self.id = message.id
-        self.empty = False
-        self.from_user = SimpleNamespace(id=message.sender_id)
-        self.text = message.raw_text or ""
-        self.command = self.text.split()
-        self.photo = None
-        self.document = None
-        self.media = SimpleNamespace(value="photo" if message.photo else "document")
-        if message.file:
-            media = SimpleNamespace(
-                file_size=message.file.size, file_name=message.file.name
-            )
-            if message.photo:
-                self.photo = media
-            else:
-                self.document = media
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self.native, name)
-
-    async def reply_text(
-        self, text: str, reply_markup: Any = None, *, parse_mode: str | None = None
-    ) -> Any:
-        sent = await self.native.reply(
-            text, buttons=reply_markup, parse_mode=parse_mode
-        )
-        return TelegramMessage(self._client, sent)
-
-    async def edit_text(
-        self, text: str, reply_markup: Any = None, *, parse_mode: str | None = None
-    ) -> Any:
-        return await self.native.edit(text, buttons=reply_markup, parse_mode=parse_mode)
-
-    async def copy(self, channel: int, **_kwargs: Any) -> Any:
-        identity = f"{channel}:{self.native.chat_id}:{self.id}".encode()
-        random_id = int.from_bytes(
-            hashlib.blake2b(identity, digest_size=8).digest(), "big", signed=True
-        )
-        return await self._client.copy_media(channel, self.native, random_id=random_id)
 
 
 class Client:
@@ -593,7 +432,7 @@ class Client:
         self._start_identity_refresh()
 
     def _start_identity_refresh(
-        self, *, seed: Any = None, deadline: float | None = None
+        self, *, seed: types.User | None = None, deadline: float | None = None
     ) -> None:
         if not self.identity_refreshing:
             self._identity_task = asyncio.create_task(
@@ -606,7 +445,9 @@ class Client:
         except Exception:
             return 0.0
 
-    async def _refresh_identity(self, seed: Any, deadline: float | None) -> None:
+    async def _refresh_identity(
+        self, seed: types.User | None, deadline: float | None
+    ) -> None:
         delay = 5.0
         if deadline is None:
             deadline = await self._saved_identity_deadline()
@@ -721,7 +562,19 @@ class Client:
             chat_id, text, reply_to=message_id, parse_mode=parse_mode
         )
 
-    async def get_messages(self, channel: int, *, message_ids: Any) -> Any:
+    @overload
+    async def get_messages(
+        self, channel: int, *, message_ids: int
+    ) -> TelegramMessage | None: ...
+
+    @overload
+    async def get_messages(
+        self, channel: int, *, message_ids: Sequence[int]
+    ) -> list[TelegramMessage | None]: ...
+
+    async def get_messages(
+        self, channel: int, *, message_ids: int | Sequence[int]
+    ) -> TelegramMessage | list[TelegramMessage | None] | None:
         scheduler = getattr(self, "_media_scheduler", None)
         try:
             async with scheduler.request() if scheduler is not None else nullcontext():
@@ -826,7 +679,7 @@ class Client:
         *,
         file_name: str,
         random_id: int,
-        progress: Any = None,
+        progress: ProgressCallback | None = None,
         caption: str = "",
         offset: int = 0,
         size: int | None = None,
@@ -926,7 +779,7 @@ class Client:
         *,
         length: int,
         file_name: str,
-        progress: Any,
+        progress: ProgressCallback | None,
         nonce: str | None = None,
     ) -> types.InputFile | types.InputFileBig:
         """Pipeline bounded idempotent protocol parts; publish only after all ACKs."""
@@ -938,7 +791,11 @@ class Client:
         pending: set[asyncio.Task[int]] = set()
         acknowledged = 0
 
-        async def send(request: Any, count: int) -> int:
+        async def send(
+            request: functions.upload.SaveBigFilePartRequest
+            | functions.upload.SaveFilePartRequest,
+            count: int,
+        ) -> int:
             attempt = 0
             while True:
                 try:
@@ -1033,7 +890,7 @@ class Client:
         )
 
     async def send_document(
-        self, channel: int, document: Any, **options: Any
+        self, channel: int, document: str | Path | _NamedFile, **options: Any
     ) -> TelegramMessage:
         path = Path(document if isinstance(document, (str, Path)) else document.name)
         caption: _CaptionOptions = (
@@ -1099,7 +956,7 @@ class Client:
 
     async def pin_message(
         self, channel: int, message_id: int, *, silent: bool = True
-    ) -> Any:
+    ) -> object:
         """Pin a known message; channel administrators require edit_messages."""
         if type(message_id) is not int or message_id <= 0:
             raise ValueError("Pinned message identity must be a positive integer")
@@ -1111,11 +968,17 @@ class Client:
             )
         )
 
-    async def delete_messages(self, channel: int, message_ids: Any) -> Any:
+    async def delete_messages(
+        self, channel: int, message_ids: int | Sequence[int]
+    ) -> object:
         return await self.native.delete_messages(channel, message_ids, revoke=True)
 
     async def download_media(
-        self, message: Any, *, file_name: str, progress: Any = None
+        self,
+        message: object,
+        *,
+        file_name: str,
+        progress: ProgressCallback | None = None,
     ) -> Any:
         received = 0
 
@@ -1128,15 +991,16 @@ class Client:
                 if inspect.isawaitable(pending):
                     await pending
 
+        native: Any = getattr(message, "native", message)
         return await self.native.download_media(
-            getattr(message, "native", message),
+            native,
             file=file_name,
             progress_callback=cast(Any, paced_progress),
         )
 
     async def download_thumbnail(
         self,
-        message: Any,
+        message: object,
         *,
         max_bytes: int = 128 * 1024,
         target_size: int = 320,
@@ -1244,15 +1108,17 @@ class Client:
             await iterator.close()
 
     @staticmethod
-    def describe_media(message: Any) -> dict[str, Any]:
+    def describe_media(message: object) -> MediaDescription:
         options = _media_options(message)
-        return {
-            "original": options[0][0] if options else None,
-            "variants": [descriptor for descriptor, _ in options[1:]],
-        }
+        return MediaDescription(
+            original=options[0][0] if options else None,
+            variants=[descriptor for descriptor, _ in options[1:]],
+        )
 
     @staticmethod
-    def select_media_variant(message: Any, quality_id: str | None) -> Any:
+    def select_media_variant(
+        message: object, quality_id: str | None
+    ) -> TelegramMediaSelection | object:
         if quality_id in {None, "original"}:
             return getattr(message, "source_message", message)
         for descriptor, media in _media_options(message):
@@ -1322,7 +1188,7 @@ class Client:
         return part
 
     async def stream_media(
-        self, message: Any, *, limit: int, offset: int, use_cache: bool = True
+        self, message: object, *, limit: int, offset: int, use_cache: bool = True
     ) -> AsyncGenerator[bytes]:
         """Yield ordered MiB blocks with at most four windows of read-ahead."""
         if limit <= 0:
@@ -1334,7 +1200,7 @@ class Client:
         refresh_lock = asyncio.Lock()
         selection_id = getattr(message, "variant_id", None)
 
-        def media_identity(value: Any) -> tuple[str, int] | None:
+        def media_identity(value: object) -> tuple[str, int] | None:
             native = getattr(value, "native", value)
             for kind in ("document", "photo"):
                 media = getattr(native, kind, None)
@@ -1351,7 +1217,7 @@ class Client:
                 version = generation
                 # Real Telethon messages also have a download_media method.
                 # Only our explicit selection wrapper owns a rendition target.
-                target = (
+                target: Any = (
                     message.download_media
                     if isinstance(message, TelegramMediaSelection)
                     else getattr(message, "native", message)
@@ -1397,7 +1263,7 @@ class Client:
                             if refreshed >= 2:
                                 raise
                             refreshed += 1
-                            native = getattr(message, "native", message)
+                            native: Any = getattr(message, "native", message)
                             fresh = await self.get_messages(
                                 native.chat_id, message_ids=native.id
                             )
@@ -1461,7 +1327,7 @@ class Client:
             if tasks:
                 await asyncio.gather(*tasks, return_exceptions=True)
 
-    def register_bot(self, mode: Any) -> None:
+    def register_bot(self, mode: BotModeProtocol) -> None:
         async def dispatch(event: Any) -> None:
             if getattr(self, "connection_error", None) is not None:
                 return  # Account verification must finish before bot actions resume.

@@ -14,7 +14,7 @@ from telethon import types, utils
 from telethon.errors import FileReferenceExpiredError
 
 from tgdrive.telegram.client_pool import ClientPool
-from tgdrive.telegram.clients import Client, TelegramMessage
+from tgdrive.telegram.clients import Client, TelegramMediaSelection, TelegramMessage
 
 MIB = 1024**2
 CHANNEL = -1001234567890
@@ -155,6 +155,7 @@ def test_variant_descriptors_and_selection_are_bound_to_the_source_message():
     transport = client(SimpleNamespace())
     source = message(original, [alternate])
     info = transport.describe_media(source)
+    assert info["original"] is not None
     assert info["original"]["id"] == "original"
     assert info["original"]["is_original"] is True
     descriptor = info["variants"][0]
@@ -170,7 +171,9 @@ def test_variant_descriptors_and_selection_are_bound_to_the_source_message():
         "is_original",
     }
     selected = transport.select_media_variant(source, descriptor["id"])
+    assert isinstance(selected, TelegramMediaSelection)
     assert selected.download_media is alternate
+    assert selected.document is not None
     assert selected.document.file_size == 2 * MIB
     assert transport.select_media_variant(source, "original") is source
     assert transport.select_media_variant(selected, "original") is source
@@ -245,9 +248,12 @@ def test_photo_sizes_are_discovered_without_claiming_document_image_variants():
     source = SimpleNamespace(id=77, chat_id=CHANNEL, document=None, photo=photo)
     transport = client(SimpleNamespace())
     info = transport.describe_media(source)
+    assert info["original"] is not None
     assert info["original"]["size"] == 400
     assert info["variants"][0]["width"] == 320
     selection = transport.select_media_variant(source, info["variants"][0]["id"])
+    assert isinstance(selection, TelegramMediaSelection)
+    assert isinstance(selection.download_media, types.Photo)
     assert selection.download_media.sizes == [sizes[0]]
     assert source.photo.sizes == sizes
     assert transport.describe_media(

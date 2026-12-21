@@ -1,0 +1,397 @@
+"""Resumable upload, job lifecycle, and transfer history routes for /api/v1."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Callable, Mapping
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from pydantic import BaseModel, ConfigDict, Field
+from starlette.requests import ClientDisconnect
+
+from tgdrive.storage.demo_files import (
+    check_path,
+    check_receipt,
+    check_transfer,
+    restricted_writes,
+    write_policy,
+)
+from tgdrive.storage.mongo_store import MongoStore
+from tgdrive.storage.store import MAX_NAME_LENGTH
+from tgdrive.telegram.client_pool import current_upload_limit
+from tgdrive.transfers.task_history import HistoryPage
+from tgdrive.transfers.tasks import TransferRecord
+from tgdrive.transfers.transfer_locations import enrich_locations, locate_transfer
+from tgdrive.transfers.uploads import CHUNK_SIZE, ResumableUploads, UploadError
+from tgdrive.web.archive_api import ArchivePassword
+from tgdrive.web.context import WebContext
+from tgdrive.web.schemas import FolderUploadMetadata, TransferTaskHistoryRequest
+
+logger = logging.getLogger("tgdrive.web.api_v1")
+
+
+class TorrentFileChoice(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    files: list[int] = Field(min_length=1)
+
+
+class TransferLocationRequest(BaseModel):
+    transfer_id: str | None = Field(
+        default=None, min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$"
+    )
+    destination: str = Field(default="/")
+    completed: bool = False
+
+
+class ClearTransferHistoryRequest(BaseModel):
+    exclude_folders: list[str] = Field(default_factory=list)
+
+
+class RetryJobRequest(BaseModel):
+    password: ArchivePassword | None = None
+    new_password: ArchivePassword | None = None
+
+
+class UploadCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=1024)
+    parent_id: str = Field(default="/")
+    total_size: int = Field(gt=0)
+    folder_upload: FolderUploadMetadata | None = None
+
+
+async def _enrich_history_jobs(
+    pool: object, store: MongoStore, jobs: list[dict[str, object]]
+) -> None:
+    estimates = getattr(pool, "queue_estimates", None)
+    estimate = getattr(pool, "queue_estimate", None)
+    if callable(estimates):
+        queues = estimates(row["id"] for row in jobs)
+        if isinstance(queues, Mapping):
+            for row in jobs:
+                row["queue"] = queues.get(row["id"])
+    elif callable(estimate):
+        for row in jobs:
+            row["queue"] = estimate(row["id"])
+    await asyncio.to_thread(enrich_locations, store, jobs)
+
+
+def make_job_snapshot(
+    context: WebContext,
+) -> Callable[..., dict[str, object]]:
+    def job_snapshot(
+        record: TransferRecord,
+        request: Request,
+        queues: Mapping[str, object] | None = None,
+    ) -> dict[str, object]:
+        committed = record.committed
+        if queues is None:
+            estimate = getattr(context.runtime(request).pool, "queue_estimate", None)
+            queue = estimate(committed.id) if callable(estimate) else None
+        else:
+            queue = queues.get(committed.id)
+        snapshot = committed.as_dict()
+        lc = committed.lifecycle
+        result: dict[str, object] = snapshot | {
+            "name": lc.name or "Transfer",
+            "kind": lc.source_kind or lc.kind or "upload",
+            "queue": queue,
+            "destination": lc.destination or "/",
+            "history_cleared": committed.history_hidden,
+        }
+        if result["kind"] in {"archive", "extract", "pdf_password"}:
+            result["location"] = locate_transfer(context.store(request), result)
+        if snapshot["wait_reason"] == "intake_review" and not restricted_writes.get():
+            result["bot_intake_review_required"] = True
+        return result
+
+    return job_snapshot
+
+
+def build_transfers_router(
+    context: WebContext,
+    *,
+    job_snapshot: Callable[..., dict[str, object]],
+) -> APIRouter:
+    router = APIRouter()
+    settings = context.settings
+    admin = [Depends(context.require_admin)]
+    chunk_receivers = asyncio.Semaphore(settings.max_concurrent_transfers)
+
+    def uploads(request: Request) -> ResumableUploads:
+        manager = context.transfers(request)
+        if not hasattr(manager, "uploads"):
+            manager.uploads = ResumableUploads(settings, manager)
+        return manager.uploads
+
+    @router.post("/api/v1/uploads", dependencies=admin, status_code=201)
+    async def create_upload(
+        payload: UploadCreate, request: Request
+    ) -> dict[str, object]:
+        check_path(context.store(request), payload.parent_id)
+        limit = await current_upload_limit(
+            settings, getattr(context.runtime(request), "pool", None)
+        )
+        await context.require_admin(request)  # Recheck after awaiting live health.
+        check_path(context.store(request), payload.parent_id)
+        if payload.total_size > limit:
+            raise UploadError(
+                f"File exceeds the currently available {limit}-byte upload limit", 413
+            )
+        return await uploads(request).create_async(
+            payload.name,
+            payload.parent_id,
+            payload.total_size,
+            folder_upload=(
+                payload.folder_upload.model_dump() if payload.folder_upload else None
+            ),
+        )
+
+    @router.get("/api/v1/uploads/{upload_id}", dependencies=admin)
+    async def inspect_upload(upload_id: str, request: Request) -> dict[str, object]:
+        with write_policy(False):
+            return await uploads(request).inspect(upload_id)
+
+    @router.head("/api/v1/uploads/{upload_id}", dependencies=admin)
+    async def upload_offset(upload_id: str, request: Request) -> Response:
+        with write_policy(False):
+            item = await uploads(request).inspect(upload_id)
+        return Response(
+            headers={
+                "Upload-Offset": str(item["offset"]),
+                "Upload-Length": str(item["total_size"]),
+                "Cache-Control": "no-store",
+            }
+        )
+
+    @router.patch("/api/v1/uploads/{upload_id}", dependencies=admin)
+    async def append_upload(upload_id: str, request: Request) -> Response:
+        try:
+            offset = int(request.headers["upload-offset"])
+        except (KeyError, ValueError) as exc:
+            raise HTTPException(422, "Upload-Offset is required") from exc
+        if (
+            request.headers.get("content-type", "").split(";")[0]
+            != "application/octet-stream"
+        ):
+            raise HTTPException(415, "Use application/octet-stream")
+        if restricted_writes.get():
+            check_receipt(
+                context.store(request), uploads(request).get_unchecked(upload_id)
+            )
+        async with chunk_receivers:
+            body = bytearray()
+            try:
+                async for part in request.stream():
+                    if len(body) + len(part) > CHUNK_SIZE:
+                        raise UploadError("Upload chunk is too large", 413)
+                    from tgdrive.web.file_bandwidth import paced_body
+
+                    bandwidth = getattr(context.runtime(request), "bandwidth", None)
+                    async for block in paced_body(
+                        part, bandwidth.download if bandwidth is not None else None
+                    ):
+                        body.extend(block)
+            except ClientDisconnect:
+                logger.debug("Client disconnected during upload chunk id=%s", upload_id)
+                return Response(status_code=499)
+            await context.require_admin(request)
+            check_receipt(
+                context.store(request), uploads(request).get_unchecked(upload_id)
+            )
+            item = await uploads(request).append(upload_id, offset, body)
+        return Response(status_code=204, headers={"Upload-Offset": str(item["offset"])})
+
+    @router.post(
+        "/api/v1/uploads/{upload_id}/complete", dependencies=admin, status_code=202
+    )
+    async def complete_upload(upload_id: str, request: Request) -> dict[str, object]:
+        await context.require_admin(request)
+        check_receipt(context.store(request), uploads(request).get_unchecked(upload_id))
+        record = await uploads(request).complete(upload_id)
+        return {"id": record.id, "job": job_snapshot(record, request)}
+
+    @router.post("/api/v1/uploads/{upload_id}/cancel", dependencies=admin)
+    async def cancel_upload(upload_id: str, request: Request) -> dict[str, object]:
+        check_receipt(context.store(request), uploads(request).get_unchecked(upload_id))
+        return await uploads(request).cancel(upload_id)
+
+    @router.get("/api/v1/jobs", dependencies=admin)
+    async def jobs(request: Request, response: Response) -> dict[str, object]:
+        response.headers["Cache-Control"] = "no-store"
+        records = [
+            record
+            for record in context.transfers(request).registry.list()
+            if record.workspace_parent_id is None
+        ]
+        estimate = getattr(context.runtime(request).pool, "queue_estimates", None)
+        queues = (
+            estimate(record.id for record in records) if callable(estimate) else None
+        )
+        return {"jobs": [job_snapshot(record, request, queues) for record in records]}
+
+    @router.get("/api/v1/transfers/history", dependencies=admin)
+    async def transfer_history(
+        request: Request,
+        response: Response,
+        status: Literal[
+            "all", "finished", "queued", "running", "completed", "error", "cancelled"
+        ] = "all",
+        limit: int = Query(default=50, ge=1, le=200),
+        before: float | None = Query(default=None, ge=0, allow_inf_nan=False),
+        before_id: str | None = Query(
+            default=None,
+            max_length=135,
+            pattern=r"^(?:(?:job|folder):)?[A-Za-z0-9_-]{1,128}$",
+        ),
+        q: str = Query(default="", max_length=MAX_NAME_LENGTH),
+        page: int | None = Query(default=None, ge=1),
+    ) -> dict[str, object]:
+        if (before is None) != (before_id is None):
+            raise HTTPException(400, "Both history cursor fields are required")
+        if page is not None and before is not None:
+            raise HTTPException(400, "Use either a numbered page or a history cursor")
+        response.headers["Cache-Control"] = "no-store"
+        registry = context.transfers(request).registry
+        result: HistoryPage
+        if page is not None:
+            result = await registry.task_history(
+                status=status,
+                limit=limit,
+                page=page,
+                query=q,
+            )
+        else:
+            result = await registry.history(
+                status=status,
+                limit=limit,
+                before=(before, before_id)
+                if before is not None and before_id is not None
+                else None,
+                query=q,
+            )
+        await _enrich_history_jobs(
+            context.runtime(request).pool, context.store(request), result["jobs"]
+        )
+        return dict(result)
+
+    @router.delete("/api/v1/transfers/history", dependencies=admin)
+    async def clear_transfer_history(
+        payload: ClearTransferHistoryRequest, request: Request, response: Response
+    ) -> dict[str, object]:
+        response.headers["Cache-Control"] = "no-store"
+        cleared = await context.transfers(request).registry.clear_history(
+            exclude_folders=payload.exclude_folders
+        )
+        return {"cleared": cleared}
+
+    @router.post("/api/v1/transfers/history/tasks", dependencies=admin)
+    async def transfer_task_history(
+        payload: TransferTaskHistoryRequest, request: Request, response: Response
+    ) -> dict[str, object]:
+        response.headers["Cache-Control"] = "no-store"
+        result = await context.transfers(request).registry.task_history(
+            status=payload.status,
+            page=payload.page,
+            limit=payload.limit,
+            query=payload.q,
+            offset=payload.offset,
+            exclude_folders=payload.exclude_folders,
+        )
+        await _enrich_history_jobs(
+            context.runtime(request).pool, context.store(request), result["jobs"]
+        )
+        return dict(result)
+
+    @router.post("/api/v1/transfers/location", dependencies=admin)
+    async def transfer_location(
+        payload: TransferLocationRequest, request: Request, response: Response
+    ) -> dict[str, object]:
+        response.headers["Cache-Control"] = "no-store"
+        return await asyncio.to_thread(
+            locate_transfer,
+            context.store(request),
+            {
+                "id": payload.transfer_id,
+                "destination": payload.destination,
+                "status": "completed" if payload.completed else "queued",
+            },
+        )
+
+    @router.get("/api/v1/jobs/{job_id}", dependencies=admin)
+    async def job(
+        job_id: str, request: Request, response: Response
+    ) -> dict[str, object]:
+        response.headers["Cache-Control"] = "no-store"
+        return job_snapshot(context.transfers(request).registry.get(job_id), request)
+
+    @router.post("/api/v1/jobs/{job_id}/cancel", dependencies=admin)
+    async def cancel_job(job_id: str, request: Request) -> dict[str, object]:
+        manager = context.transfers(request)
+        check_transfer(context.store(request), manager.registry.get(job_id))
+        try:
+            return job_snapshot(await manager.cancel_job(job_id), request)
+        except ValueError as exc:
+            if getattr(exc, "code", None) == "BACKUP_PENDING":
+                raise
+            raise HTTPException(409, str(exc)) from exc
+
+    @router.post("/api/v1/jobs/{job_id}/torrent-files", dependencies=admin)
+    async def choose_torrent_files(
+        job_id: str, payload: TorrentFileChoice, request: Request
+    ) -> dict[str, object]:
+        manager = context.transfers(request)
+        check_transfer(context.store(request), manager.registry.get(job_id))
+        try:
+            record = await manager.select_torrent_files(job_id, payload.files)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return job_snapshot(record, request)
+
+    @router.post("/api/v1/jobs/{job_id}/review-bot-intake", dependencies=admin)
+    async def review_bot_intake(job_id: str, request: Request) -> dict[str, object]:
+        if restricted_writes.get():
+            raise HTTPException(403, "Only the owner can confirm an intake review.")
+        try:
+            record = await context.transfers(request).review_bot_intake(job_id)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return job_snapshot(record, request)
+
+    @router.post("/api/v1/jobs/{job_id}/retry", dependencies=admin)
+    async def retry_job(
+        job_id: str, request: Request, payload: RetryJobRequest | None = None
+    ) -> dict[str, object]:
+        manager = context.transfers(request)
+        record = manager.registry.get(job_id)
+        check_transfer(context.store(request), record)
+        password = (
+            payload.password.get_secret_value()
+            if payload and payload.password is not None
+            else None
+        )
+        new_password = (
+            payload.new_password.get_secret_value()
+            if payload and payload.new_password is not None
+            else None
+        )
+        try:
+            if settings.demo_mode:
+                retried = await manager.retry_job(
+                    job_id,
+                    password=password,
+                    new_password=new_password,
+                    demo_read_only=restricted_writes.get(),
+                )
+            else:
+                retried = await manager.retry_job(
+                    job_id,
+                    password=password,
+                    new_password=new_password,
+                )
+            return job_snapshot(retried, request)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    return router

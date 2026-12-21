@@ -103,7 +103,9 @@ def test_directory_reads_and_serialization_run_off_the_event_loop(
     assert client.portal is not None
     loop_thread = client.portal.call(threading.get_ident)
     read = getattr(store, method)
-    response_type = app_module.JSONResponse
+    from tgdrive.web import legacy_api
+
+    response_type = legacy_api.JSONResponse
     calls = []
 
     def worker_read(*args, **kwargs):
@@ -117,7 +119,7 @@ def test_directory_reads_and_serialization_run_off_the_event_loop(
         return response_type(*args, **kwargs)
 
     monkeypatch.setattr(store, method, worker_read)
-    monkeypatch.setattr(app_module, "JSONResponse", worker_response)
+    monkeypatch.setattr(legacy_api, "JSONResponse", worker_response)
     response = client.post("/api/getDirectory", json=payload)
     assert response.status_code == 200
     assert response.json()["data"]["contents"] == {}

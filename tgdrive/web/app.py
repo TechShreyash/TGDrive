@@ -3,30 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import hmac
 import inspect
 import logging
-import mimetypes
 import secrets
-import time
-from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from pathlib import Path
 from typing import Annotated, Any, cast
 
 from argon2 import PasswordHasher
-from fastapi import (
-    Depends,
-    FastAPI,
-    File,
-    Form,
-    HTTPException,
-    Query,
-    Request,
-    Response,
-    UploadFile,
-)
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -52,54 +37,42 @@ from tgdrive.core.logging import configure_logging
 from tgdrive.core.runtime import Runtime, admission_status, drive_admission
 from tgdrive.core.security import (
     SESSION_COOKIE,
-    InvalidSession,
     LoginLimiter,
     SessionManager,
     credential_session_key,
     demo_admin_session_key,
     verify_password,
 )
-from tgdrive.media.port import (
-    MediaConflictError,
-    MediaInvalidError,
-    MediaQueueFull,
-    MediaUnsupportedError,
-    TelegramFileNotFound,
-    TelegramVariantNotFound,
-)
-from tgdrive.media.posters import load_poster, poster_identity
+from tgdrive.media.port import MediaQueueFull
+from tgdrive.media.posters import load_poster
 from tgdrive.media.previews import describe_media, describe_preview
-from tgdrive.media.thumbnails import ThumbnailBusy, ThumbnailCache, load_thumbnail
+from tgdrive.media.thumbnails import ThumbnailCache, load_thumbnail
 from tgdrive.recovery.backup import RecoveryConflict
-from tgdrive.storage.catalog_shares import ShareDenied
-from tgdrive.storage.demo_files import (
-    annotate,
-    check_path,
-    request_policy,
-)
+from tgdrive.storage.demo_files import request_policy
 from tgdrive.storage.file_parts import MAX_POSTER_BYTES
 from tgdrive.storage.mongo import DatabaseUnavailable
 from tgdrive.storage.mongo_store import MongoStore
-from tgdrive.storage.store import ROOT_ID
 from tgdrive.telegram.client_pool import (
     ClientPoolNotRunning,
     NoClientAvailable,
     current_upload_limit,
 )
 from tgdrive.telegram.connection_errors import TelegramConnectionError
-from tgdrive.transfers.manager import (
-    BackupPending,
-    TransferCancelled,
-    TransferEmptyFile,
-    TransferManager,
-    TransferTooLarge,
-)
+from tgdrive.transfers.manager import BackupPending, TransferManager
 from tgdrive.transfers.remote import RemoteError, RemoteTooLarge, UnsafeRemoteURL
-from tgdrive.transfers.tasks import TransferNotFound, TransferRecord
+from tgdrive.transfers.tasks import TransferNotFound
 from tgdrive.web.admission import enforce_route_admission
-from tgdrive.web.api_v1 import create_folder_node, register_routes, rename_node
+from tgdrive.web.api_v1 import register_routes_with_context
+from tgdrive.web.context import AppWebContext
 from tgdrive.web.demo_access import session_access
-from tgdrive.web.file_bandwidth import FILE_DELIVERY_CHECK
+from tgdrive.web.file_delivery import (
+    RECENT_WRITE_SECONDS,
+    FileDeliveryHooks,
+    FileDeliveryService,
+    OpenedTracker,
+    ZipPreviewState,
+    build_file_delivery_router,
+)
 from tgdrive.web.file_requests import FileRequests
 from tgdrive.web.http_guard import (
     ApiBodyGuardMiddleware,
@@ -107,46 +80,21 @@ from tgdrive.web.http_guard import (
     SecurityHeadersMiddleware,
     UploadGuardMiddleware,
 )
-from tgdrive.web.media_streaming import (
-    _is_playback_request,
-    _not_modified,
-    _record_request_error,
-    queue_full_response,
-    stream_telegram_file,
-)
+from tgdrive.web.legacy_api import build_legacy_router
+from tgdrive.web.media_streaming import queue_full_response, stream_telegram_file
 from tgdrive.web.request_ids import (
     RequestCapacityError,
     RequestIdCancelled,
     RequestIdConflict,
     RequestIdNotFound,
-    TransferStart,
     TransferStarts,
 )
-from tgdrive.web.schemas import (
-    DirectoryRequest,
-    FolderCreateRequest,
-    ItemPathRequest,
-    LoginRequest,
-    RemoteInspectRequest,
-    RemoteStartRequest,
-    RenameRequest,
-    TorrentStartRequest,
-    TransferCancelRequest,
-    TransferLookupRequest,
-    TransferRequest,
-    TrashRequest,
-)
-from tgdrive.web.share_links import share_unlock, unlock_cookie_name
-from tgdrive.web.transfer_api import (
-    cancel_transfer_operation,
-    lookup_transfer_by_request,
-    register_transfer_routes,
-    start_remote_transfer,
-    start_torrent_transfer,
-)
+from tgdrive.web.schemas import LoginRequest
+from tgdrive.web.transfer_api import register_transfer_routes
+
+__all__ = ["RECENT_WRITE_SECONDS", "create_app", "require_admin"]
 
 logger = logging.getLogger(__name__)
-RECENT_WRITE_SECONDS = 600
 PROJECT_DIR = Path(__file__).resolve().parents[2]
 WEBSITE_DIR = PROJECT_DIR / "website"
 STATIC_DIR = (
@@ -163,8 +111,8 @@ def _json_error(detail: str, status_code: int) -> JSONResponse:
     )
 
 
-def _runtime(request: Request) -> Any:
-    return request.app.state.runtime
+def _runtime(request: Request) -> Runtime:
+    return cast(Runtime, request.app.state.runtime)
 
 
 def _store(request: Request) -> MongoStore:
@@ -216,9 +164,6 @@ async def require_admin(request: Request) -> None:
     runtime = _runtime(request)
     admission = await asyncio.to_thread(drive_admission, runtime)
     enforce_route_admission(admission, route_path, request.method)
-
-
-Admin = Annotated[None, Depends(require_admin)]
 
 
 def create_app(
@@ -317,13 +262,14 @@ def create_app(
     # Argon2 is deliberately expensive. Bound its memory/CPU use and keep it off
     # the HTTP event loop so a login does not stall streams and health checks.
     login_lock = asyncio.Lock()
+    opened_tracker = OpenedTracker()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         from tgdrive.observability.traffic import checkpoint_history, sample_performance
 
         @journalled
-        async def close(sampler):
+        async def close(sampler: asyncio.Task[None] | None) -> None:
             async with AsyncExitStack() as cleanup:
                 if runtime_logs is None:
                     cleanup.push_async_callback(logs.close)
@@ -332,7 +278,7 @@ def create_app(
                 cleanup.push_async_callback(_app.state.thumbnails.close)
                 cleanup.push_async_callback(_app.state.thumbnail_rebuild.close)
                 cleanup.push_async_callback(
-                    asyncio.gather, *opened_tasks, return_exceptions=True
+                    asyncio.gather, *opened_tracker.opened_tasks, return_exceptions=True
                 )
                 connection_manager = getattr(app_runtime, "connection_manager", None)
                 if connection_manager is not None:
@@ -395,12 +341,13 @@ def create_app(
     register_owner_logs(app, logs)
     app.state.thumbnails = ThumbnailCache()
     app.state.posters = ThumbnailCache(max_image_bytes=MAX_POSTER_BYTES)
+    app.state.zip_preview = ZipPreviewState()
     from tgdrive.media.generated_thumbnails import CachedThumbnailRepair
 
-    def remaining_staging_bytes():
-        runtime = app.state.runtime
-        remaining = getattr(runtime, "remaining_staging_bytes", None)
-        return remaining() if callable(remaining) else 0
+    def remaining_staging_bytes() -> int:
+        current_runtime = app.state.runtime
+        remaining = getattr(current_runtime, "remaining_staging_bytes", None)
+        return cast(int, remaining()) if callable(remaining) else 0
 
     app.state.thumbnail_repair = CachedThumbnailRepair(
         settings.resolved_cache_dir / "thumbnails",
@@ -420,7 +367,9 @@ def create_app(
     register_reader_progress_routes(app, require_admin=require_admin, get_store=_store)
 
     @app.exception_handler(DatabaseUnavailable)
-    async def database_unavailable(_request: Request, _error: Exception):
+    async def database_unavailable(
+        _request: Request, _error: Exception
+    ) -> JSONResponse:
         return JSONResponse(
             {
                 "detail": "MongoDB is unavailable. Check its connection and retry.",
@@ -489,7 +438,9 @@ def create_app(
     from tgdrive.transfers.staging import StorageUnavailable
 
     @app.exception_handler(StorageUnavailable)
-    async def staging_error_handler(_request: Request, exc: StorageUnavailable):
+    async def staging_error_handler(
+        _request: Request, exc: StorageUnavailable
+    ) -> JSONResponse:
         return _json_error(str(exc), exc.status)
 
     @app.exception_handler(RemoteError)
@@ -604,7 +555,7 @@ def create_app(
         )
 
     @app.get("/api/config")
-    async def public_config(request: Request, response: Response) -> dict[str, Any]:
+    async def public_config(request: Request, response: Response) -> dict[str, object]:
         response.headers["Cache-Control"] = "no-store"
         access = session_access(request)
         return {
@@ -697,921 +648,45 @@ def create_app(
         )
         return response
 
-    @app.post("/api/getDirectory")
-    async def get_directory(
-        payload: DirectoryRequest, request: Request
-    ) -> JSONResponse:
-        requested = payload.path
-        if _is_admin(request) or not requested.startswith("/share_"):
-            await require_admin(request)
-        store = _store(request)
+    base_context = AppWebContext(
+        settings=settings,
+        _runtime=_runtime,
+        _store=_store,
+        _transfers=_transfers,
+        _is_admin=_is_admin,
+        _require_admin=require_admin,
+    )
+    file_delivery = FileDeliveryService(
+        base_context,
+        sessions=sessions,
+        stream_fair_key=stream_fair_key,
+        opened_tracker=opened_tracker,
+        zip_state=app.state.zip_preview,
+    )
+    context = AppWebContext(
+        settings=settings,
+        _runtime=_runtime,
+        _store=_store,
+        _transfers=_transfers,
+        _is_admin=_is_admin,
+        _require_admin=require_admin,
+        _authorized_file=file_delivery.authorized_file,
+    )
+    hooks = FileDeliveryHooks(
+        stream_file=lambda **kwargs: stream_telegram_file(**kwargs),
+        describe_preview=lambda **kwargs: describe_preview(**kwargs),
+        describe_media=lambda **kwargs: describe_media(**kwargs),
+        load_thumbnail=lambda **kwargs: load_thumbnail(**kwargs),
+        load_poster=lambda **kwargs: load_poster(**kwargs),
+    )
 
-        def read_directory():
-            auth_home_path: str | None = None
-            if requested == "/trash":
-                data: dict[str, Any] = {"contents": store.list_trash()}
-            elif requested.startswith("/search_"):
-                query = requested.removeprefix("/search_")
-                page = store.search_page(query, limit=500)
-                data = {
-                    "contents": {row["id"]: row for row in page["items"]},
-                    "search": {
-                        key: value for key, value in page.items() if key != "items"
-                    },
-                }
-            elif requested.startswith("/share_"):
-                if drive_admission(
-                    _runtime(request), check_replica=False
-                ).blocks_media_and_shares:
-                    raise RecoveryConflict(
-                        "Shared access is paused until recovery completes"
-                    )
-                identity = (
-                    requested.removeprefix("/share_").rstrip("/").rsplit("/", 1)[-1]
-                )
-                try:
-                    data, auth_home_path = store.get_shared_directory(
-                        "/" if not identity or identity == ROOT_ID else "/" + identity,
-                        payload.auth or "",
-                        share_unlock=share_unlock(request, settings, payload.auth),
-                    )
-                except ShareDenied, NotFoundError, NotDirectoryError, TrashedItemError:
-                    raise HTTPException(403, "Invalid share link") from None
-                except DriveValidationError as error:
-                    raise HTTPException(422, str(error)) from None
-            else:
-                data = store.get_directory(requested)
-            if settings.demo_mode:
-                annotate(data)
-            return JSONResponse(
-                {
-                    "status": "ok",
-                    "data": data,
-                    "auth_home_path": auth_home_path,
-                }
-            )
-
-        return await asyncio.to_thread(read_directory)
-
-    @app.post("/api/createNewFolder")
-    async def create_folder(
-        payload: FolderCreateRequest,
-        request: Request,
-        _admin: Admin,
-    ) -> dict[str, str]:
-        return await create_folder_node(_store(request), payload.path, payload.name)
-
-    @app.post("/api/renameFileFolder")
-    async def rename_item(
-        payload: RenameRequest,
-        request: Request,
-        _admin: Admin,
-    ) -> dict[str, str]:
-        return await rename_node(_store(request), payload.path, payload.name)
-
-    @app.post("/api/trashFileFolder")
-    async def trash_item(
-        payload: TrashRequest,
-        request: Request,
-        _admin: Admin,
-    ) -> dict[str, str]:
-        check_path(_store(request), payload.path, descendants=True)
-        await asyncio.to_thread(
-            _store(request).set_trashed, payload.path, payload.trash
-        )
-        return {"status": "ok"}
-
-    @app.post("/api/deleteFileFolder")
-    async def delete_item(
-        payload: ItemPathRequest,
-        request: Request,
-        _admin: Admin,
-    ) -> JSONResponse:
-        store = _store(request)
-        check_path(store, payload.path, descendants=True)
-        manager = _transfers(request)
-        try:
-            await asyncio.to_thread(store.validate_deletion, payload.path)
-        except NotFoundError, RootMutationError, TrashedItemError:
-            raise HTTPException(
-                status_code=409,
-                detail="Item must be in trash before permanent deletion",
-            ) from None
-        record = await manager.start_deletion(payload.path)
-        return JSONResponse({"status": "ok", "id": record.id}, status_code=202)
-
-    async def create_share(
-        payload: ItemPathRequest,
-        request: Request,
-        expected_type: str,
-    ) -> dict[str, str]:
-        store = _store(request)
-        check_path(store, payload.path, descendants=True)
-        await asyncio.to_thread(
-            store.get_directory if expected_type == "folder" else store.get_file,
-            payload.path,
-        )
-        from tgdrive.web.share_links import token_factory
-
-        token = await asyncio.to_thread(
-            store.create_share,
-            payload.path,
-            token_factory=token_factory(settings),
-        )
-        return {"status": "ok", "auth": token}
-
-    @app.post("/api/getFolderShareAuth")
-    async def folder_share(
-        payload: ItemPathRequest,
-        request: Request,
-        _admin: Admin,
-    ) -> dict[str, str]:
-        return await create_share(payload, request, "folder")
-
-    @app.post("/api/getFileShareAuth")
-    async def file_share(
-        payload: ItemPathRequest,
-        request: Request,
-        _admin: Admin,
-    ) -> dict[str, str]:
-        return await create_share(payload, request, "file")
-
-    @app.post("/api/upload")
-    async def upload_file(
-        request: Request,
-        _admin: Admin,
-        file: Annotated[UploadFile, File()],
-        path: Annotated[str, Form(min_length=1)],
-        client_request_id: Annotated[
-            str | None,
-            Form(min_length=16, max_length=128, pattern=r"^[A-Za-z0-9_-]+$"),
-        ] = None,
-    ) -> JSONResponse:
-        check_path(_store(request), path)
-        manager = _transfers(request)
-        entry: TransferStart | None = None
-        if client_request_id:
-            entry, created = starts.claim(
-                client_request_id,
-                ("local", path, file.filename or "", str(file.size)),
-            )
-            if not created:
-                await file.close()
-                snapshot = entry.snapshot()
-                return JSONResponse(
-                    {"status": "ok", "id": snapshot["id"], "data": snapshot}
-                )
-
-        async def bind_created(record: TransferRecord) -> None:
-            if entry is not None and starts.bind(entry, record):
-                await manager.registry.cancel(record.id)
-
-        try:
-            record = await manager.receive_browser_upload(
-                file,
-                path,
-                is_disconnected=request.is_disconnected,
-                on_created=bind_created,
-            )
-        except TransferTooLarge as exc:
-            if entry:
-                starts.fail(entry, str(exc))
-            return _json_error(str(exc), 413)
-        except TransferEmptyFile as exc:
-            if entry:
-                starts.fail(entry, str(exc))
-            return _json_error(str(exc), 422)
-        except TransferCancelled as exc:
-            if entry:
-                starts.cancel(entry.request_id)
-            return _json_error(str(exc), 409)
-        except Exception as exc:
-            if entry:
-                starts.fail(entry, str(exc) or type(exc).__name__)
-            raise
-        if entry and entry.record is None:
-            await bind_created(record)
-        return JSONResponse({"status": "ok", "id": record.id})
-
-    @app.post("/api/getFileInfoFromUrl")
-    async def inspect_remote(
-        payload: RemoteInspectRequest,
-        request: Request,
-        _admin: Admin,
-    ) -> dict[str, Any]:
-        info = await _transfers(request).inspect_remote(str(payload.url))
-        return {
-            "status": "ok",
-            "data": {
-                "file_name": info.filename,
-                "file_size": info.size if info.size is not None else -1,
-                "content_type": info.content_type,
-            },
-        }
-
-    @app.post("/api/startFileDownloadFromUrl")
-    async def start_remote(
-        payload: RemoteStartRequest,
-        request: Request,
-        _admin: Admin,
-    ) -> dict[str, Any]:
-        return await start_remote_transfer(
-            _store(request), _transfers(request), starts, payload
-        )
-
-    @app.post("/api/startTorrentDownload")
-    async def start_torrent(
-        payload: TorrentStartRequest,
-        request: Request,
-        _admin: Admin,
-    ) -> dict[str, Any]:
-        return await start_torrent_transfer(
-            _store(request), _transfers(request), starts, payload
-        )
-
-    @app.post("/api/getTransferByRequest")
-    async def transfer_by_request(
-        payload: TransferLookupRequest, request: Request, _admin: Admin
-    ) -> dict[str, Any]:
-        del request
-        return lookup_transfer_by_request(starts, payload)
-
-    @app.post("/api/getTransferProgress")
-    async def transfer_progress(
-        payload: TransferRequest,
-        request: Request,
-        _admin: Admin,
-    ) -> dict[str, Any]:
-        record = _transfers(request).registry.get(payload.id)
-        return {"status": "ok", "data": record.as_dict()}
-
-    @app.post("/api/cancelUpload")
-    async def cancel_transfer(
-        payload: TransferCancelRequest,
-        request: Request,
-        _admin: Admin,
-    ) -> dict[str, Any]:
-        return await cancel_transfer_operation(
-            _store(request), _transfers(request), starts, payload
-        )
-
-    # Recent: at most one write per file per this many seconds, so a long video
-    # (many range requests) costs one database write.
-    opened_at: dict[str, float] = {}
-    opened_pending: dict[str, MongoStore] = {}
-    opened_tasks: set[asyncio.Task] = set()
-
-    async def write_opened():
-        while opened_pending:
-            item_id, store = next(iter(opened_pending.items()))
-            try:
-                await asyncio.to_thread(store.mark_opened, item_id)
-            except Exception:
-                logger.debug("Could not record a file open", exc_info=True)
-            else:
-                opened_at[item_id] = time.monotonic()
-                if len(opened_at) > 10_000:
-                    opened_at.pop(next(iter(opened_at)))
-            finally:
-                opened_pending.pop(item_id, None)
-
-    def record_opened(store, item_id):
-        now = time.monotonic()
-        if (
-            item_id in opened_pending
-            or len(opened_pending) >= 128
-            or now - opened_at.get(item_id, -1e9) < RECENT_WRITE_SECONDS
-        ):
-            return
-        opened_pending[item_id] = store
-        if not any(not task.done() for task in opened_tasks):
-            task = asyncio.create_task(write_opened(), name="record-file-open")
-            opened_tasks.add(task)
-            task.add_done_callback(opened_tasks.discard)
-
-    def authorized_file(
-        request: Request, path: str, auth: str | None
-    ) -> tuple[str, dict[str, Any]]:
-        store = _store(request)
-        if drive_admission(
-            _runtime(request), check_replica=False
-        ).blocks_media_and_shares:
-            raise RecoveryConflict(
-                "File access is paused until this installation is recovered. "
-                "Preserve local data and recover the latest Telegram checkpoint."
-            )
-        shared = auth is not None or not _is_admin(request)
-        if path != "/":
-            path = "/" + path.rstrip("/").rsplit("/", 1)[-1]
-        try:
-            data = store.get_file(
-                path,
-                share_token=(auth or "") if shared else None,
-                share_unlock=share_unlock(request, settings, auth),
-            )
-        except ShareDenied, DriveError:
-            if shared:
-                raise HTTPException(
-                    status_code=403, detail="Invalid share link"
-                ) from None
-            raise
-        fair_scope = request.scope.get("tgdrive.media_fair_scope")
-        if fair_scope is not None:
-            token = request.cookies.get(SESSION_COOKIE)
-            nonce = None
-            if token:
-                with suppress(InvalidSession):
-                    nonce = sessions.verify(token).get("nonce")
-            identity = (
-                ("session", nonce)
-                if nonce is not None
-                else ("share", auth)
-                if auth is not None
-                else None
-            )
-            if identity is not None:
-                content = (identity, data["id"], data["message_id"], data["size"])
-                fair_scope.group = hmac.new(
-                    stream_fair_key, repr(content).encode(), hashlib.sha256
-                ).hexdigest()
-        path = data["path"].rstrip("/") + "/" + data["id"]
-        return path, data
-
-    def stored_file_identity(
-        data: dict[str, Any],
-    ) -> tuple[int, int, list[dict[str, Any]] | None]:
-        return data["message_id"], data["size"], data.get("parts")
-
-    def file_access_check(
-        request: Request,
-        path: str,
-        auth: str | None,
-        file_data: dict[str, Any] | None = None,
-        *,
-        source_identity: Callable[[dict[str, Any]], object] = stored_file_identity,
-        changed_detail: str = "File changed; refresh the directory",
-    ) -> Callable[[], Awaitable[None]]:
-        expected = source_identity(file_data) if file_data is not None else None
-
-        async def recheck() -> None:
-            _, current = await asyncio.to_thread(authorized_file, request, path, auth)
-            if expected is not None and source_identity(current) != expected:
-                raise HTTPException(409, changed_detail)
-
-        return recheck
-
-    def image_load_scope(
-        request: Request, file_id: str, auth: str | None
-    ) -> tuple[str, bytes]:
-        credentials = (
-            (request.cookies.get(SESSION_COOKIE),)
-            if auth is None
-            else (auth, request.cookies.get(unlock_cookie_name(auth)))
-        )
-        return file_id, hmac.digest(
-            stream_fair_key, repr(credentials).encode(), "sha256"
-        )
-
-    @app.get("/api/v1/embed")
-    async def embed_file(
-        request: Request,
-        path: Annotated[str, Query(min_length=1)],
-        auth: Annotated[str, Query(min_length=1, max_length=512)],
-    ) -> dict[str, Any]:
-        _, data = await asyncio.to_thread(authorized_file, request, path, auth)
-        return {
-            key: data[key] for key in ("id", "name", "type", "size", "upload_date")
-        } | {"path": ""}
-
-    @app.get("/api/v1/preview")
-    async def file_preview(
-        request: Request,
-        path: Annotated[str, Query(min_length=1)],
-        auth: Annotated[str | None, Query(max_length=512)] = None,
-    ) -> dict[str, Any]:
-        path, file_data = await asyncio.to_thread(authorized_file, request, path, auth)
-        if auth is None:
-            record_opened(_store(request), file_data["id"])
-        recheck = file_access_check(request, path, auth)
-        try:
-            runtime = _runtime(request)
-            result = await describe_preview(
-                pool=runtime.pool,
-                channel_id=settings.storage_channel,
-                message_id=file_data["message_id"],
-                parts=file_data.get("parts"),
-                file_name=file_data["name"],
-                size=file_data["size"],
-                path=path,
-                auth=auth,
-                cache=getattr(runtime, "media_cache", None),
-            )
-        except TelegramFileNotFound as exc:
-            await recheck()
-            raise HTTPException(404, exc.public_detail) from exc
-        await recheck()
-        return result
-
-    @app.get("/api/v1/books")
-    async def zip_preview(
-        request: Request,
-        path: Annotated[str, Query(min_length=1)],
-        auth: Annotated[str | None, Query(max_length=512)] = None,
-        entry: Annotated[str | None, Query(min_length=1, max_length=1024)] = None,
-    ) -> Response:
-        from tgdrive.media.archive_preview import ArchivePreviewCache, parse_archive
-        from tgdrive.media.file_range import read_range
-
-        path, data = await asyncio.to_thread(authorized_file, request, path, auth)
-        if auth is None:
-            record_opened(_store(request), data["id"])
-        cache = getattr(app.state, "zip_cache", None)
-        if cache is None:
-            cache = app.state.zip_cache = ArchivePreviewCache()
-        key = cache.key(data, entry)
-        pending = getattr(app.state, "zip_requests", 0)
-        if pending >= 16:
-            raise HTTPException(
-                503,
-                "The ZIP preview is busy. Try again shortly.",
-                headers={"Retry-After": "2"},
-            )
-        semaphore = getattr(app.state, "zip_slots", None)
-        if semaphore is None:
-            semaphore = app.state.zip_slots = asyncio.Semaphore(2)
-        authorize = file_access_check(
-            request,
-            path,
-            auth,
-            data,
-            changed_detail="The stored ZIP changed. Reopen it.",
-        )
-        request.scope[FILE_DELIVERY_CHECK] = authorize
-        app.state.zip_requests = pending + 1
-        acquired = False
-
-        async def fetch(start, count):
-            runtime = _runtime(request)
-            return await read_range(
-                runtime.pool,
-                settings.storage_channel,
-                data,
-                start,
-                count,
-                authorize,
-                cache=getattr(runtime, "media_cache", None),
-            )
-
-        def response(payload):
-            content, etag = payload
-            headers = {
-                "Cache-Control": "private, no-cache",
-                "Vary": "Cookie",
-                "ETag": etag,
-                "X-Content-Type-Options": "nosniff",
-            }
-            if etag in [
-                value.strip()
-                for value in request.headers.get("if-none-match", "").split(",")
-            ]:
-                return Response(status_code=304, headers=headers)
-            return Response(content, media_type="application/json", headers=headers)
-
-        try:
-            # Waiters hold only descriptors; no parser slot or page buffer.
-            async with asyncio.timeout(55), cache.hold(key):
-                await authorize()
-                cached = cache.get(key)
-                if cached is not None:
-                    return response(cached)
-                try:
-                    await asyncio.wait_for(semaphore.acquire(), timeout=10)
-                    acquired = True
-                except TimeoutError as exc:
-                    raise HTTPException(
-                        503,
-                        "The ZIP preview is busy. Try again shortly.",
-                        headers={"Retry-After": "2"},
-                    ) from exc
-                await authorize()
-                try:
-                    result = await parse_archive(data, fetch, entry)
-                except MediaUnsupportedError as exc:
-                    await authorize()
-                    raise HTTPException(415, str(exc)) from exc
-                except MediaInvalidError as exc:
-                    await authorize()
-                    raise HTTPException(422, str(exc)) from exc
-                except MediaConflictError as exc:
-                    await authorize()
-                    raise HTTPException(409, str(exc)) from exc
-                except TelegramFileNotFound as exc:
-                    await authorize()
-                    raise HTTPException(404, exc.public_detail) from exc
-                except HTTPException:
-                    await authorize()
-                    raise
-                await authorize()
-                return response(cache.put(key, result))
-        except TimeoutError as exc:
-            raise HTTPException(
-                503,
-                "The ZIP preview is busy. Try again shortly.",
-                headers={"Retry-After": "2"},
-            ) from exc
-        finally:
-            if acquired:
-                semaphore.release()
-            app.state.zip_requests -= 1
-
-    @app.get("/api/v1/thumbnail")
-    async def file_thumbnail(
-        request: Request,
-        path: Annotated[str, Query(min_length=1)],
-        auth: Annotated[str | None, Query(max_length=512)] = None,
-    ) -> Response:
-        path, file_data = await asyncio.to_thread(authorized_file, request, path, auth)
-        # A verified poster can supply a small cover without reading the video.
-        headers = {"Cache-Control": "private, no-cache", "Vary": "Cookie"}
-
-        def file_identity(data):
-            return (
-                data["message_id"],
-                data["size"],
-                tuple(
-                    (part["message_id"], part["offset"], part["size"], part["sha256"])
-                    for part in data.get("parts") or []
-                ),
-                poster_identity(data),
-            )
-
-        identity = file_identity(file_data)
-        key = (settings.storage_channel, *identity)
-        from tgdrive.media.media_reader import peek_media_cache
-
-        runtime = _runtime(request)
-        pool = runtime.pool
-        cache = getattr(runtime, "media_cache", None) or peek_media_cache(pool)
-        source = {
-            "channel_id": settings.storage_channel,
-            "message_id": file_data["message_id"],
-            "size": file_data["size"],
-            "parts": file_data.get("parts"),
-        }
-        version = cache.cached_source_version(**source) if cache is not None else None
-
-        recheck = file_access_check(
-            request, path, auth, file_data, source_identity=file_identity
-        )
-        request.scope[FILE_DELIVERY_CHECK] = recheck
-
-        async def load_cover():
-            from tgdrive.media.generated_thumbnails import _owned_disk_call, read, save
-            from tgdrive.media.media_reader import media_capacity_options
-            from tgdrive.media.thumbnails import Thumbnail
-
-            content = await asyncio.to_thread(
-                read,
-                settings.resolved_cache_dir / "thumbnails",
-                settings.storage_channel,
-                file_data["message_id"],
-                version=poster_identity(file_data),
-            )
-            if content:
-                return Thumbnail(content, "image/jpeg")
-            provider_error = None
-            if file_data.get("poster") is not None:
-                try:
-                    image = await load_poster(
-                        pool=pool,
-                        channel_id=settings.storage_channel,
-                        poster=file_data["poster"],
-                        directory=settings.resolved_cache_dir / "posters",
-                        authorize=recheck,
-                        name=file_data["name"],
-                    )
-                    if image is not None:
-                        content = await app.state.thumbnail_repair.render_image(
-                            image.content, authorize=recheck
-                        )
-                        if content:
-                            await recheck()
-                            await _owned_disk_call(
-                                save,
-                                settings.resolved_cache_dir / "thumbnails",
-                                settings.storage_channel,
-                                file_data["message_id"],
-                                content,
-                                version=poster_identity(file_data),
-                                **media_capacity_options(app.state.runtime.pool),
-                            )
-                            await recheck()
-                            return Thumbnail(content, "image/jpeg")
-                except ThumbnailBusy as exc:
-                    provider_error = exc
-                # Preserve older upload/native covers as a fallback, separately
-                # from a cover verified against this exact poster identity.
-                content = await asyncio.to_thread(
-                    read,
-                    settings.resolved_cache_dir / "thumbnails",
-                    settings.storage_channel,
-                    file_data["message_id"],
-                )
-                if content:
-                    return Thumbnail(content, "image/jpeg")
-            try:
-                provider = await load_thumbnail(
-                    pool=pool,
-                    channel_id=settings.storage_channel,
-                    message_id=file_data["message_id"],
-                )
-                if provider is not None:
-                    return provider
-            except ThumbnailBusy as exc:
-                provider_error = exc
-            if cache is not None:
-                content = await app.state.thumbnail_repair.get(
-                    cache,
-                    source=source,
-                    name=file_data["name"],
-                    version=version,
-                    authorize=recheck,
-                )
-                if content:
-                    return Thumbnail(content, "image/jpeg")
-            if provider_error is not None:
-                raise provider_error
-            return None
-
-        try:
-            thumbnail = await app.state.thumbnails.get(
-                key,
-                load_cover,
-                load_scope=image_load_scope(request, file_data["id"], auth),
-                missing_revision=version.data_revision if version is not None else None,
-            )
-        except ThumbnailBusy:
-            await recheck()
-            return JSONResponse(
-                {
-                    "code": "THUMBNAIL_BUSY",
-                    "detail": "Thumbnail temporarily unavailable",
-                },
-                status_code=503,
-                headers={**headers, "Retry-After": "5"},
-            )
-        # Even a cache hit or conditional 304 must pass today's share/session
-        # authorization. Nothing in the payload cache grants access to a file.
-        await recheck()
-        if thumbnail is None:
-            # Optional derivative absence is a successful icon fallback, not a
-            # missing original. Keep real authorization/file failures distinct.
-            return Response(status_code=204, headers=headers)
-        headers["ETag"] = thumbnail.etag
-        if _not_modified(request, thumbnail.etag):
-            return Response(status_code=304, headers=headers)
-        return Response(
-            thumbnail.content, media_type=thumbnail.media_type, headers=headers
-        )
-
-    @app.get("/api/v1/poster")
-    async def file_poster(
-        request: Request,
-        path: Annotated[str, Query(min_length=1)],
-        auth: Annotated[str | None, Query(max_length=512)] = None,
-    ) -> Response:
-        path, file_data = await asyncio.to_thread(authorized_file, request, path, auth)
-        headers = {"Cache-Control": "private, no-cache", "Vary": "Cookie"}
-
-        def poster_source(data: dict[str, Any]):
-            return stored_file_identity(data), data.get("poster")
-
-        authorize = file_access_check(
-            request, path, auth, file_data, source_identity=poster_source
-        )
-        request.scope[FILE_DELIVERY_CHECK] = authorize
-        poster = file_data.get("poster")
-        if poster is None:
-            await authorize()
-            return Response(status_code=204, headers=headers)
-        key = (
-            settings.storage_channel,
-            poster["message_id"],
-            poster["size"],
-            poster["sha256"],
-            poster.get("document_id"),
-        )
-
-        async def load():
-            return await load_poster(
-                pool=_runtime(request).pool,
-                channel_id=settings.storage_channel,
-                poster=poster,
-                directory=settings.resolved_cache_dir / "posters",
-                authorize=authorize,
-                name=file_data["name"],
-            )
-
-        try:
-            image = await app.state.posters.get(
-                key, load, load_scope=image_load_scope(request, file_data["id"], auth)
-            )
-        except ThumbnailBusy:
-            await authorize()
-            return JSONResponse(
-                {"code": "POSTER_BUSY", "detail": "Poster temporarily unavailable"},
-                status_code=503,
-                headers={**headers, "Retry-After": "5"},
-            )
-        await authorize()
-        if image is None:
-            return Response(status_code=204, headers=headers)
-        headers["ETag"] = image.etag
-        if _not_modified(request, image.etag):
-            return Response(status_code=304, headers=headers)
-        return Response(image.content, media_type="image/jpeg", headers=headers)
-
-    @app.get("/api/v1/media")
-    async def file_media(
-        request: Request,
-        path: Annotated[str, Query(min_length=1)],
-        auth: Annotated[str | None, Query(max_length=512)] = None,
-    ) -> dict[str, Any]:
-        path, file_data = await asyncio.to_thread(authorized_file, request, path, auth)
-        if auth is None:
-            record_opened(_store(request), file_data["id"])
-        recheck = file_access_check(request, path, auth)
-        try:
-            result = await describe_media(
-                pool=_runtime(request).pool,
-                channel_id=settings.storage_channel,
-                message_id=file_data["message_id"],
-                parts=file_data.get("parts"),
-                file_name=file_data["name"],
-                size=file_data["size"],
-            )
-        except TelegramFileNotFound as exc:
-            await recheck()
-            raise HTTPException(404, exc.public_detail) from exc
-        await recheck()
-        return result
-
-    @app.api_route("/file", methods=["GET", "HEAD"])
-    async def download_file(
-        request: Request,
-        path: Annotated[str, Query(min_length=1)],
-        auth: Annotated[str | None, Query(max_length=512)] = None,
-        download: bool = False,
-        preview: bool = False,
-        quality: Annotated[str | None, Query(max_length=128)] = None,
-        request_id: Annotated[
-            str | None, Query(max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
-        ] = None,
-    ) -> Response:
-        path, file_data = await asyncio.to_thread(authorized_file, request, path, auth)
-        if request.method == "GET":
-            mime = (
-                mimetypes.guess_type(file_data["name"])[0] or "application/octet-stream"
-            )
-            if download:
-                kind = "download_requests"
-            elif _is_playback_request(
-                request, mime, download=download, preview=preview
-            ):
-                kind = "playback_requests"
-            else:
-                kind = "unknown_file_requests"
-            request.app.state.traffic.classify(request.scope, kind)
-        if auth is None and request.method == "GET":
-            record_opened(_store(request), file_data["id"])
-
-        progress = None
-        if request_id and request.method == "GET":
-            progress = app.state.file_requests.begin(
-                request_id,
-                (settings.storage_channel, file_data["message_id"], file_data["size"]),
-                request.headers.get("range", ""),
-            )
-
-        authorize = file_access_check(
-            request,
-            path,
-            auth,
-            file_data,
-            changed_detail="The stored file changed. Restart the download.",
-        )
-        request.scope[FILE_DELIVERY_CHECK] = authorize
-
-        if request.method == "HEAD" and quality is None:
-            from tgdrive.media.ranges import (
-                RangeNotSatisfiable,
-                parse_byte_range,
-            )
-            from tgdrive.web.media_streaming import (
-                _content_disposition,
-                _request_range,
-                media_etag,
-            )
-
-            total = file_data["size"]
-            tag = media_etag(
-                settings.storage_channel,
-                file_data["message_id"],
-                total,
-                parts=file_data.get("parts"),
-            )
-            mime = (
-                mimetypes.guess_type(file_data["name"])[0] or "application/octet-stream"
-            )
-            headers = {
-                "Accept-Ranges": "bytes",
-                "Content-Encoding": "identity",
-                "ETag": tag,
-                "Cache-Control": "private, no-store, no-transform",
-                "Content-Disposition": _content_disposition(
-                    file_data["name"], mime, download=download, preview=preview
-                ),
-            }
-            if _not_modified(request, tag):
-                return Response(status_code=304, headers=headers)
-            try:
-                selected = parse_byte_range(_request_range(request, tag), total)
-            except RangeNotSatisfiable as exc:
-                return Response(
-                    status_code=416,
-                    headers=headers | {"Content-Range": exc.content_range},
-                )
-            headers["Content-Length"] = str(selected.length)
-            if selected.content_range:
-                headers["Content-Range"] = selected.content_range
-            return Response(
-                status_code=206 if selected.is_partial else 200,
-                headers=headers,
-                media_type=mime,
-            )
-        try:
-            runtime = _runtime(request)
-            response = await stream_telegram_file(
-                pool=runtime.pool,
-                channel_id=settings.storage_channel,
-                message_id=file_data["message_id"],
-                parts=file_data.get("parts"),
-                file_name=file_data["name"],
-                expected_size=file_data["size"],
-                request=request,
-                download=download,
-                preview=preview,
-                quality=quality,
-                authorize=authorize,
-                request_id=request_id,
-                request_status=progress,
-                cache=getattr(runtime, "media_cache", None),
-                preloads=getattr(runtime, "preloads", None),
-            )
-            if progress is not None and progress["phase"] == "checking_file":
-                progress["phase"] = None
-            return response
-        except BaseException as exc:
-            _record_request_error(progress, exc)
-            if isinstance(exc, TelegramVariantNotFound):
-                raise HTTPException(404, "This media quality is unavailable") from exc
-            if isinstance(exc, TelegramFileNotFound):
-                raise HTTPException(status_code=404, detail=exc.public_detail) from exc
-            raise
-
-    @app.get("/api/v1/file-status")
-    async def file_status(
-        request: Request,
-        path: Annotated[str, Query(min_length=1)],
-        request_id: Annotated[
-            str, Query(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
-        ],
-        auth: Annotated[str | None, Query(max_length=512)] = None,
-    ):
-        _, data = await asyncio.to_thread(authorized_file, request, path, auth)
-        pool = _runtime(request).pool
-        estimate = getattr(pool, "queue_estimate", None)
-        return JSONResponse(
-            app.state.file_requests.status(
-                request_id,
-                (settings.storage_channel, data["message_id"], data["size"]),
-                estimate,
-            ),
-            headers={"Cache-Control": "no-store"},
-        )
+    app.include_router(build_legacy_router(context, starts=starts))
+    app.include_router(build_file_delivery_router(app, file_delivery, hooks=hooks))
 
     from tgdrive.replication.replica_api import register_replica_routes
 
     register_replica_routes(app, settings, require_admin, _runtime)
-    register_routes(
-        app,
-        settings,
-        require_admin=require_admin,
-        is_admin=_is_admin,
-        get_store=_store,
-        get_manager=_transfers,
-        get_runtime=_runtime,
-    )
+    register_routes_with_context(app, context)
     register_transfer_routes(
         app,
         require_admin=require_admin,

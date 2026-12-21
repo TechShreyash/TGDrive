@@ -197,8 +197,10 @@ async def test_declined_read_ahead_retries_in_order_and_leaves_room_for_a_seek()
             await wait_until(lambda: len(pool._origin._waiters) == 1)
             cache = media_cache_for(pool)
             frames = next(iter(cache.scratch._streams)).frames
-            await wait_until(lambda: frames[1].task.done())
-            assert isinstance(frames[1].task.exception(), MediaQueueFull)
+            task = frames[1].task
+            assert task is not None
+            await wait_until(task.done)
+            assert isinstance(task.exception(), MediaQueueFull)
             tasks.append(asyncio.create_task(read(2, 1, "playback")))
             await wait_until(lambda: len(pool._origin._waiters) == 2)
             assert pool.performance_snapshot()["queue"][0]["priority"] == "playback"

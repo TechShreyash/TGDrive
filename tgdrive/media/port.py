@@ -7,6 +7,10 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol, cast
 
+from tgdrive.media.media_scheduler import MediaPriority, MediaPriorityScope
+
+type BlockKey = tuple[object, ...]
+
 MEDIA_BLOCK_BYTES = 1024 * 1024
 PDF_PREVIEW_BYTES = 256 * 1024**2
 
@@ -80,7 +84,12 @@ class TelegramMediaClient(Protocol):
     async def get_messages(self, channel: int, *, message_ids: int) -> Any: ...
 
     def stream_media(
-        self, message: Any, *, limit: int = ..., offset: int = ..., **options: Any
+        self,
+        message: object,
+        *,
+        limit: int,
+        offset: int,
+        use_cache: bool = ...,
     ) -> AsyncIterator[bytes]: ...
 
 
@@ -100,7 +109,7 @@ class TelegramMediaPort(Protocol):
         allow_users: bool = False,
         download: bool = False,
         respect_cooldown: bool = False,
-        priority: Any = "demand",
+        priority: MediaPriority | MediaPriorityScope = "demand",
         request_id: str | None = None,
     ) -> AbstractAsyncContextManager[Any]: ...
 
@@ -117,11 +126,11 @@ class TelegramMediaPort(Protocol):
     def classify_error(self, error: BaseException) -> MediaErrorInfo | None: ...
 
     def block_identity(
-        self, message: Any, index: int = 0
-    ) -> tuple[tuple[Any, ...], int] | None: ...
+        self, message: object, index: int = 0
+    ) -> tuple[BlockKey, int] | None: ...
 
 
-def extract_media(message: Any) -> Any | None:
+def extract_media(message: object) -> Any | None:
     """Return the first media attribute present on a Telegram message."""
     for attribute in MEDIA_ATTRIBUTES:
         media = getattr(message, attribute, None)
@@ -130,7 +139,7 @@ def extract_media(message: Any) -> Any | None:
     return None
 
 
-def classify_media_error(pool: Any, error: BaseException) -> MediaErrorInfo | None:
+def classify_media_error(pool: object, error: BaseException) -> MediaErrorInfo | None:
     """Classify a provider error without importing Telethon in media modules."""
     classifier: Callable[[BaseException], MediaErrorInfo | None] | None = getattr(
         pool, "classify_error", None
@@ -140,16 +149,16 @@ def classify_media_error(pool: Any, error: BaseException) -> MediaErrorInfo | No
     return None
 
 
-def is_retryable_media_error(pool: Any, error: BaseException) -> bool:
+def is_retryable_media_error(pool: object, error: BaseException) -> bool:
     """True when a media read error may be retried on another account."""
     return isinstance(error, OSError) or classify_media_error(pool, error) is not None
 
 
 def block_identity_for(
-    pool: Any, message: Any, index: int = 0
-) -> tuple[tuple[Any, ...], int] | None:
+    pool: object, message: object, index: int = 0
+) -> tuple[BlockKey, int] | None:
     """Resolve an immutable block identity via the pool's media port."""
     resolver = getattr(pool, "block_identity", None)
     if callable(resolver):
-        return cast(tuple[tuple[Any, ...], int] | None, resolver(message, index))
+        return cast(tuple[BlockKey, int] | None, resolver(message, index))
     return None

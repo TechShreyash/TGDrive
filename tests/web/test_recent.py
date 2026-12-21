@@ -116,7 +116,11 @@ def test_owner_opens_are_recorded_once_per_window_and_shares_never(
     original = store.mark_opened
     monkeypatch.setattr(store, "mark_opened", lambda i: (calls.append(i), original(i)))
     clock = [1000.0]
-    monkeypatch.setattr(app_module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    from tgdrive.web import file_delivery
+
+    monkeypatch.setattr(
+        file_delivery, "time", SimpleNamespace(monotonic=lambda: clock[0])
+    )
 
     async def drain_recent_writes():
         tasks = [

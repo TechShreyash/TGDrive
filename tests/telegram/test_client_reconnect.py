@@ -3,6 +3,7 @@
 import asyncio
 import time
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -252,7 +253,7 @@ async def test_bot_actions_wait_for_verification_without_registering_twice(
     mode = SimpleNamespace(
         settings=SimpleNamespace(telegram_admin_ids=(1,)), _help=AsyncMock()
     )
-    client.register_bot(mode)
+    client.register_bot(cast(Any, mode))
     dispatch = register.call_args.args[0]
     message = SimpleNamespace(
         id=1, sender_id=1, raw_text="/help", file=None, photo=None

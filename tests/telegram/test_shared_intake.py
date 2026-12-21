@@ -383,6 +383,7 @@ async def test_restart_refuses_cleanup_outside_exact_legacy_cache_identity(
         candidate = block[0]
         prefix = list(candidate[:-1])
         if unsafe == "wrong media":
+            assert isinstance(prefix[3], int)
             prefix[3] += 1
             candidate = (*prefix, 0)
         row.context["bot_intake"]["cache_prefix"] = prefix

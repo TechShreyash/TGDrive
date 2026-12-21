@@ -1,0 +1,650 @@
+"""Adaptive read-ahead, scratch budget, and pooled media streaming pipeline."""
+
+from __future__ import annotations
+
+import asyncio
+import math
+import secrets
+import time
+from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine
+from contextlib import suppress
+from typing import TYPE_CHECKING, Any, cast
+
+from tgdrive.media.media_scheduler import (
+    MediaAdmissionTurns,
+    MediaPriority,
+    MediaTransfer,
+    ReassignMediaRead,
+    current_fair_group,
+    effective_priority,
+    fair_group_ranks,
+    media_priority,
+    read_alternative,
+)
+from tgdrive.media.port import (
+    MEDIA_BLOCK_BYTES,
+    BlockKey,
+    MediaQueueFull,
+    TelegramMediaClient,
+    TelegramMediaPort,
+    block_identity_for,
+    classify_media_error,
+    is_retryable_media_error,
+)
+
+if TYPE_CHECKING:
+    from tgdrive.media.media_reader import MediaReadCache
+
+BLOCK = MEDIA_BLOCK_BYTES
+HEAD_WAIT_SECONDS = 30
+
+
+class _AdaptiveReadAhead:
+    """Size a response pipeline from demonstrated delivery, not codec bitrate.
+
+    Consumer advancement includes HTTP backpressure and waits for the next
+    source block. Sampling over time avoids treating an immediate cache burst as
+    an unlimited consumer. Source latency supplies the horizon needed to overlap
+    Telegram reads; policy, account capacity and scratch remain separate caps.
+    """
+
+    def __init__(self, maximum: int, *, clock: Callable[[], float] | None = None):
+        self.maximum = max(1, maximum)
+        self.window = min(2, self.maximum)
+        self.clock = clock or time.monotonic
+        self._sample_at = self.clock()
+        self._last_consumed_at = self._sample_at
+        self._sample_bytes = 0
+        self._rate: float | None = None
+        self._latency: float | None = None
+        self.bulk = False
+        self._drain_seconds = 0.0
+
+    def observe_fetch(self, elapsed: float) -> None:
+        elapsed = max(0.001, elapsed)
+        self._latency = (
+            elapsed if self._latency is None else self._latency * 0.75 + elapsed * 0.25
+        )
+
+    def consumed(self, size: int, *, consumer_seconds: float | None = None) -> None:
+        self._sample_bytes += size
+        now = self.clock()
+        if consumer_seconds is None:
+            consumer_seconds = now - self._last_consumed_at
+        self._last_consumed_at = now
+        self._drain_seconds += consumer_seconds
+        elapsed = now - self._sample_at
+        if elapsed < 0.1:
+            return
+        rate = self._sample_bytes / elapsed
+        if self.bulk and self._latency is not None:
+            # Origin stalls leave the HTTP consumer idle. Only time actually
+            # spent yielding bytes is evidence that the downstream link is full.
+            rate = self._sample_bytes / max(0.001, self._drain_seconds)
+        if consumer_seconds >= 0.1:
+            # A paused send must not inherit the fast bytes accumulated just
+            # before it. Source waits are measured separately by the caller.
+            rate = min(rate, size / consumer_seconds)
+        # Slow consumers reduce speculation promptly. Sustained faster delivery
+        # must demonstrate itself over successive samples before using more RAM.
+        self._rate = (
+            rate
+            if self._rate is None or rate < self._rate
+            else min(self._rate * 2, self._rate * 0.5 + rate * 0.5)
+        )
+        horizon = max(0.25, 2 * (self._latency or 0))
+        target = min(self.maximum, max(2, 1 + math.ceil(self._rate * horizon / BLOCK)))
+        self.window = min(target, max(2, self.window * 2))
+        self._sample_bytes = 0
+        self._drain_seconds = 0.0
+        self._sample_at = now
+
+    @property
+    def idle_seconds(self) -> float:
+        return max(1.0, 3 * (self._latency or 0))
+
+    def idle(self) -> None:
+        # No consumer progress: retain only the yielded head. Its speculative
+        # neighbours are disposable; a later advancement starts a fresh probe.
+        self.window = 1
+        self._rate = None
+        self._drain_seconds = 0.0
+        self._sample_at = self.clock()
+        self._last_consumed_at = self._sample_at
+        self._sample_bytes = 0
+
+
+class _ScratchBudget:
+    """Global MiB reservations with FIFO heads and reclaimable read-ahead.
+
+    An awaited or yielded head stays owned until its consumer advances or closes.
+    Speculative frames can be reclaimed from a suspended reader when a new head
+    needs space. In-flight frames release only after their cancellation cleanup.
+    """
+
+    def __init__(self, maximum: int):
+        self.limit = max(2, maximum // BLOCK)
+        self.used = self.peak = self.waiters = 0
+        self.foreground_waiters = 0
+        self.changed = asyncio.Event()
+        self._turns = MediaAdmissionTurns()
+        self._heads: list[object] = []
+        self._head_groups: dict[object, tuple[Any, str]] = {}
+        self._last_group: Any = object()
+        self._streams: set[_StreamFrames] = set()
+
+    def try_acquire(self) -> bool:
+        if self.waiters or self.used >= self.limit:
+            return False
+        self.used += 1
+        self.peak = max(self.peak, self.used)
+        return True
+
+    async def acquire(self, *, foreground: bool = True, playback: bool = False) -> None:
+        ticket = object()
+        self._heads.append(ticket)
+        self._head_groups[ticket] = (
+            current_fair_group() if foreground else None,
+            "playback" if playback else "demand" if foreground else "preload",
+        )
+        self.waiters += 1
+        self.foreground_waiters += int(foreground)
+        try:
+            while True:
+                self.changed.clear()
+                ranks = fair_group_ranks(
+                    (self._head_groups[item][0] for item in self._heads),
+                    self._last_group,
+                )
+                first = min(
+                    self._heads,
+                    key=lambda item: (
+                        self._turns.rank(self._head_groups[item][1]),
+                        ranks[self._head_groups[item][0]],
+                    ),
+                )
+                if first is ticket:
+                    if self.used >= self.limit:
+                        # Prefer the largest speculative window and reclaim its
+                        # farthest block. Never revoke its awaited/yielded head.
+                        streams = sorted(
+                            self._streams,
+                            key=lambda stream: stream.speculative_count,
+                            reverse=True,
+                        )
+                        for stream in streams:
+                            if stream.reclaim_one():
+                                break
+                    if self.used < self.limit:
+                        self._turns.admitted(self._head_groups[ticket][1])
+                        self._last_group = self._head_groups[ticket][0]
+                        self.used += 1
+                        self.peak = max(self.peak, self.used)
+                        return
+                await self.changed.wait()
+        finally:
+            self._heads.remove(ticket)
+            del self._head_groups[ticket]
+            if not self._heads:
+                self._last_group = object()
+            self.waiters -= 1
+            self.foreground_waiters -= int(foreground)
+            self.changed.set()
+
+    def release(self) -> None:
+        if self.used <= 0:
+            raise RuntimeError("Media scratch reservation underflow")
+        self.used -= 1
+        self.changed.set()
+
+    def resize(self, maximum: int) -> None:
+        self.limit = max(2, maximum // BLOCK)
+        self.changed.set()
+
+
+class _StreamFrames:
+    """Own stream tasks independently of a suspended generator's consumer."""
+
+    def __init__(
+        self,
+        scratch: _ScratchBudget,
+        read: Callable[[int], Coroutine[Any, Any, bytes]],
+    ):
+        self.scratch, self.read = scratch, read
+        self.frames: dict[int, _StreamFrame] = {}
+        self.retiring: set[_StreamFrame] = set()
+        self.wanted = 1
+        self.origin_limited_by_scratch = False
+        scratch._streams.add(self)
+
+    @property
+    def speculative_count(self) -> int:
+        return sum(not frame.head for frame in self.frames.values())
+
+    def schedule(self, index: int, *, head: bool = False) -> _StreamFrame:
+        try:
+            task = asyncio.create_task(self.read(index))
+        except BaseException:
+            self.scratch.release()
+            raise
+        frame = _StreamFrame(self, index, task, head)
+        self.frames[index] = frame
+        return frame
+
+    def reclaim_one(self) -> bool:
+        for index in sorted(self.frames, reverse=True):
+            frame = self.frames[index]
+            if not frame.head:
+                self.retire(frame)
+                return True
+        return False
+
+    def trim(self, index: int, quota: int) -> None:
+        for following in sorted(self.frames, reverse=True):
+            frame = self.frames[following]
+            if not frame.head and (
+                following >= index + quota or len(self.frames) > quota
+            ):
+                self.retire(frame)
+
+    def release(self, frame: _StreamFrame) -> None:
+        if self.frames.get(frame.index) is frame:
+            del self.frames[frame.index]
+        frame.task = None
+        if not frame.released:
+            frame.released = True
+            self.scratch.release()
+
+    def retire(self, frame: _StreamFrame) -> None:
+        self.frames.pop(frame.index, None)
+        task = frame.task
+        if task is None:
+            return
+        if task.done():
+            frame.finish(task)
+        else:
+            self.retiring.add(frame)
+            task.add_done_callback(frame.finish)
+            task.cancel()
+
+    async def close(self) -> None:
+        self.scratch._streams.discard(self)
+        for frame in list(self.frames.values()):
+            self.retire(frame)
+        interrupted = False
+        if self.retiring:
+            cleanup = asyncio.gather(
+                *(frame.task for frame in self.retiring if frame.task is not None),
+                return_exceptions=True,
+            )
+            while not cleanup.done():
+                try:
+                    await asyncio.shield(cleanup)
+                except asyncio.CancelledError:
+                    interrupted = True
+            cleanup.result()
+        if interrupted:
+            raise asyncio.CancelledError
+
+
+class _StreamFrame:
+    def __init__(
+        self,
+        owner: _StreamFrames,
+        index: int,
+        task: asyncio.Task[bytes] | None,
+        head: bool,
+    ):
+        self.owner, self.index, self.task = owner, index, task
+        self.head, self.released = head, False
+
+    def finish(self, task: asyncio.Task[bytes]) -> None:
+        # Consume speculative errors without making them escape a different
+        # request. The original reader retries that offset if it needs it later.
+        with suppress(BaseException):
+            task.result()
+        self.owner.retiring.discard(self)
+        self.owner.release(self)
+
+
+def pooled_block_identity(
+    pool: object, message: object, offset: int = 0
+) -> tuple[BlockKey, int] | None:
+    if callable(getattr(pool, "download_capacity", None)):
+        return block_identity_for(pool, message, offset)
+    return None
+
+
+async def _close_iterator(iterator: object) -> None:
+    aclose = getattr(iterator, "aclose", None)
+    if callable(aclose):
+        await cast(Awaitable[None], aclose())
+
+
+async def stream_pooled_media(
+    pool: TelegramMediaPort,
+    client: TelegramMediaClient,
+    message: object,
+    *,
+    channel: int,
+    limit: int,
+    offset: int,
+    background: bool = False,
+    authorize: Callable[[], Awaitable[None]] | None = None,
+    request_id: str | None = None,
+    retain_hot: bool = False,
+    transfer: MediaTransfer | None = None,
+    cache: MediaReadCache | None = None,
+    _read_ahead_cls: type[_AdaptiveReadAhead] | None = None,
+    _cache_resolver: Callable[[TelegramMediaPort], MediaReadCache] | None = None,
+) -> AsyncGenerator[bytes]:
+    """Authorization and initial message validation precede every cache read.
+
+    Each worker binds the same document through its own account. Content keys
+    include channel, message, immutable document/rendition, size and block index.
+    Cached payloads are shared across clients; Telegram access hashes are not.
+    """
+    if limit <= 0:
+        return
+    if authorize is not None:
+        await authorize()
+    identity = pooled_block_identity(pool, message, offset)
+    if identity is None:
+        iterator = client.stream_media(message, limit=limit, offset=offset)
+        try:
+            async for data in iterator:
+                if authorize is not None:
+                    await authorize()
+                yield data
+        finally:
+            await _close_iterator(iterator)
+        return
+
+    if (
+        transfer is None
+        and not background
+        and effective_priority(media_priority.get()) == "playback"
+    ):
+        transfer = "preview"
+    preview = transfer in {"preview", "playback"}
+    intake = transfer == "intake"
+    request_id = request_id or f"read-{secrets.token_urlsafe(12)}"
+    if cache is not None:
+        active_cache = cache
+    elif _cache_resolver is not None:
+        active_cache = _cache_resolver(pool)
+    else:
+        from tgdrive.media.media_reader import media_cache_for
+
+        active_cache = media_cache_for(pool)
+    active_cache.refresh_capacity()
+    source = getattr(message, "native", message)
+    message_id = int(cast(Any, source).id)
+    quality = getattr(message, "variant_id", None)
+    bindings: dict[int, object] = {id(client): message}
+    locks: dict[int, asyncio.Lock] = {}
+
+    async def bind(account: TelegramMediaClient) -> object:
+        key = id(account)
+        async with locks.setdefault(key, asyncio.Lock()):
+            if key not in bindings:
+                from tgdrive.media.media_metadata import get_message
+
+                fresh = await get_message(account, channel, message_id)
+                if fresh is None:
+                    raise FileNotFoundError("Stored Telegram message was removed")
+                if quality is not None:
+                    selector = cast(Any, account).select_media_variant
+                    fresh = selector(fresh, quality)
+                if block_identity_for(pool, fresh, offset) != identity:
+                    raise FileNotFoundError("Stored Telegram media changed")
+                bindings[key] = fresh
+            return bindings[key]
+
+    async def fetch_remote(index: int) -> bytes:
+        previous: TelegramMediaClient | None = None
+        probe = (
+            getattr(pool, "has_fast_download_alternative", None)
+            if transfer and not background
+            else None
+        )
+        for attempt in range(3):
+            preferred = client if index == offset and attempt == 0 else None
+            # On a cold head the validated account already owns this reference.
+            # A hint only breaks ties between equally available eligible slots.
+            async with pool.lease(
+                download=True,
+                allow_users=True,
+                prefer_premium=True,
+                priority=media_priority.get(),
+                previous_download_client=previous,
+                preferred_download_client=preferred,
+                request_id=request_id,
+            ) as account:
+                try:
+                    bound = await bind(account)
+                    if getattr(account, "supports_uncached_media", False):
+                        iterator = account.stream_media(
+                            bound, limit=1, offset=index, use_cache=False
+                        )
+                    else:
+                        iterator = account.stream_media(bound, limit=1, offset=index)
+                    started = controller.clock()
+                    try:
+                        with read_alternative.set(probe if attempt == 0 else None):
+                            data = await anext(iterator, b"")
+                        block = block_identity_for(pool, bound, index)
+                        if block is None or len(data) != block[1]:
+                            # Validate inside account failover, before the cache
+                            # sees any bytes. Empty EOF is a failed read too.
+                            raise OSError(
+                                "Telegram read ended before the declared block length"
+                            )
+                        controller.observe_fetch(controller.clock() - started)
+                        return data
+                    finally:
+                        await _close_iterator(iterator)
+                except ReassignMediaRead:
+                    # The iterator has closed before this lease is released. Keep
+                    # useful work on a slow healthy bot eligible for other reads.
+                    previous = account
+                    if attempt != 0:
+                        raise
+                except Exception as error:
+                    info = classify_media_error(pool, error)
+                    if info is not None and info.kind == "flood_wait":
+                        await pool.defer_client(
+                            account.name, time.time() + max(1, info.seconds)
+                        )
+                        if attempt == 2:
+                            raise
+                        continue
+                    if not is_retryable_media_error(pool, error):
+                        raise
+                    problem = await pool.report_failure(account, error)
+                    if attempt == 2:
+                        if problem is not None:
+                            raise problem from None
+                        raise
+                    # A temporary failure should not monopolize the next window.
+                    bindings.pop(id(account), None)
+                    await pool.defer_client(account.name, time.time() + 2)
+        raise OSError("No Telegram account could read this block")
+
+    async def remote(index: int) -> bytes:
+        block = block_identity_for(pool, message, index)
+        scope = active_cache.fill_priority(block[0]) if block is not None else None
+        token = media_priority.set(scope or ("preload" if background else "demand"))
+        try:
+            return await fetch_remote(index)
+        finally:
+            media_priority.reset(token)
+
+    def priority_for(index: int) -> MediaPriority:
+        if intake:
+            return "preload"
+        if preview and index <= head_index + 1:
+            return "playback"
+        if transfer and index > head_index:
+            return "ahead"
+        return "demand"
+
+    async def read(index: int) -> bytes:
+        block = block_identity_for(pool, message, index)
+        if block is None:
+            raise OSError("Telegram block lies outside the validated media")
+        if intake:
+            # Temporary plaintext belongs only in the private staging file.
+            token = media_priority.set("preload")
+            try:
+                return await fetch_remote(index)
+            finally:
+                media_priority.reset(token)
+        key, expected = block
+        return cast(
+            bytes,
+            await active_cache.get(
+                key,
+                expected,
+                lambda: remote(index),
+                background=background,
+                retain_hot=retain_hot,
+                priority=priority_for(index),
+            ),
+        )
+
+    end = offset + limit
+    scratch = active_cache.scratch
+    maximum = (
+        active_cache.policy.background_blocks
+        if background
+        else active_cache.policy.read_ahead_blocks
+    )
+    # Long attachments can occupy the healthy account lanes on a large pool.
+    # Keep ordinary preview speculation bounded independently of pool size.
+    if transfer not in {"download", "intake"}:
+        maximum = min(maximum, 64)
+    read_ahead_cls = _read_ahead_cls or _AdaptiveReadAhead
+    controller = read_ahead_cls(
+        min(
+            maximum,
+            max(4, await pool.download_capacity() * 4),
+            limit,
+        )
+    )
+    controller.bulk = transfer in {"download", "intake"} and not background
+    head_index = offset
+    frames = _StreamFrames(scratch, read)
+
+    def refill(index: int) -> None:
+        share = max(1, scratch.limit // max(1, active_cache.active_streams))
+        frames.wanted = min(controller.window, end - index)
+        quota = min(frames.wanted, share)
+        if transfer and not background and frames.wanted > share:
+            reserved = sum(
+                min(share, peer.wanted)
+                for peer in scratch._streams
+                if peer is not frames
+            )
+            quota = min(frames.wanted, max(share, scratch.limit - reserved))
+        frames.origin_limited_by_scratch = (
+            controller.bulk
+            and controller._latency is not None
+            and frames.wanted > quota
+        )
+        frames.trim(index, quota)
+        for following in range(index + 1, min(end, index + quota)):
+            if len(frames.frames) >= quota:
+                break
+            if following in frames.frames:
+                continue
+            if not scratch.try_acquire():
+                break
+            frames.schedule(following)
+
+    active_cache.begin_stream()
+    data: bytes | None = None
+    frame: _StreamFrame | None = None
+    idle_timer: asyncio.TimerHandle | None = None
+
+    def idle(index: int) -> None:
+        controller.idle()
+        frames.wanted = 1
+        frames.origin_limited_by_scratch = False
+        frames.trim(index, 1)
+
+    try:
+        for index in range(offset, end):
+            head_index = index
+            if transfer and not background and not intake:
+                # A speculative/shared fill may already be queued at either
+                # admission gate. Wake it as the next two blocks become urgent.
+                near = 2 if preview else 1
+                for upcoming in range(index, min(index + near, end)):
+                    pending = frames.frames.get(upcoming)
+                    if (
+                        pending is not None
+                        and pending.task is not None
+                        and not pending.task.done()
+                    ):
+                        block = block_identity_for(pool, message, upcoming)
+                        scope = active_cache.fill_priority(block[0]) if block else None
+                        if scope is not None:
+                            await scope.promote(priority_for(upcoming))
+            frame = frames.frames.get(index)
+            was_ahead = frame is not None
+            if frame is None:
+                try:
+                    # Stalled consumers each pin one yielded head; never wait on
+                    # them forever. A retryable 503 or aborted range lets the
+                    # client resume once memory frees up.
+                    async with asyncio.timeout(HEAD_WAIT_SECONDS):
+                        await scratch.acquire(
+                            foreground=not (background or intake), playback=preview
+                        )
+                except TimeoutError:
+                    raise MediaQueueFull(retry_after=2) from None
+                frame = frames.schedule(index, head=True)
+            else:
+                frame.head = True
+            refill(index)
+            assert frame.task is not None
+            try:
+                # Frame retirement cancels the transport once and waits for its
+                # cleanup before releasing scratch, even if the reader cancels again.
+                chunk = await asyncio.shield(frame.task)
+            except MediaQueueFull:
+                if not was_ahead or background:
+                    raise
+                # An ahead read may have been declined to preserve queue space.
+                # Retry this offset once as the awaited head, in the same frame.
+                frame.task = asyncio.create_task(read(index))
+                chunk = await asyncio.shield(frame.task)
+            data = chunk
+            if authorize is not None:
+                await authorize()
+            idle_timer = asyncio.get_running_loop().call_later(
+                controller.idle_seconds, idle, index
+            )
+            yielded_at = controller.clock()
+            yield chunk
+            idle_timer.cancel()
+            idle_timer = None
+            controller.consumed(
+                len(chunk), consumer_seconds=controller.clock() - yielded_at
+            )
+            # A suspended consumer owns exactly its yielded head, plus only
+            # reclaimable read-ahead. Drop our payload references before freeing
+            # the reservation so a new head cannot exceed the aggregate bound.
+            data = None
+            del chunk
+            frames.release(frame)
+            frame = None
+    finally:
+        if idle_timer is not None:
+            idle_timer.cancel()
+        del data, frame
+        try:
+            await frames.close()
+        finally:
+            active_cache.end_stream()

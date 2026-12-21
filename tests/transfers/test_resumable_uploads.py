@@ -10,6 +10,7 @@ import weakref
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
@@ -493,8 +494,10 @@ async def test_asgi_chunk_disconnect_keeps_offset_and_releases_receiver_slot(
         require_admin=authorized,
         is_admin=lambda _: True,
         get_store=lambda _: manager.store,
-        get_manager=lambda _: manager,
-        get_runtime=lambda _: SimpleNamespace(pool=None, bandwidth=bandwidth),
+        get_manager=lambda _: cast(Any, manager),
+        get_runtime=lambda _: cast(
+            Any, SimpleNamespace(pool=None, bandwidth=bandwidth)
+        ),
     )
     path = "/api/v1/uploads/" + item["id"]
 
