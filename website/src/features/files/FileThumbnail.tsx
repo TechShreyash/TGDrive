@@ -2,7 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import { Play } from "lucide-react";
 import { FileIcon, fileKind } from "../../shared/components";
 import type { DriveItem } from "../../shared/types";
-import { fetchThumbnail, thumbnailCandidate, thumbnailUrl } from "./thumbnails";
+import {
+    fetchThumbnail,
+    thumbnailCandidate,
+    thumbnailUrl,
+    viewportPriority,
+} from "./thumbnails";
 import {
     formatVideoTime,
     type VideoPosition,
@@ -51,7 +56,12 @@ export default function FileThumbnail({
             const work = new AbortController();
             controller = work;
             setLoading(true);
-            void fetchThumbnail(url, work.signal)
+            void fetchThumbnail(url, work.signal, () =>
+                viewportPriority(
+                    element.getBoundingClientRect(),
+                    window.innerHeight || document.documentElement.clientHeight,
+                ),
+            )
                 .then((result) => {
                     if (result && !work.signal.aborted && visible)
                         setLoaded({ key, url: result });

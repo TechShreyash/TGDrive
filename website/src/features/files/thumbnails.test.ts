@@ -3,9 +3,10 @@ import {
     fetchThumbnail,
     thumbnailCandidate,
     thumbnailUrl,
+    viewportPriority,
     MAX_THUMBNAIL_BYTES,
     THUMBNAIL_CONCURRENCY,
-    THUMBNAIL_PENDING,
+    THUMBNAIL_MAX_RETRIES,
 } from "./thumbnails";
 const item = {
     id: "id",
@@ -14,11 +15,19 @@ const item = {
     path: "/folder",
     size: 1024,
 };
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+});
 describe("bounded provider thumbnails", () => {
     it("requests only likely thumbnail formats, never the original endpoint", () => {
         expect(thumbnailCandidate(item)).toBe(true);
         expect(thumbnailCandidate({ ...item, name: "Manual.pdf" })).toBe(true);
+        for (const extension of ["heic", "heif", "svg", "asf"]) {
+            expect(
+                thumbnailCandidate({ ...item, name: "Media." + extension }),
+            ).toBe(true);
+        }
         expect(thumbnailCandidate({ ...item, name: "Archive.zip" })).toBe(
             false,
         );
@@ -138,7 +147,8 @@ describe("bounded provider thumbnails", () => {
             ).toBeNull();
         }
     });
-    it("bounds pending work while a fast scroll outruns the network", async () => {
+    it("queues more than 36 visible thumbnails without dropping overflow", async () => {
+        const total = 48;
         const releases: (() => void)[] = [];
         const request = vi.fn(
             () =>
@@ -153,25 +163,131 @@ describe("bounded provider thumbnails", () => {
                 ),
         );
         vi.stubGlobal("fetch", request);
-        const controllers = Array.from(
-            { length: THUMBNAIL_CONCURRENCY + THUMBNAIL_PENDING + 1 },
-            () => new AbortController(),
+        const pending = Array.from({ length: total }, (_, i) =>
+            fetchThumbnail("/thumb/" + i, new AbortController().signal),
         );
-        const pending = controllers.map((controller, i) =>
-            fetchThumbnail("/thumb/" + i, controller.signal),
-        );
-        const results = Promise.allSettled(pending);
         expect(request).toHaveBeenCalledTimes(THUMBNAIL_CONCURRENCY);
-        controllers
-            .slice(THUMBNAIL_CONCURRENCY)
-            .forEach((controller) => controller.abort());
-        releases.forEach((release) => release());
-        const settled = await results;
-        expect(settled.at(-1)).toMatchObject({
-            status: "rejected",
-            reason: { name: "QuotaExceededError" },
+        while (releases.length) {
+            const release = releases.shift()!;
+            release();
+            await Promise.resolve();
+            await Promise.resolve();
+            await Promise.resolve();
+            await Promise.resolve();
+        }
+        const results = await Promise.all(pending);
+        expect(request).toHaveBeenCalledTimes(total);
+        expect(results).toHaveLength(total);
+        expect(
+            results.every((value) => value === "data:image/png;base64,AQ=="),
+        ).toBe(true);
+    });
+    it("drains queued requests in viewport priority order", async () => {
+        const releases: (() => void)[] = [];
+        const started: string[] = [];
+        const request = vi.fn((url: string) => {
+            started.push(url);
+            return new Promise<Response>((resolve) =>
+                releases.push(() =>
+                    resolve(
+                        new Response(new Uint8Array([1]), {
+                            headers: { "content-type": "image/png" },
+                        }),
+                    ),
+                ),
+            );
         });
-        expect(request).toHaveBeenCalledTimes(THUMBNAIL_CONCURRENCY);
+        vi.stubGlobal("fetch", request);
+        const active = Array.from({ length: THUMBNAIL_CONCURRENCY }, (_, i) =>
+            fetchThumbnail("/active/" + i, new AbortController().signal),
+        );
+        const low = fetchThumbnail(
+            "/below-fold",
+            new AbortController().signal,
+            () => viewportPriority({ top: 1050, bottom: 1200, left: 0 }, 900),
+        );
+        const mid = fetchThumbnail(
+            "/second-row",
+            new AbortController().signal,
+            () => viewportPriority({ top: 300, bottom: 450, left: 100 }, 900),
+        );
+        const high = fetchThumbnail(
+            "/top-left",
+            new AbortController().signal,
+            () => viewportPriority({ top: 80, bottom: 220, left: 20 }, 900),
+        );
+        const highRight = fetchThumbnail(
+            "/top-right",
+            new AbortController().signal,
+            () => viewportPriority({ top: 80, bottom: 220, left: 260 }, 900),
+        );
+        while (releases.length) {
+            releases.shift()!();
+            await Promise.resolve();
+            await Promise.resolve();
+            await Promise.resolve();
+            await Promise.resolve();
+        }
+        await Promise.all([...active, low, mid, high, highRight]);
+        expect(started.slice(THUMBNAIL_CONCURRENCY)).toEqual([
+            "/top-left",
+            "/top-right",
+            "/second-row",
+            "/below-fold",
+        ]);
+    });
+    it("retries transient network errors with bounded exponential backoff", async () => {
+        vi.useFakeTimers();
+        const request = vi
+            .fn()
+            .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+            .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+            .mockResolvedValueOnce(
+                new Response(new Uint8Array([1]), {
+                    headers: { "Content-Type": "image/png" },
+                }),
+            );
+        vi.stubGlobal("fetch", request);
+        const promise = fetchThumbnail(
+            "/thumbnail",
+            new AbortController().signal,
+        );
+        await vi.advanceTimersByTimeAsync(0);
+        expect(request).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(499);
+        expect(request).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(request).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(999);
+        expect(request).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(1);
+        await expect(promise).resolves.toBe("data:image/png;base64,AQ==");
+        expect(request).toHaveBeenCalledTimes(3);
+    });
+    it("stops retrying repeated 503 responses after the retry bound", async () => {
+        vi.useFakeTimers();
+        const request = vi.fn(async () => new Response(null, { status: 503 }));
+        vi.stubGlobal("fetch", request);
+        const promise = fetchThumbnail(
+            "/thumbnail",
+            new AbortController().signal,
+        );
+        await vi.runAllTimersAsync();
+        await expect(promise).resolves.toBeNull();
+        expect(request).toHaveBeenCalledTimes(THUMBNAIL_MAX_RETRIES + 1);
+    });
+    it("cancels a pending retry timer when the tile leaves the viewport", async () => {
+        vi.useFakeTimers();
+        const request = vi.fn(async () => new Response(null, { status: 503 }));
+        vi.stubGlobal("fetch", request);
+        const controller = new AbortController();
+        const promise = fetchThumbnail("/thumbnail", controller.signal);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(request).toHaveBeenCalledTimes(1);
+        controller.abort();
+        await expect(promise).rejects.toMatchObject({ name: "AbortError" });
+        await vi.runAllTimersAsync();
+        expect(request).toHaveBeenCalledTimes(1);
     });
     it("limits concurrency and cancels queued work before it sends anything", async () => {
         const releases: (() => void)[] = [];
