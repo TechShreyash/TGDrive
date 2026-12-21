@@ -15,7 +15,13 @@ from tgdrive.core.errors import (
     InvalidPathError,
     ValidationError,
 )
-from tgdrive.storage.file_parts import validate_parts, validate_poster, validate_sha256
+from tgdrive.storage.file_parts import (
+    validate_parts,
+    validate_poster,
+    validate_preview_failures,
+    validate_sha256,
+    validate_thumbnail,
+)
 
 SCHEMA_VERSION = 5
 ROOT_ID = "root"
@@ -177,6 +183,8 @@ class _FileNode:
     parts: list[dict[str, Any]] | None = None
     sha256: str | None = None
     poster: dict[str, Any] | None = None
+    thumbnail: dict[str, Any] | None = None
+    preview_failures: dict[str, str] | None = None
 
     def __post_init__(self) -> None:
         self.id = _validate_id(self.id)
@@ -197,6 +205,13 @@ class _FileNode:
         self.poster = validate_poster(
             self.poster, message_id=self.message_id, parts=self.parts
         )
+        self.thumbnail = validate_thumbnail(
+            self.thumbnail,
+            message_id=self.message_id,
+            parts=self.parts,
+            poster=self.poster,
+        )
+        self.preview_failures = validate_preview_failures(self.preview_failures)
 
 
 @dataclass(slots=True)
@@ -243,7 +258,14 @@ def _parse_one(data: object) -> tuple[_Node, dict[str, Any]]:
     }
     if item_type == "file":
         expected = common_keys | {"message_id", "size"}
-        optional = {"parts", "sha256", "starred", "poster"}
+        optional = {
+            "parts",
+            "sha256",
+            "starred",
+            "poster",
+            "thumbnail",
+            "preview_failures",
+        }
         if not expected <= set(data) or set(data) - expected - optional:
             raise ValidationError("file node has missing or unknown fields")
         if "parts" in data and not isinstance(data["parts"], list):
@@ -262,6 +284,8 @@ def _parse_one(data: object) -> tuple[_Node, dict[str, Any]]:
             parts=data.get("parts"),
             sha256=data.get("sha256"),
             poster=data.get("poster"),
+            thumbnail=data.get("thumbnail"),
+            preview_failures=data.get("preview_failures"),
         )
         return node, {}
     if item_type == "folder":

@@ -30,6 +30,7 @@ from tgdrive.media.posters import load_poster, poster_identity
 from tgdrive.media.thumbnail_worker import (
     AUDIO_FORMATS,
     IMAGE_CODECS,
+    IMAGE_FORMATS,
     VIDEO_FORMATS,
 )
 from tgdrive.media.thumbnails import ThumbnailBusy
@@ -175,7 +176,9 @@ class RebuildSource:
                 pool=self.owner.runtime().pool,
                 channel_id=self.owner.settings.storage_channel,
                 poster=poster,
-                directory=self.owner.settings.resolved_cache_dir / "posters",
+                directory=covers.preview_cache_dir(
+                    self.owner.settings.resolved_cache_dir
+                ),
                 authorize=self.authorize,
                 name=self.data["name"],
             )
@@ -263,7 +266,7 @@ class ThumbnailRebuild:
     def __init__(self, settings, runtime, thumbnails):
         self.settings, self.runtime, self.thumbnails = settings, runtime, thumbnails
         self.path = settings.resolved_data_dir / "thumbnail-rebuild.json"
-        self.directory = settings.resolved_cache_dir / "thumbnails"
+        self.directory = covers.preview_cache_dir(settings.resolved_cache_dir)
         self.staging = covers.CachedThumbnailRepair(
             self.directory,
             storage_settings=settings,
@@ -410,6 +413,7 @@ class ThumbnailRebuild:
         try:
             if (
                 suffix in IMAGE_CODECS
+                or suffix in IMAGE_FORMATS
                 or suffix in VIDEO_FORMATS
                 or suffix in AUDIO_FORMATS
             ):

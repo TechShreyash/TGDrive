@@ -8,7 +8,9 @@ from typing import Any
 from tgdrive.core.errors import ValidationError
 
 MAX_FILE_SIZE = (1 << 63) - 1
+MAX_THUMBNAIL_BYTES = 64 * 1024
 MAX_POSTER_BYTES = 1024 * 1024
+PREVIEW_FAILURE_KINDS = frozenset({"thumbnail", "poster", "storyboard"})
 _PART_KEYS = {"index", "offset", "size", "message_id", "sha256"}
 _OPTIONAL_KEYS = {"document_id", "nonce"}
 _SHA256 = re.compile(r"[0-9a-fA-F]{64}")
@@ -30,8 +32,16 @@ def validate_sha256(value: Any, *, optional: bool = True) -> str | None:
     return value.lower()
 
 
-def validate_poster(
-    value: Any, *, message_id: int, parts: list[dict[str, Any]] | None = None
+def _validate_sidecar(
+    name: str,
+    value: Any,
+    *,
+    max_bytes: int,
+    max_label: str,
+    message_id: int,
+    parts: list[dict[str, Any]] | None = None,
+    other_sidecars: list[dict[str, Any] | None]
+    | tuple[dict[str, Any] | None, ...] = (),
 ) -> dict[str, Any] | None:
     if value is None:
         return None
@@ -41,30 +51,88 @@ def validate_poster(
         or not required <= value.keys()
         or value.keys() - required - _OPTIONAL_KEYS
     ):
-        raise ValidationError("poster has missing or unknown fields")
+        raise ValidationError(f"{name} has missing or unknown fields")
     _validate_nonce(value)
     if (
         type(value["message_id"]) is not int
         or not 0 < value["message_id"] <= MAX_FILE_SIZE
         or type(value["size"]) is not int
-        or not 0 < value["size"] <= MAX_POSTER_BYTES
+        or not 0 < value["size"] <= max_bytes
     ):
         raise ValidationError(
-            "poster must have a positive message id and size up to 1 MiB"
+            f"{name} must have a positive message id and size up to {max_label}"
         )
     if value["message_id"] == message_id or any(
         value["message_id"] == part["message_id"] for part in parts or []
     ):
-        raise ValidationError("poster cannot reuse an original file message")
+        raise ValidationError(f"{name} cannot reuse an original file message")
+    if any(
+        sidecar is not None and value["message_id"] == sidecar.get("message_id")
+        for sidecar in other_sidecars
+    ):
+        raise ValidationError(f"{name} cannot reuse another preview message")
     if "document_id" in value and (
         type(value["document_id"]) is not int
         or value["document_id"] == 0
         or not -(1 << 63) <= value["document_id"] < (1 << 63)
     ):
         raise ValidationError(
-            "poster document_id must be a non-zero signed 64-bit integer"
+            f"{name} document_id must be a non-zero signed 64-bit integer"
         )
     return {**value, "sha256": validate_sha256(value["sha256"], optional=False)}
+
+
+def validate_poster(
+    value: Any,
+    *,
+    message_id: int,
+    parts: list[dict[str, Any]] | None = None,
+    thumbnail: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    return _validate_sidecar(
+        "poster",
+        value,
+        max_bytes=MAX_POSTER_BYTES,
+        max_label="1 MiB",
+        message_id=message_id,
+        parts=parts,
+        other_sidecars=[thumbnail],
+    )
+
+
+def validate_thumbnail(
+    value: Any,
+    *,
+    message_id: int,
+    parts: list[dict[str, Any]] | None = None,
+    poster: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    return _validate_sidecar(
+        "thumbnail",
+        value,
+        max_bytes=MAX_THUMBNAIL_BYTES,
+        max_label="64 KiB",
+        message_id=message_id,
+        parts=parts,
+        other_sidecars=[poster],
+    )
+
+
+def validate_preview_failures(value: Any) -> dict[str, str] | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict) or not value:
+        raise ValidationError("preview_failures must be a non-empty object")
+    if value.keys() - PREVIEW_FAILURE_KINDS:
+        raise ValidationError("preview_failures has unknown preview kind")
+    result: dict[str, str] = {}
+    for key, reason in value.items():
+        if not isinstance(reason, str) or not 0 < len(reason.strip()) <= 256:
+            raise ValidationError(
+                "preview_failures values must be non-empty strings up to 256 characters"
+            )
+        result[key] = reason.strip()
+    return result
 
 
 def validate_parts(parts: Any, *, size: int, message_id: int) -> list[dict[str, Any]]:

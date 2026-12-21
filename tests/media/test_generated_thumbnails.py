@@ -147,19 +147,40 @@ async def test_background_admission_waits_and_cancels_without_releasing_another_
                 await pending
 
 
-@pytest.mark.parametrize("raise_busy", [False, True])
-async def test_foreground_admission_retains_its_short_timeout(
-    tmp_path, monkeypatch, raise_busy
+async def test_foreground_admission_retains_timeout_only_when_raise_busy(
+    tmp_path, monkeypatch
 ):
     slot = asyncio.Semaphore(0)
     monkeypatch.setitem(covers._slots, asyncio.get_running_loop(), slot)
     monkeypatch.setattr(covers, "NATIVE_ADMISSION_SECONDS", 0.01)
-    if raise_busy:
-        with pytest.raises(covers.ThumbnailRendererBusy):
-            await generate(tmp_path / "cover.png", "cover.png", raise_busy=True)
-    else:
-        assert await generate(tmp_path / "cover.png", "cover.png") is None
+    with pytest.raises(covers.ThumbnailRendererBusy):
+        await generate(tmp_path / "cover.png", "cover.png", raise_busy=True)
     assert slot.locked()
+
+
+async def test_foreground_admission_waits_without_dropping_when_not_raise_busy(
+    tmp_path, monkeypatch
+):
+    if not shutil.which("ffmpeg"):
+        pytest.skip("native decoder unavailable")
+    path = tmp_path / "cover.png"
+    path.write_bytes(png())
+    slot = asyncio.Semaphore(0)
+    monkeypatch.setitem(covers._slots, asyncio.get_running_loop(), slot)
+    monkeypatch.setattr(covers, "NATIVE_ADMISSION_SECONDS", 0.01)
+    pending = asyncio.create_task(generate(path, path.name))
+    try:
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(asyncio.shield(pending), 0.05)
+        assert slot.locked()
+        slot.release()
+        cover = await asyncio.wait_for(pending, 5)
+        assert cover and cover.startswith(b"\xff\xd8\xff")
+    finally:
+        if not pending.done():
+            pending.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await pending
 
 
 async def test_native_uhd_hevc_mov_has_a_cover_with_bounded_worker_memory(tmp_path):
@@ -341,7 +362,7 @@ def test_disk_cover_cache_is_small_private_and_channel_scoped(tmp_path, monkeypa
     import tgdrive.media.generated_thumbnails as module
 
     cover = b"\xff\xd8\xff" + b"cover" * 100
-    monkeypatch.setattr(module, "MAX_ENTRIES", 2)
+    monkeypatch.setattr(module, "DISK_BYTES", len(cover) * 2 + 10)
     for message in [10, 11, 12]:
         save(tmp_path, -100, message, cover)
     assert len(list(tmp_path.glob("*.jpg"))) == 2

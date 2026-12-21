@@ -23,6 +23,11 @@ IMAGE_CODECS = {
     ".bmp": "bmp",
     ".tif": "tiff",
     ".tiff": "tiff",
+    ".svg": "librsvg",
+}
+IMAGE_FORMATS = {
+    ".heic": "mov",
+    ".heif": "mov",
 }
 VIDEO_FORMATS = {
     ".mp4": "mov",
@@ -180,7 +185,12 @@ def render(
             "-hide-annotations",
             str(path),
         ]
-    elif suffix in IMAGE_CODECS or suffix in VIDEO_FORMATS or suffix in AUDIO_FORMATS:
+    elif (
+        suffix in IMAGE_CODECS
+        or suffix in IMAGE_FORMATS
+        or suffix in VIDEO_FORMATS
+        or suffix in AUDIO_FORMATS
+    ):
         command = [
             "ffmpeg",
             "-hide_banner",
@@ -205,7 +215,7 @@ def render(
                 command += ["-pattern_type", "none"]
             command += ["-c:v", IMAGE_CODECS[suffix]]
         else:
-            command += ["-f", (VIDEO_FORMATS | AUDIO_FORMATS)[suffix]]
+            command += ["-f", (IMAGE_FORMATS | VIDEO_FORMATS | AUDIO_FORMATS)[suffix]]
             if suffix in VIDEO_FORMATS and suffix != ".avif":
                 command += [
                     "-ss",

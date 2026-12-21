@@ -9,6 +9,7 @@ import secrets
 import signal
 import stat
 import sys
+import threading
 import time
 import weakref
 from collections import OrderedDict
@@ -30,10 +31,12 @@ from tgdrive.storage.capacity import (
 )
 
 MAX_BYTES = 64 * 1024
-DISK_BYTES = 128 * 1024**2
-MAX_ENTRIES = 4096
+DISK_BYTES = 512 * 1024**2
+MAX_REPAIR_ATTEMPTS = 4096
 _slots = weakref.WeakKeyDictionary()
 _background_slots = weakref.WeakKeyDictionary()
+_lru_lock = threading.Lock()
+_last_lru_ns = 0
 PROJECT_ROOT = str(Path(__file__).resolve().parents[2])
 SUPPORTED = {
     ".mp3",
@@ -51,6 +54,9 @@ SUPPORTED = {
     ".bmp",
     ".tif",
     ".tiff",
+    ".svg",
+    ".heic",
+    ".heif",
     ".mp4",
     ".m4v",
     ".mov",
@@ -273,7 +279,7 @@ class CachedThumbnailRepair:
         def remember_failure():
             attempts[version.file_id] = version.revision
             attempts.move_to_end(version.file_id)
-            while len(attempts) > MAX_ENTRIES:
+            while len(attempts) > MAX_REPAIR_ATTEMPTS:
                 attempts.popitem(last=False)
 
         def native_started():
@@ -475,7 +481,7 @@ async def _generate(
     slots = _background_slots if background else _slots
     slot = slots.setdefault(asyncio.get_running_loop(), asyncio.Semaphore(1))
     try:
-        if background:
+        if background or not raise_busy:
             await slot.acquire()
         else:
             await asyncio.wait_for(slot.acquire(), timeout=NATIVE_ADMISSION_SECONDS)
@@ -551,6 +557,21 @@ async def _generate(
     return None
 
 
+def _touch_lru(path: Path) -> None:
+    """Advance the entry's mtime strictly so reads refresh LRU recency on disk."""
+    global _last_lru_ns
+    with _lru_lock:
+        now = max(time.time_ns(), _last_lru_ns + 1)
+        _last_lru_ns = now
+    with suppress(OSError):
+        os.utime(path, ns=(now, now))
+
+
+def preview_cache_dir(cache_dir: Path) -> Path:
+    """Unified 512 MiB disk LRU cache for Thumbnails, Posters, and Storyboards."""
+    return cache_dir / "previews"
+
+
 def location(directory: Path, channel: int, message: int, *, version=None) -> Path:
     value = f"{channel}:{message}"
     if version is not None:
@@ -568,11 +589,10 @@ def read(
             return None
         with path.open("rb") as source:
             data = source.read(maximum + 1)
-        return (
-            data
-            if 0 < len(data) <= maximum and data.startswith(b"\xff\xd8\xff")
-            else None
-        )
+        if 0 < len(data) <= maximum and data.startswith(b"\xff\xd8\xff"):
+            _touch_lru(path)
+            return data
+        return None
     except OSError:
         return None
 
@@ -592,9 +612,10 @@ def save(
 ) -> None:
     if not 0 < len(data) <= maximum or not data.startswith(b"\xff\xd8\xff"):
         return
+    target = location(directory, channel, message, version=version)
     try:
         write_checked_atomic(
-            location(directory, channel, message, version=version),
+            target,
             data,
             storage_settings=storage_settings,
             backing_capacity_dir=backing_capacity_dir,
@@ -604,17 +625,19 @@ def save(
         )
     except OSError:
         return
-    # Disposable cache: bounded independently of original media budgets.
+    _touch_lru(target)
+    # Unified 512 MiB disposable LRU cache across Thumbnails, Posters, and Storyboards.
     entries = []
     for path in directory.glob("*.jpg"):
         try:
             if len(path.stem) == 64 and not path.is_symlink():
-                entries.append((path.stat().st_mtime, path, path.stat().st_size))
+                info = path.stat()
+                entries.append((info.st_mtime_ns, path, info.st_size))
         except FileNotFoundError:
             continue
     total = sum(row[2] for row in entries)
-    for index, (_, path, size) in enumerate(sorted(entries)):
-        if total <= DISK_BYTES and len(entries) - index <= MAX_ENTRIES:
+    for _, path, size in sorted(entries):
+        if total <= DISK_BYTES:
             break
         with suppress(FileNotFoundError):
             path.unlink()

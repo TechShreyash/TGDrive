@@ -79,11 +79,13 @@ BOT_INTAKE_CLEANUP_PENDING = "Temporary plaintext cleanup is pending; review Tra
 
 
 def upload_effects(plan):
-    """Original messages and optional poster share upload retry/cleanup ownership."""
+    """Original messages and optional sidecars share retry/cleanup ownership."""
     if not isinstance(plan, dict) or not isinstance(plan.get("parts"), list):
         return []
-    poster = plan.get("poster")
-    return plan["parts"] + ([poster] if isinstance(poster, dict) else [])
+    sidecars = [
+        plan[key] for key in ("poster", "thumbnail") if isinstance(plan.get(key), dict)
+    ]
+    return plan["parts"] + sidecars
 
 
 # Backward-compatible aliases for callers importing transfer-task internals.

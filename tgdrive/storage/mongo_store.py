@@ -177,6 +177,8 @@ class MongoStore:
             "size": 1,
             "poster.message_id": 1,
             "poster.size": 1,
+            "thumbnail.message_id": 1,
+            "thumbnail.size": 1,
             "parts": {
                 "$map": {
                     "input": {
@@ -232,6 +234,13 @@ class MongoStore:
                     if poster := row.get("poster"):
                         add(
                             poster.get("message_id"), poster.get("size"), name, "poster"
+                        )
+                    if thumbnail := row.get("thumbnail"):
+                        add(
+                            thumbnail.get("message_id"),
+                            thumbnail.get("size"),
+                            name,
+                            "thumbnail",
                         )
             finally:
                 cursor.close()
@@ -644,6 +653,8 @@ class MongoStore:
         parts: list[dict[str, Any]] | None = None,
         sha256: str | None = None,
         poster: dict[str, Any] | None = None,
+        thumbnail: dict[str, Any] | None = None,
+        preview_failures: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         return self._tree.add_file(
             parent_path,
@@ -655,6 +666,8 @@ class MongoStore:
             parts=parts,
             sha256=sha256,
             poster=poster,
+            thumbnail=thumbnail,
+            preview_failures=preview_failures,
         )
 
     def create_folder(self, parent_path: str, name: str) -> dict[str, Any]:

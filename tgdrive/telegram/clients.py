@@ -139,7 +139,9 @@ class Client:
         session_string: str | None = None,
         updates: bool = False,
     ) -> None:
-        self._thumbnail_directory = settings.resolved_cache_dir / "thumbnails"
+        from tgdrive.media.generated_thumbnails import preview_cache_dir
+
+        self._thumbnail_directory = preview_cache_dir(settings.resolved_cache_dir)
         self._token = bot_token
         self._upload_pipeline = getattr(settings, "telegram_upload_pipeline", 4)
         self._media_scheduler = MediaScheduler(

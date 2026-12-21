@@ -26,7 +26,13 @@ from tgdrive.storage.store import (
     _validate_timestamp,
 )
 
-LIGHT_NODE_PROJECTION = {"parts": 0, "poster": 0, "tokens": 0}
+LIGHT_NODE_PROJECTION = {
+    "parts": 0,
+    "poster": 0,
+    "thumbnail": 0,
+    "preview_failures": 0,
+    "tokens": 0,
+}
 BATCH_SIZE = 1000
 RECORD_RETENTION = timedelta(days=7)
 # 255 characters, up to three case-folded characters each and JSON escapes.
@@ -187,7 +193,18 @@ class CatalogGraph:
                 "up.tokens": 0,
                 "up.parts": 0,
                 "up.poster": 0,
-                **({} if full else {"parts": 0, "poster": 0}),
+                "up.thumbnail": 0,
+                "up.preview_failures": 0,
+                **(
+                    {}
+                    if full
+                    else {
+                        "parts": 0,
+                        "poster": 0,
+                        "thumbnail": 0,
+                        "preview_failures": 0,
+                    }
+                ),
             }
         stages: list[dict[str, Any]] = [
             {"$match": match},
@@ -357,4 +374,8 @@ class CatalogGraph:
             result["parts"] = copy.deepcopy(node["parts"])
         if node.get("poster"):
             result["poster"] = copy.deepcopy(node["poster"])
+        if node.get("thumbnail"):
+            result["thumbnail"] = copy.deepcopy(node["thumbnail"])
+        if node.get("preview_failures"):
+            result["preview_failures"] = copy.deepcopy(node["preview_failures"])
         return result

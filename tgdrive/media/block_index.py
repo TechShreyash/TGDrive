@@ -110,6 +110,7 @@ class MediaBlockIndex:
                 if not isinstance(row.get("purpose"), str) or row["purpose"] not in {
                     "original",
                     "poster",
+                    "thumbnail",
                     "unknown",
                 }:
                     row["purpose"] = "unknown"
@@ -188,6 +189,7 @@ class MediaBlockIndex:
         if not isinstance(purpose, str) or purpose not in {
             "original",
             "poster",
+            "thumbnail",
             "unknown",
         }:
             raise ValueError("Invalid cached source purpose")

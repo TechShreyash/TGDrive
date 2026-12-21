@@ -273,8 +273,9 @@ def _node(db, row, budget):
     if row["kind"] == "file":
         messages = [row["message_id"]]
         messages.extend(part["message_id"] for part in row.get("parts") or [])
-        if row.get("poster"):
-            messages.append(row["poster"]["message_id"])
+        for key in ("poster", "thumbnail"):
+            if row.get(key):
+                messages.append(row[key]["message_id"])
         _write_many(
             db,
             "INSERT OR IGNORE INTO messages(node,message) VALUES(?,?)",
@@ -676,8 +677,9 @@ class StagedSnapshot:
             row["message_id"] = remap(row["message_id"])
             for part in row.get("parts") or []:
                 part["message_id"] = remap(part["message_id"])
-            if row.get("poster"):
-                row["poster"]["message_id"] = remap(row["poster"]["message_id"])
+            for key in ("poster", "thumbnail"):
+                if row.get(key):
+                    row[key]["message_id"] = remap(row[key]["message_id"])
         return row
 
     def nodes(self, channel=None):

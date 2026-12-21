@@ -27,7 +27,12 @@ from tgdrive.media.port import (
     TelegramFileNotFound,
     TelegramVariantNotFound,
 )
-from tgdrive.media.posters import load_poster, poster_identity
+from tgdrive.media.posters import (
+    load_poster,
+    load_thumbnail_document,
+    poster_identity,
+    thumbnail_identity,
+)
 from tgdrive.media.previews import describe_media, describe_preview
 from tgdrive.media.ranges import RangeNotSatisfiable, parse_byte_range
 from tgdrive.media.thumbnails import Thumbnail, ThumbnailBusy, load_thumbnail
@@ -106,6 +111,9 @@ class FileDeliveryHooks:
     describe_media: Callable[..., Awaitable[dict[str, object]]] = describe_media
     load_thumbnail: Callable[..., Awaitable[Thumbnail | None]] = load_thumbnail
     load_poster: Callable[..., Awaitable[Thumbnail | None]] = load_poster
+    load_thumbnail_document: Callable[..., Awaitable[Thumbnail | None]] = (
+        load_thumbnail_document
+    )
 
 
 def stored_file_identity(
@@ -404,6 +412,7 @@ def build_file_delivery_router(
                     for part in data.get("parts") or []
                 ),
                 poster_identity(data),
+                thumbnail_identity(data),
             )
 
         identity = cast(tuple[object, ...], file_identity(file_data))
@@ -427,58 +436,59 @@ def build_file_delivery_router(
         request.scope[FILE_DELIVERY_CHECK] = recheck
 
         async def load_cover() -> Thumbnail | None:
-            from tgdrive.media.generated_thumbnails import _owned_disk_call, read, save
-            from tgdrive.media.media_reader import media_capacity_options
+            from tgdrive.media.generated_thumbnails import preview_cache_dir, read
 
+            cache_dir = preview_cache_dir(settings.resolved_cache_dir)
+            legacy_dir = settings.resolved_cache_dir / "thumbnails"
+            thumb_doc = file_data.get("thumbnail")
+
+            # 1. Unified 512 MiB disk LRU cache.
+            if thumb_doc is not None:
+                content = await asyncio.to_thread(
+                    read, cache_dir, settings.storage_channel, thumb_doc["message_id"]
+                )
+                if content:
+                    return Thumbnail(content, "image/jpeg")
             content = await asyncio.to_thread(
                 read,
-                settings.resolved_cache_dir / "thumbnails",
+                cache_dir,
                 settings.storage_channel,
                 file_data["message_id"],
                 version=poster_identity(file_data),
             )
             if content:
                 return Thumbnail(content, "image/jpeg")
+
+            # 2. Stored Telegram Thumbnail document (zero live rendering).
             provider_error: ThumbnailBusy | None = None
-            if file_data.get("poster") is not None:
+            if thumb_doc is not None:
                 try:
-                    image = await resolved_hooks.load_poster(
+                    image = await resolved_hooks.load_thumbnail_document(
                         pool=pool,
                         channel_id=settings.storage_channel,
-                        poster=file_data["poster"],
-                        directory=settings.resolved_cache_dir / "posters",
+                        thumbnail=thumb_doc,
+                        directory=cache_dir,
                         authorize=recheck,
                         name=file_data["name"],
                     )
                     if image is not None:
-                        content = await app.state.thumbnail_repair.render_image(
-                            image.content, authorize=recheck
-                        )
-                        if content:
-                            await recheck()
-                            await _owned_disk_call(
-                                save,
-                                settings.resolved_cache_dir / "thumbnails",
-                                settings.storage_channel,
-                                file_data["message_id"],
-                                content,
-                                version=poster_identity(file_data),
-                                **media_capacity_options(app.state.runtime.pool),
-                            )
-                            await recheck()
-                            return Thumbnail(content, "image/jpeg")
+                        return image
                 except ThumbnailBusy as exc:
                     provider_error = exc
-                # Preserve older upload/native covers as a fallback, separately
-                # from a cover verified against this exact poster identity.
+
+            # 3. Legacy local cache (read-only fallback for pre-v2.3 files).
+            for legacy_version in (poster_identity(file_data), None):
                 content = await asyncio.to_thread(
                     read,
-                    settings.resolved_cache_dir / "thumbnails",
+                    legacy_dir,
                     settings.storage_channel,
                     file_data["message_id"],
+                    version=legacy_version,
                 )
                 if content:
                     return Thumbnail(content, "image/jpeg")
+
+            # 4. Native Telegram thumbnail.
             try:
                 provider = await resolved_hooks.load_thumbnail(
                     pool=pool,
@@ -489,18 +499,10 @@ def build_file_delivery_router(
                     return provider
             except ThumbnailBusy as exc:
                 provider_error = exc
-            if cache is not None:
-                content = await app.state.thumbnail_repair.get(
-                    cache,
-                    source=source,
-                    name=file_data["name"],
-                    version=version,
-                    authorize=recheck,
-                )
-                if content:
-                    return Thumbnail(content, "image/jpeg")
+
             if provider_error is not None:
                 raise provider_error
+            # 5. 204 (icon fallback).
             return None
 
         try:
@@ -566,11 +568,13 @@ def build_file_delivery_router(
         )
 
         async def load() -> Thumbnail | None:
+            from tgdrive.media.generated_thumbnails import preview_cache_dir
+
             return await resolved_hooks.load_poster(
                 pool=context.runtime(request).pool,
                 channel_id=settings.storage_channel,
                 poster=poster,
-                directory=settings.resolved_cache_dir / "posters",
+                directory=preview_cache_dir(settings.resolved_cache_dir),
                 authorize=authorize,
                 name=file_data["name"],
             )

@@ -20,7 +20,9 @@ from tgdrive.core.concurrency import await_owned
 from tgdrive.media.port import MediaQueueFull
 from tgdrive.storage.file_parts import (
     MAX_POSTER_BYTES,
+    MAX_THUMBNAIL_BYTES,
     validate_parts,
+    validate_preview_failures,
     validate_sha256,
 )
 from tgdrive.telegram.client_pool import ClientPoolNotRunning, NoClientAvailable
@@ -184,22 +186,31 @@ def _validate_plan(plan: Any, size: int, checksum: Any) -> None:
     except ValueError as exc:
         raise TransferError("The multipart checksum is missing") from exc
     random_ids = set()
-    poster = plan.get("poster")
-    if poster is not None:
-        if (
-            not isinstance(poster, dict)
-            or type(poster.get("index")) is not int
-            or type(poster.get("offset")) is not int
-            or poster.get("index") != -1
-            or poster.get("offset") != 0
-            or type(poster.get("size")) is not int
-            or not 0 < poster["size"] <= MAX_POSTER_BYTES
-        ):
-            raise TransferError("The poster journal is invalid")
+    for name, expected_index, max_bytes in (
+        ("poster", -1, MAX_POSTER_BYTES),
+        ("thumbnail", -2, MAX_THUMBNAIL_BYTES),
+    ):
+        sidecar = plan.get(name)
+        if sidecar is not None:
+            if (
+                not isinstance(sidecar, dict)
+                or type(sidecar.get("index")) is not int
+                or type(sidecar.get("offset")) is not int
+                or sidecar.get("index") != expected_index
+                or sidecar.get("offset") != 0
+                or type(sidecar.get("size")) is not int
+                or not 0 < sidecar["size"] <= max_bytes
+            ):
+                raise TransferError(f"The {name} journal is invalid")
+            try:
+                validate_sha256(sidecar.get("sha256"), optional=False)
+            except ValueError as exc:
+                raise TransferError(f"The {name} checksum is invalid") from exc
+    if "preview_failures" in plan:
         try:
-            validate_sha256(poster.get("sha256"), optional=False)
+            validate_preview_failures(plan["preview_failures"])
         except ValueError as exc:
-            raise TransferError("The poster checksum is invalid") from exc
+            raise TransferError("The preview failure journal is invalid") from exc
     for part in upload_effects(plan):
         if (
             type(part.get("random_id")) is not int
@@ -296,51 +307,65 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
         thumbnail_path, poster_path = upload_image_paths(local_path)
         from tgdrive.media.generated_thumbnails import (
             MAX_BYTES,
+            SUPPORTED,
             _owned_disk_call,
+            generate,
             generate_video_images,
+            preview_cache_dir,
+            save,
         )
         from tgdrive.media.thumbnail_worker import VIDEO_FORMATS
 
-        if (
-            not plan.get("images_generated")
-            and Path(file_name).suffix.lower() in VIDEO_FORMATS
-            and Path(file_name).suffix.lower() != ".avif"
-        ):
-            thumbnail, poster_bytes = await generate_video_images(local_path, file_name)
-            try:
-                if thumbnail:
-                    await _owned_disk_call(
-                        _stage_image,
-                        thumbnail_path,
-                        thumbnail,
-                        settings=manager.settings,
-                        outstanding_bytes=staging_usage(manager)[1],
+        suffix = Path(file_name).suffix.lower()
+        is_video = suffix in VIDEO_FORMATS and suffix != ".avif"
+        needs_previews = (
+            suffix in SUPPORTED
+            and not plan.get("images_generated")
+            and not plan.get("preview_failures")
+            and not plan.get("thumbnail")
+            and (not is_video or not plan.get("poster"))
+        )
+
+        def _make_sidecar_plan(index: int, content: bytes) -> dict[str, Any]:
+            return dict(
+                index=index,
+                offset=0,
+                size=len(content),
+                sha256=hashlib.sha256(content).hexdigest(),
+                nonce=encryption.new_nonce(),
+                random_id=secrets.randbits(63),
+                sender=None,
+                send_started=False,
+                message_id=None,
+                confirmed=False,
+            )
+
+        async def _generate_previews() -> tuple[
+            bytes | None, bytes | None, dict[str, str]
+        ]:
+            thumbnail_bytes: bytes | None = None
+            poster_bytes: bytes | None = None
+            for _attempt in range(2):
+                if is_video:
+                    thumb, poster_out = await generate_video_images(
+                        local_path, file_name, background=True
                     )
-                if poster_bytes:
-                    await _owned_disk_call(
-                        _stage_image,
-                        poster_path,
-                        poster_bytes,
-                        settings=manager.settings,
-                        outstanding_bytes=staging_usage(manager)[1],
-                    )
-                    plan["poster"] = dict(
-                        index=-1,
-                        offset=0,
-                        size=len(poster_bytes),
-                        sha256=hashlib.sha256(poster_bytes).hexdigest(),
-                        nonce=encryption.new_nonce(),
-                        random_id=secrets.randbits(63),
-                        sender=None,
-                        send_started=False,
-                        message_id=None,
-                        confirmed=False,
-                    )
-            except OSError, StorageUnavailable:
-                pass  # Optional image staging must not fail the original upload.
-            plan["images_generated"] = True
-            await persist()
-        thumbnail = await _owned_disk_call(_read_image, thumbnail_path, MAX_BYTES)
+                    thumbnail_bytes = thumbnail_bytes or thumb
+                    poster_bytes = poster_bytes or poster_out
+                    if thumbnail_bytes and poster_bytes:
+                        break
+                else:
+                    thumb = await generate(local_path, file_name, background=True)
+                    thumbnail_bytes = thumbnail_bytes or thumb
+                    if thumbnail_bytes:
+                        break
+            failures: dict[str, str] = {}
+            if not thumbnail_bytes:
+                failures["thumbnail"] = "generation_failed"
+            if is_video and not poster_bytes:
+                failures["poster"] = "generation_failed"
+            return thumbnail_bytes, poster_bytes, failures
+
         # Restore persisted provider cooldowns before scheduling any new media effect.
         for part in upload_effects(plan):
             if part.get("sender") and part.get("retry_at", 0) > time.time():
@@ -393,7 +418,9 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
             if record.context is not context:
                 raise TransferError("The upload journal changed; retry the transfer")
 
-        async def upload_part(part, *, sidecar=False):
+        async def upload_part(
+            part, *, sidecar=False, sidecar_path=None, sidecar_name=""
+        ):
             cancelling = record.cancel_event.is_set() or context.get("cancel_requested")
             if part.get("confirmed") or (cancelling and part.get("deleted")):
                 return
@@ -473,7 +500,7 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
                                 await report()
 
                             name = (
-                                "tgdrive-poster.jpg"
+                                sidecar_name or "tgdrive-poster.jpg"
                                 if sidecar
                                 else (
                                     file_name
@@ -487,18 +514,12 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
                             )
                             image_options = {}
                             if getattr(client, "supports_generated_thumbnails", False):
-                                if sidecar:
-                                    image_options["generate_thumbnail"] = False
-                                elif part["index"] == 0:
+                                image_options["generate_thumbnail"] = False
+                                if not sidecar and part["index"] == 0:
                                     image_options["preview_name"] = file_name
-                                    if plan.get("images_generated"):
-                                        image_options.update(
-                                            thumbnail=thumbnail,
-                                            generate_thumbnail=False,
-                                        )
                             message = await client.send_staged(
                                 manager.settings.storage_channel,
-                                poster_path if sidecar else local_path,
+                                sidecar_path if sidecar else local_path,
                                 file_name=name,
                                 random_id=part["random_id"],
                                 progress=progress,
@@ -612,6 +633,9 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
                 cursor += 1
                 await upload_part(part)
 
+        preview_task = (
+            asyncio.create_task(_generate_previews()) if needs_previews else None
+        )
         workers = set()
         all_workers = set()
         try:
@@ -633,16 +657,69 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
                 for task in done:
                     task.result()
         except BaseException:
+            if preview_task is not None:
+                preview_task.cancel()
+                await asyncio.gather(preview_task, return_exceptions=True)
             for task in all_workers:
                 task.cancel()
             await asyncio.gather(*all_workers, return_exceptions=True)
             raise
+        if preview_task is not None:
+            try:
+                thumbnail_bytes, poster_bytes, failures = await preview_task
+            except Exception:
+                thumbnail_bytes = None
+                poster_bytes = None
+                failures = {"thumbnail": "generation_failed"}
+                if is_video:
+                    failures["poster"] = "generation_failed"
+            generated_any = False
+            try:
+                if thumbnail_bytes:
+                    await _owned_disk_call(
+                        _stage_image,
+                        thumbnail_path,
+                        thumbnail_bytes,
+                        settings=manager.settings,
+                        outstanding_bytes=staging_usage(manager)[1],
+                    )
+                    plan["thumbnail"] = _make_sidecar_plan(-2, thumbnail_bytes)
+                    generated_any = True
+                if poster_bytes:
+                    await _owned_disk_call(
+                        _stage_image,
+                        poster_path,
+                        poster_bytes,
+                        settings=manager.settings,
+                        outstanding_bytes=staging_usage(manager)[1],
+                    )
+                    plan["poster"] = _make_sidecar_plan(-1, poster_bytes)
+                    generated_any = True
+            except OSError, StorageUnavailable:
+                pass  # Optional image staging must not fail the original upload.
+            if generated_any:
+                plan["images_generated"] = True
+            if failures:
+                plan["preview_failures"] = failures
+            await persist()
         destination = await manager._check_destination_or_cancel(record, destination)
-        poster = plan.get("poster")
-        if poster:
+        sidecar_results: dict[str, dict[str, Any]] = {}
+        failures_map: dict[str, str] = dict(plan.get("preview_failures") or {})
+        for kind, sidecar_path, sidecar_name in (
+            ("thumbnail", thumbnail_path, "tgdrive-thumbnail.jpg"),
+            ("poster", poster_path, "tgdrive-poster.jpg"),
+        ):
+            sidecar = plan.get(kind)
+            if not sidecar:
+                continue
             try:
                 async with payload_timeout(15):
-                    await upload_part(poster, sidecar=True)
+                    await upload_part(
+                        sidecar,
+                        sidecar=True,
+                        sidecar_path=sidecar_path,
+                        sidecar_name=sidecar_name,
+                    )
             except (
                 OSError,
                 RPCError,
@@ -650,11 +727,15 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
                 TelegramConnectionError,
                 ValueError,
             ):
-                if poster.get("send_started"):
+                if sidecar.get("send_started"):
                     raise
-                plan.pop("poster", None)
+                plan.pop(kind, None)
+                failures_map[kind] = "upload_failed"
+                plan["preview_failures"] = failures_map
                 await persist()
-                poster = None
+                continue
+            if sidecar.get("confirmed"):
+                sidecar_results[kind] = sidecar
         if record.cancel_event.is_set() or context.get("cancel_requested"):
             await _cleanup_parts(manager, record, upload_effects(plan))
             cleanup = True
@@ -677,6 +758,16 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
             }
             for p in parts
         ]
+        sidecar_fields = {
+            kind: {
+                key: doc[key]
+                for key in ("message_id", "size", "sha256", "document_id", "nonce")
+                if key in doc
+            }
+            for kind, doc in sidecar_results.items()
+        }
+        if failures_map:
+            sidecar_fields["preview_failures"] = failures_map
         # No await between catalog commit and its durable recovery marker.
         await asyncio.to_thread(
             manager.store.add_file,
@@ -688,41 +779,31 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
             keep_both=True,
             parts=manifest,
             sha256=context["sha256"],
-            **(
-                {
-                    "poster": {
-                        key: poster[key]
-                        for key in (
-                            "message_id",
-                            "size",
-                            "sha256",
-                            "document_id",
-                            "nonce",
-                        )
-                        if key in poster
-                    }
-                }
-                if poster and poster.get("confirmed")
-                else {}
-            ),
+            **sidecar_fields,
         )
         context["remote_message_id"] = manifest[0]["message_id"]
         context["metadata_committed"] = True
         context["catalog_revision"] = manager.store.revision
         await persist()
-        if poster and poster.get("confirmed"):
-            from tgdrive.media.generated_thumbnails import save
-
-            content = await _owned_disk_call(_read_image, poster_path, MAX_POSTER_BYTES)
+        cache_dir = preview_cache_dir(manager.settings.resolved_cache_dir)
+        for kind, sidecar_path, maximum in (
+            ("thumbnail", thumbnail_path, MAX_BYTES),
+            ("poster", poster_path, MAX_POSTER_BYTES),
+        ):
+            doc = sidecar_results.get(kind)
+            if not doc:
+                continue
+            content = await _owned_disk_call(_read_image, sidecar_path, maximum)
             if content:
                 with suppress(OSError):
                     await _owned_disk_call(
                         save,
-                        manager.settings.resolved_cache_dir / "posters",
+                        cache_dir,
                         manager.settings.storage_channel,
-                        poster["message_id"],
+                        doc["message_id"],
                         content,
-                        maximum=MAX_POSTER_BYTES,
+                        maximum=maximum,
+                        storage_settings=manager.settings,
                     )
         await manager._protect_committed_upload(record, size)
         cleanup = True

@@ -42,23 +42,12 @@ def test_repaired_thumbnail_reuses_payload_but_rechecks_access(app_client):
     client.post("/api/logout")
     params = {"path": path, "auth": token}
     response = client.get("/api/v1/thumbnail", params=params)
-    assert response.status_code == 200
-    assert response.content == COVER
-    assert response.headers["cache-control"] == "private, no-cache"
-    assert len(calls) == 1
-    assert calls[0]["message_id"] == 123
-    conditional = {"If-None-Match": response.headers["etag"]}
-    assert (
-        client.get("/api/v1/thumbnail", params=params, headers=conditional).status_code
-        == 304
-    )
-    assert len(calls) == account.reads == 1
+    assert response.status_code == 204
+    assert calls == []
+    assert account.reads == 1
     store.revoke_share(path)
-    assert (
-        client.get("/api/v1/thumbnail", params=params, headers=conditional).status_code
-        == 403
-    )
-    assert len(calls) == account.reads == 1
+    assert client.get("/api/v1/thumbnail", params=params).status_code == 403
+    assert calls == []
 
 
 def test_all_thumbnail_catalog_rechecks_run_off_the_event_loop(app_client, monkeypatch):
@@ -76,10 +65,11 @@ def test_all_thumbnail_catalog_rechecks_run_off_the_event_loop(app_client, monke
         return original(path, **kwargs)
 
     monkeypatch.setattr(store, "get_file", get_file)
-    install_repair(client, pool)
+    calls = install_repair(client, pool)
     login(client)
-    assert client.get("/api/v1/thumbnail", params={"path": path}).status_code == 200
-    assert len(checks) >= 3
+    assert client.get("/api/v1/thumbnail", params={"path": path}).status_code == 204
+    assert calls == []
+    assert len(checks) >= 2
 
 
 @pytest.mark.parametrize("change", ["revoke", "replace"])
@@ -107,6 +97,5 @@ def test_repair_cannot_return_bytes_after_access_or_source_changes(
     monkeypatch.setattr(store, "get_file", file_data)
     calls = install_repair(client, pool, before_return=change_during_repair)
     response = client.get("/api/v1/thumbnail", params={"path": path, "auth": token})
-    assert response.status_code == (403 if change == "revoke" else 409)
-    assert response.content != COVER
-    assert len(calls) == 1
+    assert response.status_code == 204
+    assert calls == []

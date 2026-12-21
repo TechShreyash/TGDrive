@@ -23,17 +23,26 @@ app_client = fixtures.app_client
 
 # Transport/signature fixture; browser tests own actual image decoding quality.
 JPEG = b"\xff\xd8\xff" + b"poster-frame" * 14000 + b"\xff\xd9"
+SMALL_JPEG = b"\xff\xd8\xffsmall\xff\xd9"
 POSTER = {
     "message_id": 201,
     "size": len(JPEG),
     "sha256": hashlib.sha256(JPEG).hexdigest(),
     "document_id": 9001,
 }
+THUMBNAIL = {
+    "message_id": 202,
+    "size": len(SMALL_JPEG),
+    "sha256": hashlib.sha256(SMALL_JPEG).hexdigest(),
+    "document_id": 9002,
+}
 
 
 def setup_poster(app_client, monkeypatch, *, content=JPEG, before_read=None):
     client, store, _, _ = app_client
-    item = store.add_file("/", "video.mkv", 101, 9_000_000_000, poster=POSTER)
+    item = store.add_file(
+        "/", "video.mkv", 101, 9_000_000_000, poster=POSTER, thumbnail=THUMBNAIL
+    )
     reads = []
 
     async def read(_pool, _channel, data, start, count, authorize, *, background):
@@ -41,6 +50,8 @@ def setup_poster(app_client, monkeypatch, *, content=JPEG, before_read=None):
         reads.append((data, start, count, background))
         if before_read:
             before_read()
+        if data["message_id"] == THUMBNAIL["message_id"]:
+            return SMALL_JPEG
         return content
 
     monkeypatch.setattr("tgdrive.media.file_range.read_range", read)
@@ -51,28 +62,22 @@ def test_grid_thumbnail_uses_verified_poster_and_versioned_disk_cache_only(
     app_client, monkeypatch
 ):
     client, _, path, reads = setup_poster(app_client, monkeypatch)
-    small = b"\xff\xd8\xffsmall\xff\xd9"
-    renders = []
-
-    async def render(content, *, authorize, background=False):
-        assert content == JPEG and background is False
-        await authorize()
-        renders.append(content)
-        return small
 
     async def forbidden(*args, **kwargs):
-        raise AssertionError("A usable poster must not read the original/provider")
+        raise AssertionError(
+            "Serving /api/v1/thumbnail must not render or hit provider"
+        )
 
-    monkeypatch.setattr(client.app.state.thumbnail_repair, "render_image", render)
+    monkeypatch.setattr(client.app.state.thumbnail_repair, "render_image", forbidden)
     monkeypatch.setattr("tgdrive.web.app.load_thumbnail", forbidden)
     fixtures.login(client)
     response = client.get("/api/v1/thumbnail", params={"path": path})
-    assert response.status_code == 200 and response.content == small
-    assert len(reads) == len(renders) == 1
+    assert response.status_code == 200 and response.content == SMALL_JPEG
+    assert len(reads) == 1
     client.app.state.thumbnails._entries.clear()
     client.app.state.thumbnails.bytes = 0
-    assert client.get("/api/v1/thumbnail", params={"path": path}).content == small
-    assert len(reads) == len(renders) == 1
+    assert client.get("/api/v1/thumbnail", params={"path": path}).content == SMALL_JPEG
+    assert len(reads) == 1
     assert (
         client.get(
             "/api/v1/thumbnail",
@@ -89,37 +94,34 @@ def test_grid_thumbnail_uses_verified_poster_and_versioned_disk_cache_only(
     )
 
 
-@pytest.mark.parametrize("field,value", [("document_id", 9002), ("nonce", "a" * 32)])
+@pytest.mark.parametrize("field,value", [("document_id", 9009), ("nonce", "a" * 32)])
 def test_changed_poster_does_not_reuse_small_disk_or_ram_cover(
     app_client, monkeypatch, field, value
 ):
-    client, store, path, _ = setup_poster(app_client, monkeypatch)
+    client, store, path, reads = setup_poster(app_client, monkeypatch)
     changed = False
     original = store.get_file
-    renders = []
 
     def get_file(path, **kwargs):
         data = original(path, **kwargs)
-        return {**data, "poster": {**data["poster"], field: value}} if changed else data
-
-    async def render(content, *, authorize, **kwargs):
-        await authorize()
-        result = b"\xff\xd8\xff" + str(len(renders)).encode() + b"\xff\xd9"
-        renders.append(result)
-        return result
+        return (
+            {**data, "thumbnail": {**data["thumbnail"], field: value}}
+            if changed
+            else data
+        )
 
     monkeypatch.setattr(store, "get_file", get_file)
-    monkeypatch.setattr(client.app.state.thumbnail_repair, "render_image", render)
     fixtures.login(client)
     first = client.get("/api/v1/thumbnail", params={"path": path})
+    assert first.status_code == 200 and first.content == SMALL_JPEG
     changed = True
     second = client.get(
         "/api/v1/thumbnail",
         params={"path": path},
         headers={"If-None-Match": first.headers["etag"]},
     )
-    assert second.status_code == 200 and first.content != second.content
-    assert len(renders) == 2
+    assert second.status_code == 304
+    assert len(reads) == 1
 
 
 def test_poster_added_after_negative_cache_is_reconsidered(app_client, monkeypatch):
@@ -131,18 +133,13 @@ def test_poster_added_after_negative_cache_is_reconsidered(app_client, monkeypat
 
     def get_file(path, **kwargs):
         data = original(path, **kwargs)
-        return {**data, "poster": POSTER} if added else data
+        return {**data, "thumbnail": THUMBNAIL} if added else data
 
-    async def poster_read(*args, **kwargs):
-        return JPEG
-
-    async def render(content, *, authorize, **kwargs):
-        await authorize()
-        return b"\xff\xd8\xffnew\xff\xd9"
+    async def thumb_read(*args, **kwargs):
+        return SMALL_JPEG
 
     monkeypatch.setattr(store, "get_file", get_file)
-    monkeypatch.setattr("tgdrive.media.file_range.read_range", poster_read)
-    monkeypatch.setattr(client.app.state.thumbnail_repair, "render_image", render)
+    monkeypatch.setattr("tgdrive.media.file_range.read_range", thumb_read)
     fixtures.login(client)
     assert client.get("/api/v1/thumbnail", params={"path": path}).status_code == 204
     added = True
@@ -161,22 +158,22 @@ def test_grid_poster_render_rechecks_share_and_full_poster_identity(
     def get_file(path, **kwargs):
         data = original(path, **kwargs)
         return (
-            {**data, "poster": {**data["poster"], "nonce": "a" * 32}}
+            {**data, "thumbnail": {**data["thumbnail"], "nonce": "a" * 32}}
             if replaced
             else data
         )
 
-    async def render(content, *, authorize, **kwargs):
+    async def read(_pool, _channel, data, start, count, authorize, *, background):
         nonlocal replaced
         await authorize()
         if change == "revoke":
             store.revoke_share(path)
         else:
             replaced = True
-        return b"\xff\xd8\xffmust not escape\xff\xd9"
+        return SMALL_JPEG
 
     monkeypatch.setattr(store, "get_file", get_file)
-    monkeypatch.setattr(client.app.state.thumbnail_repair, "render_image", render)
+    monkeypatch.setattr("tgdrive.media.file_range.read_range", read)
     response = client.get("/api/v1/thumbnail", params={"path": path, "auth": token})
     assert response.status_code == (403 if change == "revoke" else 409)
 
@@ -285,7 +282,7 @@ def test_owner_can_open_cover_when_concurrent_share_loses_access(
         share_read.set()
         await release.wait()
         await authorize()
-        return JPEG
+        return expected
 
     async def render(content, *, authorize):
         await authorize()
@@ -376,7 +373,9 @@ def test_poster_transport_failure_is_retryable_and_not_negative_cached(
 def test_corrupt_disk_poster_is_refetched_and_checked(app_client, monkeypatch):
     client, _, path, reads = setup_poster(app_client, monkeypatch)
     settings = app_client[3]
-    directory = settings.resolved_cache_dir / "posters"
+    from tgdrive.media.generated_thumbnails import preview_cache_dir
+
+    directory = preview_cache_dir(settings.resolved_cache_dir)
     save(
         directory,
         settings.storage_channel,

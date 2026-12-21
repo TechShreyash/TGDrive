@@ -764,8 +764,9 @@ def _database_nodes(rows):
             for field in ("video_progress", "pdf_progress"):
                 if field in row:
                     values[field] = row[field]
-            if row.get("poster") is not None:
-                values["poster"] = row["poster"]
+            for key in ("poster", "thumbnail", "preview_failures"):
+                if row.get(key) is not None:
+                    values[key] = row[key]
         values["part_count"] = len(values.get("parts") or [None])
         yield PortableCatalog.node_document(
             row["_id"], row["parent_id"], row["name"], row["kind"], **values

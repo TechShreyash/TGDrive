@@ -21,6 +21,8 @@ def node_messages(row):
     messages.update(part["message_id"] for part in row.get("parts") or ())
     if row.get("poster"):
         messages.add(row["poster"]["message_id"])
+    if row.get("thumbnail"):
+        messages.add(row["thumbnail"]["message_id"])
     return messages
 
 

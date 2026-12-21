@@ -342,7 +342,10 @@ def create_app(
     app.state.thumbnails = ThumbnailCache()
     app.state.posters = ThumbnailCache(max_image_bytes=MAX_POSTER_BYTES)
     app.state.zip_preview = ZipPreviewState()
-    from tgdrive.media.generated_thumbnails import CachedThumbnailRepair
+    from tgdrive.media.generated_thumbnails import (
+        CachedThumbnailRepair,
+        preview_cache_dir,
+    )
 
     def remaining_staging_bytes() -> int:
         current_runtime = app.state.runtime
@@ -350,7 +353,7 @@ def create_app(
         return cast(int, remaining()) if callable(remaining) else 0
 
     app.state.thumbnail_repair = CachedThumbnailRepair(
-        settings.resolved_cache_dir / "thumbnails",
+        preview_cache_dir(settings.resolved_cache_dir),
         storage_settings=settings,
         remaining_staging_bytes=remaining_staging_bytes,
     )

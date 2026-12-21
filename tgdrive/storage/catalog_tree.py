@@ -35,7 +35,13 @@ from tgdrive.storage.catalog_common import (
 )
 from tgdrive.storage.catalog_session import CatalogSession
 from tgdrive.storage.demo_files import DEMO_FILES_ID, DEMO_FILES_NAME
-from tgdrive.storage.file_parts import validate_parts, validate_poster, validate_sha256
+from tgdrive.storage.file_parts import (
+    validate_parts,
+    validate_poster,
+    validate_preview_failures,
+    validate_sha256,
+    validate_thumbnail,
+)
 from tgdrive.storage.portable_catalog import PortableCatalog
 from tgdrive.storage.store import (
     MAX_NAME_LENGTH,
@@ -299,6 +305,8 @@ class CatalogTreeDomain:
         parts: list[dict[str, Any]] | None = None,
         sha256: str | None = None,
         poster: dict[str, Any] | None = None,
+        thumbnail: dict[str, Any] | None = None,
+        preview_failures: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         if type(keep_both) is not bool:
             raise ValidationError("keep_both must be a boolean")
@@ -308,6 +316,10 @@ class CatalogTreeDomain:
         if parts is not None:
             parts = validate_parts(parts, size=size, message_id=message_id)
         poster = validate_poster(poster, message_id=message_id, parts=parts)
+        thumbnail = validate_thumbnail(
+            thumbnail, message_id=message_id, parts=parts, poster=poster
+        )
+        preview_failures = validate_preview_failures(preview_failures)
         return self._add_node(
             parent_path,
             name,
@@ -318,6 +330,8 @@ class CatalogTreeDomain:
             parts,
             sha256,
             poster,
+            thumbnail,
+            preview_failures,
         )
 
     def create_folder(self, parent_path: str, name: str) -> dict[str, Any]:
@@ -334,6 +348,8 @@ class CatalogTreeDomain:
         parts: list[dict[str, Any]] | None = None,
         sha256: str | None = None,
         poster: dict[str, Any] | None = None,
+        thumbnail: dict[str, Any] | None = None,
+        preview_failures: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         name = _normalize_name(name)
         if operation_id is not None:
@@ -356,6 +372,8 @@ class CatalogTreeDomain:
                         or result.get("parts") != parts
                         or result.get("sha256") != sha256
                         or result.get("poster") != poster
+                        or result.get("thumbnail") != thumbnail
+                        or result.get("preview_failures") != preview_failures
                     ):
                         raise ValidationError(
                             "Operation already committed different media"
@@ -386,6 +404,10 @@ class CatalogTreeDomain:
                 row["parts"] = copy.deepcopy(parts)
             if poster:
                 row["poster"] = copy.deepcopy(poster)
+            if thumbnail:
+                row["thumbnail"] = copy.deepcopy(thumbnail)
+            if preview_failures:
+                row["preview_failures"] = copy.deepcopy(preview_failures)
             if kind == "file":
                 row["active_at"] = activity_now()  # Shows in Recent.
             self._session.db.nodes.insert_one(row, session=self._session.session)

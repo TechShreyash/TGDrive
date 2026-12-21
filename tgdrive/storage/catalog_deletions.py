@@ -59,7 +59,14 @@ class CatalogDeletionDomain:
             (root,) if root["kind"] == "file" else (),
             self._graph.walk(
                 identity,
-                {"_id": 1, "kind": 1, "message_id": 1, "parts": 1, "poster": 1},
+                {
+                    "_id": 1,
+                    "kind": 1,
+                    "message_id": 1,
+                    "parts": 1,
+                    "poster": 1,
+                    "thumbnail": 1,
+                },
             ),
         )
         for row in rows:
@@ -310,6 +317,7 @@ class CatalogDeletionDomain:
                             "message_id": 1,
                             "parts": 1,
                             "poster": 1,
+                            "thumbnail": 1,
                         }
                         plan = scratch.enter_context(
                             deletion_plan(

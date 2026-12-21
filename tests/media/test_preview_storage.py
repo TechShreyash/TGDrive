@@ -1,0 +1,212 @@
+"""Deterministic tests for Ticket #125 preview storage, LRU cache, and decoders."""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from tgdrive.core.errors import ValidationError
+from tgdrive.media import generated_thumbnails as covers
+from tgdrive.media.thumbnail_worker import render
+from tgdrive.storage.file_parts import (
+    MAX_POSTER_BYTES,
+    MAX_THUMBNAIL_BYTES,
+    validate_poster,
+    validate_preview_failures,
+    validate_thumbnail,
+)
+from tgdrive.transfers.manager import TransferError
+from tgdrive.transfers.multipart_transfer import _validate_plan
+from tgdrive.transfers.tasks import upload_effects
+
+_SHA_A = "a" * 64
+_SHA_B = "b" * 64
+
+
+def _jpeg(payload: bytes) -> bytes:
+    return b"\xff\xd8\xff\xe0" + payload + b"\xff\xd9"
+
+
+def test_unified_disk_cache_is_512_mib_and_lru_evicts_least_recently_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert covers.DISK_BYTES == 512 * 1024**2
+    cache_dir = covers.preview_cache_dir(tmp_path)
+    assert cache_dir == tmp_path / "previews"
+
+    first = _jpeg(b"1" * 400)
+    second = _jpeg(b"2" * 400)
+    third = _jpeg(b"3" * 400)
+    # Cap slightly above two entries so saving the third forces exactly one eviction.
+    monkeypatch.setattr(covers, "DISK_BYTES", len(first) + len(second) + 10)
+
+    covers.save(cache_dir, -100, 1, first)
+    covers.save(cache_dir, -100, 2, second)
+    # Reading entry 1 refreshes its recency, so entry 2 becomes the LRU victim.
+    assert covers.read(cache_dir, -100, 1) == first
+
+    covers.save(cache_dir, -100, 3, third)
+
+    assert covers.read(cache_dir, -100, 1) == first
+    assert covers.read(cache_dir, -100, 2) is None
+    assert covers.read(cache_dir, -100, 3) == third
+
+
+def test_catalog_preview_descriptor_and_failure_validation() -> None:
+    poster = {
+        "message_id": 20,
+        "size": MAX_POSTER_BYTES,
+        "sha256": _SHA_A,
+    }
+    thumbnail = {
+        "message_id": 21,
+        "size": MAX_THUMBNAIL_BYTES,
+        "sha256": _SHA_B,
+    }
+    assert (
+        validate_thumbnail(thumbnail, message_id=10, parts=None, poster=poster)
+        == thumbnail
+    )
+    assert (
+        validate_poster(poster, message_id=10, parts=None, thumbnail=thumbnail)
+        == poster
+    )
+
+    with pytest.raises(ValidationError, match="original file message"):
+        validate_thumbnail({**thumbnail, "message_id": 10}, message_id=10)
+    with pytest.raises(ValidationError, match="another preview message"):
+        validate_thumbnail(
+            {**thumbnail, "message_id": 20}, message_id=10, poster=poster
+        )
+    with pytest.raises(ValidationError, match="64 KiB"):
+        validate_thumbnail(
+            {**thumbnail, "size": MAX_THUMBNAIL_BYTES + 1}, message_id=10
+        )
+
+    failures = validate_preview_failures(
+        {"thumbnail": "generation_failed", "poster": "upload_failed"}
+    )
+    assert failures == {"thumbnail": "generation_failed", "poster": "upload_failed"}
+    assert validate_preview_failures({"storyboard": "timeout"}) == {
+        "storyboard": "timeout"
+    }
+    assert validate_preview_failures(None) is None
+    with pytest.raises(ValidationError):
+        validate_preview_failures({})
+    with pytest.raises(ValidationError):
+        validate_preview_failures({"cover": "nope"})
+    with pytest.raises(ValidationError):
+        validate_preview_failures({"thumbnail": "   "})
+
+
+def test_multipart_plan_validates_thumbnail_and_includes_in_upload_effects() -> None:
+    plan = {
+        "version": 1,
+        "kind": "bot",
+        "parts": [
+            {
+                "index": 0,
+                "offset": 0,
+                "size": 10,
+                "sha256": _SHA_A,
+                "random_id": 1,
+                "sender": None,
+                "send_started": False,
+                "message_id": None,
+                "confirmed": False,
+            }
+        ],
+        "thumbnail": {
+            "index": -2,
+            "offset": 0,
+            "size": 128,
+            "sha256": _SHA_B,
+            "random_id": 2,
+            "sender": None,
+            "send_started": False,
+            "message_id": None,
+            "confirmed": False,
+        },
+        "preview_failures": {"poster": "generation_failed"},
+    }
+    _validate_plan(plan, 10, _SHA_A)
+    assert [e["random_id"] for e in upload_effects(plan)] == [1, 2]
+
+    bad = {**plan, "thumbnail": {**plan["thumbnail"], "index": -1}}
+    with pytest.raises(TransferError, match="thumbnail journal"):
+        _validate_plan(bad, 10, _SHA_A)
+
+
+def test_local_decoders_smoke_heic_svg_pdf_and_mkv(tmp_path: Path) -> None:
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg or not shutil.which("pdftoppm"):
+        pytest.skip("ffmpeg or pdftoppm unavailable")
+
+    svg = tmp_path / "sample.svg"
+    svg.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">'
+        '<rect width="200" height="200" fill="#ff5500"/></svg>',
+        encoding="utf-8",
+    )
+    svg_out = render(svg, ".svg")
+    assert svg_out.startswith(b"\xff\xd8\xff") and svg_out.endswith(b"\xff\xd9")
+
+    heic = tmp_path / "sample.heic"
+    subprocess.run(  # noqa: S603
+        [
+            ffmpeg,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=128x128:d=0.04",
+            "-c:v",
+            "libx265",
+            "-frames:v",
+            "1",
+            "-f",
+            "mov",
+            str(heic),
+        ],
+        check=True,
+    )
+    heic_out = render(heic, ".heic")
+    assert heic_out.startswith(b"\xff\xd8\xff") and heic_out.endswith(b"\xff\xd9")
+
+    mkv = tmp_path / "sample.mkv"
+    subprocess.run(  # noqa: S603
+        [
+            ffmpeg,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=green:s=160x120:d=0.5",
+            "-c:v",
+            "libx264",
+            str(mkv),
+        ],
+        check=True,
+    )
+    mkv_out = render(mkv, ".mkv")
+    assert mkv_out.startswith(b"\xff\xd8\xff") and mkv_out.endswith(b"\xff\xd9")
+
+    pdf = tmp_path / "sample.pdf"
+    pdf.write_bytes(
+        b"%PDF-1.4\n"
+        b"1 0 obj<< /Type /Catalog /Pages 2 0 R >>endobj\n"
+        b"2 0 obj<< /Type /Pages /Kids [3 0 R] /Count 1 >>endobj\n"
+        b"3 0 obj<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>endobj\n"
+        b"trailer<< /Root 1 0 R >>\n%%EOF\n"
+    )
+    pdf_out = render(pdf, ".pdf")
+    assert pdf_out.startswith(b"\xff\xd8\xff") and pdf_out.endswith(b"\xff\xd9")

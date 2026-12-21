@@ -16,7 +16,12 @@ from tgdrive.media.port import (
     is_retryable_media_error,
 )
 from tgdrive.media.thumbnails import Thumbnail, ThumbnailBusy
-from tgdrive.storage.file_parts import MAX_POSTER_BYTES, validate_poster
+from tgdrive.storage.file_parts import (
+    MAX_POSTER_BYTES,
+    MAX_THUMBNAIL_BYTES,
+    validate_poster,
+    validate_thumbnail,
+)
 
 
 def poster_identity(data):
@@ -26,38 +31,58 @@ def poster_identity(data):
     return tuple(sorted(poster.items())) if poster is not None else None
 
 
-async def load_poster(*, pool, channel_id, poster, directory, authorize, name=""):
+def thumbnail_identity(data):
+    thumbnail = validate_thumbnail(
+        data.get("thumbnail"),
+        message_id=data["message_id"],
+        parts=data.get("parts"),
+        poster=data.get("poster"),
+    )
+    return tuple(sorted(thumbnail.items())) if thumbnail is not None else None
+
+
+async def _load_sidecar(
+    *,
+    pool,
+    channel_id,
+    sidecar,
+    directory,
+    authorize,
+    max_bytes: int,
+    purpose: str,
+    name="",
+):
     def valid(content) -> TypeGuard[bytes]:
         return (
             isinstance(content, bytes)
-            and 0 < len(content) == poster["size"] <= MAX_POSTER_BYTES
+            and 0 < len(content) == sidecar["size"] <= max_bytes
             and content.startswith(b"\xff\xd8\xff")
             and content.endswith(b"\xff\xd9")
-            and hashlib.sha256(content).hexdigest() == poster["sha256"]
+            and hashlib.sha256(content).hexdigest() == sidecar["sha256"]
         )
 
     await authorize()
     content = await asyncio.to_thread(
-        read, directory, channel_id, poster["message_id"], maximum=MAX_POSTER_BYTES
+        read, directory, channel_id, sidecar["message_id"], maximum=max_bytes
     )
     await authorize()
     if valid(content):
         return Thumbnail(content, "image/jpeg")
     # A virtual single part retains checksum and immutable document-id checks.
     source = {
-        "message_id": poster["message_id"],
-        "size": poster["size"],
-        "parts": [{"index": 0, "offset": 0, **poster}],
+        "message_id": sidecar["message_id"],
+        "size": sidecar["size"],
+        "parts": [{"index": 0, "offset": 0, **sidecar}],
     }
     if name:
-        source.update(name=name, purpose="poster")
+        source.update(name=name, purpose=purpose)
     try:
         content = await file_range.read_range(
             pool,
             channel_id,
             source,
             0,
-            poster["size"],
+            sidecar["size"],
             authorize,
             background=True,
         )
@@ -77,9 +102,37 @@ async def load_poster(*, pool, channel_id, poster, directory, authorize, name=""
             save,
             directory,
             channel_id,
-            poster["message_id"],
+            sidecar["message_id"],
             content,
-            maximum=MAX_POSTER_BYTES,
+            maximum=max_bytes,
             **media_capacity_options(pool),
         )
     return Thumbnail(content, "image/jpeg")
+
+
+async def load_poster(*, pool, channel_id, poster, directory, authorize, name=""):
+    return await _load_sidecar(
+        pool=pool,
+        channel_id=channel_id,
+        sidecar=poster,
+        directory=directory,
+        authorize=authorize,
+        max_bytes=MAX_POSTER_BYTES,
+        purpose="poster",
+        name=name,
+    )
+
+
+async def load_thumbnail_document(
+    *, pool, channel_id, thumbnail, directory, authorize, name=""
+):
+    return await _load_sidecar(
+        pool=pool,
+        channel_id=channel_id,
+        sidecar=thumbnail,
+        directory=directory,
+        authorize=authorize,
+        max_bytes=MAX_THUMBNAIL_BYTES,
+        purpose="thumbnail",
+        name=name,
+    )
