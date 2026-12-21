@@ -158,17 +158,164 @@ def test_rejects_malformed_bencode(source):
         torrent._decode(source)
 
 
-def test_magnet_keeps_only_infohash_and_reports_trackers_separately():
+def test_magnet_preserves_validated_web_seeds_and_drops_invalid_ones():
     source = (
         "magnet:?xt=urn:btih:"
         + "ab" * 20
         + "&tr=udp%3A%2F%2Ftracker.example%3A80%2Fannounce"
-        + "&xs=http%3A%2F%2F127.0.0.1%2Fsecret&ws=http%3A%2F%2Flocalhost%2F"
+        + "&tr=https%3A%2F%2Ftracker.example%2Fannounce"
+        + "&xs=http%3A%2F%2F127.0.0.1%2Fsecret"
+        + "&ws=http%3A%2F%2F127.0.0.1%2Fprivate"
+        + "&ws=ftp%3A%2F%2Fseed.example%2Ffile"
+        + "&ws=https%3A%2F%2Fuser%3Apass%40seed.example%2Ffile"
+        + "&ws=https%3A%2F%2Farchive.example%2Fdownload%2Fitem%2F"
     )
     magnet, trackers = torrent._magnet(source)
 
-    assert magnet == "magnet:?xt=urn:btih:" + "ab" * 20
-    assert trackers == ["udp://tracker.example:80/announce"]
+    assert magnet == (
+        "magnet:?xt=urn:btih:"
+        + "ab" * 20
+        + "&ws=https%3A%2F%2Farchive.example%2Fdownload%2Fitem%2F"
+    )
+    assert trackers == [
+        "udp://tracker.example:80/announce",
+        "https://tracker.example/announce",
+    ]
+
+
+async def test_resolve_trackers_keeps_http_and_https_and_pins_udp(monkeypatch):
+    answers = {
+        "loopback.example": ["127.0.0.1"],
+        "public.example": ["93.184.216.34"],
+    }
+
+    async def resolve(host, port, **_kwargs):
+        if host == "missing.example":
+            raise OSError("no address")
+        return [(2, 2, 17, "", (address, port)) for address in answers[host]]
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", resolve)
+
+    result = await torrent._resolve_trackers(
+        [
+            "udp://missing.example:80/announce",
+            "udp://loopback.example:80/announce",
+            "udp://public.example:1337/announce",
+            "http://tracker.example:6969/announce",
+            "https://tracker.example/announce",
+            "https://user:pass@tracker.example/announce",
+            "http://127.0.0.1:8080/announce",
+            "http://bad,tracker.example/announce",
+            "ftp://ignored.example/announce",
+            "http://tracker.example:6969/announce",
+        ]
+    )
+    assert result == [
+        "udp://93.184.216.34:1337/announce",
+        "http://tracker.example:6969/announce",
+        "https://tracker.example/announce",
+    ]
+
+
+async def test_aria2_passes_loopback_proxy_flags_and_closes_proxy(
+    tmp_path, monkeypatch
+):
+    metadata_dir = tmp_path / "metadata"
+    metadata_dir.mkdir()
+    captured_args: list[str] = []
+    process = SimpleNamespace(returncode=None, wait=AsyncMock())
+    process.terminate = lambda: setattr(process, "returncode", -15)
+
+    async def fake_spawn(*args, **_kwargs):
+        captured_args.extend(str(a) for a in args)
+        return process
+
+    monkeypatch.setattr(torrent.shutil, "which", lambda _: "aria2c")
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_spawn)
+    engine = torrent._Aria2(metadata_dir, workspace=tmp_path)
+    monkeypatch.setattr(engine, "call", AsyncMock())
+
+    async with engine:
+        assert engine.proxy is not None
+        assert engine.proxy.port is not None
+        expected_proxy = f"http://127.0.0.1:{engine.proxy.port}"
+        assert f"--http-proxy={expected_proxy}" in captured_args
+        assert f"--https-proxy={expected_proxy}" in captured_args
+        assert "--bt-exclude-tracker=*" in captured_args
+        assert not any(arg.startswith("--no-proxy") for arg in captured_args)
+    assert engine.proxy is None
+
+
+async def test_child_preserves_validated_url_list_and_drops_invalid_seeds(tmp_path):
+    source = metadata()
+    source[b"url-list"] = [
+        b"https://archive.example/pub/file.iso",
+        b"http://127.0.0.1/private",
+        b"http://user:pass@seed.example/file",
+        b"ftp://seed.example/file",
+        b"http://seed.example/ok",
+    ]
+    raw = tmp_path / "source.torrent"
+    raw.write_bytes(torrent._encode(source))
+    _manifest, payload, _trackers, _private = await torrent._parse_metadata(
+        raw, tmp_path / "sanitized.torrent"
+    )
+    decoded = torrent._decode(payload)
+    assert decoded == {
+        b"info": source[b"info"],
+        b"url-list": [
+            b"https://archive.example/pub/file.iso",
+            b"http://seed.example/ok",
+        ],
+    }
+
+
+async def test_private_torrent_with_http_tracker_is_accepted(monkeypatch, tmp_path):
+    source = metadata()
+    info = cast(dict[bytes, object], source[b"info"])
+    info[b"private"] = 1
+    source[b"announce"] = b"https://private-tracker.example/announce"
+    added_options: dict[str, object] = {}
+
+    class Engine:
+        def __init__(self, _directory, *, workspace=None, bandwidth=None):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            pass
+
+        async def call(self, method, *params):
+            if method == "addTorrent":
+                added_options.update(params[2])
+                return "gid"
+            if method == "getFiles":
+                return [
+                    {"path": str((tmp_path / "Collection").resolve()), "length": "4"}
+                ]
+
+        async def wait(self, _gid, *, progress):
+            (tmp_path / "Collection").write_bytes(b"data")
+            await progress(4, 4)
+
+    async def download(_url, directory, **_kwargs):
+        path = directory / "source.torrent"
+        path.write_bytes(torrent._encode(source))
+        return SimpleNamespace(path=path)
+
+    monkeypatch.setattr(torrent, "_Aria2", Engine)
+    remote = SimpleNamespace(download=AsyncMock(side_effect=download), min_free_bytes=0)
+    await torrent.download_torrent(
+        "https://files.example/private.torrent",
+        tmp_path,
+        remote=cast(RemoteClient, remote),
+        cancel_event=asyncio.Event(),
+        progress=AsyncMock(),
+        admit=AsyncMock(),
+    )
+    assert added_options["bt-tracker"] == "https://private-tracker.example/announce"
 
 
 async def test_udp_trackers_skip_unsafe_hosts_and_pin_public_ipv4(monkeypatch):

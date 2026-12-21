@@ -20,7 +20,7 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit, urlunsplit
+from urllib.parse import parse_qs, quote, urlsplit, urlunsplit
 
 import aiohttp
 
@@ -29,6 +29,7 @@ from tgdrive.core.errors import InvalidNameError
 from tgdrive.storage.capacity import measure_capacity, require_headroom
 from tgdrive.storage.store import _normalize_name
 from tgdrive.transfers.remote import RemoteClient, address_is_forbidden
+from tgdrive.transfers.torrent_proxy import LoopbackValidatingProxy
 
 # Serialized input and decoded allocation have separate bounds.
 MAX_METADATA_BYTES = 256 * 1024 * 1024
@@ -41,6 +42,9 @@ MAX_CONTAINER_ITEMS = 10_000
 MAX_VALUE_BYTES = 16 * 1024 * 1024
 MAX_FILES = 10_000
 MAX_PATH_COMPONENTS = 64_000
+MAX_TRACKERS = 32
+MAX_WEB_SEEDS = 32
+MAX_URL_BYTES = 2048
 METADATA_TIMEOUT = 120
 STALL_TIMEOUT = 300
 TORRENT_MAX_ATTEMPTS = 4
@@ -268,6 +272,63 @@ def _manifest(metadata: dict) -> TorrentManifest:
     return TorrentManifest(name, tuple(files), total, is_folder, info_hash)
 
 
+def _validate_http_url(value: str, *, allow_comma: bool = False) -> str | None:
+    if (
+        not isinstance(value, str)
+        or not value
+        or len(value) > MAX_URL_BYTES
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+        or (not allow_comma and "," in value)
+    ):
+        return None
+    try:
+        parsed = urlsplit(value)
+        port = parsed.port
+    except ValueError:
+        return None
+    scheme = parsed.scheme.lower()
+    if (
+        scheme not in {"http", "https"}
+        or not parsed.hostname
+        or ":" in parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or port == 0
+    ):
+        return None
+    try:
+        literal_ip = ipaddress.ip_address(parsed.hostname)
+    except ValueError:
+        literal_ip = None
+    if literal_ip is not None and address_is_forbidden(str(literal_ip)):
+        return None
+    return urlunsplit((scheme, parsed.netloc, parsed.path, parsed.query, ""))
+
+
+def _web_seed_urls(metadata: dict) -> list[bytes]:
+    raw = metadata.get(b"url-list")
+    if isinstance(raw, bytes):
+        candidates = [raw]
+    elif isinstance(raw, list):
+        candidates = raw[:MAX_WEB_SEEDS]
+    else:
+        return []
+    result: list[bytes] = []
+    seen: set[str] = set()
+    for item in candidates:
+        if not isinstance(item, bytes) or not 0 < len(item) <= MAX_URL_BYTES:
+            continue
+        try:
+            text = item.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        validated = _validate_http_url(text, allow_comma=True)
+        if validated is not None and validated not in seen:
+            seen.add(validated)
+            result.append(validated.encode("utf-8"))
+    return result
+
+
 def _magnet(source: str) -> tuple[str, list[str]]:
     parsed = urlsplit(source)
     if parsed.scheme.lower() != "magnet" or parsed.netloc or parsed.path:
@@ -287,7 +348,15 @@ def _magnet(source: str) -> tuple[str, list[str]]:
         except ValueError:
             continue
         if len(digest) == 20:
-            return f"magnet:?xt=urn:btih:{digest.hex()}", query.get("tr", [])
+            web_seeds: list[str] = []
+            for candidate in query.get("ws", [])[:MAX_WEB_SEEDS]:
+                validated = _validate_http_url(candidate, allow_comma=True)
+                if validated is not None and validated not in web_seeds:
+                    web_seeds.append(validated)
+            magnet = f"magnet:?xt=urn:btih:{digest.hex()}" + "".join(
+                f"&ws={quote(url, safe='')}" for url in web_seeds
+            )
+            return magnet, query.get("tr", [])
     raise TorrentError("The magnet link must contain a valid BitTorrent v1 info hash.")
 
 
@@ -316,44 +385,67 @@ def validate_source(source: str) -> None:
         ) from None
 
 
+async def _pin_udp_tracker(value: str, remaining: float) -> str | None:
+    try:
+        parsed = urlsplit(value)
+        if parsed.scheme.lower() != "udp":
+            return None
+        if (
+            not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or any(ord(character) < 32 for character in value)
+            or "," in value
+        ):
+            return None
+        port = parsed.port or 80
+        async with asyncio.timeout(remaining):
+            answers = await asyncio.get_running_loop().getaddrinfo(
+                parsed.hostname, port, family=socket.AF_INET, type=socket.SOCK_DGRAM
+            )
+        if not answers or any(
+            address_is_forbidden(str(item[4][0])) for item in answers
+        ):
+            return None
+        address = str(ipaddress.ip_address(answers[0][4][0]))
+        return urlunsplit(("udp", f"{address}:{port}", parsed.path, parsed.query, ""))
+    except ValueError, OSError, TimeoutError:
+        return None
+
+
 async def _udp_trackers(values: list[str]) -> list[str]:
     result = []
     deadline = time.monotonic() + 10
-    # shortcut: HTTP-only private trackers are unsupported; add a guarded tracker
-    # transport before permitting aria2 to fetch arbitrary HTTP tracker URLs.
-    for value in values[:32]:
+    for value in values[:MAX_TRACKERS]:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
+        pinned = await _pin_udp_tracker(value, remaining)
+        if pinned is not None and pinned not in result:
+            result.append(pinned)
+    return result
+
+
+async def _resolve_trackers(values: list[str]) -> list[str]:
+    """Keep IP-pinned UDP trackers and syntactically valid HTTP(S) trackers."""
+    result: list[str] = []
+    deadline = time.monotonic() + 10
+    for value in values[:MAX_TRACKERS]:
         try:
-            parsed = urlsplit(value)
-            if parsed.scheme.lower() != "udp":
-                continue
-            if (
-                not parsed.hostname
-                or parsed.username is not None
-                or parsed.password is not None
-                or any(ord(character) < 32 for character in value)
-                or "," in value
-            ):
-                raise ValueError
-            port = parsed.port or 80
-            async with asyncio.timeout(remaining):
-                answers = await asyncio.get_running_loop().getaddrinfo(
-                    parsed.hostname, port, family=socket.AF_INET, type=socket.SOCK_DGRAM
-                )
-            if not answers or any(
-                address_is_forbidden(str(item[4][0])) for item in answers
-            ):
-                continue
-            address = str(ipaddress.ip_address(answers[0][4][0]))
-            pinned = urlunsplit(
-                ("udp", f"{address}:{port}", parsed.path, parsed.query, "")
-            )
-            if pinned not in result:
-                result.append(pinned)
-        except ValueError, OSError, TimeoutError:
+            scheme = urlsplit(value).scheme.lower()
+        except ValueError:
             continue
+        if scheme == "udp":
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                continue
+            resolved = await _pin_udp_tracker(value, remaining)
+        elif scheme in {"http", "https"}:
+            resolved = _validate_http_url(value, allow_comma=False)
+        else:
+            continue
+        if resolved is not None and resolved not in result:
+            result.append(resolved)
     return result
 
 
@@ -390,6 +482,7 @@ class _Aria2:
         self.secret = secrets.token_urlsafe(32)
         self.process = None
         self.session = None
+        self.proxy: LoopbackValidatingProxy | None = None
         self.bandwidth = bandwidth
         self._bandwidth_context = None
         self._stopped_for_bandwidth = False
@@ -405,6 +498,8 @@ class _Aria2:
             port = listener.getsockname()[1]
         self.url = f"http://127.0.0.1:{port}/jsonrpc"
         try:
+            self.proxy = LoopbackValidatingProxy()
+            await self.proxy.start()
             await self._start_process(executable, port)
             self.session = aiohttp.ClientSession(
                 timeout=aiohttp.ClientTimeout(total=5), trust_env=False
@@ -459,6 +554,15 @@ class _Aria2:
                 "--listen-port=49152-65535",
                 "--dht-listen-port=49152-65535",
                 "--bt-exclude-tracker=*",
+                *(
+                    (
+                        f"--http-proxy={self.proxy.url}",
+                        f"--https-proxy={self.proxy.url}",
+                        "--all-proxy=",
+                    )
+                    if self.proxy is not None
+                    else ()
+                ),
                 f"--bt-stop-timeout={STALL_TIMEOUT}",
                 "--max-concurrent-downloads=1",
                 "--follow-torrent=false",
@@ -502,6 +606,9 @@ class _Aria2:
                 await self.process.wait()
         if self.session is not None:
             await self.session.close()
+        proxy, self.proxy = self.proxy, None
+        if proxy is not None:
+            await proxy.close()
 
     async def call(self, method, *params):
         if self._stopped_for_bandwidth:
@@ -749,7 +856,7 @@ async def _download(source, output_dir, remote, progress, admit, check_capacity)
                 metadata_path, trackers = cached, []
             elif source.lower().startswith("magnet:"):
                 magnet, raw_trackers = _magnet(source)
-                trackers = await _udp_trackers(raw_trackers)
+                trackers = await _resolve_trackers(raw_trackers)
                 gid = await engine.call(
                     "addUri",
                     [magnet],
@@ -790,12 +897,11 @@ async def _download(source, output_dir, remote, progress, admit, check_capacity)
                 metadata_path, metadata_dir / "sanitized.torrent"
             )
             trackers = list(
-                dict.fromkeys([*trackers, *await _udp_trackers(raw_trackers)])
-            )[:32]
+                dict.fromkeys([*trackers, *await _resolve_trackers(raw_trackers)])
+            )[:MAX_TRACKERS]
             if private and not trackers:
                 raise TorrentError(
-                    "Private torrents require a public UDP tracker; "
-                    "HTTP-only trackers are unsupported."
+                    "Private torrents require a public UDP or HTTP(S) tracker."
                 )
             # The child returns info-only bytes; never reconstruct its raw graph.
             cached_metadata = sanitized

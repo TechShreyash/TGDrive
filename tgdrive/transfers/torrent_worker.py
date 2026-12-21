@@ -28,6 +28,7 @@ def main():
         _encode,
         _manifest,
         _tracker_urls,
+        _web_seed_urls,
     )
 
     resource.setrlimit(
@@ -46,7 +47,11 @@ def main():
             with mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as data:
                 metadata = _decode(data)
         manifest = _manifest(metadata)
-        sanitized = _encode({b"info": metadata[b"info"]})
+        sanitized_doc: dict[bytes, object] = {b"info": metadata[b"info"]}
+        web_seeds = _web_seed_urls(metadata)
+        if web_seeds:
+            sanitized_doc[b"url-list"] = web_seeds
+        sanitized = _encode(sanitized_doc)
         if len(sanitized) > MAX_SANITIZED_BYTES:
             raise TorrentError("Sanitized torrent metadata exceeds its 12 MiB limit.")
         plan = {
