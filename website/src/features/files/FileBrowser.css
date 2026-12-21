@@ -724,6 +724,13 @@
 .file-tile-preview img {
     width: 100%;
     height: 100%;
+    object-fit: cover;
+    object-position: center;
+}
+.file-tile-preview[data-fit="cover-top"] img {
+    object-position: top center;
+}
+.file-tile-preview[data-fit="contain"] img {
     object-fit: contain;
 }
 .file-table:not(.file-grid) .file-list-thumbnail {
@@ -1782,11 +1789,11 @@
 }
 .file-grid .file-tile-preview {
     height: auto;
-    aspect-ratio: 16 / 9;
+    aspect-ratio: 16 / 10;
 }
 .skeleton-block {
     height: auto;
-    aspect-ratio: 16 / 9;
+    aspect-ratio: 16 / 10;
 }
 .file-grid .file-name,
 .file-list-scroll .file-grid .file-name {

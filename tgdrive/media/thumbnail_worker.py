@@ -196,7 +196,7 @@ def render(
             "1",
             "-singlefile",
             "-scale-to",
-            "320",
+            "480",
             "-jpeg",
             "-jpegopt",
             "quality=70",
@@ -275,7 +275,7 @@ def render(
                 "scale=w='min(iw,1920)':h='min(ih,1080)':"
                 "force_original_aspect_ratio=decrease"
                 if poster
-                else "scale=320:320:force_original_aspect_ratio=decrease"
+                else "scale=480:480:force_original_aspect_ratio=decrease"
             ),
             "-threads",
             "1",
@@ -289,36 +289,50 @@ def render(
         ]
     else:
         return b""
+    qualities = (
+        ("3",)
+        if poster
+        else ("70", "55", "40")
+        if suffix == ".pdf"
+        else ("6", "10", "15")
+    )
+    limit = MAX_POSTER_BYTES if poster else MAX_BYTES
     # A costly or damaged seek can time out or emit an incomplete frame even
     # when decoding the first frame is cheap; retry from the first frame.
     for attempt in range(2 if "-ss" in command else 1):
         if attempt:
             command[command.index("-ss") + 1] = "0"
-        try:
-            if remote_url:
-                result = run_remote(command)
+        for quality in qualities:
+            if suffix == ".pdf":
+                command[command.index("-jpegopt") + 1] = f"quality={quality}"
             else:
-                # Fixed tool/flags and a resolved staged path; no shell parses input.
-                result = subprocess.run(  # noqa: S603  # nosec B603
-                    command,
-                    input=cover_input,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                    timeout=LOCAL_SECONDS,
-                    check=False,
-                )
-        except subprocess.TimeoutExpired:
-            continue
-        except OSError:
-            return b""
-        data = result.stdout
-        if (
-            result.returncode == 0
-            and 0 < len(data) <= (MAX_POSTER_BYTES if poster else MAX_BYTES)
-            and data.startswith(b"\xff\xd8\xff")
-            and data.endswith(b"\xff\xd9")
-        ):
-            return data
+                command[command.index("-q:v") + 1] = quality
+            try:
+                if remote_url:
+                    result = run_remote(command)
+                else:
+                    # Fixed tool/flags and resolved path; no shell parses input.
+                    result = subprocess.run(  # noqa: S603  # nosec B603
+                        command,
+                        input=cover_input,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.DEVNULL,
+                        timeout=LOCAL_SECONDS,
+                        check=False,
+                    )
+            except subprocess.TimeoutExpired:
+                break
+            except OSError:
+                return b""
+            data = result.stdout
+            if not (
+                result.returncode == 0
+                and data.startswith(b"\xff\xd8\xff")
+                and data.endswith(b"\xff\xd9")
+            ):
+                break
+            if len(data) <= limit:
+                return data
     return b""
 
 

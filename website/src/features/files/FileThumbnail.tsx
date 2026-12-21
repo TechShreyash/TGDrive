@@ -13,6 +13,15 @@ import {
     type VideoPosition,
 } from "../previews/video/videoProgressHelpers";
 
+export type ThumbnailFit = "cover" | "cover-top" | "contain";
+
+export function thumbnailFit(name: string): ThumbnailFit {
+    if (name.toLowerCase().endsWith(".pdf")) return "cover-top";
+    if (name.toLowerCase().endsWith(".svg") || fileKind(name) === "audio")
+        return "contain";
+    return "cover";
+}
+
 export default function FileThumbnail({
     item,
     auth,
@@ -114,6 +123,9 @@ export default function FileThumbnail({
                     (loading ? " thumbnail-loading" : "")
                 }
                 data-kind={fileKind(item.name, item.type === "folder")}
+                data-fit={
+                    item.type === "folder" ? undefined : thumbnailFit(item.name)
+                }
                 data-has-image={source ? "true" : undefined}
                 aria-hidden="true"
             >

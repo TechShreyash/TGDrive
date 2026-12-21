@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import FileThumbnail from "./FileThumbnail";
+import FileThumbnail, { thumbnailFit } from "./FileThumbnail";
 import type { DriveItem } from "../../shared/types";
 
 const item = {
@@ -80,5 +80,27 @@ describe("saved-position thumbnails", () => {
         );
         expect(html).not.toContain("file-playback-progress");
         expect(html).not.toContain("<meter");
+    });
+});
+
+describe("thumbnail framing", () => {
+    it.each([
+        ["guide.pdf", "cover-top"],
+        ["GUIDE.PDF", "cover-top"],
+        ["photo.jpg", "cover"],
+        ["portrait.heic", "cover"],
+        ["film.mkv", "cover"],
+        ["logo.svg", "contain"],
+        ["track.mp3", "contain"],
+        ["album.flac", "contain"],
+    ])("sets data-fit=%s -> %s", (name, expected) => {
+        expect(thumbnailFit(name)).toBe(expected);
+        const html = renderToStaticMarkup(
+            createElement(FileThumbnail, {
+                item: { ...item, name },
+                auth: "",
+            }),
+        );
+        expect(html).toContain(`data-fit="${expected}"`);
     });
 });
