@@ -57,11 +57,17 @@ export default function InlineNewFolder({
     const trigger = useRef<HTMLButtonElement>(null);
     const input = useRef<HTMLInputElement>(null);
     const restoreFocus = useRef(false);
+    const activeParent = useRef(parentPath);
 
     useEffect(() => {
+        activeParent.current = parentPath;
         setOpen(false);
         setName("");
         setError("");
+        setCreating(false);
+        return () => {
+            activeParent.current = "";
+        };
     }, [parentPath]);
 
     useEffect(() => {
@@ -82,17 +88,19 @@ export default function InlineNewFolder({
     };
 
     const submit = async () => {
+        const target = parentPath;
         setCreating(true);
         setError("");
         try {
-            const created = await createInlineFolder(parentPath, name);
+            const created = await createInlineFolder(target, name);
+            if (activeParent.current !== target) return;
             setOpen(false);
             setName("");
             onCreated(created);
         } catch (cause) {
-            setError(errorMessage(cause));
+            if (activeParent.current === target) setError(errorMessage(cause));
         } finally {
-            setCreating(false);
+            if (activeParent.current === target) setCreating(false);
         }
     };
 
