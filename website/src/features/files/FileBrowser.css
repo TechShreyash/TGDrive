@@ -1227,20 +1227,6 @@
 .file-grid .file-tile-preview[data-has-image] {
     background: var(--canvas);
 }
-.file-grid .file-tile-preview img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-}
-.file-grid
-    .file-tile-preview:is(
-        [data-kind="pdf"],
-        [data-kind="document"],
-        [data-kind="book"]
-    )
-    img {
-    object-fit: contain;
-}
 .file-grid .file-tile-preview .file-icon {
     width: 56px;
     height: 56px;
