@@ -530,6 +530,11 @@ class _Aria2:
     @journalled
     async def _start_process(self, executable: str, port: int) -> None:
         # The subprocess retains the lock if TGDrive itself exits abruptly.
+        clean_env = {
+            key: value
+            for key, value in os.environ.items()
+            if key.lower() not in {"http_proxy", "https_proxy", "all_proxy", "no_proxy"}
+        }
         with lock_torrent_workspace(self.workspace) as workspace_fd:
             self.process = await asyncio.create_subprocess_exec(
                 executable,
@@ -565,6 +570,7 @@ class _Aria2:
                         f"--http-proxy={self.proxy.url}",
                         f"--https-proxy={self.proxy.url}",
                         "--all-proxy=",
+                        "--no-proxy=",
                     )
                     if self.proxy is not None
                     else ()
@@ -577,6 +583,7 @@ class _Aria2:
                 "--download-result=hide",
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
+                env=clean_env,
                 pass_fds=(workspace_fd,),
             )
 
@@ -948,16 +955,9 @@ async def _download(source, output_dir, remote, progress, admit, check_capacity)
             selected = await admit(manifest)
             if selected is not None:
                 wanted = [manifest.files[i] for i in sorted(selected)]
-                options = {
-                    "select-file": ",".join(str(item.index + 1) for item in wanted)
-                }
             else:
                 wanted = list(manifest.files)
-                options = (
-                    {"select-file": ",".join(str(item.index + 1) for item in wanted)}
-                    if any(item.index != i for i, item in enumerate(manifest.files))
-                    else {}
-                )
+            options = {"select-file": ",".join(str(item.index + 1) for item in wanted)}
             gid = await engine.call(
                 "addTorrent",
                 base64.b64encode(sanitized).decode(),

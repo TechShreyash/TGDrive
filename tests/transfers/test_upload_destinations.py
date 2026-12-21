@@ -242,7 +242,8 @@ async def test_live_queued_upload_follows_uuid_after_destination_move(tmp_path):
     manager, _ = await manager_for(tmp_path)
     target = folder(manager.store, "Target")
     source = staged(manager, b"abcdefghij")
-    manager._semaphore = asyncio.Semaphore(0)
+    manager._semaphore.set_limit(1)
+    await manager._semaphore.acquire()
     record = await manager.enqueue_upload(source, target, "ten.bin", 10)
     try:
         manager.store.move(target, folder(manager.store, "Other"))

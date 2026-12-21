@@ -315,19 +315,22 @@ class LoopbackValidatingProxy:
 
             host, port, netloc, origin_path = _parse_http_target(target)
             validated_ip = await self._resolve_and_validate(host, port)
-            content_length = 0
+            content_length: int | None = None
             filtered_headers: list[tuple[str, str]] = []
             for name, value in headers:
                 lower = name.lower()
                 if lower in _HOP_BY_HOP_HEADERS:
                     continue
+                if lower == "transfer-encoding":
+                    raise _ProxyError(400, "Bad Request")
                 if lower == "content-length":
-                    if not value.isdigit():
+                    if content_length is not None or not value.isdigit():
                         raise _ProxyError(400, "Bad Request")
                     content_length = int(value)
                     if content_length > MAX_REQUEST_BODY_BYTES:
                         raise _ProxyError(413, "Payload Too Large")
                 filtered_headers.append((name, value))
+            body_length = content_length or 0
 
             try:
                 upstream_reader, upstream_writer = await asyncio.wait_for(
@@ -346,9 +349,9 @@ class LoopbackValidatingProxy:
                 "",
             ]
             upstream_writer.write("\r\n".join(request_lines).encode("latin-1"))
-            if content_length > 0:
+            if body_length > 0:
                 body = await asyncio.wait_for(
-                    reader.readexactly(content_length), timeout=self._read_timeout
+                    reader.readexactly(body_length), timeout=self._read_timeout
                 )
                 upstream_writer.write(body)
             await asyncio.wait_for(

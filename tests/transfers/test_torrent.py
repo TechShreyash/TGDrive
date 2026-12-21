@@ -457,7 +457,8 @@ async def test_aria2_passes_loopback_proxy_flags_and_closes_proxy(
         assert f"--http-proxy={expected_proxy}" in captured_args
         assert f"--https-proxy={expected_proxy}" in captured_args
         assert "--bt-exclude-tracker=*" in captured_args
-        assert not any(arg.startswith("--no-proxy") for arg in captured_args)
+        assert "--all-proxy=" in captured_args
+        assert "--no-proxy=" in captured_args
     assert engine.proxy is None
 
 
