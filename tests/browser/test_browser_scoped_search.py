@@ -12,9 +12,6 @@ if os.environ.get("TGDRIVE_E2E") != "1":
     pytest.skip("Set TGDRIVE_E2E=1 for Chromium checks", allow_module_level=True)
 
 from tests.browser.node_pages import is_listing, node_query
-from tests.browser.test_browser_e2e import (
-    open_admin,
-)
 from tests.support.browser_fixtures import (
     ARTIFACTS,
     browser,  # noqa: F401
@@ -22,6 +19,9 @@ from tests.support.browser_fixtures import (
     expect,
     login,
     server,  # noqa: F401
+)
+from tests.support.browser_helpers import (
+    open_admin,
 )
 
 pytestmark = pytest.mark.e2e

@@ -27,8 +27,8 @@ using the authenticated request from the browser in the same approved context.
 ~~~bash
 TGDRIVE_E2E=1 uv run --frozen --group e2e python -m pytest -q \
   tests/browser/test_browser_upload_pipeline.py::test_device_receipts_finish_while_telegram_waits_and_survive_tab_close \
-  tests/browser/test_browser_e2e.py::test_transfer_history_filters_cleared_records_and_empty_state \
-  tests/browser/test_browser_e2e.py::test_safe_document_previews_download_and_pdf_canvas
+  tests/browser/test_browser_transfer_panel.py::test_transfer_history_filters_cleared_records_and_empty_state \
+  tests/browser/test_browser_previews.py::test_safe_document_previews_download_and_pdf_canvas
 ~~~
 
 ## Gotchas

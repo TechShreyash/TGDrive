@@ -148,7 +148,7 @@ uv run --frozen python -m pytest -q tests/transfers/test_torrent.py \
   tests/transfers/test_upload_destinations.py tests/transfers/test_transfer_history.py
 npm run build --prefix website
 TGDRIVE_E2E=1 uv run --frozen --group e2e python -m pytest -q tests/browser/test_browser_torrent_import.py \
-  tests/browser/test_browser_e2e.py::test_keyboard_dialog_focus_and_unicode_search
+  tests/browser/test_browser_shell_and_search.py::test_keyboard_dialog_focus_and_unicode_search
 ```
 
 For Telegram download admission and request-status changes, the focused offline

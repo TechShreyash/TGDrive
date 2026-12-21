@@ -26,7 +26,7 @@ outcome or access denial for that same URL.
 
 ~~~bash
 TGDRIVE_E2E=1 uv run --frozen --group e2e python -m pytest -q \
-  tests/browser/test_browser_e2e.py::test_public_share_stays_readonly_across_move_and_revocation \
+  tests/browser/test_browser_public_sharing.py::test_public_share_stays_readonly_across_move_and_revocation \
   tests/browser/test_browser_share_links.py::test_independent_share_ui_and_public_download_revocation
 ~~~
 

@@ -1016,7 +1016,10 @@ The offline transport/coordinator tests cover request pacing, fresh channel and
 document checks, bounded batch verification, ambiguous sends and durable waits:
 
 ```bash
-uv run --frozen python -m pytest tests/replication/test_replica_transport.py tests/replication/test_replica.py -q
+uv run --frozen python -m pytest tests/replication/test_replica_transport.py \
+  tests/replication/test_replica_sync.py tests/replication/test_replica_staging.py \
+  tests/replication/test_replica_health_controls.py tests/replication/test_replica_recovery.py \
+  tests/replication/test_replica_discovery.py -q
 ```
 
 These tests use synthetic Telegram clients; they do not establish live Telegram
@@ -1027,12 +1030,7 @@ For the broader offline backup group, including journal rollback, pause races,
 session authorization waits, archive handoff and activation/bootstrap recovery:
 
 ```bash
-TGDRIVE_MONGO_TESTS=0 uv run --frozen python -m pytest \
-  tests/replication/test_replica.py tests/replication/test_replica_transport.py \
-  tests/replication/test_replica_state.py tests/replication/test_replica_settings.py \
-  tests/replication/test_replica_errors.py tests/replication/test_replica_activation.py \
-  tests/replication/test_replica_activation_mongodb.py \
-  tests/replication/test_replica_api.py tests/replication/test_replica_deletion_barrier.py -q
+TGDRIVE_MONGO_TESTS=0 uv run --frozen python -m pytest tests/replication/ -q
 ```
 
 The opt-in live MongoDB tests are skipped by this command. It makes no live

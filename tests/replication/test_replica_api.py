@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from tests.core.test_runtime import mongo_backend as mongo_backend
-from tests.replication.test_replica import TOKEN, Telegram
+from tests.replication._replica_helpers import TOKEN, Telegram
 from tests.replication.test_replica_activation import NEW, candidate
 from tests.support.app_fixtures import FakeRuntime, login, make_settings
 from tests.support.mongo_fixtures import new_store, register_test_backend

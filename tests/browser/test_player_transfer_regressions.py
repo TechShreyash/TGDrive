@@ -6,9 +6,6 @@ from typing import Any
 
 import pytest
 
-from tests.browser.test_browser_e2e import (
-    UPLOAD_RECOVERY_RECORDS,
-)
 from tests.support.browser_fixtures import (
     ARTIFACTS,
     Server,
@@ -24,6 +21,9 @@ from tests.support.browser_fixtures import (
 )
 from tests.support.browser_fixtures import (
     server as server_fixture,
+)
+from tests.support.browser_helpers import (
+    UPLOAD_RECOVERY_RECORDS,
 )
 
 pytestmark = pytest.mark.e2e

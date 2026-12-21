@@ -10,8 +10,8 @@ from unittest.mock import AsyncMock
 import pytest
 from pymongo.errors import ConnectionFailure
 
-from tests.replication.test_replica import BACKUP, remote_bundle, setup
-from tests.replication.test_replica import replica_backend as replica_backend
+from tests.replication._replica_helpers import BACKUP, remote_bundle, setup
+from tests.replication._replica_helpers import replica_backend as replica_backend
 from tests.support.transfer_fixtures import Telegram, manager_for
 from tests.support.transfer_fixtures import mongo_backend as mongo_backend
 from tgdrive.replication.replica_state import files_in, parts_in

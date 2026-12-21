@@ -16,8 +16,8 @@ from pymongo.errors import (
 )
 
 import tgdrive.replication.replica as replica_module
-from tests.replication.test_replica import BACKUP, dispose, setup
-from tests.replication.test_replica import replica_backend as replica_backend
+from tests.replication._replica_helpers import BACKUP, dispose, setup
+from tests.replication._replica_helpers import replica_backend as replica_backend
 from tgdrive.recovery.backup import BackupError
 from tgdrive.replication.replica import ChannelReplica
 from tgdrive.replication.replica_transport import ReplicaTransportError

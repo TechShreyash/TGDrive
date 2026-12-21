@@ -9,14 +9,14 @@ from typing import Any
 
 import pytest
 
-from tests.browser.test_browser_e2e import (
-    UPLOAD_RECOVERY_RECORDS,
-)
 from tests.support.browser_fixtures import (
     ARTIFACTS,
     Server,
     expect,
     login,
+)
+from tests.support.browser_helpers import (
+    UPLOAD_RECOVERY_RECORDS,
 )
 
 pytestmark = pytest.mark.e2e

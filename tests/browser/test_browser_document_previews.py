@@ -1,13 +1,13 @@
 import pytest
 
-from tests.browser.test_browser_e2e import (
-    file_details_dialog,
-)
 from tests.support.browser_fixtures import (
     ARTIFACTS,
     expect,
     login,
     preview_dialog,
+)
+from tests.support.browser_helpers import (
+    file_details_dialog,
 )
 
 pytestmark = pytest.mark.e2e

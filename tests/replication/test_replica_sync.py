@@ -1,0 +1,708 @@
+"""Backup sync, copying, batching, publication, and local archive retention."""
+
+from __future__ import annotations
+
+import hashlib
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from tests.replication._replica_helpers import (
+    BACKUP,
+    REPLACEMENT,
+    TOKEN,
+    Transport,
+    dispose,
+    journal_record,
+    remote_bundle,
+    setup,
+)
+from tests.replication._replica_helpers import replica_backend as replica_backend
+from tgdrive.recovery.recovery_file import (
+    decode_recovery_file as decode_bundle,
+)
+from tgdrive.replication.replica import ChannelReplica
+from tgdrive.replication.replica_state import files_in, parts_in
+from tgdrive.replication.replica_transport import ReplicaTransportError
+from tgdrive.storage.mongo import for_directory
+
+pytestmark = pytest.mark.usefixtures("replica_backend")
+
+
+def test_local_archive_selection_keeps_unverified_and_older_retained_files(tmp_path):
+    configured, store, _remote, replica, _ = setup(tmp_path)
+    directory = configured.resolved_cache_dir / "mongo-backups"
+    directory.mkdir(parents=True)
+    path = directory / "retained.tgdb"
+    path.write_bytes(b"retained encrypted archive")
+    path.chmod(0o600)
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    rows = [
+        {"id": "pending", "status": "pending", "created_at": "2026-11-07T12:00:00Z"},
+        {"id": "missing", "status": "confirmed", "created_at": "2026-11-07T11:00:00Z"},
+        {
+            "id": "retained",
+            "status": "unverified",
+            "created_at": "2026-11-07T10:00:00Z",
+            "sha256": digest,
+        },
+    ]
+    replica.runtime.backup = SimpleNamespace(
+        latest_history=lambda: rows[:1], local_archives=lambda: iter(rows)
+    )
+    try:
+        assert replica.backup_file() == path
+        assert replica.status()["backup_file_available"]
+        assert replica.recovery_file() == path
+        path.write_bytes(b"changed archive")
+        from tgdrive.settings.managed_settings import SettingsProblem
+
+        with pytest.raises(SettingsProblem, match="changed") as error:
+            replica.recovery_file()
+        assert error.value.status == 409
+        path.unlink()
+        assert replica.backup_file() is None
+        assert not replica.status()["backup_file_available"]
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize(
+    "kind", ["missing", "permissions", "symlink", "directory", "fifo"]
+)
+def test_local_archive_open_failures_are_structured(tmp_path, monkeypatch, kind):
+    from tgdrive.settings.managed_settings import SettingsProblem
+
+    _configured, store, _remote, replica, _ = setup(tmp_path)
+    path = tmp_path / "saved.tgdb"
+    path.write_bytes(b"saved archive")
+    path.chmod(0o600)
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    if kind == "permissions":
+        path.chmod(0o644)
+    elif kind == "symlink":
+        target = tmp_path / "target.tgdb"
+        path.rename(target)
+        path.symlink_to(target)
+    elif kind == "directory":
+        path.unlink()
+        path.mkdir()
+    elif kind == "fifo":
+        import os
+
+        path.unlink()
+        os.mkfifo(path)
+
+    def selection():
+        if kind == "missing":
+            path.unlink()
+        return path, digest
+
+    monkeypatch.setattr(replica, "_backup_selection", selection)
+    try:
+        with pytest.raises(SettingsProblem) as error:
+            replica.recovery_file()
+        assert error.value.status == (404 if kind == "missing" else 409)
+    finally:
+        store.close()
+
+
+def test_verified_archive_descriptor_survives_retention_unlink(tmp_path, monkeypatch):
+    _configured, store, _remote, replica, _ = setup(tmp_path)
+    path = tmp_path / "retained.tgdb"
+    path.write_bytes(b"verified encrypted archive")
+    path.chmod(0o600)
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    monkeypatch.setattr(replica, "_backup_selection", lambda: (path, digest))
+    try:
+        selected, source = replica.open_recovery_file()
+        try:
+            assert selected == path and source.tell() == 0
+            path.unlink()
+            assert source.read() == b"verified encrypted archive"
+        finally:
+            source.close()
+        assert source.closed
+    finally:
+        store.close()
+
+
+@pytest.mark.asyncio
+async def test_v2_restore_point_publishes_one_self_contained_file_per_channel(
+    tmp_path,
+    monkeypatch,
+):
+    from tgdrive.recovery.recovery_file import snapshot_catalog
+
+    configured, store, remote, replica, config = setup(tmp_path)
+    before = store.export()
+    try:
+        await replica._sync(config)
+        published = [call for call in remote.calls if call[0] == "publish"]
+        assert len(published) == 2
+        assert {call[1] for call in published} == {configured.storage_channel, BACKUP}
+        point = replica.journal.get("restore_point")
+        assert isinstance(point, dict)
+        assert point["format_version"] == 2
+        original = remote.messages[
+            configured.storage_channel, point["source_message_id"]
+        ]
+        assert original == remote.messages[BACKUP, point["backup_message_id"]]
+        decoded = decode_bundle(original, replica.key())
+        assert decoded["version"] == 2
+        assert snapshot_catalog(decoded["database"]) == (
+            before | {"backed_up_revision": before["revision"]}
+        )
+        assert decoded["recovery_token"] == TOKEN
+        archive = replica.backup_file()
+        assert archive is not None and archive.read_bytes() == original
+        assert store.export() == before
+        assert replica.status()["phase"] == "protected"
+        store.create_folder("/", "Next restore point")
+        await replica._sync(config)
+        assert len([call for call in remote.calls if call[0] == "publish"]) == 4
+        assert len([call for call in remote.calls if call[0] == "copy"]) == 1
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_v2_local_retention_waits_for_confirmation_and_preserves_pending_files(
+    tmp_path,
+    monkeypatch,
+):
+    from tgdrive.replication.replica_state import atomic_private
+
+    configured, store, remote, replica, config = setup(tmp_path)
+    try:
+        await replica._sync(config)
+        previous = replica.backup_file()
+        assert previous is not None
+        point = replica.journal.get("restore_point")
+        assert isinstance(point, dict)
+        remote_content = remote.messages[BACKUP, point["backup_message_id"]]
+        pending = previous.parent / (("f" * 64) + ".tgdb")
+        atomic_private(pending, b"unconfirmed recovery bytes")
+        store.create_folder("/", "Next generation")
+        remote.publish_error_channel = configured.storage_channel
+        with pytest.raises(ReplicaTransportError):
+            await replica._sync(config)
+        assert previous.is_file()
+        assert replica.backup_file() == previous
+        assert pending.read_bytes() == b"unconfirmed recovery bytes"
+        remote.publish_error_channel = None
+        await replica._sync(config)
+        assert replica.backup_file() != previous
+        archive = replica.backup_file()
+        assert archive is not None and archive.is_file()
+        assert not previous.exists()
+        assert pending.read_bytes() == b"unconfirmed recovery bytes"
+        assert remote.messages[BACKUP, point["backup_message_id"]] == remote_content
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "empty,multipart", [(True, False), (False, False), (False, True)]
+)
+async def test_existing_or_empty_catalog_gets_independent_complete_recovery_bundle(
+    tmp_path, empty, multipart
+):
+    configured, store, remote, replica, config = setup(
+        tmp_path, empty=empty, multipart=multipart
+    )
+    before = store.export()
+    try:
+        await replica._sync(config)
+        assert replica.status()["protected_revision"] == store.revision
+        bundle = remote_bundle(remote, replica)
+        assert bundle["catalog"] == before | {"backed_up_revision": before["revision"]}
+        restored = bundle["replica_catalog"]
+        assert restored["storage_channel_id"] == BACKUP
+        assert restored["drive_id"] == store.drive_id
+        assert restored["shares"] == before["shares"]
+        assert restored["operations"] == restored["deletions"] == []
+        old_files, new_files = list(files_in(before)), list(files_in(restored))
+        assert len(old_files) == len(new_files)
+        for old, new in zip(old_files, new_files, strict=True):
+            assert old["id"] == new["id"] and old["starred"] == new["starred"]
+            for original, copied in zip(parts_in(old), parts_in(new), strict=True):
+                assert original["message_id"] != copied["message_id"]
+                assert (
+                    remote.messages[configured.storage_channel, original["message_id"]]
+                    == remote.messages[BACKUP, copied["message_id"]]
+                )
+        assert store.export() == before, (
+            "Replication cannot mutate live source metadata"
+        )
+        assert all(instance.closed for instance in remote.instances)
+        # The same encrypted backup is pinned in main, so restore needs only env.
+        main = configured.storage_channel
+        assert (
+            remote.messages[main, remote.pins[main]]
+            == remote.messages[BACKUP, remote.pins[BACKUP]]
+        )
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_response_loss_preserves_intent_and_reuses_operation_after_restart(
+    tmp_path,
+):
+    configured, store, remote, replica, config = setup(tmp_path)
+    try:
+        remote.lose_response = True
+        with pytest.raises(ReplicaTransportError):
+            await replica._sync(config)
+        original = next(call for call in remote.calls if call[0] == "copy")
+        assert replica.journal.get("job")
+        assert not remote.pins
+        await replica.close()
+        replica = ChannelReplica(
+            configured,
+            SimpleNamespace(
+                store=store, mongo=for_directory(configured.resolved_data_dir)
+            ),
+            transport_factory=remote.factory,
+        )
+        await replica._sync(config)
+        attempts = [call for call in remote.calls if call[0] == "copy"]
+        assert attempts == [original, original]
+        assert (
+            len([key for key in remote.messages if key[0] == BACKUP]) == 2
+        )  # payload + capsule
+        assert replica.status()["protected_revision"] == store.revision
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_pause_mid_copy_resumes_confirmed_parts_without_resending(tmp_path):
+    configured, store, remote, replica, config = setup(tmp_path, multipart=True)
+    try:
+        remote.after_copy = lambda: replica.update(phase="paused")
+        await replica._sync(config)
+        assert replica.status()["phase"] == "paused"
+        assert replica.status()["done_parts"] == 1 and not remote.pins
+        await replica.close()
+        replica = ChannelReplica(
+            configured,
+            SimpleNamespace(
+                store=store, mongo=for_directory(configured.resolved_data_dir)
+            ),
+            transport_factory=remote.factory,
+        )
+        assert replica.status()["phase"] == "paused"
+        replica.update(phase="idle")  # Explicitly resume the saved paused job.
+        await replica._sync(config)
+        assert [call[2] for call in remote.calls if call[0] == "copy"] == [77, 78]
+        assert replica.status()["done_parts"] == 2
+        assert remote_bundle(remote, replica)["complete"]
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_missing_source_part_does_not_advertise_restore_point(tmp_path):
+    _, store, remote, replica, config = setup(tmp_path, multipart=True)
+    try:
+        remote.messages.pop((replica.settings.storage_channel, 78))
+        with pytest.raises(ReplicaTransportError):
+            await replica._sync(config)
+        assert replica.status()["protected_revision"] == 0
+        assert replica.journal.get("restore_point") is None
+        assert not remote.pins
+        assert replica.journal.get("job")
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing_confirmed_part", [False, True])
+async def test_retry_batches_confirmed_parts_before_copying_remaining_files(
+    tmp_path, monkeypatch, missing_confirmed_part
+):
+    _, store, remote, replica, config = setup(tmp_path, empty=True)
+    for index in range(35):
+        identity = 77 + index
+        store.add_file("/", f"file-{index}.bin", identity, 1)
+        remote.messages[replica.settings.storage_channel, identity] = b"x"
+
+    async def stop_after_29():
+        if len(remote.receipts) == 29:
+            remote.copy_error = ReplicaTransportError(
+                "Wait for Telegram.",
+                "REPLICA_FLOOD_WAIT",
+                retry_after=20,
+                retryable=True,
+            )
+        else:
+            remote.after_copy = stop_after_29
+
+    remote.after_copy = stop_after_29
+    verify_one = Transport.verify
+
+    async def verify_many(self, channel, documents):
+        self.remote.calls.append(("verify_batch", channel, list(documents)))
+        for message, size in documents:
+            await verify_one(self, channel, message, size)
+
+    async def unexpected_single_verification(self, *_args):
+        raise AssertionError("The retry must use bounded batch verification")
+
+    monkeypatch.setattr(Transport, "verify_many", verify_many, raising=False)
+    monkeypatch.setattr(Transport, "verify", unexpected_single_verification)
+    try:
+        with pytest.raises(ReplicaTransportError):
+            await replica._sync(config)
+        assert replica.status()["done_parts"] == 29
+        assert not remote.pins
+        if missing_confirmed_part:
+            message = next(iter(remote.receipts.values()))
+            remote.messages.pop((BACKUP, message))
+        remote.copy_error = None
+        remote.calls.clear()
+        if missing_confirmed_part:
+            with pytest.raises(ReplicaTransportError):
+                await replica._sync(config)
+            assert not remote.pins
+            assert not [call for call in remote.calls if call[0] == "copy"]
+        else:
+            await replica._sync(config)
+            copies = [call for call in remote.calls if call[0] == "copy"]
+            assert len(copies) == 6
+            assert replica.status()["phase"] == "protected"
+            assert replica.status()["done_files"] == 35
+        batches = [call for call in remote.calls if call[0] == "verify_batch"]
+        assert len(batches) == 1
+        assert len(batches[0][2]) == 29
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_reverification_splits_large_catalog_into_bounded_batches(
+    tmp_path, monkeypatch
+):
+    from tgdrive.replication.replica_transport import MAX_VERIFY_BATCH
+
+    _, store, remote, replica, config = setup(tmp_path, empty=True)
+    for index in range(MAX_VERIFY_BATCH + 3):
+        identity = 77 + index
+        store.add_file("/", f"file-{index}.bin", identity, 1)
+        remote.messages[replica.settings.storage_channel, identity] = b"x"
+    batches = []
+
+    async def verify_many(self, channel, documents):
+        batches.append(list(documents))
+        for message, size in documents:
+            await self.verify(channel, message, size)
+
+    monkeypatch.setattr(Transport, "verify_many", verify_many, raising=False)
+    try:
+        await replica._sync(config)
+        store.create_folder("/", "Next snapshot")
+        remote.calls.clear()
+        await replica._sync(config)
+        assert [len(batch) for batch in batches] == [MAX_VERIFY_BATCH, 3]
+        assert not [call for call in remote.calls if call[0] == "copy"]
+        assert replica.status()["phase"] == "protected"
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_catalog_change_during_copy_reports_pending_revision_and_catches_up(
+    tmp_path,
+):
+    _, store, remote, replica, config = setup(tmp_path)
+    try:
+        revision = store.revision
+        remote.after_copy = lambda: store.create_folder("/", "Created during backup")
+        await replica._sync(config)
+        assert replica.status()["protected_revision"] == revision
+        assert replica.status()["pending_revision"] == 1
+        first = remote_bundle(remote, replica)
+        assert first["catalog"]["revision"] == revision
+        await replica._sync(config)
+        assert replica.status()["protected_revision"] == store.revision
+        assert replica.status()["pending_revision"] == 0
+        assert len([call for call in remote.calls if call[0] == "copy"]) == 1
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_primary_lost_at_second_publish_retains_recoverable_backup_and_old_status(
+    tmp_path,
+):
+    configured, store, remote, replica, config = setup(tmp_path)
+    try:
+        await replica._sync(config)
+        old = replica.journal.get("restore_point")
+        assert isinstance(old, dict)
+        store.create_folder("/", "After previous restore point")
+        remote.publish_error_channel = configured.storage_channel
+        with pytest.raises(ReplicaTransportError):
+            await replica._sync(config)
+        assert replica.journal.get("restore_point") == old
+        assert replica.status()["protected_revision"] == old["revision"]
+        assert remote_bundle(remote, replica)["catalog"]["revision"] == store.revision
+        assert remote_bundle(remote, replica)["complete"]
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_replacement_target_uses_new_intent_and_retains_old_backup(tmp_path):
+    _, store, remote, replica, config = setup(tmp_path)
+    try:
+        await replica._sync(config)
+        old_pin = remote.pins[BACKUP]
+        config = dict(config, channel=REPLACEMENT)
+        replica.journal.set("config", config)
+        replica.journal.set("job", None)
+        replica.update(protected_revision=0)
+        await replica._sync(config)
+        assert remote.pins[BACKUP] == old_pin
+        assert REPLACEMENT in remote.pins
+        attempts = [call for call in remote.calls if call[0] == "copy"]
+        assert [call[3] for call in attempts] == [BACKUP, REPLACEMENT]
+        assert attempts[0][4] != attempts[1][4]
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_pause_during_final_part_does_not_publish_or_claim_protection(tmp_path):
+    _, store, remote, replica, config = setup(tmp_path)
+    try:
+        remote.after_copy = lambda: replica.update(phase="paused")
+        await replica._sync(config)
+        assert replica.status()["phase"] == "paused"
+        assert not remote.pins
+        assert replica.status()["protected_revision"] == 0
+        replica.update(phase="idle")
+        await replica._sync(config)
+        assert replica.status()["protected_revision"] == store.revision
+        assert len([call for call in remote.calls if call[0] == "copy"]) == 1
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_configure_refuses_destination_with_foreign_pinned_checkpoint(tmp_path):
+    from tgdrive.settings.managed_settings import SettingsProblem
+
+    _, store, remote, replica, _config = setup(tmp_path)
+    try:
+        remote.pins[BACKUP] = 700
+        before = replica.journal.get("config")
+        with pytest.raises(SettingsProblem):
+            await replica.configure(BACKUP, TOKEN, True)
+        assert replica.journal.get("config") == before
+        assert remote.pins[BACKUP] == 700
+        assert not [call for call in remote.calls if call[0] in {"copy", "publish"}]
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lost_stage", [False, True])
+async def test_capsule_publication_response_loss_recovers_after_process_restart(
+    tmp_path, lost_stage
+):
+    configured, store, remote, replica, config = setup(tmp_path)
+    try:
+        remote.lose_publish_response_channel = BACKUP
+        with pytest.raises(ReplicaTransportError):
+            await replica._sync(config)
+        original_pin = remote.pins[BACKUP]
+        assert replica.status()["protected_revision"] == 0
+        assert replica.journal.get("restore_point") is None
+        first_random_id = next(call[2] for call in remote.calls if call[0] == "publish")
+        if lost_stage:
+            # Disk loss after Telegram accepted a capsule must get a fresh
+            # ciphertext intent, never reuse an ID for different AES-GCM bytes.
+            for path in (configured.resolved_data_dir / "replica-bundles").glob(
+                "*.tgdb"
+            ):
+                path.unlink()
+        await replica.close()
+        replica = ChannelReplica(
+            configured,
+            SimpleNamespace(
+                store=store, mongo=for_directory(configured.resolved_data_dir)
+            ),
+            transport_factory=remote.factory,
+        )
+        await replica._sync(config)
+        second_random_id = [
+            call[2] for call in remote.calls if call[:2] == ("publish", BACKUP)
+        ][-1]
+        assert (second_random_id == first_random_id) is not lost_stage
+        assert (remote.pins[BACKUP] == original_pin) is not lost_stage
+        assert replica.status()["protected_revision"] == store.revision
+        assert (
+            journal_record(replica.journal, "restore_point")["backup_message_id"]
+            == remote.pins[BACKUP]
+        )
+        assert remote_bundle(remote, replica)["catalog"] == (
+            store.export() | {"backed_up_revision": store.revision}
+        )
+        assert len([call for call in remote.calls if call[0] == "copy"]) == 1
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_resumed_backup_reverifies_acknowledged_recovery_file(tmp_path):
+    configured, store, remote, replica, config = setup(tmp_path)
+    try:
+        await replica._sync(config)
+        confirmed = replica.status()["restore_point"]
+        confirmed_file = replica.backup_file()
+        assert confirmed_file is not None
+
+        store.create_folder("/", "Added since the last confirmed backup")
+        remote.publish_error_channel = configured.storage_channel
+        with pytest.raises(ReplicaTransportError, match="Primary unavailable"):
+            await replica._sync(config)
+        new_message = remote.pins[BACKUP]
+        assert new_message != confirmed["backup_message_id"]
+        assert replica.status()["restore_point"] == confirmed
+        assert replica.backup_file() == confirmed_file
+
+        new_file = remote.messages[BACKUP, new_message]
+        remote.messages[BACKUP, new_message] = bytes([new_file[0] ^ 1]) + new_file[1:]
+        remote.publish_error_channel = None
+        publications = [call for call in remote.calls if call[0] == "publish"]
+
+        with pytest.raises(ReplicaTransportError, match="checksum"):
+            await replica._sync(config)
+
+        assert replica.status()["restore_point"] == confirmed
+        assert replica.status()["protected_revision"] == confirmed["revision"]
+        assert replica.backup_file() == confirmed_file
+        assert [call for call in remote.calls if call[0] == "publish"] == publications
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_pause_after_final_publication_reuses_both_acknowledgements(
+    tmp_path, monkeypatch
+):
+    configured, store, remote, replica, config = setup(tmp_path)
+    try:
+        await replica._sync(config)
+        confirmed = replica.status()["restore_point"]
+        store.create_folder("/", "The next revision")
+        original_publish = Transport.publish
+
+        async def pause_on_source(self, channel, path, **kwargs):
+            message = await original_publish(self, channel, path, **kwargs)
+            if channel == configured.storage_channel:
+                await replica.action("pause")
+            return message
+
+        monkeypatch.setattr(Transport, "publish", pause_on_source)
+        await replica._sync(config)
+        new_pins = dict(remote.pins)
+        assert new_pins[BACKUP] != confirmed["backup_message_id"]
+        assert replica.status()["phase"] == "paused"
+        assert replica.status()["restore_point"] == confirmed
+        assert replica.status()["protected_revision"] == confirmed["revision"]
+        publications = [call for call in remote.calls if call[0] == "publish"]
+
+        replica.update(phase="idle")
+        await replica._sync(config)
+        assert remote.pins == new_pins
+        assert [call for call in remote.calls if call[0] == "publish"] == publications
+        assert (
+            replica.status()["restore_point"]["backup_message_id"] == new_pins[BACKUP]
+        )
+        assert replica.status()["protected_revision"] == store.revision
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_backup_rechecks_the_first_pin_after_final_publication(
+    tmp_path, monkeypatch
+):
+    from tgdrive.settings.managed_settings import SettingsProblem
+
+    configured, store, remote, replica, config = setup(tmp_path)
+    try:
+        await replica._sync(config)
+        confirmed = replica.status()["restore_point"]
+        store.create_folder("/", "The next revision")
+        original_publish = Transport.publish
+
+        async def replace_first_pin(self, channel, path, **kwargs):
+            message = await original_publish(self, channel, path, **kwargs)
+            if channel == configured.storage_channel:
+                remote.pins[BACKUP] = confirmed["backup_message_id"]
+            return message
+
+        monkeypatch.setattr(Transport, "publish", replace_first_pin)
+        with pytest.raises(SettingsProblem) as error:
+            await replica._sync(config)
+
+        assert error.value.code == "REPLICA_PIN_CHANGED"
+        assert replica.status()["restore_point"] == confirmed
+        assert replica.status()["protected_revision"] == confirmed["revision"]
+        assert remote.pins[BACKUP] == confirmed["backup_message_id"]
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_provider_inflight_reply_preserves_deadline_and_identity_after_restart(
+    tmp_path,
+):
+    from telethon.errors import RandomIdDuplicateError
+
+    from tgdrive.recovery.backup import BackupError
+    from tgdrive.replication.replica_transport import _provider_error
+
+    configured, store, remote, replica, config = setup(tmp_path)
+
+    def still_inflight():
+        raise _provider_error(RandomIdDuplicateError(request=TOKEN))
+
+    try:
+        remote.after_copy = still_inflight
+        with pytest.raises(ReplicaTransportError) as error:
+            await replica.before_mutation()
+        assert error.value.code == "REPLICA_IN_FLIGHT"
+        state = replica.status()
+        assert state["phase"] == "waiting"
+        assert state["error"]["retry_at"] > time.time()
+        assert TOKEN not in state["error"]["detail"]
+        assert len(remote.receipts) == 1
+        first_id = next(call[-1] for call in remote.calls if call[0] == "copy")
+        await replica.close()
+        replica = ChannelReplica(
+            configured,
+            SimpleNamespace(
+                store=store, mongo=for_directory(configured.resolved_data_dir)
+            ),
+            transport_factory=remote.factory,
+        )
+        calls = list(remote.calls)
+        with pytest.raises(BackupError):
+            await replica._sync(config)
+        assert remote.calls == calls, "Restart cannot bypass the durable wait"
+        replica.update(error=state["error"] | {"retry_at": 0})
+        await replica._sync(config)
+        ids = [call[-1] for call in remote.calls if call[0] == "copy"]
+        assert ids == [first_id, first_id]
+        assert replica.status()["protected_revision"] == store.revision
+        assert len([row for row in remote.messages if row[0] == BACKUP]) == 2
+    finally:
+        await dispose(replica, store)

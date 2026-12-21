@@ -7,9 +7,6 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
-from tests.browser.test_browser_e2e import (
-    fixture_nodes,
-)
 from tests.support.browser_fixtures import (
     ARTIFACTS,
     Server,
@@ -19,6 +16,9 @@ from tests.support.browser_fixtures import (
 from tests.support.browser_fixtures import browser as browser_fixture
 from tests.support.browser_fixtures import desktop as desktop_fixture
 from tests.support.browser_fixtures import server as server_fixture
+from tests.support.browser_helpers import (
+    fixture_nodes,
+)
 
 pytestmark = pytest.mark.e2e
 browser, desktop, server = browser_fixture, desktop_fixture, server_fixture

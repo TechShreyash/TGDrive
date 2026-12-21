@@ -1,0 +1,420 @@
+"""Startup pin discovery and recovery admission error classification."""
+
+from __future__ import annotations
+
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from tests.replication._replica_helpers import (
+    BACKUP,
+    TOKEN,
+    DiscoveryTransport,
+    dispose,
+    journal_record,
+    setup,
+)
+from tests.replication._replica_helpers import replica_backend as replica_backend
+from tests.support.mongo_fixtures import new_store
+from tgdrive.replication.replica import ChannelReplica
+from tgdrive.replication.replica_transport import ReplicaTransportError
+
+pytestmark = pytest.mark.usefixtures("replica_backend")
+
+
+@pytest.mark.asyncio
+async def test_startup_discovery_does_not_change_or_bypass_a_saved_wait(tmp_path):
+    from tgdrive.settings.managed_settings import SettingsProblem
+
+    _, store, remote, replica, _config = setup(tmp_path)
+    try:
+        deadline = time.time() + 120
+        error = {"code": "REPLICA_FLOOD_WAIT", "retry_at": deadline}
+        replica.update(phase="waiting", error=error)
+        with pytest.raises(SettingsProblem, match="retry time") as skipped:
+            await replica.discover_backup()
+        # Startup records inconclusive discovery, including a saved wait.
+        replica._record_failure(skipped.value)
+        assert replica.status()["error"] == error
+        assert remote.instances == []
+        assert replica.journal.get("candidate") is None
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_empty_database_finds_pinned_backup_and_restores_in_one_click(
+    tmp_path, monkeypatch
+):
+    configured, store, remote, replica, config = setup(tmp_path)
+    try:
+        await replica._sync(config)
+        pinned = remote.pins[configured.storage_channel]
+        fresh_store = new_store(tmp_path / "fresh")
+        runtime = SimpleNamespace(
+            store=fresh_store, mongo=replica.runtime.mongo, recovery_only=True
+        )
+        active_tokens = {}
+
+        class ExclusiveDiscoveryTransport(DiscoveryTransport):
+            async def start(self):
+                assert self.token not in active_tokens
+                active_tokens[self.token] = self
+
+            async def close(self):
+                if active_tokens.get(self.token) is self:
+                    del active_tokens[self.token]
+                await super().close()
+
+        found = ChannelReplica(
+            configured,
+            runtime,
+            transport_factory=lambda settings, token: ExclusiveDiscoveryTransport(
+                remote, settings, token
+            ),
+        )
+        monkeypatch.setattr(found, "start", lambda: None)
+        found.journal.set("candidate", None)
+        assert await found.discover_backup() is True
+        candidate = found.status()["recovery_candidate"]
+        assert isinstance(candidate, dict)
+        assert candidate["discovered"] and not candidate["complete"]
+        assert candidate["channel"] == configured.storage_channel
+        await found.restore_discovered()
+        await found._recover_copy(found.journal.get("recovery"))
+        assert journal_record(found.journal, "candidate")["complete"]
+        assert found.status()["phase"] == "restart_required"
+        assert remote.pins[configured.storage_channel] == pinned
+        assert not [c for c in remote.calls if c[0] == "copy" and c[3] != BACKUP]
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_discovery_flood_wait_stops_other_bots_and_keeps_retry_time(tmp_path):
+    from pydantic import SecretStr
+
+    from tgdrive.settings.managed_settings import SettingsProblem
+
+    configured, store, remote, replica, config = setup(tmp_path)
+    try:
+        await replica._sync(config)
+        token = configured.bot_tokens[0]
+        spare = "345678:" + "z" * 30
+        replica.settings = configured.model_copy(
+            update={"bot_tokens_csv": SecretStr(f"{token},{spare}")}
+        )
+        attempts = []
+
+        class RateLimitedDiscovery(DiscoveryTransport):
+            async def download(self, *args, **kwargs):
+                attempts.append(self.token)
+                if self.token == token:
+                    raise ReplicaTransportError(
+                        "Telegram requested a pause.",
+                        "REPLICA_FLOOD_WAIT",
+                        retry_after=120,
+                    )
+                return await super().download(*args, **kwargs)
+
+        replica.factory = lambda settings, access: RateLimitedDiscovery(
+            remote, settings, access
+        )
+        with pytest.raises(SettingsProblem, match="retry time") as skipped:
+            await replica.discover_backup()
+
+        error = replica.status()["error"]
+        assert error["code"] == "REPLICA_FLOOD_WAIT"
+        assert error["retry_at"] > time.time()
+        replica._record_failure(skipped.value)
+        with pytest.raises(SettingsProblem, match="retry time"):
+            await replica.discover_backup()
+
+        assert replica.status()["error"] == error
+        assert replica.journal.get("candidate") is None
+        assert attempts == [token]
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_discovery_keeps_observed_pin_when_another_bot_reports_no_pin(tmp_path):
+    from pydantic import SecretStr
+
+    configured, store, remote, replica, _ = setup(tmp_path)
+    primary = configured.bot_tokens[0]
+    spare = "345678:" + "z" * 30
+    replica.settings = configured.model_copy(
+        update={"bot_tokens_csv": SecretStr(f"{primary},{spare}")}
+    )
+
+    class ContradictoryProbe(DiscoveryTransport):
+        async def pinned_message(self, channel, **kwargs):
+            return 901 if self.token == primary else None
+
+        async def download(self, *args, **kwargs):
+            raise ReplicaTransportError(
+                "The observed pin is unavailable.", "REPLICA_MESSAGE_MISSING"
+            )
+
+    replica.factory = lambda settings, token: ContradictoryProbe(
+        remote, settings, token
+    )
+    try:
+        with pytest.raises(ReplicaTransportError) as caught:
+            await replica.discover_backup()
+        assert caught.value.code == "REPLICA_MESSAGE_MISSING"
+        assert replica.journal.get("candidate") is None
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_clean_startup_only_clears_errors_from_discovery(tmp_path):
+    _, store, _, replica, _ = setup(tmp_path)
+    failure = ReplicaTransportError("Channel access was lost.", "REPLICA_ACCESS")
+    try:
+        replica._record_failure(failure, startup_discovery=True)
+        replica.clear_startup_discovery_failure()
+
+        status = replica.status()
+        assert status["phase"] == "disabled"
+        assert status["error"] is None
+        assert status["report"][-1]["message"] == "Channel access was lost."
+
+        replica._record_failure(failure)
+        current = replica.status()["error"]
+        replica.clear_startup_discovery_failure()
+        assert replica.status()["error"] == current
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_discovery_without_a_pin_starts_a_new_drive(tmp_path):
+    _, store, remote, replica, _ = setup(tmp_path)
+    replica.factory = lambda settings, token: DiscoveryTransport(
+        remote, settings, token
+    )
+    try:
+        assert await replica.discover_backup() is False
+        assert replica.journal.get("candidate") is None
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_discovery_without_a_pin_requires_write_permissions(tmp_path):
+    _, store, remote, replica, _ = setup(tmp_path)
+
+    class ReadOnlyChannel(DiscoveryTransport):
+        async def inspect(self, channel, *, writable=True):
+            if writable:
+                raise ReplicaTransportError(
+                    "The bot cannot write to the storage channel.",
+                    "REPLICA_PERMISSIONS",
+                )
+            return await super().inspect(channel, writable=False)
+
+    replica.factory = lambda settings, token: ReadOnlyChannel(remote, settings, token)
+    try:
+        with pytest.raises(ReplicaTransportError) as caught:
+            await replica.discover_backup()
+        assert caught.value.code == "REPLICA_PERMISSIONS"
+        assert replica.journal.get("candidate") is None
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_discovery_refuses_an_authenticated_backup_for_another_channel(tmp_path):
+    from tgdrive.settings.managed_settings import SettingsProblem
+
+    configured, store, remote, replica, config = setup(tmp_path)
+    try:
+        await replica._sync(config)
+        source = configured.storage_channel
+        unrelated = -1009999999999
+        archive = remote.messages[source, remote.pins[source]]
+        remote.pins[unrelated] = remote.new_message(unrelated, archive)
+        replica.settings = configured.model_copy(update={"storage_channel": unrelated})
+        replica.factory = lambda settings, token: DiscoveryTransport(
+            remote, settings, token
+        )
+
+        with pytest.raises(SettingsProblem) as caught:
+            await replica.discover_backup()
+        assert caught.value.code == "REPLICA_SOURCE_MISMATCH"
+        assert replica.journal.get("candidate") is None
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_discovery_refuses_to_initialize_with_an_unrecognized_pin(tmp_path):
+    configured, store, remote, replica, _ = setup(tmp_path)
+    channel = configured.storage_channel
+    remote.pins[channel] = remote.new_message(channel, b"ordinary pinned document")
+
+    class UnrecognizedPin(DiscoveryTransport):
+        async def download(self, channel, message_id, destination, **kwargs):
+            raise ReplicaTransportError(
+                "The pinned message is not a TGDrive recovery checkpoint.",
+                "REPLICA_DOCUMENT_TYPE",
+            )
+
+    replica.factory = lambda settings, token: UnrecognizedPin(remote, settings, token)
+    before = dict(remote.messages)
+    try:
+        with pytest.raises(ReplicaTransportError) as caught:
+            await replica.discover_backup()
+        assert caught.value.code == "REPLICA_DOCUMENT_TYPE"
+        assert replica.journal.get("candidate") is None
+        assert remote.messages == before
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_discovery_refuses_a_backup_the_key_cannot_open(tmp_path):
+    from tgdrive.settings.managed_settings import SettingsProblem
+
+    configured, store, remote, replica, _ = setup(tmp_path)
+    channel = configured.storage_channel
+    remote.pins[channel] = remote.new_message(
+        channel, b"TGDRIVE-BACKUP-2\n" + b"x" * 64
+    )
+    replica.factory = lambda settings, token: DiscoveryTransport(
+        remote, settings, token
+    )
+    try:
+        with pytest.raises(SettingsProblem) as caught:
+            await replica.discover_backup()
+        assert caught.value.code == "BACKUP_KEY_MISMATCH"
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_discovery_stops_at_real_legacy_drive_json_marker(tmp_path):
+    from telethon import types
+
+    from tgdrive.replication.replica_transport import ReplicaTransport
+
+    configured, store, remote, replica, _config = setup(tmp_path)
+
+    class LegacyPinned(DiscoveryTransport):
+        async def download(
+            self, channel, message_id, destination, *, outstanding_bytes=0
+        ):
+            ReplicaTransport._capsule(
+                SimpleNamespace(
+                    size=123,
+                    attributes=[types.DocumentAttributeFilename("drive.json")],
+                )
+            )
+
+    replica.factory = lambda settings, token: LegacyPinned(remote, settings, token)
+    remote.pins[configured.storage_channel] = 901
+    before = dict(remote.messages)
+    try:
+        with pytest.raises(ReplicaTransportError) as error:
+            await replica.discover_backup()
+        assert error.value.code == "LEGACY_BACKUP_REQUIRES_UPGRADE"
+        assert replica.status()["error"]["code"] == error.value.code
+        assert replica.journal.get("candidate") is None
+        assert remote.messages == before
+        assert not list(configured.resolved_data_dir.glob(".replica-discover-*"))
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entrypoint", ["file", "remote", "discovery"])
+@pytest.mark.parametrize(
+    ("failure", "code", "status"),
+    [
+        ("resource", "ACTIVATION_RESOURCE_LIMIT", 409),
+        ("malformed", "RECOVERY_FILE_INVALID", 422),
+        ("truncated", "RECOVERY_FILE_INVALID", 422),
+        ("wrong_key", "BACKUP_KEY_MISMATCH", 409),
+    ],
+)
+async def test_recovery_admission_keeps_authenticated_resource_and_key_errors_distinct(
+    tmp_path, entrypoint, failure, code, status
+):
+    import secrets
+    import zlib
+
+    from bson import json_util
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    from tgdrive.recovery.recovery_file import MAGIC
+    from tgdrive.recovery.snapshot_stream import decrypt_snapshot
+    from tgdrive.replication.replica_state import atomic_private
+    from tgdrive.settings.managed_settings import SettingsProblem
+
+    configured, store, remote, replica, config = setup(tmp_path)
+    try:
+        await replica._sync(config)
+        before = store.export()
+        confirmed = replica.journal.get("restore_point")
+        assert isinstance(confirmed, dict)
+        plaintext = tmp_path / "fixture.json"
+        decrypt_snapshot(
+            replica.backup_file(),
+            plaintext,
+            replica.key(),
+            configured,
+            max_expanded_bytes=None,
+        )
+        payload = json_util.loads(plaintext.read_text())
+        if failure == "resource":
+            payload["database"]["identities"] = [
+                {"_id": "too-many-items", "values": [{}] * 65_537}
+            ]
+        elif failure == "malformed":
+            payload["version"] = 99
+        nonce = secrets.token_bytes(12)
+        key = bytes.fromhex("f" * 64 if failure == "wrong_key" else replica.key())
+        content = (
+            MAGIC
+            + nonce
+            + AESGCM(key).encrypt(
+                nonce, zlib.compress(json_util.dumps(payload).encode()), MAGIC
+            )
+        )
+        if failure == "truncated":
+            content = MAGIC + b"incomplete"
+        archive = tmp_path / "refused.tgdb"
+        atomic_private(archive, content)
+        instances = len(remote.instances)
+        with pytest.raises(SettingsProblem) as error:
+            if entrypoint == "file":
+                await replica.inspect_file(archive, replica.key())
+            elif entrypoint == "remote":
+                remote.messages[BACKUP, remote.pins[BACKUP]] = content
+                await replica.inspect_recovery(BACKUP, TOKEN, replica.key())
+            else:
+                remote.messages[
+                    configured.storage_channel, remote.pins[configured.storage_channel]
+                ] = content
+                replica.factory = lambda settings, token: DiscoveryTransport(
+                    remote, settings, token
+                )
+                await replica.discover_backup()
+        assert error.value.code == code
+        assert error.value.status == status
+        if entrypoint == "file":
+            assert len(remote.instances) == instances
+        replica._record_failure(error.value)
+        assert replica.status()["error"]["code"] == code
+        assert replica.journal.get("restore_point") == confirmed
+        assert replica.journal.get("candidate") is None
+        assert store.export() == before
+        assert archive.read_bytes() == content
+        staging = configured.resolved_data_dir / "recovery-staging"
+        assert not list(staging.glob("*"))
+    finally:
+        await dispose(replica, store)

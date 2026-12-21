@@ -13,10 +13,6 @@ from tests.browser.test_browser_demo_access import (
     FULL_PASSWORD,
     full_demo_server,  # noqa: F401 - pytest fixture
 )
-from tests.browser.test_browser_e2e import (
-    open_admin,
-    set_appearance,
-)
 from tests.browser.test_browser_file_views import choose_view
 from tests.support.browser_fixtures import (
     ARTIFACTS,
@@ -24,6 +20,10 @@ from tests.support.browser_fixtures import (
     expect,
     login,
     preview_dialog,
+)
+from tests.support.browser_helpers import (
+    open_admin,
+    set_appearance,
 )
 
 pytestmark = pytest.mark.e2e
