@@ -96,6 +96,16 @@ async def run_remote_pipeline(
         admitted = False
         source_size = None
         mode = "full"
+        background = getattr(getattr(manager, "pool", None), "background", None)
+        background_held = False
+
+        def release_background() -> bool:
+            nonlocal background_held
+            if background_held and background is not None:
+                background_held = False
+                background.release()
+                return True
+            return False
 
         async def mode_changed(value):
             nonlocal mode
@@ -110,6 +120,7 @@ async def run_remote_pipeline(
         async def retry_scheduled(attempt: int, delay: float, error: Exception):
             nonlocal admitted, source_size
             admitted, source_size = False, None
+            release_background()
             # The remote client has drained writers and removed its partial
             # file. Release the old claim before other jobs seek admission.
             record.context.update(
@@ -153,14 +164,26 @@ async def run_remote_pipeline(
             )
 
         def can_promote():
+            nonlocal background_held
             if source_size is None:
                 return False
-            if record.context.get("staging_size", 0) >= source_size:
-                return True
-            try:
-                reserve_source(source_size, record.context.get("staging_written", 0))
-            except StorageUnavailable:
+            if (
+                background is not None
+                and not background_held
+                and not background.can_start()
+            ):
                 return False
+            if record.context.get("staging_size", 0) < source_size:
+                try:
+                    reserve_source(
+                        source_size, record.context.get("staging_written", 0)
+                    )
+                except StorageUnavailable:
+                    return False
+            if background is not None and not background_held:
+                if not background.try_acquire():
+                    return False
+                background_held = True
             return True
 
         async def progress(current: int, total: int | None) -> None:
@@ -219,9 +242,9 @@ async def run_remote_pipeline(
                     )
             record.context["download_mode"] = mode
 
-        async with manager.background_slot():
-            if record.cancel_event.is_set():
-                raise TransferCancelled("Transfer cancelled")
+        if record.cancel_event.is_set():
+            raise TransferCancelled("Transfer cancelled")
+        try:
             result = await manager.remote.download(
                 url,
                 download_dir,
@@ -238,6 +261,12 @@ async def run_remote_pipeline(
                 retry_not_before=retry_not_before,
                 check_capacity=check_capacity,
             )
+        finally:
+            released = release_background()
+            if released:
+                scheduler = getattr(manager.remote, "scheduler", None)
+                if scheduler is not None:
+                    await scheduler.refresh()
         record.context.pop("source_retry_at", None)
         await manager._upload_path(
             record,

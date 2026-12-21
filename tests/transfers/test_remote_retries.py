@@ -207,9 +207,12 @@ async def test_pipeline_publishes_retry_status_releases_staging_and_uploads_once
     tmp_path, monkeypatch
 ):
     from tests.transfers.test_transfers import make_manager
+    from tgdrive.transfers.background import BackgroundAdmission
     from tgdrive.transfers.tasks import TransferStatus
 
     manager, store, _transport, pool = await make_manager(tmp_path, max_size=100)
+    admission = BackgroundAdmission()
+    pool.background = admission
     client, session, _ = client_for_responses(
         [
             broken_body(),
@@ -230,6 +233,7 @@ async def test_pipeline_publishes_retry_status_releases_staging_and_uploads_once
         assert snapshot["eta_seconds"] is None
         assert snapshot["error"] is None
         assert record.context["staging_size"] == record.context["staging_written"] == 0
+        assert admission.active == 0
         assert client.scheduler._tickets == []
         observed.append(delay)
 

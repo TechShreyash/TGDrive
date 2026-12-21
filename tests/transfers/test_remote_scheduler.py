@@ -96,3 +96,161 @@ async def test_waiting_reads_are_paced_and_promotion_wakes_them(monkeypatch):
         await scheduler.refresh()
         await asyncio.wait_for(waiting, 1)
         assert ticket.full_speed
+
+
+async def test_warm_url_connections_open_while_background_admission_is_full(
+    tmp_path, monkeypatch
+):
+    from aiohttp import web
+
+    from tests.transfers.test_transfers import make_manager
+    from tgdrive.transfers.background import BackgroundAdmission
+    from tgdrive.transfers.remote import RemoteClient
+    from tgdrive.transfers.tasks import TransferStatus
+
+    chunk = 16 * 1024
+    payloads = {
+        "one.bin": (b"1" * chunk) + (b"A" * chunk),
+        "two.bin": (b"2" * chunk) + (b"B" * chunk),
+        "three.bin": (b"3" * chunk) + (b"C" * chunk),
+    }
+    got_request = {name: asyncio.Event() for name in payloads}
+    release = {name: asyncio.Event() for name in payloads}
+    uploaded: dict[str, bytes] = {}
+
+    async def handle_file(request: web.Request) -> web.StreamResponse:
+        name = request.match_info["name"]
+        data = payloads[name]
+        got_request[name].set()
+        response = web.StreamResponse(
+            status=200,
+            headers={
+                "Content-Length": str(len(data)),
+                "Content-Type": "application/octet-stream",
+            },
+        )
+        await response.prepare(request)
+        await response.write(data[:chunk])
+        await release[name].wait()
+        await response.write(data[chunk:])
+        await response.write_eof()
+        return response
+
+    app = web.Application()
+    app.router.add_get("/files/{name}", handle_file)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+
+    manager, store, transport, pool = await make_manager(tmp_path, max_size=1024 * 1024)
+    original_send_staged = transport.send_staged
+
+    async def capture_send_staged(
+        channel, path, *, file_name, progress, offset=0, size=None, **kwargs
+    ):
+        end = offset + size if size is not None else None
+        uploaded[file_name] = path.read_bytes()[offset:end]
+        return await original_send_staged(
+            channel,
+            path,
+            file_name=file_name,
+            progress=progress,
+            offset=offset,
+            size=size,
+            **kwargs,
+        )
+
+    monkeypatch.setattr(transport, "send_staged", capture_send_staged)
+
+    admission = BackgroundAdmission()
+    # Scheduler allows 2 concurrent full-speed downloads, so BackgroundAdmission
+    # (limit=1) is the sole gate preventing premature promotion.
+    pool.background = admission
+    manager.remote = RemoteClient(
+        allow_private=True,
+        download_concurrency=2,
+        chunk_size=chunk,
+    )
+
+    async def wait_until(predicate, timeout=3.0):
+        deadline = asyncio.get_running_loop().time() + timeout
+        while not predicate():
+            if asyncio.get_running_loop().time() >= deadline:
+                raise TimeoutError("condition not met before timeout")
+            await asyncio.sleep(0.01)
+
+    records = {}
+    try:
+        one = await manager.start_remote(
+            url=f"http://127.0.0.1:{port}/files/one.bin",
+            destination="/",
+            filename="one.bin",
+        )
+        records["one.bin"] = one
+        await asyncio.wait_for(got_request["one.bin"].wait(), 3)
+        await wait_until(
+            lambda: one.context.get("download_mode") == "full" and admission.active == 1
+        )
+
+        # Submit two more URL imports while one.bin holds the only background slot.
+        for name in ("two.bin", "three.bin"):
+            records[name] = await manager.start_remote(
+                url=f"http://127.0.0.1:{port}/files/{name}",
+                destination="/",
+                filename=name,
+            )
+
+        # Both warm connections must open immediately even though limit == 1.
+        await asyncio.wait_for(got_request["two.bin"].wait(), 3)
+        await asyncio.wait_for(got_request["three.bin"].wait(), 3)
+        await wait_until(
+            lambda: (
+                records["two.bin"].current >= chunk
+                and records["three.bin"].current >= chunk
+            )
+        )
+        assert records["two.bin"].context.get("download_mode") == "warm"
+        assert records["three.bin"].context.get("download_mode") == "warm"
+        assert admission.active == 1
+
+        # Preview pressure caps limit to 1 even if target grows to 2.
+        admission.target = 2
+        admission.preview_started()
+        await manager.remote.scheduler.refresh()
+        assert records["two.bin"].context.get("download_mode") == "warm"
+        assert records["three.bin"].context.get("download_mode") == "warm"
+        assert admission.active == 1
+
+        # Release one.bin: oldest warm connection (two.bin) promotes FIFO,
+        # while three.bin stays warm because preview keeps limit == 1.
+        release["one.bin"].set()
+        await wait_until(
+            lambda: records["two.bin"].context.get("download_mode") == "full"
+        )
+        assert records["three.bin"].context.get("download_mode") == "warm"
+        assert admission.active == 1
+
+        # Clear preview pressure and release remaining files; warm bytes preserved.
+        admission.preview_finished()
+        release["two.bin"].set()
+        release["three.bin"].set()
+        await asyncio.wait_for(
+            asyncio.gather(*(r.task for r in records.values() if r.task is not None)),
+            5,
+        )
+        for name, expected in payloads.items():
+            assert records[name].status is TransferStatus.COMPLETED, records[name].error
+            assert uploaded[name] == expected
+        assert admission.active == 0
+    finally:
+        for event in release.values():
+            event.set()
+        for record in records.values():
+            if record.task is not None and not record.task.done():
+                record.cancel_event.set()
+        await manager.close()
+        await pool.stop()
+        store.close()
+        await runner.cleanup()
