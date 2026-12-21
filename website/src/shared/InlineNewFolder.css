@@ -1,0 +1,27 @@
+.inline-new-folder {
+    margin-block: 8px;
+}
+.modal .inline-new-folder-trigger {
+    justify-content: flex-start;
+    min-height: 40px;
+}
+.inline-new-folder-form {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.inline-new-folder-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+.modal .inline-new-folder-row input {
+    flex: 1 1 160px;
+    min-width: 0;
+    margin: 0;
+}
+.inline-new-folder-row button {
+    min-height: 40px;
+    white-space: nowrap;
+}

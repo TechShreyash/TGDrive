@@ -128,9 +128,8 @@ def build_legacy_router(
         payload: FolderCreateRequest,
         request: Request,
     ) -> dict[str, str]:
-        return await create_folder_node(
-            context.store(request), payload.path, payload.name
-        )
+        await create_folder_node(context.store(request), payload.path, payload.name)
+        return {"status": "ok"}
 
     @router.post("/api/renameFileFolder", dependencies=admin)
     async def rename_item(

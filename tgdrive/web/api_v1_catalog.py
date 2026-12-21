@@ -68,8 +68,13 @@ class BulkItems(BaseModel):
 
 async def create_folder_node(store: MongoStore, path: str, name: str) -> dict[str, str]:
     check_path(store, path)
-    await asyncio.to_thread(store.create_folder, path, name)
-    return {"status": "ok"}
+    created = await asyncio.to_thread(store.create_folder, path, name)
+    return {
+        "status": "ok",
+        "id": str(created["id"]),
+        "path": str(created["path"]),
+        "name": str(created["name"]),
+    }
 
 
 async def rename_node(store: MongoStore, path: str, name: str) -> dict[str, str]:

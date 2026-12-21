@@ -3,6 +3,9 @@ import { Button, Paper, Switch } from "@mantine/core";
 import { Bot, ChevronRight, Folder } from "lucide-react";
 import { api, errorMessage, type BotUploadSettings } from "../../shared/api";
 import { ErrorNotice, Modal, Spinner } from "../../shared/components";
+import InlineNewFolder, {
+    createdFolderCrumb,
+} from "../../shared/InlineNewFolder";
 import { itemPath, type DriveItem } from "../../shared/types";
 import SettingHelp from "../../shared/SettingHelp";
 import {
@@ -311,6 +314,18 @@ function FolderPicker({
                     </p>
                 )}
             </div>
+            {!loadError && (
+                <InlineNewFolder
+                    parentPath={path}
+                    disabled={busy || loading}
+                    onCreated={(created) =>
+                        setTrail((current) => [
+                            ...current,
+                            createdFolderCrumb(created),
+                        ])
+                    }
+                />
+            )}
             <ErrorNotice message={error} />
             <div className="dialog-actions">
                 <button
