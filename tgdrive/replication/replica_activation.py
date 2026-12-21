@@ -94,7 +94,7 @@ def is_legacy_inline_candidate(candidate: object) -> bool:
     )
 
 
-def _resource_error(reason):
+def resource_error(reason):
     return ActivationError(
         reason + "; this resource rejection does not establish corruption. "
         "The record is preserved. Stop and preserve the "
@@ -103,6 +103,9 @@ def _resource_error(reason):
         "record. See docs/backup-recovery.md.",
         code="ACTIVATION_RESOURCE_LIMIT",
     )
+
+
+_resource_error = resource_error
 
 
 def _raw(value):
@@ -209,7 +212,7 @@ def _checked_settings(settings, catalog, credentials, document=None):
     return Settings(_env_file=None, **value)
 
 
-def _staged_source(settings, descriptor):
+def staged_source(settings, descriptor):
     """Bind a private, completed validation index to its immutable file digest."""
     from tgdrive.recovery.staged_snapshot import StagedSnapshot
 
@@ -226,7 +229,7 @@ def _staged_source(settings, descriptor):
         len(relative) > _MAX_STAGED_PATH_BYTES
         or len(relative.encode("utf-8")) > _MAX_STAGED_PATH_BYTES
     ):
-        raise _resource_error("Staged recovery path exceeds its 4096 UTF-8 byte limit")
+        raise resource_error("Staged recovery path exceeds its 4096 UTF-8 byte limit")
     if (
         not relative
         or "\\" in relative
@@ -258,7 +261,7 @@ def _staged_source(settings, descriptor):
     return snapshot
 
 
-def _staged_catalog(snapshot, channel):
+def staged_catalog(snapshot, channel):
     if channel != snapshot.catalog["storage_channel_id"] and snapshot.header[
         "replica"
     ] != {"channel": channel}:
@@ -327,8 +330,8 @@ def _candidate(settings, candidate):
             or catalog["storage_channel_id"] >= 0
         ):
             raise ValueError
-        staged = _staged_source(settings, candidate["staged"])
-        if catalog != _staged_catalog(staged, catalog["storage_channel_id"]):
+        staged = staged_source(settings, candidate["staged"])
+        if catalog != staged_catalog(staged, catalog["storage_channel_id"]):
             raise ValueError("Staged recovery metadata does not match its index")
         with closing(staged.records("settings")) as rows:
             check_recovery_key(settings, {"settings": rows})
@@ -373,7 +376,7 @@ def _candidate(settings, candidate):
     except ActivationError:
         raise
     except MemoryError:
-        raise _resource_error(
+        raise resource_error(
             "Pending activation could not fit available memory"
         ) from None
     except Exception:
@@ -497,7 +500,7 @@ def _activation_identity(value):
     return _digest({name: value[name] for name in fields})
 
 
-def _load(settings):
+def load_manifest(settings):
     path = _manifest_path(settings)
     if not path.exists() and not path.is_symlink():
         return None
@@ -545,16 +548,16 @@ def _load(settings):
             raise ValueError
         return value
     except PrivateRecoveryFileTooLarge as error:
-        raise _resource_error(
+        raise resource_error(
             f"Pending activation exceeds the {error.maximum_bytes // 1024**2} MiB "
             "compatibility admission limit"
         ) from None
     except RecoveryResourceLimit:
-        raise _resource_error(
+        raise resource_error(
             "Pending activation exceeds provisional decoding limits"
         ) from None
     except MemoryError:
-        raise _resource_error(
+        raise resource_error(
             "Pending activation could not fit available memory"
         ) from None
     except Exception as error:
@@ -575,7 +578,7 @@ def _write(settings, value, *, outstanding_bytes=0):
         with io.BytesIO(content) as source:
             read_legacy_value(source)
     except PrivateRecoveryFileTooLarge, RecoveryResourceLimit, MemoryError:
-        raise _resource_error(
+        raise resource_error(
             "New activation record exceeds provisional decoding limits"
         ) from None
     atomic_private(
@@ -590,7 +593,7 @@ def _write(settings, value, *, outstanding_bytes=0):
 def prepare_activation(settings, candidate, *, outstanding_bytes=0):
     """Persist intent only; current catalog/configuration remain untouched."""
     checked = _candidate(settings, candidate)
-    existing = _load(settings)
+    existing = load_manifest(settings)
     if existing and existing["phase"] != "applied":
         if existing["candidate"] == checked:
             return existing["id"]
@@ -628,7 +631,7 @@ def prepare_activation(settings, candidate, *, outstanding_bytes=0):
 
 def effective_settings(settings):
     """Use recovery credentials before constructing pools and session managers."""
-    value = _load(settings)
+    value = load_manifest(settings)
     if value is None:
         return settings
     candidate = value["candidate"]
@@ -803,7 +806,7 @@ def _apply_mongo(settings, value, backend):
     candidate = value["candidate"]
     desired = _document(candidate["credentials"], value["settings_revision"] + 1)
     connection_document = json.loads(desired.private_bytes())
-    staged = _staged_source(settings, candidate["staged"])
+    staged = staged_source(settings, candidate["staged"])
 
     def rows(name):
         with closing(staged.records(name)) as source:
@@ -946,7 +949,7 @@ def _check_connections(settings, value):
 
 def apply_activation(settings, mongo_backend=None):
     """Apply once under startup ownership; any interrupted step is safe to replay."""
-    value = _load(settings)
+    value = load_manifest(settings)
     if value is None or value["phase"] == "applied":
         return False
     if mongo_backend is None:
@@ -974,3 +977,8 @@ def apply_activation(settings, mongo_backend=None):
         value["phase"] = "applied"
         _write(settings, value)
     return True
+
+
+_staged_source = staged_source
+_staged_catalog = staged_catalog
+_load = load_manifest

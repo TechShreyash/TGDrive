@@ -21,7 +21,7 @@ import time
 from collections.abc import Awaitable, Callable
 from contextlib import ExitStack, asynccontextmanager, suppress
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Protocol, cast, runtime_checkable
 
 from telethon import TelegramClient, functions, types, utils
 from telethon.errors import NetworkMigrateError, PhoneMigrateError, UserMigrateError
@@ -43,6 +43,17 @@ from tgdrive.transfers.bandwidth import BudgetedReader, FileBandwidth, payload_t
 BACKUP_NAME = "tgdrive-backup.tgdb"
 MAX_CAPSULE_BYTES = MAX_STAGED_RECOVERY_BYTES
 MAX_VERIFY_BATCH = 32
+
+
+@runtime_checkable
+class BatchVerifyTransport(Protocol):
+    """Transport capable of verifying multiple copied messages in one batch."""
+
+    async def verify_many(
+        self, channel: int, documents: list[tuple[int, int]]
+    ) -> None: ...
+
+
 _BLOCK = 512 * 1024
 _worker = owned_worker
 _BOT = re.compile(r"[1-9][0-9]{4,14}:[A-Za-z0-9_-]{20,}")

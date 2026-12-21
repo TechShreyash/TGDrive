@@ -1,0 +1,571 @@
+"""Unified startup interruption settlement, staging reclamation, and job recovery."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import shutil
+import stat
+import time
+from contextlib import suppress
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from tgdrive.core.concurrency import journalled, owned_worker
+from tgdrive.transfers.lifecycle import (
+    ARCHIVE_KINDS,
+    BotIntake,
+    DeletionIntent,
+    DeviceUpload,
+    bot_cleanup_pending_for,
+)
+
+if TYPE_CHECKING:
+    from tgdrive.transfers.manager import TransferManager
+    from tgdrive.transfers.tasks import TransferRecord, TransferRegistry
+
+logger = logging.getLogger(__name__)
+_worker = owned_worker
+
+
+class TransferRecovery:
+    """Own interruption settlement, staging reclamation, and restart re-spawn."""
+
+    def __init__(
+        self,
+        registry: TransferRegistry,
+        manager: TransferManager | None = None,
+    ) -> None:
+        self._registry = registry
+        self.manager = manager
+
+    @property
+    def registry(self) -> TransferRegistry:
+        if self.manager is not None:
+            return self.manager.registry
+        return self._registry
+
+    def _require_manager(self) -> TransferManager:
+        if self.manager is None:
+            raise RuntimeError("TransferRecovery requires a TransferManager")
+        return self.manager
+
+    def uploads_interrupted_on_open(self) -> list[TransferRecord]:
+        registry = self.registry
+        return [
+            registry._records[key]
+            for key in registry._uploads_on_open
+            if key in registry._records
+        ]
+
+    def upload_staging_reclaimed(self, identity: str) -> None:
+        self.registry._uploads_on_open.discard(identity)
+
+    @staticmethod
+    def mark_interrupted(
+        record: TransferRecord,
+        error: str,
+        *,
+        require_new_upload: bool = False,
+    ) -> None:
+        from tgdrive.transfers.tasks import TransferStatus
+
+        record.status = TransferStatus.ERROR
+        record.phase = "interrupted"
+        record.error = error
+        record.updated_at = time.time()
+        record.context.pop("restart_retryable", None)
+        if require_new_upload:
+            record.context["interrupted_upload_recovery"] = "start_again"
+
+    @journalled
+    async def fail_interrupted_upload(
+        self, identity: str, *, receipt_record: TransferRecord | None = None
+    ) -> None:
+        from tgdrive.transfers.tasks import (
+            UPLOAD_RESTART_ERROR,
+            TransferNotFound,
+            TransferStatus,
+        )
+
+        registry = self.registry
+        async with registry._journal_lock:
+            existing = registry._records.get(identity)
+            record = existing or receipt_record
+            if record is None:
+                raise TransferNotFound(identity)
+            if (
+                record.status
+                not in {
+                    TransferStatus.COMPLETED,
+                    TransferStatus.CANCELLED,
+                }
+                and not record.requires_new_upload
+            ):
+                self.mark_interrupted(
+                    record, UPLOAD_RESTART_ERROR, require_new_upload=True
+                )
+                if existing is None:
+                    # An existing receipt needs a history row even at the limit
+                    # for admitting new jobs. Persist its failed result once.
+                    await registry._insert(record)
+                else:
+                    await registry._persist(record)
+            registry._interrupted_on_open.discard(identity)
+
+    @journalled
+    async def fail_interrupted_workspace_jobs(self) -> None:
+        from tgdrive.transfers.tasks import _WORKSPACE_RESTART_GUIDANCE, TransferStatus
+
+        registry = self.registry
+        async with registry._journal_lock:
+            for identity in tuple(registry._workspace_jobs_on_open):
+                child = registry._records[identity]
+                parent = registry._records.get(child.workspace_parent_id or "")
+                if (
+                    parent is not None
+                    and parent.workspace_job_kind == child.workspace_job_kind
+                    and parent.status is TransferStatus.ERROR
+                    and not parent.requires_new_upload
+                ):
+                    # A failed parent can still own an unfinished child.
+                    registry._workspace_jobs_on_open.add(parent.id)
+            workspace_owners = {
+                identity
+                for identity in registry._workspace_jobs_on_open
+                if registry._records[identity].workspace_parent_id is None
+            }
+            if workspace_owners:
+                registry._workspace_jobs_on_open.update(
+                    record.id
+                    for record in registry._records.values()
+                    if record.workspace_parent_id in workspace_owners
+                    and record.status is TransferStatus.ERROR
+                    and not record.requires_new_upload
+                )
+            # Keep a discoverable cleanup intent if startup stops between rows.
+            ordered = sorted(
+                registry._workspace_jobs_on_open,
+                key=lambda identity: identity not in workspace_owners,
+            )
+            for identity in ordered:
+                record = registry.get(identity)
+                if not record.requires_new_upload and (
+                    not record.terminal or record.status is TransferStatus.ERROR
+                ):
+                    context = record.context
+                    lifecycle = record.lifecycle
+                    kind = record.workspace_job_kind
+                    assert kind is not None
+                    if (
+                        not record.terminal
+                        or record.phase == "interrupted"
+                        or kind not in ARCHIVE_KINDS
+                        or (lifecycle.restart_retryable and lifecycle.send_started)
+                    ):
+                        guidance = _WORKSPACE_RESTART_GUIDANCE[kind]
+                        self.mark_interrupted(
+                            record,
+                            "TGDrive stopped before this transfer finished. "
+                            f"{guidance}",
+                            require_new_upload=True,
+                        )
+                    else:
+                        # Closed archive failures still own local staging. Remove the
+                        # stale retry action while keeping the recorded failure.
+                        context["interrupted_upload_recovery"] = "start_again"
+                        context.pop("restart_retryable", None)
+                    if record.workspace_parent_id in workspace_owners:
+                        # The parent owns the shared workspace and reservation.
+                        context.pop("local_path", None)
+                    else:
+                        context["interrupted_workspace_cleanup_pending"] = True
+                    await registry._persist(record)
+                registry._interrupted_on_open.discard(identity)
+                registry._workspace_jobs_on_open.remove(identity)
+
+    def interrupted_workspace_staging(self) -> list[TransferRecord]:
+        return [
+            record
+            for record in self.registry._records.values()
+            if record.workspace_cleanup_pending
+        ]
+
+    @staticmethod
+    def legacy_bot_cache_pending(record: TransferRecord) -> bool:
+        lifecycle = record.lifecycle
+        if not isinstance(lifecycle, BotIntake):
+            return False
+        plan = lifecycle.bot_intake
+        return isinstance(plan, dict) and plan.get("cache_prefix") is not None
+
+    @journalled
+    async def fail_interrupted_bot_imports(self) -> None:
+        from tgdrive.transfers.tasks import TransferStatus
+
+        registry = self.registry
+        async with registry._journal_lock:
+            for identity in tuple(registry._bot_imports_on_open):
+                record = registry.get(identity)
+                context = record.context
+                lifecycle = record.lifecycle
+                interrupted = record.bot_import_interrupted_on_restart
+                cache_pending = self.legacy_bot_cache_pending(record) and not (
+                    isinstance(lifecycle, BotIntake)
+                    and lifecycle.interrupted_bot_cleanup_pending
+                )
+                plan = context.get("bot_intake")
+                review_copy = (
+                    record.status is not TransferStatus.COMPLETED
+                    and isinstance(plan, dict)
+                    and bot_cleanup_pending_for(lifecycle)
+                    and bool(plan.get("message_id"))
+                    and not plan.get("deleted")
+                    and not plan.get("review_required")
+                )
+                if interrupted:
+                    self.mark_interrupted(
+                        record,
+                        "TGDrive stopped before this bot import finished. "
+                        + record.bot_restart_guidance,
+                        require_new_upload=True,
+                    )
+                    if lifecycle.local_path:
+                        context["interrupted_bot_cleanup_pending"] = True
+                if cache_pending:
+                    context["interrupted_bot_cleanup_pending"] = True
+                if review_copy:
+                    assert isinstance(plan, dict)
+                    plan["review_required"] = True
+                if interrupted or review_copy or cache_pending:
+                    await registry._persist(record)
+                registry._bot_imports_on_open.remove(identity)
+
+    def interrupted_bot_staging(self) -> list[TransferRecord]:
+        return [
+            record
+            for record in self.registry._records.values()
+            if isinstance(record.lifecycle, BotIntake)
+            and record.lifecycle.interrupted_bot_cleanup_pending
+        ]
+
+    @journalled
+    async def fail_interrupted_jobs(self) -> None:
+        registry = self.registry
+        async with registry._journal_lock:
+            for identity in tuple(registry._interrupted_on_open):
+                record = registry.get(identity)
+                self.mark_interrupted(
+                    record, "TGDrive stopped while this transfer was running."
+                )
+                await registry._persist(record)
+                registry._interrupted_on_open.remove(identity)
+
+    def interrupted_upload_recovery(self, record: TransferRecord) -> str:
+        from tgdrive.transfers.tasks import upload_effects
+
+        manager = self._require_manager()
+        lifecycle = record.lifecycle
+        if lifecycle.metadata_committed:
+            return "finish_saving"
+        path = lifecycle.local_path
+        if path:
+            try:
+                data = Path(path).stat()
+            except FileNotFoundError, NotADirectoryError:
+                pass
+            except OSError:
+                return "restore_staging"
+            else:
+                if stat.S_ISREG(data.st_mode) and data.st_size == lifecycle.size:
+                    return "staged"
+        if manager._metadata_committed(record):
+            return "finish_saving"
+        parts = upload_effects(lifecycle.multipart_plan)
+        if parts and all(
+            part.get("confirmed") or part.get("message_id") for part in parts
+        ):
+            return "finish_saving"
+        return (
+            "restore_staging"
+            if lifecycle.send_started or lifecycle.remote_message_id
+            else "original_required"
+        )
+
+    async def refresh_interrupted_upload_recovery(
+        self, record: TransferRecord
+    ) -> str | None:
+        from tgdrive.transfers.tasks import TransferStatus
+
+        context = record.context
+        lifecycle = record.lifecycle
+        if (
+            record.status is not TransferStatus.ERROR
+            or record.requires_new_upload
+            or record.phase != "interrupted"
+            or not isinstance(lifecycle, DeviceUpload)
+            or lifecycle.kind != "upload"
+            or lifecycle.source_kind not in {None, "upload"}
+            or lifecycle.cancel_requested
+        ):
+            return None
+        guidance = await _worker(self.interrupted_upload_recovery, record)
+        if record.context is not context or record.status is not TransferStatus.ERROR:
+            return None
+        if context.get("interrupted_upload_recovery") != guidance:
+            context["interrupted_upload_recovery"] = guidance
+            await self.registry.persist(record)
+        return guidance
+
+    async def settle_interrupted_uploads(self) -> None:
+        from tgdrive.transfers.multipart_transfer import discard_upload_stage
+
+        manager = self._require_manager()
+        uploads = getattr(manager, "uploads", None)
+        for record in self.uploads_interrupted_on_open():
+            if uploads is not None and uploads.owns_interrupted(record.id):
+                continue
+            await self.fail_interrupted_upload(record.id)
+            path = record.lifecycle.local_path
+            if record.requires_new_upload and path:
+                try:
+                    await _worker(discard_upload_stage, Path(path), manager.cache_dir)
+                except OSError:
+                    logger.warning(
+                        "Could not reclaim interrupted upload staging id=%s; "
+                        "check the staging drive and restart TGDrive",
+                        record.id,
+                    )
+                    continue
+            self.upload_staging_reclaimed(record.id)
+        if uploads is not None:
+            await uploads.settle_interrupted()
+        await self.fail_interrupted_bot_imports()
+        await self.reclaim_interrupted_bot_staging(report_failures=True)
+        manager._settled_startup_uploads = True
+
+    async def reclaim_interrupted_bot_staging(
+        self, *, report_failures: bool = False
+    ) -> None:
+        from tgdrive.telegram.shared_intake import (
+            SharedIntakeError,
+            purge_legacy_intake_cache,
+        )
+        from tgdrive.transfers.multipart_transfer import discard_upload_stage
+
+        manager = self._require_manager()
+        async with manager._workspace_cleanup_lock:
+            for record in self.interrupted_bot_staging():
+                context = record.context
+                plan = context.get("bot_intake")
+                cache_pending = False
+                if isinstance(plan, dict) and plan.get("cache_prefix") is not None:
+                    try:
+                        await purge_legacy_intake_cache(manager.pool, record, plan)
+                    except OSError, SharedIntakeError:
+                        cache_pending = True
+                        if report_failures:
+                            logger.warning(
+                                "Could not reclaim interrupted bot cache id=%s; "
+                                "TGDrive will retry local cleanup",
+                                record.id,
+                            )
+                    else:
+                        plan.pop("cache_prefix")
+                directory = manager.cache_dir / "bot-imports"
+                stored = context.get("local_path")
+                if isinstance(stored, str):
+                    name = Path(stored).name
+                    target = directory / name
+                    # Legacy bot receipts have only the path and the first half
+                    # of the operation identifier.
+                    if not (
+                        target == Path(stored)
+                        and re.fullmatch(r"[0-9a-f]{64}\.part", name)
+                        and record.id == name[:32]
+                        and context.get("bot_operation_id", name[:-5]) == name[:-5]
+                    ):
+                        if report_failures:
+                            logger.warning(
+                                "Invalid interrupted bot staging id=%s", record.id
+                            )
+                        continue
+                    try:
+                        if await _worker(directory.is_symlink):
+                            raise OSError("Bot staging root is a symlink")
+                        await _worker(discard_upload_stage, target, manager.cache_dir)
+                    except OSError:
+                        if report_failures:
+                            logger.warning(
+                                "Could not reclaim interrupted bot staging id=%s; "
+                                "TGDrive will retry cleanup",
+                                record.id,
+                            )
+                        continue
+                changed = False
+                for key in ("local_path", "staging_size", "staging_written"):
+                    if key in context:
+                        context.pop(key)
+                        changed = True
+                if not cache_pending:
+                    context.pop("interrupted_bot_cleanup_pending")
+                    changed = True
+                if changed:
+                    await self.registry.persist(record)
+
+    @staticmethod
+    def discard_interrupted_workspace(directory: Path) -> None:
+        if directory.parent.resolve() != directory.parent:
+            raise OSError("Transfer staging root is a symlink")
+        if directory.is_symlink():
+            directory.unlink(missing_ok=True)
+            return
+        with suppress(FileNotFoundError):
+            if directory.parent.name == "torrents":
+                from tgdrive.transfers.torrent import lock_torrent_workspace
+
+                with lock_torrent_workspace(directory):
+                    shutil.rmtree(directory)
+            else:
+                shutil.rmtree(directory)
+
+    async def settle_interrupted_workspace_jobs(self) -> None:
+        await self.fail_interrupted_workspace_jobs()
+        await self.reclaim_interrupted_workspace_staging(report_failures=True)
+
+    async def reclaim_interrupted_workspace_staging(
+        self, *, report_failures: bool = False
+    ) -> None:
+        manager = self._require_manager()
+        async with manager._workspace_cleanup_lock:
+            for record in self.interrupted_workspace_staging():
+                context = record.context
+                identity = record.workspace_parent_id or record.id
+                kind = record.workspace_job_kind
+                if kind is None:
+                    continue
+                area = {"torrent": "torrents", "remote": "remote"}.get(kind, "archives")
+                # Only delete the job-owned workspace. Journaled paths can be stale.
+                if not isinstance(identity, str) or not re.fullmatch(
+                    r"[A-Za-z0-9_-]{24}", identity
+                ):
+                    if report_failures:
+                        logger.warning(
+                            "Invalid interrupted transfer staging id=%s", record.id
+                        )
+                    continue
+                directory = manager.cache_dir / area / identity
+                had_local_path = context.pop("local_path", None) is not None
+                try:
+                    await _worker(self.discard_interrupted_workspace, directory)
+                except OSError:
+                    if report_failures:
+                        logger.warning(
+                            "Could not reclaim interrupted transfer staging id=%s; "
+                            "TGDrive will retry cleanup",
+                            record.id,
+                        )
+                    if had_local_path or context.get("staging_directory") != str(
+                        directory
+                    ):
+                        context["staging_directory"] = str(directory)
+                        await self.registry.persist(record)
+                else:
+                    for key in (
+                        "interrupted_workspace_cleanup_pending",
+                        "interrupted_import_cleanup_pending",
+                        "staging_directory",
+                        "staging_size",
+                        "staging_written",
+                    ):
+                        context.pop(key, None)
+                    await self.registry.persist(record)
+
+    async def reclaim_pending_staging(self, *, report_failures: bool = False) -> None:
+        """Reclaim all pending interrupted bot and workspace staging directories."""
+        await self.reclaim_interrupted_bot_staging(report_failures=report_failures)
+        await self.reclaim_interrupted_workspace_staging(
+            report_failures=report_failures
+        )
+
+    async def settle_and_recover(self) -> None:
+        """Settle interrupted jobs, reclaim staging, restore cooldowns, and re-spawn."""
+        from tgdrive.transfers.manager import restore_telegram_cooldowns
+        from tgdrive.transfers.tasks import TransferStatus
+
+        manager = self._require_manager()
+        if not manager._settled_startup_uploads:
+            await self.settle_interrupted_uploads()
+        await self.settle_interrupted_workspace_jobs()
+        await self.fail_interrupted_jobs()
+        for record in self.registry.list():
+            await self.refresh_interrupted_upload_recovery(record)
+        # Failed rows do not spawn automatically, but their provider cooldowns
+        # still constrain every new upload after a process restart.
+        await restore_telegram_cooldowns(manager.pool, self.registry.list())
+        intents = await asyncio.to_thread(manager.store.pending_deletions)
+        pending_deletions = []
+        for intent in intents:
+            if intent["state"] == "pending":
+                pending_deletions.append(intent)
+                continue
+            # The catalog can have recorded a backup failure just before the
+            # transfer worker stopped. Keep that result visible until manual retry.
+            try:
+                record = self.registry.get(intent["id"])
+            except KeyError:
+                continue
+            if not record.terminal:
+                reason = intent["error"]
+                await self.registry.update(
+                    record.id,
+                    status=TransferStatus.ERROR,
+                    error=(
+                        reason
+                        if reason and not reason.isidentifier()
+                        else "Deletion could not finish. "
+                        "Check Channel Backup and retry."
+                    ),
+                )
+        restart_jobs = [
+            row
+            for row in self.registry.list()
+            if row.status is TransferStatus.ERROR
+            and isinstance(row.lifecycle, DeviceUpload)
+            and row.lifecycle.restart_retryable
+            and row.lifecycle.kind == "upload"
+            and not row.lifecycle.cancel_requested
+        ]
+        if (
+            pending_deletions
+            or restart_jobs
+            or any(not row.terminal for row in self.registry.list())
+        ):
+            await manager._verify_lineage()
+        for record in restart_jobs:
+            await self.registry.retry(record.id)
+        for intent in pending_deletions:
+            try:
+                record = self.registry.get(intent["id"])
+            except KeyError:
+                # The catalog already accepted this deletion. A full transfer
+                # journal cannot revoke its acceptance or keep the root hidden forever.
+                await manager._register_deletion(intent, recovering=True)
+            else:
+                if record.status in {TransferStatus.ERROR, TransferStatus.CANCELLED}:
+                    await self.registry.retry(record.id)
+        active_deletions = {intent["id"] for intent in intents}
+        for record in self.registry.list():
+            if (
+                record.status in {TransferStatus.ERROR, TransferStatus.CANCELLED}
+                and isinstance(record.lifecycle, DeletionIntent)
+                and record.id not in active_deletions
+            ):
+                completed = await asyncio.to_thread(
+                    manager.store.deletion_intent, record.id, include_completed=True
+                )
+                if completed is not None and completed["state"] == "completed":
+                    await self.registry.acknowledge_deletion(record.id)
+            elif not record.terminal and (record.task is None or record.task.done()):
+                await manager._resume(record)

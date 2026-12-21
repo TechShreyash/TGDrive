@@ -226,16 +226,32 @@ class TransferRecord:
     cancel_handle: asyncio.TimerHandle | None = field(default=None, repr=False)
 
     context: dict[str, Any] = field(default_factory=dict)
+    _lifecycle: TransferLifecycle | None = field(default=None, init=False, repr=False)
+    _lifecycle_snapshot: dict[str, Any] | None = field(
+        default=None, init=False, repr=False
+    )
     _accepted: bool = field(default=True, repr=False)
     _committed: TransferRecord | None = field(default=None, repr=False)
 
+    def _seed_lifecycle(self, value: TransferLifecycle) -> None:
+        self._lifecycle = value
+        self._lifecycle_snapshot = copy.deepcopy(self.context)
+
     @property
     def lifecycle(self) -> TransferLifecycle:
-        return lifecycle_from_dict(self.context)
+        cached = self._lifecycle
+        if cached is not None and self.context == self._lifecycle_snapshot:
+            return cached
+        parsed = lifecycle_from_dict(self.context)
+        self._lifecycle = parsed
+        self._lifecycle_snapshot = copy.deepcopy(self.context)
+        return parsed
 
     @lifecycle.setter
     def lifecycle(self, value: TransferLifecycle) -> None:
         self.context = lifecycle_to_context_dict(value)
+        self._lifecycle = value
+        self._lifecycle_snapshot = copy.deepcopy(self.context)
 
     @property
     def committed(self) -> TransferRecord:
@@ -709,6 +725,9 @@ class TransferRegistry:
         self._durable_context: dict[str, dict[str, Any]] = {}
         self._last_progress_commit: dict[str, float] = {}
         self._logged: dict[str, tuple[TransferStatus, str, bool, float, bool]] = {}
+        from tgdrive.transfers.recovery import TransferRecovery
+
+        self._recovery = TransferRecovery(self)
         self._history_store = TransferHistoryStore(
             mongo=mongo,
             mongo_backend=mongo_backend,
@@ -728,6 +747,8 @@ class TransferRegistry:
                     [("archived", 1), ("status", 1), ("created_at", -1), ("_id", -1)]
                 )
 
+    # Compatibility pass-throughs kept for external tests outside tgdrive/transfers/
+    # (tests/storage/test_mongodb.py, tests/support/mixed_workload_probe.py).
     @property
     def _history_index(self) -> TaskHistoryIndex | None:
         return self._history_store._index
@@ -735,10 +756,6 @@ class TransferRegistry:
     @property
     def _history_builder(self) -> asyncio.Task[None] | None:
         return self._history_store._builder
-
-    @property
-    def _history(self) -> dict[str, dict[str, Any]]:
-        return self._history_store._history
 
     def _load_record(self, identity, item):
         if not isinstance(item, dict) or item.get("id") != identity:
@@ -781,6 +798,7 @@ class TransferRegistry:
         record = TransferRecord(
             **item_copy, context=lifecycle_to_context_dict(lifecycle)
         )
+        record._seed_lifecycle(lifecycle)
         if lifecycle.cancel_requested:
             record.cancel_event.set()
         elif (
@@ -855,12 +873,10 @@ class TransferRegistry:
         return await asyncio.to_thread(getattr(self._mongo, operation), *args, **kwargs)
 
     def uploads_interrupted_on_open(self) -> list[TransferRecord]:
-        return [
-            self._records[key] for key in self._uploads_on_open if key in self._records
-        ]
+        return self._recovery.uploads_interrupted_on_open()
 
     def upload_staging_reclaimed(self, identity: str) -> None:
-        self._uploads_on_open.discard(identity)
+        self._recovery.upload_staging_reclaimed(identity)
 
     @staticmethod
     def _mark_interrupted(
@@ -869,178 +885,39 @@ class TransferRegistry:
         *,
         require_new_upload: bool = False,
     ) -> None:
-        record.status = TransferStatus.ERROR
-        record.phase = "interrupted"
-        record.error = error
-        record.updated_at = time.time()
-        record.context.pop("restart_retryable", None)
-        if require_new_upload:
-            record.context["interrupted_upload_recovery"] = "start_again"
+        from tgdrive.transfers.recovery import TransferRecovery
 
-    @_journalled
+        TransferRecovery.mark_interrupted(
+            record, error, require_new_upload=require_new_upload
+        )
+
     async def fail_interrupted_upload(
         self, identity: str, *, receipt_record: TransferRecord | None = None
     ) -> None:
-        async with self._journal_lock:
-            existing = self._records.get(identity)
-            record = existing or receipt_record
-            if record is None:
-                raise TransferNotFound(identity)
-            if (
-                record.status
-                not in {
-                    TransferStatus.COMPLETED,
-                    TransferStatus.CANCELLED,
-                }
-                and not record.requires_new_upload
-            ):
-                self._mark_interrupted(
-                    record, UPLOAD_RESTART_ERROR, require_new_upload=True
-                )
-                if existing is None:
-                    # An existing receipt needs a history row even at the limit
-                    # for admitting new jobs. Persist its failed result once.
-                    await self._insert(record)
-                else:
-                    await self._persist(record)
-            self._interrupted_on_open.discard(identity)
+        await self._recovery.fail_interrupted_upload(
+            identity, receipt_record=receipt_record
+        )
 
-    @_journalled
     async def fail_interrupted_workspace_jobs(self) -> None:
-        async with self._journal_lock:
-            for identity in tuple(self._workspace_jobs_on_open):
-                child = self._records[identity]
-                parent = self._records.get(child.workspace_parent_id or "")
-                if (
-                    parent is not None
-                    and parent.workspace_job_kind == child.workspace_job_kind
-                    and parent.status is TransferStatus.ERROR
-                    and not parent.requires_new_upload
-                ):
-                    # A failed parent can still own an unfinished child.
-                    self._workspace_jobs_on_open.add(parent.id)
-            workspace_owners = {
-                identity
-                for identity in self._workspace_jobs_on_open
-                if self._records[identity].workspace_parent_id is None
-            }
-            if workspace_owners:
-                self._workspace_jobs_on_open.update(
-                    record.id
-                    for record in self._records.values()
-                    if record.workspace_parent_id in workspace_owners
-                    and record.status is TransferStatus.ERROR
-                    and not record.requires_new_upload
-                )
-            # Keep a discoverable cleanup intent if startup stops between rows.
-            ordered = sorted(
-                self._workspace_jobs_on_open,
-                key=lambda identity: identity not in workspace_owners,
-            )
-            for identity in ordered:
-                record = self.get(identity)
-                if not record.requires_new_upload and (
-                    not record.terminal or record.status is TransferStatus.ERROR
-                ):
-                    context = record.context
-                    kind = record.workspace_job_kind
-                    assert kind is not None
-                    if (
-                        not record.terminal
-                        or record.phase == "interrupted"
-                        or kind not in ARCHIVE_KINDS
-                        or (
-                            context.get("restart_retryable") is True
-                            and context.get("send_started") is True
-                        )
-                    ):
-                        guidance = _WORKSPACE_RESTART_GUIDANCE[kind]
-                        self._mark_interrupted(
-                            record,
-                            "TGDrive stopped before this transfer finished. "
-                            f"{guidance}",
-                            require_new_upload=True,
-                        )
-                    else:
-                        # Closed archive failures still own local staging. Remove the
-                        # stale retry action while keeping the recorded failure.
-                        context["interrupted_upload_recovery"] = "start_again"
-                        context.pop("restart_retryable", None)
-                    if record.workspace_parent_id in workspace_owners:
-                        # The parent owns the shared workspace and reservation.
-                        context.pop("local_path", None)
-                    else:
-                        context["interrupted_workspace_cleanup_pending"] = True
-                    await self._persist(record)
-                self._interrupted_on_open.discard(identity)
-                self._workspace_jobs_on_open.remove(identity)
+        await self._recovery.fail_interrupted_workspace_jobs()
 
     def interrupted_workspace_staging(self) -> list[TransferRecord]:
-        return [
-            record
-            for record in self._records.values()
-            if record.workspace_cleanup_pending
-        ]
+        return self._recovery.interrupted_workspace_staging()
 
     @staticmethod
     def _legacy_bot_cache_pending(record: TransferRecord) -> bool:
-        plan = record.context.get("bot_intake")
-        return isinstance(plan, dict) and plan.get("cache_prefix") is not None
+        from tgdrive.transfers.recovery import TransferRecovery
 
-    @_journalled
+        return TransferRecovery.legacy_bot_cache_pending(record)
+
     async def fail_interrupted_bot_imports(self) -> None:
-        async with self._journal_lock:
-            for identity in tuple(self._bot_imports_on_open):
-                record = self.get(identity)
-                context = record.context
-                interrupted = record.bot_import_interrupted_on_restart
-                cache_pending = self._legacy_bot_cache_pending(
-                    record
-                ) and not context.get("interrupted_bot_cleanup_pending")
-                plan = context.get("bot_intake")
-                review_copy = (
-                    record.status is not TransferStatus.COMPLETED
-                    and isinstance(plan, dict)
-                    and bot_cleanup_pending_for(record.lifecycle)
-                    and bool(plan.get("message_id"))
-                    and not plan.get("deleted")
-                    and not plan.get("review_required")
-                )
-                if interrupted:
-                    self._mark_interrupted(
-                        record,
-                        "TGDrive stopped before this bot import finished. "
-                        + record.bot_restart_guidance,
-                        require_new_upload=True,
-                    )
-                    if context.get("local_path"):
-                        context["interrupted_bot_cleanup_pending"] = True
-                if cache_pending:
-                    context["interrupted_bot_cleanup_pending"] = True
-                if review_copy:
-                    assert isinstance(plan, dict)
-                    plan["review_required"] = True
-                if interrupted or review_copy or cache_pending:
-                    await self._persist(record)
-                self._bot_imports_on_open.remove(identity)
+        await self._recovery.fail_interrupted_bot_imports()
 
     def interrupted_bot_staging(self) -> list[TransferRecord]:
-        return [
-            record
-            for record in self._records.values()
-            if record.context.get("interrupted_bot_cleanup_pending")
-        ]
+        return self._recovery.interrupted_bot_staging()
 
-    @_journalled
     async def fail_interrupted_jobs(self) -> None:
-        async with self._journal_lock:
-            for identity in tuple(self._interrupted_on_open):
-                record = self.get(identity)
-                self._mark_interrupted(
-                    record, "TGDrive stopped while this transfer was running."
-                )
-                await self._persist(record)
-                self._interrupted_on_open.remove(identity)
+        await self._recovery.fail_interrupted_jobs()
 
     @_journalled
     async def persist(self, record: TransferRecord) -> None:
@@ -1313,29 +1190,28 @@ class TransferRegistry:
             or context.get("interrupted_bot_cleanup_pending")
         ):
             return True
-        archive_parent = self._records.get(context.get("archive_parent_id", ""))
-        if (
-            archive_parent is not None
-            and not archive_parent.committed.requires_new_upload
-            and context.get("archive_file_index")
-            not in archive_parent.committed.context.get("archive_completed", [])
-            and archive_parent.status
-            not in {TransferStatus.COMPLETED, TransferStatus.CANCELLED}
-        ):
-            return True
-        parent = self._records.get(context.get("torrent_parent_id", ""))
-        if (
-            parent is not None
-            and context.get("torrent_file_index")
-            not in parent.committed.context.get("torrent_completed", [])
-            and not parent.committed.requires_new_upload
-            and parent.status
-            not in {
-                TransferStatus.COMPLETED,
-                TransferStatus.CANCELLED,
-            }
-        ):
-            return True
+        lifecycle = record.lifecycle
+        if isinstance(lifecycle, WorkspaceJob) and lifecycle.parent_id:
+            parent = self._records.get(lifecycle.parent_id)
+            if parent is not None:
+                parent_committed = parent.committed
+                parent_lc = parent_committed.lifecycle
+                completed = (
+                    (
+                        parent_lc.torrent_completed
+                        if lifecycle.workspace_kind == "torrent"
+                        else parent_lc.archive_completed
+                    )
+                    if isinstance(parent_lc, WorkspaceJob)
+                    else None
+                )
+                if (
+                    not parent_committed.requires_new_upload
+                    and lifecycle.file_index not in (completed or ())
+                    and parent.status
+                    not in {TransferStatus.COMPLETED, TransferStatus.CANCELLED}
+                ):
+                    return True
         deadlines = [context.get("retry_at"), context.get("channel_retry_at")]
         plan = context.get("multipart_plan")
         if isinstance(plan, dict) and isinstance(plan.get("parts"), list):
