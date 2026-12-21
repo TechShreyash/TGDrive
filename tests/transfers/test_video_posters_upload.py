@@ -98,21 +98,25 @@ async def test_single_video_commits_two_documents_without_changing_original(
         await record.task
         assert record.status is TransferStatus.COMPLETED
         item = multipart_tests.stored(manager)
-        assert len(ledger.requests) == len(ledger.messages) == 2
+        assert len(ledger.requests) == len(ledger.messages) == 3
         assert item["size"] == record.current == len(PAYLOAD)
         assert item["sha256"] == hashlib.sha256(PAYLOAD).hexdigest()
         assert len(item["parts"]) == 1
         assert ledger.messages[item["message_id"]].content == PAYLOAD
+        thumbnail = item["thumbnail"]
+        assert thumbnail["message_id"] != item["message_id"]
+        assert ledger.messages[thumbnail["message_id"]].content == THUMBNAIL
+        assert thumbnail["sha256"] == hashlib.sha256(THUMBNAIL).hexdigest()
         poster = item["poster"]
         assert poster["message_id"] != item["message_id"]
         assert ledger.messages[poster["message_id"]].content == POSTER
         assert poster["sha256"] == hashlib.sha256(POSTER).hexdigest()
-        assert ledger.options[0]["thumbnail"] == THUMBNAIL
+        assert ledger.options[0]["thumbnail"] is None
         assert all(not row["generate_thumbnail"] for row in ledger.options)
-        images.assert_awaited_once_with(source, "clip.mp4")
+        images.assert_awaited_once_with(source, "clip.mp4", background=True)
         assert (
             covers.read(
-                manager.cache_dir / "posters",
+                covers.preview_cache_dir(manager.cache_dir),
                 manager.settings.storage_channel,
                 poster["message_id"],
                 maximum=covers.MAX_POSTER_BYTES,
@@ -149,7 +153,7 @@ async def test_lost_poster_reply_reuses_identity_and_does_not_regenerate(
             row for row in ledger.options if row["file_name"] == "tgdrive-poster.jpg"
         ]
         assert [(row["sender"], row["random_id"]) for row in attempts] == [identity] * 2
-        assert len(ledger.messages) == len(ledger.requests) == 2
+        assert len(ledger.messages) == len(ledger.requests) == 3
         assert images.await_count == 1
         poster_id = multipart_tests.stored(manager)["poster"]["message_id"]
         assert poster_id in ledger.messages
@@ -169,8 +173,8 @@ async def test_missing_poster_does_not_block_original(tmp_path, images, availabl
         await record.task
         assert record.status is TransferStatus.COMPLETED
         assert not multipart_tests.stored(manager).get("poster")
-        assert len(ledger.messages) == 1
-        assert ledger.options[0]["thumbnail"] == (THUMBNAIL if available else None)
+        assert len(ledger.messages) == (2 if available else 1)
+        assert ledger.options[0]["thumbnail"] is None
         assert ledger.options[0]["generate_thumbnail"] is False
     finally:
         await multipart_tests.dispose(manager)
@@ -203,8 +207,11 @@ async def test_predispatch_poster_failures_fall_back_to_original(
         await record.task
         assert record.status is TransferStatus.COMPLETED
         assert not multipart_tests.stored(manager).get("poster")
-        assert len(ledger.messages) == 1
-        assert ledger.messages[next(iter(ledger.messages))].content == PAYLOAD
+        assert len(ledger.messages) == 2
+        assert (
+            ledger.messages[multipart_tests.stored(manager)["message_id"]].content
+            == PAYLOAD
+        )
         assert not source.exists()
         assert not any(
             path.exists() for path in multipart_transfer.upload_image_paths(source)

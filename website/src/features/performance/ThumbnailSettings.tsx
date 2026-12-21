@@ -49,9 +49,7 @@ export function rebuildPercent(state: ThumbnailRebuild): number | undefined {
     );
 }
 
-export function formatDuration(
-    seconds?: number | null,
-): string | undefined {
+export function formatDuration(seconds?: number | null): string | undefined {
     if (seconds === undefined || seconds === null || !Number.isFinite(seconds))
         return undefined;
     const total = Math.max(0, Math.floor(seconds));
@@ -145,7 +143,9 @@ export default function ThumbnailSettings({
     const percent = state ? rebuildPercent(state) : undefined;
     const elapsed = state ? formatDuration(state.elapsed_seconds) : undefined;
     const eta =
-        running && state?.eta_seconds !== null && state?.eta_seconds !== undefined
+        running &&
+        state?.eta_seconds !== null &&
+        state?.eta_seconds !== undefined
             ? formatDuration(state.eta_seconds)
             : undefined;
     const failedItems = state ? failedItemsList(state) : [];

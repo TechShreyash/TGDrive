@@ -47,6 +47,8 @@ describe("ThumbnailSettings helpers", () => {
             recent_issues: failed_files.slice(-5),
         } as ThumbnailRebuild;
         expect(failedItemsList(state)).toHaveLength(7);
-        expect(failedItemsList({ ...state, failed_files: undefined })).toHaveLength(5);
+        expect(
+            failedItemsList({ ...state, failed_files: undefined }),
+        ).toHaveLength(5);
     });
 });
