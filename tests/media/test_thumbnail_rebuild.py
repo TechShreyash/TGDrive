@@ -645,21 +645,209 @@ async def test_active_render_budget_is_cumulative_and_excludes_only_policy_wait(
     assert attempts == 2 and waits == 1
 
 
-async def test_restart_retains_progress_but_does_not_silently_restart_bandwidth_work(
-    rebuild,
+async def test_restart_retains_progress_and_cursor_as_paused_without_autostart(
+    rebuild, monkeypatch
 ):
-    manager, _, _ = rebuild
+    manager, store, _ = rebuild
+    first = store.add_file("/", "a.jpg", 2, 10)
+    second = store.add_file("/", "b.jpg", 3, 10)
+    first_id, second_id = sorted([first["id"], second["id"]])
     manager.state.update(
-        status="running", phase="Regenerating thumbnail", total=10, processed=3
+        status="running",
+        mode="missing_or_failed",
+        phase="Regenerating thumbnails, posters, and storyboards",
+        total=2,
+        processed=1,
+        generated=1,
+        thumbnails_generated=1,
+        cursor=first_id,
+        elapsed_seconds=12.5,
     )
     await manager.persist()
     restored = module.ThumbnailRebuild(
         manager.settings, manager.runtime, manager.thumbnails
     )
     await restored.restore()
-    assert restored.snapshot()["status"] == "interrupted"
-    assert restored.snapshot()["processed"] == 3
-    assert restored.task is None
+    snap = restored.snapshot()
+    assert snap["status"] == "paused"
+    assert snap["processed"] == 1
+    assert snap["cursor"] == first_id
+    assert snap["elapsed_seconds"] == 12.5
+    before_resume = restored.task
+    assert before_resume is None
+
+    seen = []
+
+    async def render(source):
+        seen.append(source.data["id"])
+        return COVER
+
+    monkeypatch.setattr(restored, "render_file", render)
+    resumed = await restored.resume()
+    assert resumed["status"] == "running"
+    assert restored.task is not None
+    await restored.task
+    assert seen == [second_id]
+    assert restored.snapshot()["status"] == "completed"
+    assert restored.snapshot()["processed"] == 2
+    assert restored.snapshot()["thumbnails_generated"] == 2
+
+
+async def test_mode_selection_missing_or_failed_vs_force(rebuild, monkeypatch):
+    manager, store, _ = rebuild
+    thumb_doc = dict(
+        message_id=50,
+        size=len(COVER),
+        sha256=hashlib.sha256(COVER).hexdigest(),
+        document_id=500,
+        nonce="b" * 32,
+    )
+    poster_doc = dict(
+        message_id=51,
+        size=len(COVER),
+        sha256=hashlib.sha256(COVER).hexdigest(),
+        document_id=501,
+        nonce="c" * 32,
+    )
+    sb_doc = dict(
+        message_id=52,
+        size=len(COVER),
+        sha256=hashlib.sha256(COVER).hexdigest(),
+        document_id=502,
+        nonce="d" * 32,
+        cols=2,
+        rows=2,
+        count=4,
+        interval_sec=5,
+        tile_w=160,
+        tile_h=90,
+    )
+    complete_video = store.add_file(
+        "/",
+        "done.mp4",
+        10,
+        100,
+        thumbnail=thumb_doc,
+        poster=poster_doc,
+        storyboard=sb_doc,
+    )
+    missing_thumb_video = store.add_file(
+        "/", "missing_thumb.mp4", 11, 100, poster=poster_doc, storyboard=sb_doc
+    )
+    seen = []
+
+    async def render(source):
+        seen.append(
+            (
+                source.data["id"],
+                source.mode,
+                source.need_thumb,
+                source.need_poster,
+                source.need_storyboard,
+            )
+        )
+        return COVER
+
+    monkeypatch.setattr(manager, "render_file", render)
+    await manager.start(mode="missing_or_failed")
+    assert manager.task is not None
+    await manager.task
+    assert seen == [
+        (missing_thumb_video["id"], "missing_or_failed", True, False, False)
+    ]
+    assert manager.state["skipped"] == 1
+    assert manager.state["thumbnails_generated"] == 1
+
+    seen.clear()
+    await manager.start(mode="force")
+    assert manager.task is not None
+    await manager.task
+    assert {row[0] for row in seen} == {complete_video["id"], missing_thumb_video["id"]}
+    assert all(row[1:] == ("force", True, True, True) for row in seen)
+
+
+async def test_pause_and_resume_persists_cursor_and_full_failure_list(
+    rebuild, monkeypatch
+):
+    manager, store, _ = rebuild
+    for i in range(8):
+        store.add_file("/", f"file_{i}.jpg", 20 + i, 10)
+    paused_event = asyncio.Event()
+    calls = 0
+
+    async def render(source):
+        nonlocal calls
+        calls += 1
+        if calls == 7:
+            paused_event.set()
+            await asyncio.sleep(5)
+        return None
+
+    monkeypatch.setattr(manager, "render_file", render)
+    await manager.start(mode="force")
+    await asyncio.wait_for(paused_event.wait(), 5)
+    paused = await manager.pause()
+    assert paused["status"] == "paused"
+    assert paused["processed"] == 6
+    # Full list of failed/skipped files is preserved (not truncated to 5).
+    assert len(paused["failed_files"]) == 6
+    assert paused["cursor"] is not None
+
+    monkeypatch.setattr(manager, "render_file", lambda _source: asyncio.sleep(0, COVER))
+    await manager.resume()
+    assert manager.task is not None
+    await manager.task
+    done = manager.snapshot()
+    assert done["status"] == "completed"
+    assert done["processed"] == 8
+    assert done["thumbnails_generated"] == 2
+    assert len(done["failed_files"]) == 6
+
+
+async def test_set_file_previews_updates_pointers_without_touching_original(rebuild):
+    _, store, _ = rebuild
+    item = store.add_file("/", "clip.mp4", 30, 1000)
+    old_thumb = dict(
+        message_id=31,
+        size=len(COVER),
+        sha256=hashlib.sha256(COVER).hexdigest(),
+        document_id=310,
+        nonce="1" * 32,
+    )
+    new_thumb = dict(
+        message_id=32,
+        size=len(COVER),
+        sha256=hashlib.sha256(COVER).hexdigest(),
+        document_id=320,
+        nonce="2" * 32,
+    )
+    store.set_file_previews("/" + item["id"], thumbnail=old_thumb)
+    assert store.get_file("/" + item["id"])["thumbnail"]["message_id"] == 31
+    store.set_file_previews("/" + item["id"], thumbnail=new_thumb)
+    updated = store.get_file("/" + item["id"])
+    assert updated["thumbnail"]["message_id"] == 32
+    assert updated["message_id"] == 30
+    assert updated["size"] == 1000
+
+
+async def test_pdf_256_mib_cap_and_video_64_mib_storyboard_cap(rebuild, monkeypatch):
+    manager, store, _ = rebuild
+    big_pdf = store.add_file("/", "huge.pdf", 40, module.PDF_BUDGET + 1)
+    source = module.RebuildSource(manager, big_pdf)
+    with pytest.raises(module.SourceLimit, match="256 MiB"):
+        await manager.render_file(source)
+
+    big_video = store.add_file("/", "huge.mp4", 41, module.SOURCE_BUDGET + 1)
+    vsource = module.RebuildSource(
+        manager,
+        big_video,
+        mode="force",
+        need_thumb=False,
+        need_poster=False,
+        need_storyboard=True,
+    )
+    result = await manager._render_storyboard(vsource)
+    assert result == {"failures": {"storyboard": "source_limit"}}
 
 
 async def test_force_invalidates_the_small_cover_cache():
@@ -696,9 +884,12 @@ def test_rebuild_routes_require_owner_confirmation_and_offer_progress(
         assert client.post(url, json={"confirmed": False}).status_code == 422
         assert client.post(url, json={}).status_code == 422
         assert client.get(url).json()["status"] == "idle"
-        response = client.post(url, json={"confirmed": True})
+        response = client.post(url, json={"confirmed": True, "mode": "force"})
         assert response.status_code == 202
         assert response.json()["id"]
+        assert response.json()["mode"] == "force"
+        assert client.post(url + "/pause", json={}).status_code == 200
+        assert client.post(url + "/resume", json={}).status_code == 200
         assert client.post(url + "/cancel", json={}).status_code == 200
     store.close()
 

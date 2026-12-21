@@ -1,32 +1,45 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Button, Fieldset } from "@mantine/core";
-import { Image, RefreshCw } from "lucide-react";
+import { Button, Fieldset, Radio, Stack } from "@mantine/core";
+import { Image, Pause, Play, RefreshCw } from "lucide-react";
 import { errorMessage, request } from "../../shared/api";
 import { ErrorNotice, Modal, Spinner } from "../../shared/components";
 import { formatBytes } from "../../shared/types";
 import { usePolledResource } from "../../shared/usePolledResource";
 import "./ThumbnailSettings.css";
 
+export type RebuildMode = "missing_or_failed" | "force";
+
+export type ThumbnailRebuildIssue = { name: string; reason: string };
+
 export type ThumbnailRebuild = {
     status:
         | "idle"
         | "running"
+        | "paused"
         | "completed"
         | "cancelled"
         | "interrupted"
         | "failed";
+    mode?: RebuildMode;
     phase: string;
     total: number;
     processed: number;
     generated: number;
+    thumbnails_generated?: number;
+    posters_generated?: number;
+    storyboards_generated?: number;
     skipped: number;
     failed: number;
     source_bytes: number;
+    elapsed_seconds?: number;
+    eta_seconds?: number | null;
     persistence_warning?: string;
     current_bytes?: number;
     current_name?: string;
-    recent_issues?: { name: string; reason: string }[];
+    failed_files?: ThumbnailRebuildIssue[];
+    recent_issues?: ThumbnailRebuildIssue[];
 };
+
 export function rebuildPercent(state: ThumbnailRebuild): number | undefined {
     if (state.phase === "Finding files") return undefined;
     if (!state.total) return state.status === "completed" ? 100 : undefined;
@@ -35,7 +48,31 @@ export function rebuildPercent(state: ThumbnailRebuild): number | undefined {
         Math.max(0, Math.floor((state.processed / state.total) * 100)),
     );
 }
+
+export function formatDuration(
+    seconds?: number | null,
+): string | undefined {
+    if (seconds === undefined || seconds === null || !Number.isFinite(seconds))
+        return undefined;
+    const total = Math.max(0, Math.floor(seconds));
+    const hours = Math.floor(total / 3600);
+    const minutes = Math.floor((total % 3600) / 60);
+    const secs = total % 60;
+    if (hours > 0) return `${hours}h ${minutes}m ${secs}s`;
+    if (minutes > 0) return `${minutes}m ${secs}s`;
+    return `${secs}s`;
+}
+
+export function failedItemsList(
+    state: ThumbnailRebuild,
+): ThumbnailRebuildIssue[] {
+    return state.failed_files ?? state.recent_issues ?? [];
+}
+
 const endpoint = "/api/v1/settings/thumbnails/rebuild";
+
+type RebuildAction = "start" | "pause" | "resume" | "cancel";
+
 export default function ThumbnailSettings({
     demoMode = false,
 }: {
@@ -43,6 +80,7 @@ export default function ThumbnailSettings({
 }) {
     const [state, setState] = useState<ThumbnailRebuild | null>(null);
     const [confirm, setConfirm] = useState(false);
+    const [mode, setMode] = useState<RebuildMode>("missing_or_failed");
     const [busy, setBusy] = useState(false);
     const [refresh, setRefresh] = useState(0);
     const [loadError, setLoadError] = useState("");
@@ -78,21 +116,20 @@ export default function ThumbnailSettings({
         }
     }, []);
     usePolledResource(poll, 10000, true, refresh);
-    const change = async (cancel = false) => {
+    const change = async (kind: RebuildAction) => {
         if (demoMode || action.current) return;
         action.current = true;
         ++generation.current;
         setBusy(true);
         setError("");
+        const path = kind === "start" ? endpoint : `${endpoint}/${kind}`;
+        const body = kind === "start" ? { confirmed: true, mode } : {};
         try {
-            const value = await request<ThumbnailRebuild>(
-                endpoint + (cancel ? "/cancel" : ""),
-                cancel ? {} : { confirmed: true },
-            );
+            const value = await request<ThumbnailRebuild>(path, body);
             if (mounted.current) {
                 setState(value);
                 setConfirm(false);
-                setRefresh((value) => value + 1);
+                setRefresh((current) => current + 1);
             }
         } catch (cause) {
             if (mounted.current) setError(errorMessage(cause));
@@ -102,7 +139,19 @@ export default function ThumbnailSettings({
         }
     };
     const running = state?.status === "running";
+    const paused =
+        state?.status === "paused" || state?.status === "interrupted";
+    const active = running || paused;
     const percent = state ? rebuildPercent(state) : undefined;
+    const elapsed = state ? formatDuration(state.elapsed_seconds) : undefined;
+    const eta =
+        running && state?.eta_seconds !== null && state?.eta_seconds !== undefined
+            ? formatDuration(state.eta_seconds)
+            : undefined;
+    const failedItems = state ? failedItemsList(state) : [];
+    const thumbs = state?.thumbnails_generated ?? state?.generated ?? 0;
+    const posters = state?.posters_generated ?? 0;
+    const storyboards = state?.storyboards_generated ?? 0;
     return (
         <Fieldset
             className="performance-setting-group thumbnail-settings"
@@ -110,14 +159,14 @@ export default function ThumbnailSettings({
             legend={
                 <span className="configuration-group-title">
                     <Image size={18} aria-hidden="true" />
-                    Thumbnails
+                    Thumbnails, posters, and storyboards
                 </span>
             }
         >
             <p className="settings-help">
-                New uploads generate thumbnails automatically. Rebuild covers
-                for files already stored, including old or missing covers.
-                Originals stay unchanged.
+                New uploads generate thumbnails, posters, and storyboards
+                automatically. Run manual regeneration for files already stored
+                after upgrading. Originals stay unchanged.
             </p>
             {state && state.status !== "idle" && (
                 <div className="thumbnail-rebuild-status">
@@ -125,7 +174,7 @@ export default function ThumbnailSettings({
                         {running && <Spinner />} {state.phase}
                     </p>
                     <progress
-                        aria-label="Thumbnail rebuild progress"
+                        aria-label="Thumbnails, posters, and storyboards regeneration progress"
                         max={100}
                         value={percent}
                     />
@@ -134,8 +183,13 @@ export default function ThumbnailSettings({
                         {percent !== undefined ? " · " + percent + "%" : ""}
                     </p>
                     <p>
-                        {state.generated} regenerated · {state.skipped} skipped
-                        · {state.failed} failed
+                        {thumbs} thumbnails · {posters} posters · {storyboards}{" "}
+                        storyboards
+                    </p>
+                    <p>
+                        {state.skipped} skipped · {state.failed} failed
+                        {elapsed ? ` · Elapsed: ${elapsed}` : ""}
+                        {eta ? ` · ETA: ${eta}` : ""}
                     </p>
                     {running && state.current_name && (
                         <p className="thumbnail-current-file">
@@ -145,14 +199,16 @@ export default function ThumbnailSettings({
                     )}
                     <p className="settings-help">
                         {formatBytes(state.source_bytes)} source data read,
-                        including cached data. Existing covers remain when
-                        generation fails.
+                        including cached data. Existing thumbnails, posters, and
+                        storyboards remain when generation fails.
                     </p>
-                    {(state.recent_issues?.length || 0) > 0 && (
+                    {failedItems.length > 0 && (
                         <details>
-                            <summary>Recent skipped or failed files</summary>
+                            <summary>
+                                Failed or skipped files ({failedItems.length})
+                            </summary>
                             <ul>
-                                {state.recent_issues?.map((issue, i) => (
+                                {failedItems.map((issue, i) => (
                                     <li key={i}>
                                         {issue.name}: {issue.reason}
                                     </li>
@@ -164,36 +220,80 @@ export default function ThumbnailSettings({
             )}
             {!confirm && <ErrorNotice message={error || loadError} />}
             <ErrorNotice message={state?.persistence_warning || ""} />
-            <Button
-                type="button"
-                variant="default"
-                className="thumbnail-rebuild-button"
-                disabled={demoMode || busy || !state}
-                onClick={() => (running ? void change(true) : setConfirm(true))}
-            >
-                {busy ? <Spinner /> : <RefreshCw size={16} />}{" "}
-                {running ? "Cancel rebuild" : "Regenerate all thumbnails"}
-            </Button>
+            <div className="thumbnail-settings-buttons">
+                {running && (
+                    <Button
+                        type="button"
+                        variant="default"
+                        disabled={demoMode || busy}
+                        onClick={() => void change("pause")}
+                    >
+                        <Pause size={16} /> Pause
+                    </Button>
+                )}
+                {paused && (
+                    <Button
+                        type="button"
+                        disabled={demoMode || busy}
+                        onClick={() => void change("resume")}
+                    >
+                        <Play size={16} /> Resume
+                    </Button>
+                )}
+                <Button
+                    type="button"
+                    variant="default"
+                    className="thumbnail-rebuild-button"
+                    disabled={demoMode || busy || !state}
+                    onClick={() =>
+                        active ? void change("cancel") : setConfirm(true)
+                    }
+                >
+                    {busy ? <Spinner /> : <RefreshCw size={16} />}{" "}
+                    {active
+                        ? "Cancel rebuild"
+                        : "Regenerate thumbnails, posters, and storyboards"}
+                </Button>
+            </div>
             {confirm && (
                 <Modal
-                    title="Regenerate all thumbnails?"
+                    title="Regenerate thumbnails, posters, and storyboards?"
                     onClose={() => {
                         if (!busy) setConfirm(false);
                     }}
                     initialFocus="[data-cancel-rebuild]"
                 >
+                    <Radio.Group
+                        label="What to regenerate"
+                        value={mode}
+                        onChange={(value) => setMode(value as RebuildMode)}
+                        className="thumbnail-rebuild-modes"
+                    >
+                        <Stack gap="xs" mt="xs">
+                            <Radio
+                                value="missing_or_failed"
+                                label="Missing or failed only"
+                                description="Default. Reuses an existing poster when only the thumbnail is missing."
+                            />
+                            <Radio
+                                value="force"
+                                label="Everything (force)"
+                                description="Re-renders and replaces all thumbnails, posters, and storyboards."
+                            />
+                        </Stack>
+                    </Radio.Group>
                     <p>
                         This can take a long time and use substantial bandwidth
                         when many files are stored. Cached data is reused where
-                        possible; some formats, especially PDFs, need larger
-                        reads.
+                        possible; PDFs are capped at 256 MiB and video reads at
+                        64 MiB.
                     </p>
                     <p>
                         The task runs on the server after you close this page.
                         It processes one file at a time, yields to active
-                        transfers and playback, and can be cancelled here. Some
-                        unsupported or oversized files will keep their existing
-                        cover or icon.
+                        transfers and playback, and can be paused or cancelled
+                        here. Unsupported or oversized files keep their existing
+                        thumbnail, poster, storyboard, or icon.
                     </p>
                     <ErrorNotice message={error} />
                     <div className="thumbnail-rebuild-actions">
@@ -209,9 +309,9 @@ export default function ThumbnailSettings({
                         <Button
                             type="button"
                             disabled={busy}
-                            onClick={() => void change()}
+                            onClick={() => void change("start")}
                         >
-                            {busy && <Spinner />} Start background rebuild
+                            {busy && <Spinner />} Start regeneration
                         </Button>
                     </div>
                 </Modal>

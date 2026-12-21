@@ -24,6 +24,12 @@
     gap: 12px;
     margin-top: 24px;
 }
-.thumbnail-settings > button {
+.thumbnail-settings-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
     margin-top: 12px;
+}
+.thumbnail-rebuild-modes {
+    margin-bottom: 16px;
 }
