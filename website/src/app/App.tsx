@@ -47,15 +47,10 @@ import {
     SlidersHorizontal,
     Settings as SettingsIcon,
 } from "lucide-react";
-import { api, ApiError, errorMessage } from "../shared/api";
+import { api, errorMessage } from "../shared/api";
 import { useShareOpen } from "../features/shares/useShareOpen";
 import SharedUnlock from "../features/shares/SharedUnlock";
-import {
-    itemPath,
-    setTimezone,
-    type DriveItem,
-    type View,
-} from "../shared/types";
+import { setTimezone, type DriveItem, type View } from "../shared/types";
 import { transfers, type Transfer } from "../features/transfers/transfers";
 import {
     transferFolderDestination,
@@ -63,14 +58,10 @@ import {
 } from "../features/transfers/transferTasks";
 import { needsDeviceUpload } from "../features/transfers/deviceUploadStatus";
 import {
-    computeListingKeys,
-    deriveDisplayDirectory,
-    deriveListingTransition,
-    deriveLocalTypeRows,
     LISTING_RETRY_NOTICE,
+    type DriveListingController,
 } from "../features/files/driveListing";
-import { useDriveListing } from "../features/files/useDriveListing";
-import { folderComplete } from "../features/files/folderPages";
+import { useWorkspaceListing } from "../features/files/useDriveListing";
 import {
     browserLocation,
     clearPreviewLocation,
@@ -79,9 +70,7 @@ import {
     navigateLocation,
     pushPreviewLocation,
     rememberListing,
-    searchHistoryOffset,
     searchHistoryOrigin,
-    writeSearchOffset,
 } from "./location";
 import {
     ErrorNotice,
@@ -93,18 +82,10 @@ import Login from "./Login";
 import SharesView from "../features/shares/SharesView";
 import Preloads from "../features/performance/Preloads";
 import FileBrowser from "../features/files/FileBrowser";
-import type { FileFilter } from "../features/files/fileFilters";
 import {
     COMPACT_LAYOUT_QUERY,
     NAVIGATION_DRAWER_QUERY,
 } from "../shared/responsive";
-import {
-    DEFAULT_FILE_SORT,
-    defaultSortOrder,
-    type FileSort,
-    type SortOrder,
-} from "../features/files/fileSorting";
-import { isPublicExposureError } from "../features/files/PublicExposureNotice";
 import ActionDialog, {
     type ActionDialogState,
 } from "../features/files/ActionDialog";
@@ -115,7 +96,8 @@ import FolderUpload from "../features/transfers/FolderUpload";
 import DeletionNotice from "../features/transfers/DeletionNotice";
 import SidebarLogout from "./SidebarLogout";
 import { useManualRefresh } from "../shared/useManualRefresh";
-import { startStatusPolling } from "./statusPolling";
+import { useDriveSession } from "./useDriveSession";
+import { useCatalogActions } from "./useCatalogActions";
 function OwnerPageUnavailable() {
     return (
         <div className="page-load-error">
@@ -221,64 +203,6 @@ function handleLocalLink(event: MouseEvent<HTMLAnchorElement>) {
 
 export default function App() {
     const [location, setLocation] = useState(browserLocation);
-    const [authenticated, setAuthenticated] = useState<boolean | null>(null);
-    const [admissionPaused, setAdmissionPaused] = useState(false);
-    const [telegramWarning, setTelegramWarning] = useState<{
-        detail: string;
-        reconnecting: boolean;
-    } | null>(null);
-    const [config, setConfig] = useState<{
-        max_file_size: number;
-        demo_data?: boolean;
-        demo_mode?: boolean;
-        demo_read_only?: boolean;
-        demo_admin?: boolean;
-        recovery_only?: boolean;
-    }>({ max_file_size: 0, recovery_only: false });
-    const demoReadOnly = Boolean(config.demo_read_only ?? config.demo_mode);
-    const [configLoad, setConfigLoad] = useState<"loading" | "ready" | "error">(
-        "loading",
-    );
-    const [configError, setConfigError] = useState("");
-    const [configReady, setConfigReady] = useState(false);
-    const configGeneration = useRef(0);
-    const loadConfig = useCallback(async () => {
-        const generation = ++configGeneration.current;
-        // Refreshing the same session must not unmount unsaved settings drafts.
-        setConfigLoad((current) => (current === "ready" ? current : "loading"));
-        setConfigError("");
-        try {
-            const value = await api.config();
-            if (generation !== configGeneration.current) return;
-            setConfig(value);
-            setTimezone(value.timezone || "Asia/Kolkata");
-            setConfigLoad("ready");
-            setConfigReady(true);
-        } catch (cause) {
-            if (generation !== configGeneration.current) return;
-            setConfigError(errorMessage(cause));
-            setConfigLoad("error");
-        }
-    }, []);
-    const [[markedSort, markedOrder], setMarkedSort] = useState<
-        [FileSort, SortOrder]
-    >(() => [
-        location.position.sort ?? DEFAULT_FILE_SORT,
-        location.position.order ?? defaultSortOrder(DEFAULT_FILE_SORT),
-    ]);
-    const [folderSort, setFolderSort] = useState<FileSort>(
-        location.position.sort ?? DEFAULT_FILE_SORT,
-    );
-    const [folderOrder, setFolderOrder] = useState<SortOrder>(
-        location.position.order ?? defaultSortOrder(DEFAULT_FILE_SORT),
-    );
-    const [folderFilterState, setFolderFilterState] = useState<{
-        path: string;
-        filter: FileFilter;
-    }>(() => ({
-        path: location.view + location.path + location.auth,
-        filter: location.position.filter ?? "all",
-    }));
     const [lockedShare, setLockedShare] = useState("");
     const [refresh, setRefresh] = useState(0);
     const [metadataRefresh, setMetadataRefresh] = useState(0);
@@ -289,21 +213,30 @@ export default function App() {
     }, [dialog]);
     const [demoFilesReadOnly, setDemoFilesReadOnly] = useState(false);
     const [query, setQuery] = useState("");
-    const [scopedSearch, setScopedSearch] = useState({
-        view: location.view,
-        query: location.position.query,
-    });
-    const scopedQuery =
-        scopedSearch.view === location.view ? scopedSearch.query : "";
-    const [searchOffset, setSearchOffset] = useState(() =>
-        searchHistoryOffset(),
+    const [toast, setToast] = useState<{
+        message: string;
+        error: boolean;
+    } | null>(null);
+    const notify = useCallback(
+        (message: string, error = false) => setToast({ message, error }),
+        [],
     );
-    const [searchSort, setSearchSort] = useState<FileSort>(
-        location.position.sort ?? DEFAULT_FILE_SORT,
-    );
-    const [searchOrder, setSearchOrder] = useState<SortOrder>(
-        location.position.order ?? defaultSortOrder(DEFAULT_FILE_SORT),
-    );
+    const listingRef = useRef<DriveListingController | null>(null);
+    const reload = useCallback(() => {
+        setRefresh((value) => value + 1);
+        void listingRef.current?.reload();
+    }, []);
+    const reloadAfterChange = useCallback(() => {
+        setRefresh((value) => value + 1);
+        void listingRef.current?.reload({ catalogChanged: true });
+    }, []);
+    const invalidateMetadata = useCallback(() => {
+        setMetadataRefresh((value) => value + 1);
+    }, []);
+    const reloadMetadata = useCallback(() => {
+        invalidateMetadata();
+        reloadAfterChange();
+    }, [invalidateMetadata, reloadAfterChange]);
     const searchInput = useRef<HTMLInputElement>(null);
     const searchTrigger = useRef<HTMLButtonElement>(null);
     const [searchExpanded, setSearchExpanded] = useState(false);
@@ -320,7 +253,6 @@ export default function App() {
         undefined,
     );
     const searchComposing = useRef(false);
-    const pendingRemovals = useRef(new Set<string>());
     const ownSearchNavigation = useRef<string | null>(null);
     const searchOrigin = useRef<string | null>(searchHistoryOrigin());
     const lastFolder = useRef("/");
@@ -458,6 +390,49 @@ export default function App() {
         isPublic && Boolean(lockedShare) && lockedShare === location.auth;
     const isSearch = currentPath.startsWith("/search_");
     const view = location.view;
+    const items = useSyncExternalStore(transfers.subscribe, transfers.snapshot);
+    const deletionProgress = useSyncExternalStore(
+        transfers.subscribe,
+        transfers.deletionSnapshot,
+    );
+    const hasDeviceUploads = items.some(needsDeviceUpload);
+    const onEndSessionReset = useCallback(() => {
+        setDialog(null);
+        setFolderSelection(null);
+        setDemoFilesReadOnly(false);
+    }, []);
+    const onSettingsSaved = useCallback(() => {
+        setNewOpen(false);
+    }, []);
+    const onDemoFilesReadOnly = useCallback(() => {
+        setDialog(null);
+        setFolderSelection(null);
+        setNewOpen(false);
+        setDemoFilesReadOnly(true);
+    }, []);
+    const {
+        authenticated,
+        config,
+        demoReadOnly,
+        configLoad,
+        configError,
+        configReady,
+        admissionPaused,
+        telegramWarning,
+        loadConfig,
+        endSession,
+        onLoginSuccess,
+    } = useDriveSession({
+        isPublic,
+        view,
+        hasDeviceUploads,
+        notify,
+        onReload: reload,
+        onReloadAfterChange: reloadAfterChange,
+        onEndSessionReset,
+        onSettingsSaved,
+        onDemoFilesReadOnly,
+    });
     const [LoadedSettingsPage, setSettingsPage] = useState<
         | typeof import("../features/performance/PerformanceSettings").default
         | null
@@ -536,191 +511,65 @@ export default function App() {
         input.focus();
         if (requested.select) input.select();
     }, [searchExpanded, mobile, query, searchLabel]);
-    const folderKey = view + currentPath + location.auth;
-    // A type filter belongs to the folder it was chosen in.
-    const folderFilter =
-        folderFilterState.path === folderKey ? folderFilterState.filter : "all";
-    const initialListingKeys = computeListingKeys({
-        view,
-        path: currentPath,
-        auth: location.auth,
-        authenticated,
-        recoveryOnly: Boolean(config.recovery_only),
-        publicShareLocked,
-        folderSort,
-        folderOrder,
-        markedSort,
-        markedOrder,
-        searchSort,
-        searchOrder,
-        searchOffset,
-        scopedQuery,
-        folderFilter,
-        savedPage: 0,
-        positionKey: location.position,
-        highlightId: location.highlightId,
-        historicalItem: "",
-    });
+    const finishListingReturn = useCallback(() => {
+        setLocation((current) =>
+            current.returningToListing
+                ? { ...current, highlightId: "", returningToListing: false }
+                : current,
+        );
+    }, []);
     const {
+        controller: listing,
+        snapshot: listingSnapshot,
+        viewModel: listingViewModel,
+        directory,
+        isFiles,
+        isMarked,
         isRecent,
-        isMarked,
-        isFiles,
-        isPaged,
-        listingSort,
-        listingOrder,
-        listingKey,
         markedSelectionKey,
-    } = initialListingKeys;
-    const matchesSavedListing =
-        (location.position.sort === undefined ||
-            location.position.sort === listingSort) &&
-        (location.position.order === undefined ||
-            location.position.order === listingOrder) &&
-        (location.position.filter === undefined ||
-            location.position.filter === folderFilter) &&
-        (!isMarked || location.position.query === scopedQuery);
-    const restoredPage = matchesSavedListing ? location.position.page : 0;
-    const historicalItem = location.previewFromListing
-        ? location.previewId
-        : location.returningToListing
-          ? location.highlightId
-          : "";
-    const listingQuery = {
-        view,
-        path: currentPath,
-        auth: location.auth,
+        listingPending,
+        keepListing,
+        scopedQuery,
+        setScopedSearch,
+        searchOffset,
+        setSearchOffset,
+    } = useWorkspaceListing({
+        location,
         authenticated,
         recoveryOnly: Boolean(config.recovery_only),
         publicShareLocked,
-        folderSort,
-        folderOrder,
-        markedSort,
-        markedOrder,
-        searchSort,
-        searchOrder,
-        searchOffset,
-        scopedQuery,
-        folderFilter,
-        savedPage: restoredPage,
-        positionKey: location.position,
-        highlightId: location.highlightId,
-        historicalItem,
-    };
-    const listingKeys = initialListingKeys;
-    const [toast, setToast] = useState<{
-        message: string;
-        error: boolean;
-    } | null>(null);
-    const notify = useCallback(
-        (message: string, error = false) => setToast({ message, error }),
-        [],
-    );
-    const { controller: listing, snapshot: listingSnapshot } = useDriveListing(
-        listingQuery,
-        {
-            onShareAuthFailure: (auth, kind) => {
-                setDialog(null);
-                if (kind === "password") setLockedShare(auth);
-            },
-            onBackgroundRetryNotice: (message) => {
-                if (message) notify(message, true);
-                else
-                    setToast((current) =>
-                        current?.message === LISTING_RETRY_NOTICE
-                            ? null
-                            : current,
-                    );
-            },
-            onPageSelected: (page) => {
-                if (!browserLocation().previewId) rememberListing({ page });
-            },
-            onSearchOffsetReset: () => setSearchOffset(0),
+        onShareAuthFailure: (auth, kind) => {
+            setDialog(null);
+            if (kind === "password") setLockedShare(auth);
         },
-    );
-    const {
-        displayedKey,
-        loading,
-        loadFailure,
-        filterFailure,
-        pageError,
-        pages,
-        marked,
-        search,
-        selectionReset,
-    } = listingSnapshot;
-    const searchItems = search.items;
-    const displayedSearchOffset = search.displayedOffset;
-    const searchMore = search.hasMore;
-    const searchCapped = search.capped;
-    const nextSearchOffset = search.nextOffset;
-    const markedVisit = useMemo(
-        () => ({ key: markedSelectionKey, view: isMarked ? view : undefined }),
-        [isMarked, markedSelectionKey, view],
-    );
-    const activeMarkedVisit = useRef(markedVisit);
-    useLayoutEffect(() => {
-        activeMarkedVisit.current = markedVisit;
-    }, [markedVisit]);
-    const { listingPending, changingType, changingSort, keepListing } =
-        deriveListingTransition(displayedKey, listingKeys);
-    const showingMarked = !listingPending && marked.key === listingKey;
-    useEffect(() => {
-        if (isMarked && (!location.previewId || location.previewFromListing))
-            listing.restoreMarkedPage(
-                listingKey,
-                location.position.page,
-                historicalItem,
-            );
-        // Restore the entry once, using the current listing key.
-    }, [location.position, location.previewId]);
-    useEffect(() => {
-        if (showingMarked && !location.previewId)
-            rememberListing({ page: marked.page });
-    }, [showingMarked, marked.page, location.previewId]);
-    useEffect(() => {
-        if (!isFiles || location.previewId) return;
-        const current = listingPosition();
-        const query = isMarked ? scopedQuery : "";
-        const changed =
-            current.sort !== undefined &&
-            (current.sort !== listingSort ||
-                current.order !== listingOrder ||
-                current.filter !== folderFilter ||
-                current.query !== query);
-        rememberListing({
-            sort: listingSort,
-            order: listingOrder,
-            filter: folderFilter,
-            query,
-            ...(changed ? { page: 0, focus: "" } : {}),
+        onBackgroundRetryNotice: (message) => {
+            if (message) notify(message, true);
+            else
+                setToast((current) =>
+                    current?.message === LISTING_RETRY_NOTICE ? null : current,
+                );
+        },
+        onReturnFocus: location.returningToListing
+            ? finishListingReturn
+            : undefined,
+        onPreviewFound: (item) => setDialog({ type: "preview", item }),
+    });
+    listingRef.current = listing;
+    const { loading, loadFailure } = listingSnapshot;
+    const { action, onStar, onDialogChanged, onMoveComplete } =
+        useCatalogActions({
+            view,
+            isMarked,
+            markedSelectionKey,
+            activeDialog,
+            listing,
+            notify,
+            reload,
+            reloadAfterChange,
+            invalidateMetadata,
+            reloadMetadata,
+            setDialog,
         });
-    }, [
-        isFiles,
-        isMarked,
-        currentPath,
-        view,
-        location.previewId,
-        listingSort,
-        listingOrder,
-        folderFilter,
-        scopedQuery,
-    ]);
-    const localTypeRows = useMemo(
-        () =>
-            deriveLocalTypeRows(
-                listingSnapshot,
-                listingKeys,
-                folderFilter,
-                changingType,
-            ),
-        [
-            changingType,
-            listingSnapshot,
-            listingKeys.isRecent,
-            listingKeys.listingPrefix,
-            folderFilter,
-        ],
-    );
     useShareOpen(
         isPublic &&
             view === "files" &&
@@ -731,93 +580,51 @@ export default function App() {
         location.auth,
         currentPath,
     );
-    const directory = useMemo(
-        () => deriveDisplayDirectory(listingSnapshot, listingKeys, keepListing),
-        [
-            listingSnapshot.displayedKey,
-            listingSnapshot.pages,
-            listingSnapshot.plainDirectory,
-            listingKeys.isMarked,
-            listingKeys.isPaged,
-            listingKeys.listingKey,
-            keepListing,
-        ],
-    );
     const workspace = useRef<HTMLElement>(null);
     useLayoutEffect(() => {
         if (workspace.current) workspace.current.scrollTop = 0;
     }, [currentPath, view, location.settingsSection, searchOffset]);
-    const items = useSyncExternalStore(transfers.subscribe, transfers.snapshot);
-    const deletionProgress = useSyncExternalStore(
-        transfers.subscribe,
-        transfers.deletionSnapshot,
-    );
-    const activeCount = new Set(
-        items
-            .filter(
-                (item) =>
-                    !["completed", "error", "cancelled"].includes(item.state),
-            )
-            .map(transferTaskId),
-    ).size;
-    const [dismissedTransferNotice, setDismissedTransferNotice] = useState("");
-    const [transferPanelCollapsed, setTransferPanelCollapsed] =
-        useState<boolean>();
-    const mobileTransfersButton = useRef<HTMLButtonElement>(null);
-    const mobileIssueTasks = new Set(
-        items
-            .filter(
-                (item) =>
-                    item.initiatedHere &&
-                    ["error", "awaiting_file"].includes(item.state),
-            )
-            .map(transferTaskId),
-    );
-    const mobileActiveTasks = new Set(
-        items
-            .filter(
-                (item) =>
-                    item.initiatedHere &&
+    const {
+        activeCount,
+        mobileUploadIssues,
+        mobileActiveCount,
+        transferNoticeKey,
+    } = useMemo(() => {
+        const active = new Set<string>();
+        const issueTasks = new Set<string>();
+        const mobileActive = new Set<string>();
+        for (const item of items) {
+            const taskId = transferTaskId(item);
+            if (!["completed", "error", "cancelled"].includes(item.state))
+                active.add(taskId);
+            if (item.initiatedHere) {
+                if (["error", "awaiting_file"].includes(item.state))
+                    issueTasks.add(taskId);
+                else if (
                     ![
                         "completed",
                         "error",
                         "cancelled",
                         "awaiting_file",
-                    ].includes(item.state),
-            )
-            .map(transferTaskId),
-    );
-    const mobileUploadIssues = mobileIssueTasks.size > 0;
-    const mobileActiveCount = mobileActiveTasks.size;
-    const transferNoticeKey = JSON.stringify([
-        [...mobileActiveTasks].sort(),
-        [...mobileIssueTasks].sort(),
-    ]);
-    const deviceUploadPending =
-        authenticated === true && !isPublic && items.some(needsDeviceUpload);
-    useEffect(() => {
-        if (!deviceUploadPending) return;
-        const beforeUnload = (event: BeforeUnloadEvent) => {
-            event.preventDefault();
-            event.returnValue = "";
+                    ].includes(item.state)
+                )
+                    mobileActive.add(taskId);
+            }
+        }
+        return {
+            activeCount: active.size,
+            mobileUploadIssues: issueTasks.size > 0,
+            mobileActiveCount: mobileActive.size,
+            transferNoticeKey: JSON.stringify([
+                [...mobileActive].sort(),
+                [...issueTasks].sort(),
+            ]),
         };
-        window.addEventListener("beforeunload", beforeUnload);
-        return () => window.removeEventListener("beforeunload", beforeUnload);
-    }, [deviceUploadPending]);
-    const endSession = useCallback(() => {
-        setConfig((value) => ({
-            ...value,
-            demo_read_only: Boolean(value.demo_mode),
-            demo_admin: false,
-        }));
-        setAuthenticated(false);
-        setDialog(null);
-        setFolderSelection(null);
-        setDemoFilesReadOnly(false);
-        setConfigLoad("loading");
-        setConfigReady(false);
-        void loadConfig();
-    }, [loadConfig]);
+    }, [items]);
+    const [dismissedTransferNotice, setDismissedTransferNotice] = useState("");
+    const [transferPanelCollapsed, setTransferPanelCollapsed] =
+        useState<boolean>();
+    const mobileTransfersButton = useRef<HTMLButtonElement>(null);
     const listingRefreshAction = useManualRefresh(notify);
     useEffect(() => {
         if (
@@ -842,21 +649,6 @@ export default function App() {
         // Acknowledge the result once so later polls and page changes cannot replay it.
         transfers.dismissDeletionResult();
     }, [deletionProgress, notify]);
-    const reload = useCallback(() => {
-        setRefresh((value) => value + 1);
-        void listing.reload();
-    }, [listing]);
-    const reloadAfterChange = useCallback(() => {
-        setRefresh((value) => value + 1);
-        void listing.reload({ catalogChanged: true });
-    }, [listing]);
-    const invalidateMetadata = useCallback(() => {
-        setMetadataRefresh((value) => value + 1);
-    }, []);
-    const reloadMetadata = useCallback(() => {
-        invalidateMetadata();
-        reloadAfterChange();
-    }, [invalidateMetadata, reloadAfterChange]);
     const navigate = useCallback(
         (
             path: string,
@@ -890,25 +682,7 @@ export default function App() {
             clearTimeout(searchTimer.current);
             ownSearchNavigation.current = null;
             searchOrigin.current = searchHistoryOrigin();
-            setSearchOffset(searchHistoryOffset());
             const next = browserLocation();
-            const { sort, order, filter, query } = next.position;
-            if (next.view === "starred" || next.view === "trash") {
-                if (sort && order) setMarkedSort([sort, order]);
-                setScopedSearch({ view: next.view, query });
-            } else if (next.path.startsWith("/search_")) {
-                if (sort && order) {
-                    setSearchSort(sort);
-                    setSearchOrder(order);
-                }
-            } else if (next.view === "files" && sort && order) {
-                setFolderSort(sort);
-                setFolderOrder(order);
-            }
-            setFolderFilterState({
-                path: next.view + next.path + next.auth,
-                filter: filter ?? "all",
-            });
             setLocation(
                 !next.previewId && next.position.focus
                     ? {
@@ -926,107 +700,6 @@ export default function App() {
         return () => window.removeEventListener("popstate", pop);
     }, []);
     useEffect(() => {
-        setConfigLoad("loading");
-        setConfigReady(false);
-        void loadConfig();
-        return () => {
-            ++configGeneration.current;
-        };
-    }, [isPublic, loadConfig]);
-    useEffect(() => {
-        if (isPublic) {
-            setAuthenticated(false);
-            return;
-        }
-        void api
-            .session()
-            .then((result) => setAuthenticated(result.authenticated))
-            .catch(() => setAuthenticated(false));
-    }, [isPublic]);
-    useEffect(() => {
-        if (authenticated !== true || isPublic) {
-            setAdmissionPaused(false);
-            setTelegramWarning(null);
-            return;
-        }
-        return startStatusPolling((status) => {
-            setAdmissionPaused(Boolean(status.admission_paused));
-            const issues = status.telegram_issues ?? [];
-            const detail =
-                issues[0]?.detail ||
-                (status.telegram_ready === false &&
-                !status.demo &&
-                !status.recovery_only
-                    ? "No usable Telegram account is connected. Open Connections and Refresh to check bot tokens, Premium sessions and channel permissions. Existing files and saved upload progress are preserved."
-                    : "");
-            setTelegramWarning(
-                detail
-                    ? {
-                          detail,
-                          reconnecting:
-                              issues.length > 0 &&
-                              issues.every(
-                                  (issue) =>
-                                      issue.code === "TELEGRAM_RECONNECTING",
-                              ),
-                      }
-                    : null,
-            );
-        });
-    }, [authenticated, isPublic]);
-    useEffect(() => {
-        const saved = (event: Event) => {
-            const detail = (
-                event as CustomEvent<{ admission_paused?: boolean }>
-            ).detail;
-            setAdmissionPaused(Boolean(detail?.admission_paused));
-            setNewOpen(false);
-        };
-        window.addEventListener("tgdrive:settings-saved", saved);
-        return () =>
-            window.removeEventListener("tgdrive:settings-saved", saved);
-    }, []);
-    useEffect(() => {
-        transfers.setAdmissionPaused(admissionPaused);
-    }, [admissionPaused]);
-    useEffect(() => {
-        transfers.setEnabled(
-            authenticated === true && !isPublic && !config.recovery_only,
-        );
-        return () => transfers.setEnabled(false);
-    }, [authenticated, isPublic, config.recovery_only]);
-    useEffect(() => {
-        const expired = () => {
-            endSession();
-            notify("Your session expired. Log in to continue.", true);
-        };
-        const filesChanged = (event: Event) => {
-            if (
-                view === "trash" &&
-                (event as CustomEvent<{ deletion?: boolean }>).detail?.deletion
-            )
-                reloadAfterChange();
-            else reload();
-        };
-        window.addEventListener("tgdrive:auth-required", expired);
-        window.addEventListener("tgdrive:files-changed", filesChanged);
-        return () => {
-            window.removeEventListener("tgdrive:auth-required", expired);
-            window.removeEventListener("tgdrive:files-changed", filesChanged);
-        };
-    }, [endSession, notify, reload, reloadAfterChange, view]);
-    useEffect(() => {
-        const refused = () => {
-            setDialog(null);
-            setFolderSelection(null);
-            setNewOpen(false);
-            setDemoFilesReadOnly(true);
-        };
-        window.addEventListener("tgdrive:demo-files-read-only", refused);
-        return () =>
-            window.removeEventListener("tgdrive:demo-files-read-only", refused);
-    }, []);
-    useEffect(() => {
         if (ownSearchNavigation.current === currentPath) {
             ownSearchNavigation.current = null;
         } else {
@@ -1039,11 +712,7 @@ export default function App() {
         }
         if (!isSearch && !isPublic && view === "files")
             lastFolder.current = currentPath;
-    }, [isSearch, currentPath, isPublic, view]);
-    useEffect(() => {
-        if (!isSearch) return;
-        writeSearchOffset(searchOffset);
-    }, [isSearch, searchOffset]);
+    }, [isSearch, currentPath, isPublic, view, location.view, setScopedSearch]);
     useEffect(() => {
         const shortcut = (event: KeyboardEvent) => {
             if (
@@ -1080,52 +749,6 @@ export default function App() {
             window.removeEventListener("keydown", shortcut);
         };
     }, [authenticated, isPublic, searchLabel, revealSearch]);
-    const ensurePage = useCallback(
-        (page: number) => {
-            void listing.ensurePage(page);
-        },
-        [listing],
-    );
-    const highlightLookup = useRef("");
-    useLayoutEffect(() => {
-        highlightLookup.current = "";
-    }, [listingKey, location.highlightId]);
-    useEffect(() => {
-        // Same-folder reveal doesn't trigger a listing reload.
-        const target = location.highlightId;
-        if (
-            !target ||
-            loading ||
-            listingPending ||
-            !isPaged ||
-            isRecent ||
-            pages.rows.some((item) => item?.id === target)
-        )
-            return;
-        const lookupKey = listingKey + target;
-        if (highlightLookup.current === lookupKey) return;
-        highlightLookup.current = lookupKey;
-        let active = true;
-        void listing.fetchAround(target).then((index) => {
-            if (active && index !== null) ensurePage(Math.floor(index / 100));
-        });
-        return () => {
-            active = false;
-            if (highlightLookup.current === lookupKey)
-                highlightLookup.current = "";
-        };
-    }, [
-        location.highlightId,
-        listingKey,
-        listingPending,
-        loading,
-        isPaged,
-        isRecent,
-        pages,
-        listing,
-        ensurePage,
-    ]);
-    const previewLookup = useRef("");
     useEffect(() => {
         if (!isFiles || isSearch || view === "trash" || view === "starred")
             return;
@@ -1148,45 +771,6 @@ export default function App() {
                 })),
             ]);
     }, [directory.breadcrumbs, isPublic, isFiles, isSearch, view]);
-    useEffect(() => {
-        if (!location.previewId) previewLookup.current = "";
-        if (
-            !location.previewId ||
-            loading ||
-            listingPending ||
-            (view !== "files" && !(isMarked && location.previewFromListing))
-        )
-            return;
-        const item = isMarked
-            ? marked.rows.find((row) => row.id === location.previewId)
-            : directory.contents[location.previewId];
-        if (item?.type === "file") setDialog({ type: "preview", item });
-        const lookup = listingKey + location.previewId;
-        if (item || !isPaged || previewLookup.current === lookup) return;
-        // A preview link to an item beyond the loaded rows.
-        previewLookup.current = lookup;
-        let active = true;
-        void listing.lookupItem(location.previewId).then((found) => {
-            if (active && previewLookup.current === lookup && found)
-                setDialog({ type: "preview", item: found });
-        });
-        return () => {
-            active = false;
-            if (previewLookup.current === lookup) previewLookup.current = "";
-        };
-    }, [
-        location.previewId,
-        location.previewFromListing,
-        directory.contents,
-        view,
-        isMarked,
-        marked.rows,
-        loading,
-        listingPending,
-        isPaged,
-        listingKey,
-        listing,
-    ]);
     const closeDialog = () => {
         if (dialog?.type !== "preview") {
             if (
@@ -1332,13 +916,6 @@ export default function App() {
             notify(errorMessage(cause), true);
         }
     };
-    const finishListingReturn = useCallback(() => {
-        setLocation((current) =>
-            current.returningToListing
-                ? { ...current, highlightId: "", returningToListing: false }
-                : current,
-        );
-    }, []);
     const open = (item: DriveItem) => {
         rememberListing({ focus: item.id });
         if (item.type === "folder") {
@@ -1357,151 +934,6 @@ export default function App() {
                 ),
             );
             setDialog({ type: "preview", item });
-        }
-    };
-    const action = async (
-        type: "trash" | "restore" | "delete",
-        targets: DriveItem[],
-        allowPublic = false,
-    ) => {
-        const removals = pendingRemovals.current;
-        if (type !== "restore") {
-            targets = targets.filter((item) => !removals.has(itemPath(item)));
-            if (!targets.length) return;
-            targets.forEach((item) => removals.add(itemPath(item)));
-            notify(
-                type === "delete" ? "Requesting deletion…" : "Moving to Trash…",
-            );
-        }
-        const updateMarkedSelection = () =>
-            markedVisit.key !== undefined &&
-            activeMarkedVisit.current === markedVisit;
-        const refreshAfterAction = () => {
-            if (
-                type === "delete" &&
-                activeMarkedVisit.current.view === "starred"
-            ) {
-                invalidateMetadata();
-                reload();
-            } else {
-                reloadMetadata();
-            }
-        };
-        let acceptedDeletion = false;
-        const targetNames = new Map(
-            targets.map((item) => [itemPath(item), item.name]),
-        );
-        try {
-            const response = await api.bulk(
-                targets.map(itemPath),
-                type,
-                allowPublic,
-            );
-            if (type === "delete") {
-                const accepted = new Set(
-                    (response.results || [])
-                        .filter((result) => result.id)
-                        .map((result) => result.path),
-                );
-                acceptedDeletion = accepted.size > 0;
-                if (acceptedDeletion) {
-                    const updateMarked = updateMarkedSelection();
-                    listing.dropItems((item) => accepted.has(itemPath(item)), {
-                        clearSelection: updateMarked,
-                        updateMarked,
-                    });
-                }
-                transfers.trackDeletions(
-                    (response.results || []).flatMap((result) =>
-                        result.id
-                            ? [
-                                  {
-                                      id: result.id,
-                                      name:
-                                          targetNames.get(result.path) ||
-                                          "Item",
-                                  },
-                              ]
-                            : [],
-                    ),
-                );
-            }
-            const failed =
-                response.results?.filter(
-                    (result) => result.error || result.status === "error",
-                ) || [];
-            if (failed.length)
-                throw new Error(
-                    failed.length +
-                        " item(s) could not be processed. " +
-                        (isMarked
-                            ? failed
-                                  .map(
-                                      (failure) =>
-                                          targetNames.get(failure.path) ??
-                                          failure.path,
-                                  )
-                                  .join(", ") + ". "
-                            : "") +
-                        (failed[0].error || "Refresh and try again."),
-                );
-            if (type !== "delete" && updateMarkedSelection()) {
-                const accepted = new Set(targets.map(itemPath));
-                const trashedFolders =
-                    type === "trash"
-                        ? targets
-                              .filter((item) => item.type === "folder")
-                              .map((item) => itemPath(item) + "/")
-                        : [];
-                listing.dropItems(
-                    (item) => {
-                        const path = itemPath(item);
-                        return (
-                            accepted.has(path) ||
-                            trashedFolders.some((folder) =>
-                                path.startsWith(folder),
-                            )
-                        );
-                    },
-                    { clearSelection: true },
-                );
-            }
-            notify(
-                type === "trash"
-                    ? "Moved to trash. Public access has been removed."
-                    : type === "restore"
-                      ? "Restored to your drive."
-                      : "Deletion started.",
-            );
-            refreshAfterAction();
-        } catch (error) {
-            if (type === "restore" && isPublicExposureError(error)) {
-                if (!allowPublic) {
-                    if (activeDialog.current)
-                        notify(
-                            "Restore needs confirmation. Close the open dialog and try Restore again in Trash.",
-                            true,
-                        );
-                    else if (!isMarked || updateMarkedSelection())
-                        setDialog({ type: "restore", items: targets });
-                    else
-                        notify(
-                            "Restore needs confirmation. Try Restore again in Trash.",
-                            true,
-                        );
-                }
-            } else if (!allowPublic) notify(errorMessage(error), true);
-            if (
-                !isMarked ||
-                acceptedDeletion ||
-                (error instanceof ApiError &&
-                    (!error.status || error.status >= 500))
-            )
-                refreshAfterAction();
-            throw error;
-        } finally {
-            if (type !== "restore")
-                targets.forEach((item) => removals.delete(itemPath(item)));
         }
     };
     const clearSearch = () => {
@@ -1881,11 +1313,7 @@ export default function App() {
             <>
                 <Login
                     onSuccess={() => {
-                        setConfigLoad("loading");
-                        setConfigReady(false);
-                        void loadConfig();
-                        setAuthenticated(true);
-                        reload();
+                        onLoginSuccess();
                         setToast(null);
                     }}
                 />
@@ -2300,49 +1728,10 @@ export default function App() {
                     )}
                     {isFiles ? (
                         <FileBrowser
-                            onClearSearch={clearSearch}
+                            listing={listingViewModel}
                             header={pageHeading}
-                            searchQuery={
-                                ["trash", "starred"].includes(view)
-                                    ? scopedQuery
-                                    : ""
-                            }
-                            directory={directory}
-                            listingKey={listingKey}
-                            selectionKey={markedSelectionKey}
-                            selectionReset={
-                                isMarked ? selectionReset : undefined
-                            }
+                            auth={location.auth}
                             shareRefreshKey={String(metadataRefresh)}
-                            highlightId={location.highlightId}
-                            pageRestore={location.position}
-                            onReturnFocus={
-                                location.returningToListing
-                                    ? finishListingReturn
-                                    : undefined
-                            }
-                            onItemFocus={(focus) => {
-                                if (!location.previewId)
-                                    rememberListing({ focus });
-                            }}
-                            loading={
-                                !keepListing && (loading || listingPending)
-                            }
-                            typePending={changingType}
-                            sortPending={changingSort}
-                            staleTypeRows={
-                                (changingType && !localTypeRows) ||
-                                (changingSort &&
-                                    isPaged &&
-                                    !displayedKey.endsWith("\n" + folderFilter))
-                            }
-                            typeError={keepListing ? filterFailure : ""}
-                            onRetryType={() => void listing.reload()}
-                            refreshing={listingRefreshAction.refreshing}
-                            error={
-                                listingPending ? "" : loadFailure?.message || ""
-                            }
-                            isPublic={isPublic}
                             progressMode={
                                 isPublic
                                     ? "share"
@@ -2353,57 +1742,7 @@ export default function App() {
                                         : "server"
                             }
                             thumbnailsPaused={dialog?.type === "preview"}
-                            isTrash={view === "trash"}
-                            isStarred={view === "starred"}
-                            isRecent={isRecent}
-                            onLocate={
-                                isRecent
-                                    ? (item) =>
-                                          navigate(
-                                              item.path,
-                                              "files",
-                                              "",
-                                              false,
-                                              {
-                                                  tgdriveHighlight: item.id,
-                                                  tgdriveReveal: true,
-                                              },
-                                          )
-                                    : undefined
-                            }
-                            onStar={(item) => {
-                                void api
-                                    .star(itemPath(item), !item.starred)
-                                    .then(() => {
-                                        if (
-                                            view === "starred" &&
-                                            item.starred &&
-                                            activeMarkedVisit.current ===
-                                                markedVisit
-                                        ) {
-                                            listing.dropItems(
-                                                (row) => row.id === item.id,
-                                                { clearSelection: true },
-                                            );
-                                        }
-                                        notify(
-                                            item.starred
-                                                ? "Removed from Starred."
-                                                : "Added to Starred.",
-                                        );
-                                        if (
-                                            activeMarkedVisit.current.view ===
-                                            "starred"
-                                        )
-                                            reloadAfterChange();
-                                        else reload();
-                                    })
-                                    .catch((error) =>
-                                        notify(errorMessage(error), true),
-                                    );
-                            }}
-                            isSearch={isSearch}
-                            auth={location.auth}
+                            refreshing={listingRefreshAction.refreshing}
                             onReload={
                                 loadFailure?.unavailable
                                     ? undefined
@@ -2420,157 +1759,29 @@ export default function App() {
                                                     : "Files refreshed.",
                                           )
                             }
+                            onClearSearch={clearSearch}
                             onUpload={pickFiles}
                             onOpen={open}
                             onDialog={setDialog}
                             onAction={(type, targets) =>
                                 void action(type, targets).catch(() => {})
                             }
-                            searchPagination={
-                                isSearch
-                                    ? {
-                                          offset: changingSort
-                                              ? displayedSearchOffset
-                                              : searchOffset,
-                                          hasMore: searchMore,
-                                          capped: searchCapped,
-                                          onPrevious: () =>
-                                              setSearchOffset(
-                                                  Math.max(
-                                                      0,
-                                                      searchOffset - 100,
-                                                  ),
-                                              ),
-                                          onNext: () => {
-                                              if (nextSearchOffset !== null)
-                                                  setSearchOffset(
-                                                      nextSearchOffset,
-                                                  );
-                                          },
-                                      }
+                            onLocate={
+                                isRecent
+                                    ? (item) =>
+                                          navigate(
+                                              item.path,
+                                              "files",
+                                              "",
+                                              false,
+                                              {
+                                                  tgdriveHighlight: item.id,
+                                                  tgdriveReveal: true,
+                                              },
+                                          )
                                     : undefined
                             }
-                            searchItems={
-                                isSearch
-                                    ? listingPending && !keepListing
-                                        ? []
-                                        : searchItems
-                                    : undefined
-                            }
-                            paging={
-                                isMarked
-                                    ? {
-                                          rows: showingMarked
-                                              ? marked.rows
-                                              : [],
-                                          total: showingMarked
-                                              ? marked.rows.length
-                                              : 0,
-                                          complete:
-                                              showingMarked && !marked.cursor,
-                                          error: "",
-                                          folderKey,
-                                          sort: markedSort,
-                                          order: markedOrder,
-                                          filter: folderFilter,
-                                          onSort: (sort, order) =>
-                                              setMarkedSort([sort, order]),
-                                          onFilter: (filter) =>
-                                              setFolderFilterState({
-                                                  path: folderKey,
-                                                  filter,
-                                              }),
-                                          cursor: {
-                                              rows: !showingMarked
-                                                  ? []
-                                                  : (marked.pages[
-                                                        marked.page
-                                                    ] ?? []),
-                                              page: !showingMarked
-                                                  ? 0
-                                                  : marked.page,
-                                              total: !showingMarked
-                                                  ? undefined
-                                                  : (marked.counts?.total ??
-                                                    (marked.cursor
-                                                        ? undefined
-                                                        : marked.rows.length)),
-                                              typeCounts: !showingMarked
-                                                  ? undefined
-                                                  : marked.counts?.type_counts,
-                                              pending:
-                                                  showingMarked &&
-                                                  marked.pending !== null,
-                                              refreshing:
-                                                  showingMarked &&
-                                                  marked.pending === "refresh",
-                                              error: !showingMarked
-                                                  ? ""
-                                                  : marked.error,
-                                              hasNext:
-                                                  showingMarked &&
-                                                  (marked.page + 1 <
-                                                      marked.pages.length ||
-                                                      !!marked.cursor),
-                                              onPrevious: () =>
-                                                  listing.previousMarkedPage(),
-                                              onNext: () =>
-                                                  void listing.nextMarkedPage(),
-                                          },
-                                      }
-                                    : isPaged
-                                      ? {
-                                            rows:
-                                                localTypeRows ??
-                                                (listingPending && !keepListing
-                                                    ? []
-                                                    : pages.rows),
-                                            total:
-                                                localTypeRows?.length ??
-                                                (listingPending && !keepListing
-                                                    ? 0
-                                                    : pages.total),
-                                            error: listingPending
-                                                ? ""
-                                                : pageError,
-                                            complete:
-                                                !listingPending &&
-                                                folderComplete(pages),
-                                            folderKey,
-                                            // Recent has one fixed order, newest activity first.
-                                            sort: isRecent
-                                                ? "modified"
-                                                : folderSort,
-                                            order: isRecent
-                                                ? "desc"
-                                                : folderOrder,
-                                            filter: folderFilter,
-                                            onSort: (sort, order) => {
-                                                if (isRecent) return;
-                                                setFolderSort(sort);
-                                                setFolderOrder(order);
-                                            },
-                                            onFilter: (filter) =>
-                                                setFolderFilterState({
-                                                    path: folderKey,
-                                                    filter,
-                                                }),
-                                            onPage: keepListing
-                                                ? undefined
-                                                : ensurePage,
-                                        }
-                                      : undefined
-                            }
-                            searchSort={isSearch ? searchSort : undefined}
-                            searchOrder={isSearch ? searchOrder : undefined}
-                            onSearchOrder={(value) => {
-                                setSearchOrder(value);
-                                setSearchOffset(0);
-                            }}
-                            onSearchSort={(value) => {
-                                setSearchSort(value);
-                                setSearchOffset(0);
-                            }}
+                            onStar={onStar}
                         />
                     ) : view === "shares" ? (
                         <SharesView
@@ -2911,52 +2122,10 @@ export default function App() {
                               : "server"
                     }
                     onClose={closeDialog}
-                    onChanged={() => {
-                        const affectsMarkedRows =
-                            dialog.type === "rename" || dialog.type === "move";
-                        if (
-                            isMarked &&
-                            (!affectsMarkedRows ||
-                                activeMarkedVisit.current.view !==
-                                    markedVisit.view)
-                        ) {
-                            invalidateMetadata();
-                            reload();
-                        } else {
-                            reloadMetadata();
-                        }
-                        if (dialog.type !== "download-link")
-                            setDialog((current) =>
-                                current === dialog ? null : current,
-                            );
-                    }}
+                    onChanged={() => onDialogChanged(dialog)}
                     onMoveComplete={
                         view === "starred"
-                            ? (skipped) => {
-                                  if (
-                                      activeMarkedVisit.current === markedVisit
-                                  ) {
-                                      listing.clearSelection();
-                                      setDialog((current) =>
-                                          current === dialog ? null : current,
-                                      );
-                                      if (skipped.length)
-                                          notify(
-                                              "Skipped existing items: " +
-                                                  skipped.join(", ") +
-                                                  ".",
-                                          );
-                                  }
-                                  if (
-                                      activeMarkedVisit.current.view ===
-                                      "starred"
-                                  ) {
-                                      reloadMetadata();
-                                  } else {
-                                      invalidateMetadata();
-                                      reload();
-                                  }
-                              }
+                            ? (skipped) => onMoveComplete(dialog, skipped)
                             : undefined
                     }
                     onNotice={notify}

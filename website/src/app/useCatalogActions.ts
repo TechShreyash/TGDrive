@@ -1,0 +1,314 @@
+import {
+    useCallback,
+    useLayoutEffect,
+    useMemo,
+    useRef,
+    type Dispatch,
+    type RefObject,
+    type SetStateAction,
+} from "react";
+import { api, ApiError, errorMessage } from "../shared/api";
+import { itemPath, type DriveItem, type View } from "../shared/types";
+import { transfers } from "../features/transfers/transfers";
+import type { DriveListingController } from "../features/files/driveListing";
+import { isPublicExposureError } from "../features/files/PublicExposureNotice";
+import type { ActionDialogState } from "../features/files/ActionDialog";
+
+export interface MarkedVisit {
+    key: string | undefined;
+    view: View | undefined;
+}
+
+export interface UseCatalogActionsOptions {
+    view: View;
+    isMarked: boolean;
+    markedSelectionKey: string | undefined;
+    activeDialog: RefObject<ActionDialogState | null>;
+    listing: Pick<DriveListingController, "dropItems" | "clearSelection">;
+    notify: (message: string, error?: boolean) => void;
+    reload: () => void;
+    reloadAfterChange: () => void;
+    invalidateMetadata: () => void;
+    reloadMetadata: () => void;
+    setDialog: Dispatch<SetStateAction<ActionDialogState | null>>;
+}
+
+export function useCatalogActions({
+    view,
+    isMarked,
+    markedSelectionKey,
+    activeDialog,
+    listing,
+    notify,
+    reload,
+    reloadAfterChange,
+    invalidateMetadata,
+    reloadMetadata,
+    setDialog,
+}: UseCatalogActionsOptions) {
+    const pendingRemovals = useRef(new Set<string>());
+    const markedVisit = useMemo<MarkedVisit>(
+        () => ({ key: markedSelectionKey, view: isMarked ? view : undefined }),
+        [isMarked, markedSelectionKey, view],
+    );
+    const activeMarkedVisit = useRef(markedVisit);
+    useLayoutEffect(() => {
+        activeMarkedVisit.current = markedVisit;
+    }, [markedVisit]);
+
+    const action = useCallback(
+        async (
+            type: "trash" | "restore" | "delete",
+            targets: DriveItem[],
+            allowPublic = false,
+        ) => {
+            const removals = pendingRemovals.current;
+            if (type !== "restore") {
+                targets = targets.filter(
+                    (item) => !removals.has(itemPath(item)),
+                );
+                if (!targets.length) return;
+                targets.forEach((item) => removals.add(itemPath(item)));
+                notify(
+                    type === "delete"
+                        ? "Requesting deletion…"
+                        : "Moving to Trash…",
+                );
+            }
+            const updateMarkedSelection = () =>
+                markedVisit.key !== undefined &&
+                activeMarkedVisit.current === markedVisit;
+            const refreshAfterAction = () => {
+                if (
+                    type === "delete" &&
+                    activeMarkedVisit.current.view === "starred"
+                ) {
+                    invalidateMetadata();
+                    reload();
+                } else {
+                    reloadMetadata();
+                }
+            };
+            let acceptedDeletion = false;
+            const targetNames = new Map(
+                targets.map((item) => [itemPath(item), item.name]),
+            );
+            try {
+                const response = await api.bulk(
+                    targets.map(itemPath),
+                    type,
+                    allowPublic,
+                );
+                if (type === "delete") {
+                    const accepted = new Set(
+                        (response.results || [])
+                            .filter((result) => result.id)
+                            .map((result) => result.path),
+                    );
+                    acceptedDeletion = accepted.size > 0;
+                    if (acceptedDeletion) {
+                        const updateMarked = updateMarkedSelection();
+                        listing.dropItems(
+                            (item) => accepted.has(itemPath(item)),
+                            {
+                                clearSelection: updateMarked,
+                                updateMarked,
+                            },
+                        );
+                    }
+                    transfers.trackDeletions(
+                        (response.results || []).flatMap((result) =>
+                            result.id
+                                ? [
+                                      {
+                                          id: result.id,
+                                          name:
+                                              targetNames.get(result.path) ||
+                                              "Item",
+                                      },
+                                  ]
+                                : [],
+                        ),
+                    );
+                }
+                const failed =
+                    response.results?.filter(
+                        (result) => result.error || result.status === "error",
+                    ) || [];
+                if (failed.length)
+                    throw new Error(
+                        failed.length +
+                            " item(s) could not be processed. " +
+                            (isMarked
+                                ? failed
+                                      .map(
+                                          (failure) =>
+                                              targetNames.get(failure.path) ??
+                                              failure.path,
+                                      )
+                                      .join(", ") + ". "
+                                : "") +
+                            (failed[0].error || "Refresh and try again."),
+                    );
+                if (type !== "delete" && updateMarkedSelection()) {
+                    const accepted = new Set(targets.map(itemPath));
+                    const trashedFolders =
+                        type === "trash"
+                            ? targets
+                                  .filter((item) => item.type === "folder")
+                                  .map((item) => itemPath(item) + "/")
+                            : [];
+                    listing.dropItems(
+                        (item) => {
+                            const path = itemPath(item);
+                            return (
+                                accepted.has(path) ||
+                                trashedFolders.some((folder) =>
+                                    path.startsWith(folder),
+                                )
+                            );
+                        },
+                        { clearSelection: true },
+                    );
+                }
+                notify(
+                    type === "trash"
+                        ? "Moved to trash. Public access has been removed."
+                        : type === "restore"
+                          ? "Restored to your drive."
+                          : "Deletion started.",
+                );
+                refreshAfterAction();
+            } catch (error) {
+                if (type === "restore" && isPublicExposureError(error)) {
+                    if (!allowPublic) {
+                        if (activeDialog.current)
+                            notify(
+                                "Restore needs confirmation. Close the open dialog and try Restore again in Trash.",
+                                true,
+                            );
+                        else if (!isMarked || updateMarkedSelection())
+                            setDialog({ type: "restore", items: targets });
+                        else
+                            notify(
+                                "Restore needs confirmation. Try Restore again in Trash.",
+                                true,
+                            );
+                    }
+                } else if (!allowPublic) notify(errorMessage(error), true);
+                if (
+                    !isMarked ||
+                    acceptedDeletion ||
+                    (error instanceof ApiError &&
+                        (!error.status || error.status >= 500))
+                )
+                    refreshAfterAction();
+                throw error;
+            } finally {
+                if (type !== "restore")
+                    targets.forEach((item) => removals.delete(itemPath(item)));
+            }
+        },
+        [
+            activeDialog,
+            invalidateMetadata,
+            isMarked,
+            listing,
+            markedVisit,
+            notify,
+            reload,
+            reloadMetadata,
+            setDialog,
+        ],
+    );
+
+    const onStar = useCallback(
+        (item: DriveItem) => {
+            void api
+                .star(itemPath(item), !item.starred)
+                .then(() => {
+                    if (
+                        view === "starred" &&
+                        item.starred &&
+                        activeMarkedVisit.current === markedVisit
+                    ) {
+                        listing.dropItems((row) => row.id === item.id, {
+                            clearSelection: true,
+                        });
+                    }
+                    notify(
+                        item.starred
+                            ? "Removed from Starred."
+                            : "Added to Starred.",
+                    );
+                    if (activeMarkedVisit.current.view === "starred")
+                        reloadAfterChange();
+                    else reload();
+                })
+                .catch((error) => notify(errorMessage(error), true));
+        },
+        [listing, markedVisit, notify, reload, reloadAfterChange, view],
+    );
+
+    const onDialogChanged = useCallback(
+        (dialog: ActionDialogState) => {
+            const affectsMarkedRows =
+                dialog.type === "rename" || dialog.type === "move";
+            if (
+                isMarked &&
+                (!affectsMarkedRows ||
+                    activeMarkedVisit.current.view !== markedVisit.view)
+            ) {
+                invalidateMetadata();
+                reload();
+            } else {
+                reloadMetadata();
+            }
+            if (dialog.type !== "download-link")
+                setDialog((current) => (current === dialog ? null : current));
+        },
+        [
+            invalidateMetadata,
+            isMarked,
+            markedVisit.view,
+            reload,
+            reloadMetadata,
+            setDialog,
+        ],
+    );
+
+    const onMoveComplete = useCallback(
+        (dialog: ActionDialogState, skipped: string[]) => {
+            if (activeMarkedVisit.current === markedVisit) {
+                listing.clearSelection();
+                setDialog((current) => (current === dialog ? null : current));
+                if (skipped.length)
+                    notify(
+                        "Skipped existing items: " + skipped.join(", ") + ".",
+                    );
+            }
+            if (activeMarkedVisit.current.view === "starred") {
+                reloadMetadata();
+            } else {
+                invalidateMetadata();
+                reload();
+            }
+        },
+        [
+            invalidateMetadata,
+            listing,
+            markedVisit,
+            notify,
+            reload,
+            reloadMetadata,
+            setDialog,
+        ],
+    );
+
+    return {
+        action,
+        onStar,
+        onDialogChanged,
+        onMoveComplete,
+    };
+}
