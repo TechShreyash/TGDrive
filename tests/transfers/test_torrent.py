@@ -111,8 +111,223 @@ def test_nested_folder_manifest_retains_relative_paths():
     assert manifest.is_folder
     assert manifest.total_size == 9
     assert manifest.files == (
-        torrent.TorrentFile("Collection/one.txt", 4),
-        torrent.TorrentFile("Collection/nested/two.txt", 5),
+        torrent.TorrentFile("Collection/one.txt", 4, 0),
+        torrent.TorrentFile("Collection/nested/two.txt", 5, 1),
+    )
+
+
+def test_hybrid_torrent_omits_pad_file_and_validates_full_piece_length():
+    # Total declared bytes = 4 + 12 (pad) + 6 = 22 -> ceil(22/16) = 2 pieces.
+    # Retained selectable bytes = 4 + 6 = 10 -> ceil(10/16) = 1 piece.
+    source = metadata(
+        [
+            {b"length": 4, b"path": [b"one.txt"]},
+            {b"length": 12, b"path": [b".pad", b"12"], b"attr": b"p"},
+            {b"length": 6, b"path": [b"two.txt"]},
+        ]
+    )
+    info = cast(dict[bytes, object], source[b"info"])
+    info[b"pieces"] = b"x" * 40
+    manifest = torrent._manifest(torrent._decode(torrent._encode(source)))
+
+    assert manifest.total_size == 10
+    assert manifest.files == (
+        torrent.TorrentFile("Collection/one.txt", 4, 0),
+        torrent.TorrentFile("Collection/two.txt", 6, 2),
+    )
+
+
+def test_manifest_omits_zero_byte_files_and_preserves_original_indexes():
+    source = metadata(
+        [
+            {b"length": 4, b"path": [b"one.txt"]},
+            {b"length": 0, b"path": [b"empty_dir", b"placeholder.txt"]},
+            {b"length": 6, b"path": [b"two.txt"]},
+        ]
+    )
+    manifest = torrent._manifest(torrent._decode(torrent._encode(source)))
+
+    assert manifest.total_size == 10
+    assert manifest.files == (
+        torrent.TorrentFile("Collection/one.txt", 4, 0),
+        torrent.TorrentFile("Collection/two.txt", 6, 2),
+    )
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        metadata([{b"length": 0, b"path": [b"empty.txt"]}]),
+        metadata(
+            [
+                {b"length": 0, b"path": [b"empty.txt"]},
+                {b"length": 16, b"path": [b".pad", b"16"], b"attr": b"p"},
+            ]
+        ),
+        {
+            b"info": {
+                b"name": b"empty.bin",
+                b"length": 0,
+                b"piece length": 16,
+                b"pieces": b"x" * 20,
+            }
+        },
+    ],
+)
+def test_rejects_torrent_with_no_non_empty_non_pad_files(source):
+    with pytest.raises(torrent.TorrentError, match="at least one non-empty file"):
+        torrent._manifest(source)
+
+
+async def test_download_hybrid_torrent_sends_true_select_file_indexes(
+    monkeypatch, tmp_path
+):
+    source = metadata(
+        [
+            {b"length": 4, b"path": [b"one.txt"]},
+            {b"length": 12, b"path": [b".pad", b"12"], b"attr": b"p"},
+            {b"length": 6, b"path": [b"two.txt"]},
+        ]
+    )
+    info = cast(dict[bytes, object], source[b"info"])
+    info[b"pieces"] = b"x" * 40
+    options = {}
+
+    class Engine:
+        def __init__(self, _directory, *, workspace=None, bandwidth=None):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            pass
+
+        async def call(self, method, *params):
+            if method == "addTorrent":
+                options.update(params[2])
+                return "gid"
+            if method == "getFiles":
+                root = (tmp_path / "Collection").resolve()
+                return [
+                    {"path": str(root / "one.txt"), "length": "4"},
+                    {"path": str(root / ".pad" / "12"), "length": "12"},
+                    {"path": str(root / "two.txt"), "length": "6"},
+                ]
+
+        async def wait(self, _gid, *, progress):
+            (tmp_path / "Collection").mkdir()
+            (tmp_path / "Collection/one.txt").write_bytes(b"1111")
+            (tmp_path / "Collection/two.txt").write_bytes(b"222222")
+            await progress(10, 10)
+
+    async def download(_url, directory, **_kwargs):
+        path = directory / "source.torrent"
+        path.write_bytes(torrent._encode(source))
+        return SimpleNamespace(path=path)
+
+    async def admit(manifest):
+        assert manifest.files == (
+            torrent.TorrentFile("Collection/one.txt", 4, 0),
+            torrent.TorrentFile("Collection/two.txt", 6, 2),
+        )
+        return [0, 1]
+
+    monkeypatch.setattr(torrent, "_Aria2", Engine)
+    remote = SimpleNamespace(download=AsyncMock(side_effect=download), min_free_bytes=0)
+    await torrent.download_torrent(
+        "https://files.example/hybrid.torrent",
+        tmp_path,
+        remote=cast(RemoteClient, remote),
+        cancel_event=asyncio.Event(),
+        progress=AsyncMock(),
+        admit=admit,
+    )
+    assert options["select-file"] == "1,3"
+
+
+async def test_download_with_omitted_zero_byte_file_sets_select_file(
+    monkeypatch, tmp_path
+):
+    source = metadata(
+        [
+            {b"length": 4, b"path": [b"one.txt"]},
+            {b"length": 0, b"path": [b"empty_dir", b"placeholder.txt"]},
+            {b"length": 6, b"path": [b"two.txt"]},
+        ]
+    )
+    options = {}
+
+    class Engine:
+        def __init__(self, _directory, *, workspace=None, bandwidth=None):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            pass
+
+        async def call(self, method, *params):
+            if method == "addTorrent":
+                options.update(params[2])
+                return "gid"
+            if method == "getFiles":
+                root = (tmp_path / "Collection").resolve()
+                return [
+                    {"path": str(root / "one.txt"), "length": "4"},
+                    {
+                        "path": str(root / "empty_dir" / "placeholder.txt"),
+                        "length": "0",
+                    },
+                    {"path": str(root / "two.txt"), "length": "6"},
+                ]
+
+        async def wait(self, _gid, *, progress):
+            (tmp_path / "Collection").mkdir()
+            (tmp_path / "Collection/one.txt").write_bytes(b"1111")
+            (tmp_path / "Collection/two.txt").write_bytes(b"222222")
+            await progress(10, 10)
+
+    async def download(_url, directory, **_kwargs):
+        path = directory / "source.torrent"
+        path.write_bytes(torrent._encode(source))
+        return SimpleNamespace(path=path)
+
+    monkeypatch.setattr(torrent, "_Aria2", Engine)
+    remote = SimpleNamespace(download=AsyncMock(side_effect=download), min_free_bytes=0)
+    await torrent.download_torrent(
+        "https://files.example/sparse.torrent",
+        tmp_path,
+        remote=cast(RemoteClient, remote),
+        cancel_event=asyncio.Event(),
+        progress=AsyncMock(),
+        admit=AsyncMock(return_value=None),
+    )
+    assert options["select-file"] == "1,3"
+
+
+async def test_child_parser_preserves_original_file_indexes(tmp_path):
+    source = metadata(
+        [
+            {b"length": 4, b"path": [b"one.txt"]},
+            {b"length": 12, b"path": [b".pad", b"12"], b"attr": b"p"},
+            {b"length": 0, b"path": [b"empty.txt"]},
+            {b"length": 6, b"path": [b"two.txt"]},
+        ]
+    )
+    info = cast(dict[bytes, object], source[b"info"])
+    info[b"pieces"] = b"x" * 40
+    raw = tmp_path / "source.torrent"
+    raw.write_bytes(torrent._encode(source))
+
+    manifest, _payload, _trackers, _private = await torrent._parse_metadata(
+        raw, tmp_path / "sanitized.torrent"
+    )
+    assert manifest.total_size == 10
+    assert manifest.files == (
+        torrent.TorrentFile("Collection/one.txt", 4, 0),
+        torrent.TorrentFile("Collection/two.txt", 6, 3),
     )
 
 

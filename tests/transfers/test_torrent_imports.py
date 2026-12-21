@@ -556,6 +556,49 @@ async def test_single_file_torrent_starts_without_waiting_for_a_choice(
         await dispose(manager)
 
 
+async def test_zero_byte_subfolder_is_omitted_from_choice_and_folder_tree(
+    tmp_path, monkeypatch
+):
+    from tgdrive.transfers import torrent
+
+    source = {
+        b"info": {
+            b"name": b"Album",
+            b"piece length": 16,
+            b"pieces": b"x" * 20,
+            b"files": [
+                {b"length": 3, b"path": [b"a.txt"]},
+                {b"length": 0, b"path": [b"EmptySub", b"placeholder.txt"]},
+                {b"length": 5, b"path": [b"Extra", b"c.bin"]},
+            ],
+        }
+    }
+    manifest = torrent._manifest(source)
+    torrent_source(monkeypatch, manifest=manifest)
+    manager, _ledger = await manager_for(tmp_path)
+    try:
+        record = await manager.start_torrent(
+            source=SOURCE, destination="/", select_files=True
+        )
+        assert record.task is not None
+        await record.task
+        assert record.phase == "torrent_select"
+        offered = record.as_dict()["torrent_choice"]
+        assert offered == [
+            {"path": "Album/a.txt", "size": 3},
+            {"path": "Album/Extra/c.bin", "size": 5},
+        ]
+
+        await manager.select_torrent_files(record.id, [0, 1])
+        assert record.task is not None
+        await record.task
+        assert record.status is TransferStatus.COMPLETED
+        tree = record.context["torrent_tree"]
+        assert set(tree["folders"]) == {"", "Extra"}
+    finally:
+        await dispose(manager)
+
+
 @pytest.mark.parametrize(
     "phase", ["torrent_metadata", "torrent_select", "source_retry_wait"]
 )

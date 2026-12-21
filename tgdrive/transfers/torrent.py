@@ -69,6 +69,7 @@ class TorrentTransportError(TorrentError):
 class TorrentFile:
     path: str
     size: int
+    index: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -227,8 +228,8 @@ def _manifest(metadata: dict) -> TorrentManifest:
     if len(entries) > MAX_FILES:
         raise TorrentError("Torrent contains too many files.")
     files, paths, folders = [], set(), {}
-    components = path_bytes = 0
-    for entry in entries:
+    components = path_bytes = full_total = 0
+    for entry_index, entry in enumerate(entries):
         if not isinstance(entry, dict):
             raise TorrentError("Invalid torrent file entry.")
         attributes = entry.get(b"attr", b"")
@@ -239,8 +240,11 @@ def _manifest(metadata: dict) -> TorrentManifest:
         ):
             raise TorrentError("Torrent symlinks are unsupported.")
         size = entry.get(b"length")
-        if type(size) is not int or size <= 0:
-            raise TorrentError("TGDrive cannot import torrents containing empty files.")
+        if type(size) is not int or size < 0:
+            raise TorrentError("Invalid torrent file size.")
+        full_total += size
+        if b"p" in attributes or size == 0:
+            continue
         raw_parts = entry.get(b"path.utf-8", entry.get(b"path")) if is_folder else []
         if not isinstance(raw_parts, list) or (is_folder and not raw_parts):
             raise TorrentError("Invalid torrent file path.")
@@ -262,12 +266,14 @@ def _manifest(metadata: dict) -> TorrentManifest:
             if folder_key in folders and folders[folder_key] != folder_name:
                 raise TorrentError("Torrent has conflicting folder names.")
             folders[folder_key] = folder_name
-        files.append(TorrentFile(path, size))
+        files.append(TorrentFile(path, size, entry_index))
+    if not files:
+        raise TorrentError("A torrent must contain at least one non-empty file.")
     if paths.intersection(folders):
         raise TorrentError("Torrent has conflicting file and folder paths.")
-    total = sum(item.size for item in files)
-    if len(pieces) // 20 != (total + piece_length - 1) // piece_length:
+    if len(pieces) // 20 != (full_total + piece_length - 1) // piece_length:
         raise TorrentError("Torrent checksums do not match its declared size.")
+    total = sum(item.size for item in files)
     info_hash = hashlib.sha1(_encode(info), usedforsecurity=False).hexdigest()
     return TorrentManifest(name, tuple(files), total, is_folder, info_hash)
 
@@ -696,9 +702,15 @@ def _parsed_metadata(line, sanitized):
         files = plan["files"]
         if not isinstance(files, list) or not 0 < len(files) <= MAX_FILES:
             raise ValueError
+        manifest_files = []
+        for item in files:
+            entry_index = item["index"]
+            if type(entry_index) is not int or not 0 <= entry_index < MAX_FILES:
+                raise ValueError
+            manifest_files.append(TorrentFile(item["path"], item["size"], entry_index))
         manifest = TorrentManifest(
             plan["name"],
-            tuple(TorrentFile(item["path"], item["size"]) for item in files),
+            tuple(manifest_files),
             plan["total_size"],
             plan["is_folder"],
             plan["info_hash"],
@@ -934,14 +946,18 @@ async def _download(source, output_dir, remote, progress, admit, check_capacity)
             await capacity(len(cached_metadata))
             await _worker(save_metadata)
             selected = await admit(manifest)
-            wanted = [
-                item
-                for index, item in enumerate(manifest.files)
-                if selected is None or index in selected
-            ]
-            options = {}
             if selected is not None:
-                options["select-file"] = ",".join(str(i + 1) for i in sorted(selected))
+                wanted = [manifest.files[i] for i in sorted(selected)]
+                options = {
+                    "select-file": ",".join(str(item.index + 1) for item in wanted)
+                }
+            else:
+                wanted = list(manifest.files)
+                options = (
+                    {"select-file": ",".join(str(item.index + 1) for item in wanted)}
+                    if any(item.index != i for i, item in enumerate(manifest.files))
+                    else {}
+                )
             gid = await engine.call(
                 "addTorrent",
                 base64.b64encode(sanitized).decode(),
@@ -956,11 +972,12 @@ async def _download(source, output_dir, remote, progress, admit, check_capacity)
                 },
             )
             actual = await engine.call("getFiles", gid)
-            expected = {
-                str((output_dir / item.path).resolve()): item.size
+            if any(
+                item.index >= len(actual)
+                or actual[item.index]["path"] != str((output_dir / item.path).resolve())
+                or int(actual[item.index]["length"]) != item.size
                 for item in manifest.files
-            }
-            if {item["path"]: int(item["length"]) for item in actual} != expected:
+            ):
                 raise TorrentError(
                     "The downloader changed torrent paths; import stopped safely."
                 )

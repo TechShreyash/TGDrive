@@ -98,3 +98,56 @@ def test_torrent_file_choice_route_validates_before_continuing(app_client):
     assert client.post(route, json={"files": [9]}).status_code == 422
     assert client.post(route, json={"files": [0, 2]}).status_code == 200
     assert calls == [[9], [0, 2]]
+
+
+def test_torrent_choice_api_omits_pad_and_zero_byte_entries(app_client):
+    from tgdrive.transfers import torrent
+
+    client, _store, runtime, _settings = app_client
+    source = {
+        b"info": {
+            b"name": b"Album",
+            b"piece length": 16,
+            b"pieces": b"x" * 40,
+            b"files": [
+                {b"length": 4, b"path": [b"a.txt"]},
+                {b"length": 12, b"path": [b".pad", b"12"], b"attr": b"p"},
+                {b"length": 0, b"path": [b"EmptySub", b"zero.txt"]},
+                {b"length": 6, b"path": [b"b.txt"]},
+            ],
+        }
+    }
+    manifest = torrent._manifest(source)
+
+    async def create(**kwargs):
+        return await runtime.transfers.registry.create(
+            "torrent_select",
+            context={
+                "kind": "torrent",
+                "source_kind": "torrent",
+                "name": manifest.name,
+                "torrent_manifest": {
+                    "name": manifest.name,
+                    "files": [
+                        {"path": item.path, "size": item.size}
+                        for item in manifest.files
+                    ],
+                    "total_size": manifest.total_size,
+                    "is_folder": manifest.is_folder,
+                    "info_hash": manifest.info_hash,
+                },
+            },
+        )
+
+    runtime.transfers.start_torrent = AsyncMock(side_effect=create)
+    login(client)
+    identity = client.post(
+        "/api/startTorrentDownload",
+        json={"url": SOURCE, "path": "/", "select_files": True},
+    ).json()["id"]
+    jobs = client.get("/api/v1/jobs").json()["jobs"]
+    job = next(item for item in jobs if item["id"] == identity)
+    assert job["torrent_choice"] == [
+        {"path": "Album/a.txt", "size": 4},
+        {"path": "Album/b.txt", "size": 6},
+    ]
