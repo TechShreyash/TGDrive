@@ -434,7 +434,7 @@ See [deviceUploadConcurrency.ts](../website/src/features/transfers/deviceUploadC
 
 - HTTP 429 pauses new device admission globally; 507 defers only that file.
   Both retain source/offset and retry after at least five seconds or the longer
-  `Retry-After`. The controller retains at most 2,000 unfinished batch rows.
+  `Retry-After`. Unfinished browser batches have no count quota; finished browser history retains at most 30 tasks / 2,000 rows while keeping unresolved tasks.
 - Known device receipts retry network failures, HTTP 408/500/502/503/504 and
   `UPLOAD_OFFSET_CHANGED` conflicts up to three times without further confirmed
   byte progress. Delays are 2, 4 and 8 seconds, respecting a longer `Retry-After`.

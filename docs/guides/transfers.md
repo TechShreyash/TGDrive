@@ -12,7 +12,7 @@ Open **Transfers** to see where each upload is. On desktop, you can expand the f
 
 ## Transfer history
 
-- **Find a file.** Search by filename or filter by **Successful**, **Failed**, or **Cancelled**. Choose **Show in folder** to find a saved file.
+- **Find a file.** Search by filename or filter by **Successful**, **Failed**, or **Cancelled**. Use the numbered page controls to browse older tasks. Leaving and returning to **Transfers** preserves your current page and status filter during normal browsing, while leaving clears the shared search box. Choose **Show in folder** to find a saved file.
 - **Fix a failed transfer.** Read the message and choose **Retry** if offered. [Resume a browser upload](upload.md#recover-an-interrupted-upload)
 - **Clear finished entries.** **Clear history** applies to all pages and filters. It leaves active work, tasks that need recovery or cleanup, and your saved files in place.
 

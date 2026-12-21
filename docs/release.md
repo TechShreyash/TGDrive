@@ -17,6 +17,7 @@ See the [owner approval rules](../AGENTS.md#owner-approval-rules).
 - [Verify a downloaded source archive](#verify-a-downloaded-source-archive)
 - [Fresh-install smoke checks](#fresh-install-smoke-checks)
 - [Owner-run device checklist](#owner-run-device-checklist)
+- [Owner-run transfers and staging checklist](#owner-run-transfers-and-staging-checklist)
 - [Upgrade notes](#upgrade-notes)
 
 ## Choose the deployment
@@ -204,6 +205,16 @@ physical devices:
   VoiceOver (iOS/macOS) or TalkBack (Android) for file rows/tiles, selection
   state, **Move** / **New Folder**, viewer controls, and regeneration progress
   status.
+
+## Owner-run transfers and staging checklist
+
+Automated tests and synthetic browser checks cannot verify real Telegram throughput, live container restarts, or sustained staging pressure. Before promoting a release to `main`, check these against a disposable staging installation:
+
+- [ ] **Split files and checksums:** upload a file larger than `2000 MiB` (or a lower `UPLOAD_SPLIT_MIB`), download it back, and verify the SHA-256 checksum matches the original.
+- [ ] **Live speed limits:** configure separate **Upload from server** and **Download to server** speed limits and adjust them during active transfers; confirm the new limits take effect live without restarting.
+- [ ] **Browser interruption and reselection:** interrupt a browser file and folder upload mid-transfer, reopen **Transfers**, reselect the originals, and verify acknowledged bytes are preserved rather than re-sent.
+- [ ] **Server restart under mixed load:** restart the server while a browser **Upload Receipt**, a URL/torrent import, and an archive/PDF **Workspace Job** are in flight; verify unfinished work settles as `Failed`, staging space is reclaimed, already-published files remain intact, and a fresh retry succeeds cleanly.
+- [ ] **Transfer surfaces and history:** check the desktop floating panel, the phone compact progress bar, and **Transfers** numbered history pagination and **Clear history** behavior across pages and filters.
 
 ## Upgrade notes
 

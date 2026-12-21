@@ -409,8 +409,7 @@ Upload and download are relative to the TGDrive server. **Upload from server**
 limits managed outgoing file payloads, including Telegram sends and delivery to
 viewers. **Download to server** limits managed incoming payloads, including device
 uploads, URL imports and Telegram reads. These are shared directional limits,
-not a separate allowance for each file or account. Native torrent averages share
-the same allocation; Telegram-native message copies do not move host file bytes.
+not a separate allowance for each file or account. Native torrent averages share the same allocation; Telegram-native message copies do not move host file bytes. A browser upload is paced by **Download to server** on device intake and **Upload from server** when sending to Telegram, while an uncached browser download is paced by **Download to server** from Telegram and **Upload from server** to the viewer.
 
 Actual server-interface traffic is measured separately and can exceed payload
 admission. The controls do not cap protocol overhead, hidden provider/Telethon
