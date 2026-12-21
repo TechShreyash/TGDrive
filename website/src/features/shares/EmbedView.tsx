@@ -58,7 +58,10 @@ export default function EmbedView() {
     const root = params.get("path") || "";
     const folder = root.startsWith("/share_");
     const [trail, setTrail] = useState([{ path: root, name: "Shared Folder" }]);
-    const current = trail[trail.length - 1];
+    const current = trail[trail.length - 1] ?? {
+        path: root,
+        name: "Shared Folder",
+    };
     const [listing, setListing] = useState<NodePage | null>(null);
     const [more, setMore] = useState<"idle" | "loading" | "error">("idle");
     const [preview, setPreview] = useState<DriveItem | null>(null);

@@ -220,7 +220,7 @@ function FolderPicker({
     const [loading, setLoading] = useState(true);
     const [loadError, setLoadError] = useState("");
     const [retry, setRetry] = useState(0);
-    const path = trail[trail.length - 1].path;
+    const path = trail[trail.length - 1]?.path ?? "/";
     useEffect(() => {
         const controller = new AbortController();
         setLoading(true);

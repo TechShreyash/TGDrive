@@ -254,8 +254,14 @@ export default function PerformanceOverviewTab({
                                     : range === "custom" && !customBounds
                                       ? "Choose dates and apply a range to inspect recorded history."
                                       : "Selected range has not loaded yet."
-                                : resourceHistory.length > 1
-                                  ? `${historyDuration(resourceHistory.at(-1)!.at - resourceHistory[0].at)} of live readings`
+                                : resourceHistory.length > 1 &&
+                                    resourceHistory[0] &&
+                                    resourceHistory[resourceHistory.length - 1]
+                                  ? `${historyDuration(
+                                        (resourceHistory[
+                                            resourceHistory.length - 1
+                                        ]?.at ?? 0) - resourceHistory[0].at,
+                                    )} of live readings`
                                   : "Collecting live history; earlier readings are not available yet."}
                         </p>
                     </div>

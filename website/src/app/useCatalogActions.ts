@@ -148,7 +148,7 @@ export function useCatalogActions({
                                       )
                                       .join(", ") + ". "
                                 : "") +
-                            (failed[0].error || "Refresh and try again."),
+                            (failed[0]?.error || "Refresh and try again."),
                     );
                 if (type !== "delete" && updateMarkedSelection()) {
                     const accepted = new Set(targets.map(itemPath));

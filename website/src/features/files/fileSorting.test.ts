@@ -42,7 +42,7 @@ describe("file sorting", () => {
             expect(
                 sortDriveItems(items, field, order).map((item) => item.id),
             ).toEqual(ids);
-            expect(items[0].id).toBe("b");
+            expect(items[0]?.id).toBe("b");
         },
     );
     it("uses ID as a final tie breaker and keeps natural names", () => {
@@ -57,11 +57,12 @@ describe("file sorting", () => {
             "2",
             "10",
         ]);
+        const first = values[0]!;
         expect(
             sortDriveItems(
                 [
-                    { ...values[0], id: "b", name: "Same" },
-                    { ...values[0], id: "a", name: "Same" },
+                    { ...first, id: "b", name: "Same" },
+                    { ...first, id: "a", name: "Same" },
                 ],
                 "size",
                 "desc",

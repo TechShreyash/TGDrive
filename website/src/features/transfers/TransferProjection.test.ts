@@ -186,8 +186,8 @@ describe("TransferProjection", () => {
         const batches = summarizeBatches([first, second], 10000);
         const progress = projectProgressStages(batches, 10000);
         expect(progress.rows).toHaveLength(1);
-        expect(progress.rows[0].phase).toBe("Uploading to Telegram");
-        expect(progress.rows[0].fileCount).toBe("2 files");
+        expect(progress.rows[0]?.phase).toBe("Uploading to Telegram");
+        expect(progress.rows[0]?.fileCount).toBe("2 files");
     });
 
     it("projects retry countdown, row flags, and collapsed summary from structural state", () => {

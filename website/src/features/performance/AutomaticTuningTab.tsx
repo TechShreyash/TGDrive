@@ -134,15 +134,14 @@ export default function AutomaticTuningTab({
                                 <dl className="tuning-facts">
                                     {group.keys.map((key) => {
                                         const label = TUNING_LABELS[key];
+                                        const raw = tuning.values[key];
                                         const val =
-                                            key.endsWith("_bytes") ||
-                                            key === "max_file_size"
-                                                ? formatBytes(
-                                                      tuning.values[key],
-                                                  )
-                                                : tuning.values[
-                                                      key
-                                                  ].toLocaleString();
+                                            raw === undefined
+                                                ? "—"
+                                                : key.endsWith("_bytes") ||
+                                                    key === "max_file_size"
+                                                  ? formatBytes(raw)
+                                                  : raw.toLocaleString();
                                         const reason = tuning.reasons[
                                             key
                                         ]?.replace(

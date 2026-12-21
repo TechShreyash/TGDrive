@@ -154,7 +154,10 @@ export function useFileRowEnrichment({
             publish((rows) => {
                 for (const id of ids) {
                     if (changed.has(id)) continue;
-                    if (Object.hasOwn(snapshot, id)) rows.set(id, snapshot[id]);
+                    const entry = Object.hasOwn(snapshot, id)
+                        ? snapshot[id]
+                        : undefined;
+                    if (entry !== undefined) rows.set(id, entry);
                     else rows.delete(id);
                 }
             });

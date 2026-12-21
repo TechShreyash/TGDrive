@@ -30,7 +30,7 @@ it("requests one marked page at a time with the same sort and filters", async ()
     expect(first.items).toEqual([{ id: "first" }]);
     expect(fetcher).toHaveBeenCalledOnce();
     await api.markedPage("starred", { ...query, cursor: first.next_cursor! });
-    const next = new URL(fetcher.mock.calls[1][0], "https://test.invalid");
+    const next = new URL(fetcher.mock.calls[1]![0], "https://test.invalid");
     expect(Object.fromEntries(next.searchParams)).toEqual({
         ...query,
         limit: "100",
@@ -264,10 +264,10 @@ describe("transfer task API", () => {
         await api.createUpload("one.bin", "/root", 4, folder);
         await api.createUpload("two.bin", "/root", 4);
         const calls = fetcher.mock.calls as unknown as [string, RequestInit][];
-        expect(JSON.parse(calls[0][1].body as string).folder_upload).toEqual(
+        expect(JSON.parse(calls[0]![1].body as string).folder_upload).toEqual(
             folder,
         );
-        expect(JSON.parse(calls[1][1].body as string)).not.toHaveProperty(
+        expect(JSON.parse(calls[1]![1].body as string)).not.toHaveProperty(
             "folder_upload",
         );
     });
@@ -284,15 +284,15 @@ describe("folder mutation API", () => {
         await api.rename("/abc", "Archive");
 
         const [createCall, renameCall] = fetcher.mock.calls;
-        expect(createCall[0]).toBe("/api/v1/folders");
-        expect(createCall[1]?.method).toBe("POST");
-        expect(JSON.parse(String(createCall[1]?.body))).toEqual({
+        expect(createCall![0]).toBe("/api/v1/folders");
+        expect(createCall![1]?.method).toBe("POST");
+        expect(JSON.parse(String(createCall![1]?.body))).toEqual({
             path: "/",
             name: "Projects",
         });
-        expect(renameCall[0]).toBe("/api/v1/nodes/rename");
-        expect(renameCall[1]?.method).toBe("POST");
-        expect(JSON.parse(String(renameCall[1]?.body))).toEqual({
+        expect(renameCall![0]).toBe("/api/v1/nodes/rename");
+        expect(renameCall![1]?.method).toBe("POST");
+        expect(JSON.parse(String(renameCall![1]?.body))).toEqual({
             path: "/abc",
             name: "Archive",
         });

@@ -222,11 +222,11 @@ describe("device receipt retries", () => {
                 stage: "retry_wait",
                 current: 0,
             });
-            expect(upload.manager.snapshot()[0].error).toBeUndefined();
+            expect(upload.manager.snapshot()[0]?.error).toBeUndefined();
             await vi.advanceTimersByTimeAsync(1999);
             expect(upload.pending).toHaveLength(0);
             await vi.advanceTimersByTimeAsync(1);
-            expect(upload.pending[0].offset).toBe(0);
+            expect(upload.pending[0]?.offset).toBe(0);
             expect(
                 upload.requests.filter(
                     (request) => request === "POST /api/v1/uploads",
@@ -245,10 +245,10 @@ describe("device receipt retries", () => {
         await upload.flush();
         await vi.advanceTimersByTimeAsync(2000);
         expect(crypto.subtle.digest).toHaveBeenCalledOnce();
-        expect(upload.pending[0].offset).toBe(4);
-        expect(upload.manager.snapshot()[0].current).toBe(4);
+        expect(upload.pending[0]?.offset).toBe(4);
+        expect(upload.manager.snapshot()[0]?.current).toBe(4);
         await upload.acknowledge();
-        expect(upload.manager.snapshot()[0].jobId).toBe("receipt");
+        expect(upload.manager.snapshot()[0]?.jobId).toBe("receipt");
     });
 
     it("uses the newer receipt snapshot when a prior chunk commits between HEAD and inspection", async () => {
@@ -258,8 +258,8 @@ describe("device receipt retries", () => {
         upload.commitBeforeInspection(4);
         await vi.advanceTimersByTimeAsync(2000);
         expect(crypto.subtle.digest).toHaveBeenCalledOnce();
-        expect(upload.pending[0].offset).toBe(4);
-        expect(upload.manager.snapshot()[0].current).toBe(4);
+        expect(upload.pending[0]?.offset).toBe(4);
+        expect(upload.manager.snapshot()[0]?.current).toBe(4);
     });
 
     it.each([-1, 12, 4.5])(
@@ -283,12 +283,12 @@ describe("device receipt retries", () => {
         const upload = await deviceUpload();
         await upload.start();
         await upload.fail(409, 0, "UPLOAD_OFFSET_CHANGED");
-        expect(upload.manager.snapshot()[0].state).toBe("queued");
+        expect(upload.manager.snapshot()[0]?.state).toBe("queued");
         upload.setOffset(4);
         await vi.advanceTimersByTimeAsync(2000);
-        expect(upload.pending[0].offset).toBe(4);
+        expect(upload.pending[0]?.offset).toBe(4);
         await upload.fail(409, 0, "DESTINATION_UNAVAILABLE");
-        expect(upload.manager.snapshot()[0].state).toBe("error");
+        expect(upload.manager.snapshot()[0]?.state).toBe("error");
         await vi.advanceTimersByTimeAsync(30_000);
         expect(upload.pending).toHaveLength(0);
     });
@@ -306,7 +306,7 @@ describe("device receipt retries", () => {
         });
         await vi.advanceTimersByTimeAsync(2000);
         expect(upload.pending).toHaveLength(1);
-        expect(upload.pending[0].offset).toBe(0);
+        expect(upload.pending[0]?.offset).toBe(0);
     });
 
     it("stops after three retries without acknowledged progress and resets on manual retry", async () => {
@@ -320,10 +320,10 @@ describe("device receipt retries", () => {
             expect(upload.pending).toHaveLength(1);
         }
         await upload.fail();
-        expect(upload.manager.snapshot()[0].state).toBe("error");
+        expect(upload.manager.snapshot()[0]?.state).toBe("error");
         await vi.advanceTimersByTimeAsync(30_000);
         expect(upload.pending).toHaveLength(0);
-        await upload.manager.retry(upload.manager.snapshot()[0].key);
+        await upload.manager.retry(upload.manager.snapshot()[0]?.key ?? "");
         await upload.flush();
         await upload.fail();
         await vi.advanceTimersByTimeAsync(2000);
@@ -338,11 +338,11 @@ describe("device receipt retries", () => {
             await vi.advanceTimersByTimeAsync(delay);
         }
         await upload.acknowledge();
-        expect(upload.pending[0].offset).toBe(4);
+        expect(upload.pending[0]?.offset).toBe(4);
         await upload.fail();
-        expect(upload.manager.snapshot()[0].state).toBe("queued");
+        expect(upload.manager.snapshot()[0]?.state).toBe("queued");
         await vi.advanceTimersByTimeAsync(2000);
-        expect(upload.pending[0].offset).toBe(4);
+        expect(upload.pending[0]?.offset).toBe(4);
     });
 
     it("honors a longer Retry-After and cancellation removes scheduled retries", async () => {
@@ -351,10 +351,10 @@ describe("device receipt retries", () => {
         await upload.fail(503, 20);
         await vi.advanceTimersByTimeAsync(19_999);
         expect(upload.pending).toHaveLength(0);
-        await upload.manager.cancel(upload.manager.snapshot()[0].key);
+        await upload.manager.cancel(upload.manager.snapshot()[0]?.key ?? "");
         await vi.advanceTimersByTimeAsync(20_000);
         expect(upload.pending).toHaveLength(0);
-        expect(upload.manager.snapshot()[0].state).toBe("cancelled");
+        expect(upload.manager.snapshot()[0]?.state).toBe("cancelled");
         expect(
             upload.requests.filter((request) => request.startsWith("HEAD ")),
         ).toHaveLength(0);
@@ -366,7 +366,7 @@ describe("device receipt retries", () => {
         await upload.start();
         await vi.advanceTimersByTimeAsync(30_000);
         expect(upload.manager.snapshot()[0]).toMatchObject({ state: "error" });
-        expect(upload.manager.snapshot()[0].uploadId).toBeUndefined();
+        expect(upload.manager.snapshot()[0]?.uploadId).toBeUndefined();
         expect(
             upload.requests.filter(
                 (request) => request === "POST /api/v1/uploads",
@@ -398,7 +398,7 @@ describe("device receipt retries", () => {
         upload.failCompletion();
         await upload.acknowledge();
         await upload.acknowledge();
-        expect(upload.manager.snapshot()[0].state).toBe("queued");
+        expect(upload.manager.snapshot()[0]?.state).toBe("queued");
         upload.setJobs([
             {
                 id: "receipt",
@@ -417,7 +417,7 @@ describe("device receipt retries", () => {
             jobId: "receipt",
             state: "uploading",
         });
-        expect(upload.manager.snapshot()[0].file).toBeUndefined();
+        expect(upload.manager.snapshot()[0]?.file).toBeUndefined();
         expect(
             upload.requests.filter((request) => request.endsWith("/complete")),
         ).toHaveLength(1);

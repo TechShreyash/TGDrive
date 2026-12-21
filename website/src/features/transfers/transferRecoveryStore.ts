@@ -208,7 +208,7 @@ export class TransferRecoveryStore {
                 this.warning =
                     "Some transfer recovery information could not be loaded. Valid saved transfers are still available.";
             items = saved.rows.map((item) => ({
-                ...safeTransferMetadata([item])[0],
+                ...(safeTransferMetadata([item])[0] ?? item),
                 initiatedHere: true,
                 batchId: transferTaskId(item),
                 batchName:

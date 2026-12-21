@@ -137,12 +137,15 @@ function boundedText(
     });
 }
 
+const DEFAULT_PAGE_SIZE: PageSize = { width: 612, height: 792 };
+
 function pageAt(pages: PageFrame[], position: number): number {
     let low = 0;
     let high = pages.length - 1;
     while (low < high) {
         const middle = Math.floor((low + high + 1) / 2);
-        if (pages[middle].top <= position) low = middle;
+        const page = pages[middle];
+        if (page && page.top <= position) low = middle;
         else high = middle - 1;
     }
     return low;
@@ -542,10 +545,11 @@ export default function PdfPreview({
         const pages = layoutRef.current.pages;
         if (!target || !pages.length || anchor.current) return;
         const index = pageAt(pages, target.scrollTop);
+        const page = pages[index];
+        if (!page) return;
         anchor.current = {
             index,
-            fraction:
-                (target.scrollTop - pages[index].top) / pages[index].height,
+            fraction: (target.scrollTop - page.top) / page.height,
         };
     }, []);
     const measure = useCallback(
@@ -672,15 +676,16 @@ export default function PdfPreview({
         };
     }, [url, size]);
 
-    const firstSize = sizes.get(1) ?? { width: 612, height: 792 };
+    const firstSize = sizes.get(1) ?? DEFAULT_PAGE_SIZE;
     const fitWidth = Math.max(64, Math.min(view.width - 32, PDF_READING_WIDTH));
     const fitHeight = Math.max(64, view.height - 32);
     const layout = useMemo<Layout>(() => {
         if (!document) return { pages: [], width: view.width, height: 0 };
+        const fallbackSize = sizes.get(1) ?? DEFAULT_PAGE_SIZE;
         let top = 16;
         let width = view.width;
         const pages = Array.from({ length: document.numPages }, (_, index) => {
-            const base = sizes.get(index + 1) ?? firstSize;
+            const base = sizes.get(index + 1) ?? fallbackSize;
             const pageScale =
                 zoom ??
                 (fit === "page"
@@ -696,26 +701,20 @@ export default function PdfPreview({
             return frame;
         });
         return { pages, width, height: Math.max(0, top - PAGE_GAP + 16) };
-    }, [
-        document,
-        sizes,
-        firstSize,
-        fitWidth,
-        fitHeight,
-        fit,
-        zoom,
-        view.width,
-    ]);
+    }, [document, sizes, fitWidth, fitHeight, fit, zoom, view.width]);
     layoutRef.current = layout;
     useLayoutEffect(() => {
         const target = scroll.current;
         const remembered = anchor.current;
-        if (target && remembered && layout.pages[remembered.index]) {
+        const rememberedPage = remembered
+            ? layout.pages[remembered.index]
+            : undefined;
+        if (target && remembered && rememberedPage) {
             scrollIntent.current = null;
-            const page = layout.pages[remembered.index];
             target.scrollTop = Math.max(
                 0,
-                page.top + remembered.fraction * page.height,
+                rememberedPage.top +
+                    remembered.fraction * rememberedPage.height,
             );
             anchor.current = null;
         }
@@ -760,8 +759,10 @@ export default function PdfPreview({
             );
             return;
         }
+        const resumePage = layout.pages[page - 1];
+        if (!resumePage) return;
         scrollIntent.current = null;
-        scroll.current?.scrollTo({ top: layout.pages[page - 1].top });
+        scroll.current?.scrollTo({ top: resumePage.top });
         syncView();
     }, [
         document,
@@ -814,18 +815,21 @@ export default function PdfPreview({
         setToolsOpen(false);
     }
     let firstVisible = layout.pages.length ? pageAt(layout.pages, view.top) : 0;
+    const firstVisiblePage = layout.pages[firstVisible];
     if (
+        firstVisiblePage &&
         firstVisible < layout.pages.length - 1 &&
-        layout.pages[firstVisible].top + layout.pages[firstVisible].height <=
-            view.top
+        firstVisiblePage.top + firstVisiblePage.height <= view.top
     )
         firstVisible += 1;
     let lastVisible = layout.pages.length
         ? pageAt(layout.pages, view.top + view.height)
         : 0;
+    const lastVisiblePage = layout.pages[lastVisible];
     if (
+        lastVisiblePage &&
         lastVisible > firstVisible &&
-        layout.pages[lastVisible].top >= view.top + view.height
+        lastVisiblePage.top >= view.top + view.height
     )
         lastVisible -= 1;
     const visibleCount = Math.max(1, lastVisible - firstVisible + 1);

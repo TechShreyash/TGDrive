@@ -294,8 +294,11 @@ export default function OwnerLogs({
                     {filtered.slice(0, limit).map((event, index) => {
                         const timestamp = event.at * 1000;
                         const day = dayFormat.format(timestamp);
-                        const previousDay = index
-                            ? dayFormat.format(filtered[index - 1].at * 1000)
+                        const previous = index
+                            ? filtered[index - 1]
+                            : undefined;
+                        const previousDay = previous
+                            ? dayFormat.format(previous.at * 1000)
                             : "";
                         const Icon = outcomeIcons[event.outcome];
                         const title =

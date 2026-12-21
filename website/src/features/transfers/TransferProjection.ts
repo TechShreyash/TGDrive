@@ -365,15 +365,16 @@ export function projectProgressStages(batches: TransferBatch[], now: number) {
     const ordered = [...stages].sort(
         ([, a], [, b]) =>
             Number(a.waiting) - Number(b.waiting) ||
-            Number(b.items[0].state === "receiving") -
-                Number(a.items[0].state === "receiving"),
+            Number(b.items[0]?.state === "receiving") -
+                Number(a.items[0]?.state === "receiving"),
     );
-    const rows: ProgressStageRow[] = ordered.map(
+    const rows: ProgressStageRow[] = ordered.flatMap(
         ([
             key,
             { items, batches: stageBatches, waiting, label: groupLabel },
         ]) => {
             const first = items[0];
+            if (!first) return [];
             const phase =
                 items.length === 1 || waiting ? first.phase : groupLabel;
             const singleBatch =
@@ -407,38 +408,45 @@ export function projectProgressStages(batches: TransferBatch[], now: number) {
                         ? transferDetails(first, now).eta
                         : undefined;
             const names = [...stageBatches].map((batch) => batch.name);
-            return {
-                key,
-                first,
-                waiting,
-                device,
-                folder,
-                phase,
-                label: singleBatch ? phase + " · " + singleBatch.name : phase,
-                title:
-                    names.length === 1
-                        ? names[0]
-                        : names[0] + " and " + (names.length - 1) + " more",
-                fileCount: folder
-                    ? device
-                        ? folder.device.received +
-                          "/" +
-                          folder.device.count +
-                          " received"
-                        : folder.completed + "/" + folder.count + " ready"
-                    : items.length > 1
-                      ? items.length +
-                        (items.some(isNonUpload) ? " tasks" : " files")
-                      : "",
-                bytes,
-                fraction,
-                percent:
-                    fraction === undefined
-                        ? undefined
-                        : formatProgressPercent(fraction),
-                eta,
-                singleStage: stages.size === 1,
-            };
+            return [
+                {
+                    key,
+                    first,
+                    waiting,
+                    device,
+                    folder,
+                    phase,
+                    label: singleBatch
+                        ? phase + " · " + singleBatch.name
+                        : phase,
+                    title:
+                        names.length === 1
+                            ? (names[0] ?? "")
+                            : (names[0] ?? "") +
+                              " and " +
+                              (names.length - 1) +
+                              " more",
+                    fileCount: folder
+                        ? device
+                            ? folder.device.received +
+                              "/" +
+                              folder.device.count +
+                              " received"
+                            : folder.completed + "/" + folder.count + " ready"
+                        : items.length > 1
+                          ? items.length +
+                            (items.some(isNonUpload) ? " tasks" : " files")
+                          : "",
+                    bytes,
+                    fraction,
+                    percent:
+                        fraction === undefined
+                            ? undefined
+                            : formatProgressPercent(fraction),
+                    eta,
+                    singleStage: stages.size === 1,
+                },
+            ];
         },
     );
     return {

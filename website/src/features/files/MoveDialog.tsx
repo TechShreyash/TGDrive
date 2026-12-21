@@ -155,7 +155,7 @@ export default function MoveDialog({
                 throw new Error(
                     failed.length +
                         " item(s) could not be moved. " +
-                        (failed[0].error || "Refresh and try again."),
+                        (failed[0]?.error || "Refresh and try again."),
                 );
             if (onMoveComplete) {
                 const names = new Map(
@@ -212,7 +212,7 @@ export default function MoveDialog({
         <Modal
             title={
                 "Move " +
-                (items.length === 1
+                (items.length === 1 && items[0]
                     ? "“" + items[0].name + "”"
                     : items.length + " items")
             }

@@ -105,13 +105,15 @@ export default function ShareDialog({
                     <fieldset className="share-expiry-options">
                         <legend>Link expiry</legend>
                         <div>
-                            {[
-                                ["1", "1 day"],
-                                ["7", "7 days"],
-                                ["30", "30 days"],
-                                ["never", "Never"],
-                                ["custom", "Custom"],
-                            ].map(([value, label]) => (
+                            {(
+                                [
+                                    ["1", "1 day"],
+                                    ["7", "7 days"],
+                                    ["30", "30 days"],
+                                    ["never", "Never"],
+                                    ["custom", "Custom"],
+                                ] as const
+                            ).map(([value, label]) => (
                                 <button
                                     type="button"
                                     key={value}

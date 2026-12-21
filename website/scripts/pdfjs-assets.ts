@@ -27,6 +27,7 @@ export function pdfjsAssets(): Plugin {
                     .slice(base.length + 1)
                     .split("/");
                 if (
+                    !directory ||
                     !RESOURCE_DIRECTORIES.includes(directory) ||
                     !filename ||
                     !/^[A-Za-z0-9_.-]+$/.test(filename) ||

@@ -113,24 +113,24 @@ describe("resumable HTTP upload protocol", () => {
                 state: "receiving",
             });
             report!(6);
-            expect(manager.snapshot()[0].sentCurrent).toBe(6);
+            expect(manager.snapshot()[0]?.sentCurrent).toBe(6);
             expect(writes).not.toHaveBeenCalled();
             expect(scans).not.toHaveBeenCalled();
             writes.mockRestore();
             scans.mockRestore();
             const saved = JSON.parse(
                 localStorage.getItem(
-                    "tgdrive.uploads.v2:" + manager.snapshot()[0].key,
+                    "tgdrive.uploads.v2:" + manager.snapshot()[0]?.key,
                 )!,
             );
             expect(saved.current).toBe(0);
             expect(saved.sentCurrent).toBeUndefined();
             receipt!(new Response(null, { status: 409 }));
             await vi.waitFor(() =>
-                expect(manager.snapshot()[0].state).toBe("error"),
+                expect(manager.snapshot()[0]?.state).toBe("error"),
             );
-            expect(manager.snapshot()[0].sentCurrent).toBeUndefined();
-            const key = manager.snapshot()[0].key;
+            expect(manager.snapshot()[0]?.sentCurrent).toBeUndefined();
+            const key = manager.snapshot()[0]?.key ?? "";
             report = undefined;
             await manager.retry(key);
             await vi.waitFor(() => expect(report).toBeDefined());
@@ -140,7 +140,7 @@ describe("resumable HTTP upload protocol", () => {
                 sentCurrent: 0,
             });
             report!(8);
-            expect(manager.snapshot()[0].phase).toContain(
+            expect(manager.snapshot()[0]?.phase).toContain(
                 "Waiting for server confirmation",
             );
             receipt!(
@@ -150,9 +150,9 @@ describe("resumable HTTP upload protocol", () => {
                 }),
             );
             await vi.waitFor(() =>
-                expect(manager.snapshot()[0].jobId).toBe("job"),
+                expect(manager.snapshot()[0]?.jobId).toBe("job"),
             );
-            expect(manager.snapshot()[0].sentCurrent).toBeUndefined();
+            expect(manager.snapshot()[0]?.sentCurrent).toBeUndefined();
         } finally {
             manager.setEnabled(false);
         }
@@ -227,8 +227,8 @@ describe("resumable HTTP upload protocol", () => {
                 ["0", 4],
                 ["4", 4],
             ]);
-            expect(manager.snapshot()[0].jobId).toBe("job");
-            expect(manager.snapshot()[0].phase).toBe("Queued for Telegram");
+            expect(manager.snapshot()[0]?.jobId).toBe("job");
+            expect(manager.snapshot()[0]?.phase).toBe("Queued for Telegram");
             expect(calls.some((call) => call.method === "HEAD")).toBe(false);
             expect(
                 calls.some(
@@ -276,7 +276,7 @@ describe("resumable HTTP upload protocol", () => {
             manager.setEnabled(true);
             manager.add([new File(["abcd"], "a")], "/", 10);
             await vi.waitFor(() =>
-                expect(manager.snapshot()[0].state).toBe("error"),
+                expect(manager.snapshot()[0]?.state).toBe("error"),
             );
             expect(completed).toBe(false);
         } finally {
@@ -450,10 +450,10 @@ describe("ambiguous completion and verification cancellation", () => {
             manager.setEnabled(false);
             manager.setEnabled(true);
             await vi.waitFor(() =>
-                expect(manager.snapshot()[0].jobId).toBe("same-id"),
+                expect(manager.snapshot()[0]?.jobId).toBe("same-id"),
             );
             expect(manager.snapshot()).toHaveLength(1);
-            expect(manager.snapshot()[0].state).toBe("uploading");
+            expect(manager.snapshot()[0]?.state).toBe("uploading");
         } finally {
             manager.setEnabled(false);
         }
@@ -508,11 +508,11 @@ it("shows the server's actionable chunk error without persisting its details", a
         manager.setEnabled(true);
         manager.add([new File(["abcd"], "quota.bin")], "/", 10);
         await vi.waitFor(() =>
-            expect(manager.snapshot()[0].phase).toBe(
+            expect(manager.snapshot()[0]?.phase).toBe(
                 "Waiting for server space",
             ),
         );
-        expect(manager.snapshot()[0].state).toBe("queued");
+        expect(manager.snapshot()[0]?.state).toBe("queued");
         expect(JSON.stringify(managerForTest().snapshot())).not.toContain(
             "Free disk space",
         );
@@ -555,10 +555,10 @@ it("opens the demo protection notice when a resumed upload chunk becomes read-on
             10,
         );
         await vi.waitFor(() =>
-            expect(manager.snapshot()[0].state).toBe("error"),
+            expect(manager.snapshot()[0]?.state).toBe("error"),
         );
         expect(refused).toHaveBeenCalledOnce();
-        expect(manager.snapshot()[0].error).toBe("Demo Files is read-only.");
+        expect(manager.snapshot()[0]?.error).toBe("Demo Files is read-only.");
     } finally {
         manager.setEnabled(false);
     }
@@ -590,14 +590,14 @@ describe("Telegram backup protection", () => {
             );
             manager.setEnabled(false);
             fetchMock.mockClear();
-            expect(manager.snapshot()[0].state).toBe("uploading");
-            expect(manager.snapshot()[0].phase).toContain(
+            expect(manager.snapshot()[0]?.state).toBe("uploading");
+            expect(manager.snapshot()[0]?.phase).toContain(
                 "Securing your drive backup",
             );
             await manager.cancelAll();
-            await manager.cancel(manager.snapshot()[0].key);
+            await manager.cancel(manager.snapshot()[0]?.key ?? "");
             expect(fetchMock).not.toHaveBeenCalled();
-            expect(manager.snapshot()[0].state).toBe("uploading");
+            expect(manager.snapshot()[0]?.state).toBe("uploading");
         } finally {
             manager.setEnabled(false);
         }
@@ -612,10 +612,10 @@ describe("Telegram backup protection", () => {
         );
         const manager = managerForTest();
         manager.addJob("raced-job", "safe.txt", "/");
-        await manager.cancel(manager.snapshot()[0].key);
-        expect(manager.snapshot()[0].stage).toBe("backup_pending");
-        expect(manager.snapshot()[0].state).toBe("uploading");
-        expect(manager.snapshot()[0].error).toBeUndefined();
+        await manager.cancel(manager.snapshot()[0]?.key ?? "");
+        expect(manager.snapshot()[0]?.stage).toBe("backup_pending");
+        expect(manager.snapshot()[0]?.state).toBe("uploading");
+        expect(manager.snapshot()[0]?.error).toBeUndefined();
     });
 
     it("marks a transfer the server no longer knows as cancelled", async () => {
@@ -624,9 +624,9 @@ describe("Telegram backup protection", () => {
         );
         const manager = managerForTest();
         manager.addJob("stale-job", "old.mkv", "/");
-        await manager.cancel(manager.snapshot()[0].key);
-        expect(manager.snapshot()[0].state).toBe("cancelled");
-        expect(manager.snapshot()[0].error).toBeUndefined();
+        await manager.cancel(manager.snapshot()[0]?.key ?? "");
+        expect(manager.snapshot()[0]?.state).toBe("cancelled");
+        expect(manager.snapshot()[0]?.error).toBeUndefined();
     });
 
     it("labels a failed checkpoint as a backup retry, not an upload retry", async () => {
@@ -650,7 +650,7 @@ describe("Telegram backup protection", () => {
             await vi.waitFor(() =>
                 expect(manager.snapshot()[0]?.state).toBe("error"),
             );
-            expect(manager.snapshot()[0].phase).toContain(
+            expect(manager.snapshot()[0]?.phase).toContain(
                 "Backup Needs Attention",
             );
         } finally {

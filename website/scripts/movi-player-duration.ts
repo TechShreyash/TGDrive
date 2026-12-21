@@ -90,6 +90,8 @@ export function patchDurationRescan(source: string): string {
         );
     let patched = source;
     for (const [before, after] of DURATION_RESCAN_PATCHES) {
+        if (!before || after === undefined)
+            throw new Error("Invalid Movi duration overlay patch entry.");
         if (patched.split(before).length !== 2)
             throw new Error(
                 "The reviewed Movi duration overlay anchor changed.",

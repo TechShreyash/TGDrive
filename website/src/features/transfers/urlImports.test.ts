@@ -59,10 +59,12 @@ it("publishes an immediate source-check row while the start request is pending",
         }),
     ]);
     expect(
-        localStorage.getItem("tgdrive.uploads.v2:" + manager.snapshot()[0].key),
+        localStorage.getItem(
+            "tgdrive.uploads.v2:" + manager.snapshot()[0]?.key,
+        ),
     ).not.toContain("token=private");
     response.resolve({ id: job.id });
-    await vi.waitFor(() => expect(manager.snapshot()[0].jobId).toBe(job.id));
+    await vi.waitFor(() => expect(manager.snapshot()[0]?.jobId).toBe(job.id));
 });
 
 it("cancels by request identity before the job ID arrives and ignores a late start", async () => {
@@ -88,7 +90,7 @@ it("cancels by request identity before the job ID arrives and ignores a late sta
     response.resolve({ id: job.id });
     await Promise.resolve();
     await Promise.resolve();
-    expect(manager.snapshot()[0].state).toBe("cancelled");
+    expect(manager.snapshot()[0]?.state).toBe("cancelled");
 });
 
 it("recovers a lost start response without posting a second import", async () => {
@@ -107,9 +109,9 @@ it("recovers a lost start response without posting a second import", async () =>
         false,
         requestId,
     );
-    await vi.waitFor(() => expect(manager.snapshot()[0].jobId).toBe(job.id));
+    await vi.waitFor(() => expect(manager.snapshot()[0]?.jobId).toBe(job.id));
     expect(post).toHaveBeenCalledTimes(1);
-    expect(manager.snapshot()[0].state).toBe("uploading");
+    expect(manager.snapshot()[0]?.state).toBe("uploading");
 });
 
 it("merges a job found by polling before the start response", async () => {
@@ -128,7 +130,7 @@ it("merges a job found by polling before the start response", async () => {
     manager.addJob(job.id, "movie.mov", "/", "remote");
     response.resolve({ id: job.id });
     await vi.waitFor(() => expect(manager.snapshot()).toHaveLength(1));
-    expect(manager.snapshot()[0].remoteRequestId).toBe(requestId);
+    expect(manager.snapshot()[0]?.remoteRequestId).toBe(requestId);
 });
 
 it("names queue and storage states without a made-up preflight percentage", () => {

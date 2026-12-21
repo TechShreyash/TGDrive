@@ -24,7 +24,7 @@ export async function loadVideoPoster(
         if (
             !response.ok ||
             response.status === 204 ||
-            response.headers.get("content-type")?.split(";")[0].trim() !==
+            response.headers.get("content-type")?.split(";")[0]?.trim() !==
                 "image/jpeg"
         ) {
             await response.body?.cancel();

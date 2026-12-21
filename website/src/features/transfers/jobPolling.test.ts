@@ -155,6 +155,7 @@ describe("adaptive jobs polling", () => {
         manager.setEnabled(true);
         await flush();
         const [row] = manager.snapshot();
+        if (!row) throw new Error("Expected row");
         await vi.advanceTimersByTimeAsync(30000);
 
         await manager.retry(row.key);
@@ -257,6 +258,7 @@ describe("adaptive jobs polling", () => {
             manager.setEnabled(true);
             await flush();
             const [item] = manager.snapshot();
+            if (!item) throw new Error("Expected item");
             const closing = manager.cancel(item.key);
             expect(cancel).toHaveBeenCalledWith(running.id);
             manager.observeHistoryJobs([
@@ -288,7 +290,8 @@ describe("adaptive jobs polling", () => {
         const changed = vi.fn();
         manager.subscribe(changed);
         manager.setEnabled(true);
-        const signal = requestJobs.mock.calls[0][0]!;
+        const signal = requestJobs.mock.calls[0]?.[0];
+        if (!signal) throw new Error("Expected abort signal");
         manager.setEnabled(false);
         expect(signal.aborted).toBe(true);
         resolve({
@@ -324,8 +327,8 @@ describe("adaptive jobs polling", () => {
         manager.setEnabled(false);
         manager.setEnabled(true);
         expect(requestJobs).toHaveBeenCalledTimes(2);
-        expect(requestJobs.mock.calls[0][0]!.aborted).toBe(true);
-        expect(requestJobs.mock.calls[1][0]!.aborted).toBe(false);
+        expect(requestJobs.mock.calls[0]?.[0]?.aborted).toBe(true);
+        expect(requestJobs.mock.calls[1]?.[0]?.aborted).toBe(false);
         const current: Job = {
             id: "current",
             name: "Current session",
@@ -334,13 +337,15 @@ describe("adaptive jobs polling", () => {
             current: 0,
             total: 4,
         };
-        releases[0]({ jobs: [{ ...current, id: "old", name: "Old session" }] });
+        releases[0]?.({
+            jobs: [{ ...current, id: "old", name: "Old session" }],
+        });
         await flush();
         expect(manager.snapshot()).toEqual([]);
         await vi.advanceTimersByTimeAsync(1500);
         window.dispatchEvent(new Event("focus"));
         expect(requestJobs).toHaveBeenCalledTimes(2);
-        releases[1]({ jobs: [current] });
+        releases[1]?.({ jobs: [current] });
         await flush();
         expect(manager.snapshot().map((item) => item.jobId)).toEqual([
             "current",

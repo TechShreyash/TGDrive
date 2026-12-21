@@ -134,7 +134,10 @@ async function fetchThumbnailOnce(
                 ? retryAfter * 1000
                 : null;
         }
-        const mime = response.headers.get("content-type")?.split(";")[0].trim();
+        const mime = response.headers
+            .get("content-type")
+            ?.split(";")[0]
+            ?.trim();
         if (
             !response.ok ||
             !["image/jpeg", "image/png", "image/webp"].includes(mime || "")

@@ -119,9 +119,10 @@ describe("DriveListing controller", () => {
         const nodes = vi.fn(async (query: NodeQuery): Promise<NodePage> => {
             if (query.around) {
                 const idx = items.findIndex((row) => row.id === query.around);
+                const found = idx >= 0 ? items[idx] : undefined;
                 return {
-                    items: idx >= 0 ? [items[idx]] : [],
-                    index: idx >= 0 ? idx : undefined,
+                    items: found ? [found] : [],
+                    index: found ? idx : undefined,
                     total: items.length,
                     offset: 0,
                     next_cursor: null,
@@ -263,7 +264,7 @@ describe("DriveListing controller", () => {
         const changedOk = await listing.reload({ catalogChanged: true });
         expect(changedOk).toBe(true);
         expect(markedPage).toHaveBeenCalledTimes(1);
-        expect(markedPage.mock.calls[0][1]).not.toHaveProperty("cursor");
+        expect(markedPage.mock.calls[0]?.[1]).not.toHaveProperty("cursor");
         expect(listing.getSnapshot().marked.page).toBe(0);
         listing.dispose();
     });

@@ -106,9 +106,9 @@ describe("device receipt ownership across tabs", () => {
         const owner = manager(sending, api);
         const file = new File(["data"], "source.bin");
         owner.add([file], "/", 10);
-        const key = owner.snapshot()[0].key;
+        const key = owner.snapshot()[0]?.key ?? "";
         const stale = manager(async () => received(), api);
-        expect(stale.snapshot()[0].uploadId).toBeUndefined();
+        expect(stale.snapshot()[0]?.uploadId).toBeUndefined();
         owner.setEnabled(true);
         stale.setEnabled(true);
         await vi.waitFor(() => expect(createUpload).toHaveBeenCalledOnce());
@@ -120,11 +120,11 @@ describe("device receipt ownership across tabs", () => {
             uploadId: "receipt",
             file,
         });
-        expect(owner.snapshot()[0].controller?.signal.aborted).toBe(false);
-        expect(stale.snapshot()[0].file).toBe(file);
+        expect(owner.snapshot()[0]?.controller?.signal.aborted).toBe(false);
+        expect(stale.snapshot()[0]?.file).toBe(file);
         owner.setEnabled(false);
         await vi.waitFor(() =>
-            expect(stale.snapshot()[0].jobId).toBe("receipt"),
+            expect(stale.snapshot()[0]?.jobId).toBe("receipt"),
         );
         expect(createUpload).toHaveBeenCalledOnce();
     });
@@ -135,7 +135,7 @@ describe("device receipt ownership across tabs", () => {
         const sending = vi.fn(holdChunk);
         const owner = manager(sending, api);
         owner.add([new File(["data"], "source.bin")], "/", 10);
-        const key = owner.snapshot()[0].key;
+        const key = owner.snapshot()[0]?.key ?? "";
         const stale = manager(undefined, api);
         owner.setEnabled(true);
         stale.setEnabled(true);
@@ -169,10 +169,10 @@ describe("device receipt ownership across tabs", () => {
         current.add([new File(["data"], "source.bin")], "/", 10);
         current.setEnabled(true);
         await vi.waitFor(() =>
-            expect(current.snapshot()[0].state).toBe("error"),
+            expect(current.snapshot()[0]?.state).toBe("error"),
         );
-        expect(current.snapshot()[0].error).toContain("Web Locks");
-        expect(current.snapshot()[0].file).toBeDefined();
+        expect(current.snapshot()[0]?.error).toContain("Web Locks");
+        expect(current.snapshot()[0]?.file).toBeDefined();
         expect(createUpload).not.toHaveBeenCalled();
     });
 
@@ -181,6 +181,7 @@ describe("device receipt ownership across tabs", () => {
         const file = new File(["data"], "source.bin");
         current.add([file], "/", 10);
         const item = current.snapshot()[0];
+        if (!item) throw new Error("Expected item");
         Object.assign(item, { state: "error", uploadId: "receipt" });
         current.clearFinished();
         localStorage.setItem("tgdrive.uploads.v2:" + item.key, "{broken");

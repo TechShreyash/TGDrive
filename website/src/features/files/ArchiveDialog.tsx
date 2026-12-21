@@ -29,11 +29,12 @@ export default function ArchiveDialog({
 }) {
     const extracting = dialog.type === "extract";
     const items = extracting ? [dialog.item] : dialog.items;
-    const parent = items[0].path || "/";
+    const firstItem = items[0];
+    const parent = firstItem?.path || "/";
     const target = items.every((item) => (item.path || "/") === parent)
         ? parent
         : destination;
-    const knownTrail = target === parent ? items[0].parent_names : undefined;
+    const knownTrail = target === parent ? firstItem?.parent_names : undefined;
     const [resolved, setResolved] = useState<{ path: string; label: string }>();
     useEffect(() => {
         if (target === "/" || knownTrail?.length) return;
@@ -147,8 +148,8 @@ export default function ArchiveDialog({
             >
                 <div className="archive-summary">
                     <p className="archive-source">
-                        {items.length === 1
-                            ? items[0].name
+                        {items.length === 1 && firstItem
+                            ? firstItem.name
                             : items.length + " selected files and folders"}
                     </p>
                     <p className="archive-location">

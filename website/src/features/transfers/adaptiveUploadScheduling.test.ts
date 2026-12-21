@@ -25,7 +25,7 @@ async function runningUploads(count = 10, resumeFirstFile = false) {
     const aborted: string[] = [];
     const sendChunk: UploadChunkTransport = (url, options, progress) =>
         new Promise<Response>((resolve, reject) => {
-            const id = decodeURIComponent(url.split("/")[4]);
+            const id = decodeURIComponent(url.split("/")[4] ?? "");
             let settled = false;
             const settle = (response?: Response, error?: unknown) => {
                 if (settled) return;
@@ -111,11 +111,14 @@ async function runningUploads(count = 10, resumeFirstFile = false) {
         "/",
         FILE_SIZE,
     );
-    if (resumeFirstFile)
-        Object.assign(manager.snapshot()[0], {
-            uploadId: "file-0.bin",
-            current: 4,
-        });
+    if (resumeFirstFile) {
+        const first = manager.snapshot()[0];
+        if (first)
+            Object.assign(first, {
+                uploadId: "file-0.bin",
+                current: 4,
+            });
+    }
     manager.setEnabled(true);
     await vi.advanceTimersByTimeAsync(0);
     const flush = () => vi.advanceTimersByTimeAsync(0);
@@ -203,11 +206,12 @@ describe("adaptive device scheduling integration", () => {
         expect(upload.chunks.size).toBe(3);
         expect(upload.aborted).toEqual([]);
         const first = [...upload.chunks.values()][0];
+        if (!first) throw new Error("Expected chunk");
         first.succeed();
         await upload.flush();
         expect(upload.chunks.size).toBe(2);
         expect(upload.started).toHaveLength(3);
-        [...upload.chunks.values()][0].succeed();
+        [...upload.chunks.values()][0]?.succeed();
         await upload.flush();
         expect(upload.chunks.size).toBe(2);
         expect(upload.started).toHaveLength(4);
@@ -216,10 +220,11 @@ describe("adaptive device scheduling integration", () => {
     it("replaces a cancelled request without reducing the healthy device limit", async () => {
         const upload = await runningUploads();
         const cancelled = upload.manager.snapshot()[0];
+        if (!cancelled) throw new Error("Expected transfer");
         await upload.manager.cancel(cancelled.key);
         await upload.flush();
 
-        expect(upload.manager.snapshot()[0].state).toBe("cancelled");
+        expect(upload.manager.snapshot()[0]?.state).toBe("cancelled");
         expect(upload.started).toHaveLength(3);
         expect(upload.chunks.size).toBe(2);
         expect(upload.aborted).toEqual([cancelled.name]);
@@ -233,6 +238,7 @@ describe("adaptive device scheduling integration", () => {
         async (failure) => {
             const upload = await runningUploads();
             const [failed, remaining] = [...upload.chunks.values()];
+            if (!failed || !remaining) throw new Error("Expected two chunks");
             if (failure === "network")
                 failed.fail(new TypeError("Network interrupted"));
             else
@@ -250,13 +256,13 @@ describe("adaptive device scheduling integration", () => {
             await upload.flush();
             expect(upload.started).toHaveLength(3);
             expect(upload.chunks.size).toBe(1);
-            expect(upload.manager.snapshot()[1].jobId).toBe("file-1.bin");
+            expect(upload.manager.snapshot()[1]?.jobId).toBe("file-1.bin");
         },
     );
 
     it("keeps device capacity available for smaller files when a receipt hits staging pressure", async () => {
         const upload = await runningUploads();
-        [...upload.chunks.values()][0].respond(
+        [...upload.chunks.values()][0]?.respond(
             Response.json({ detail: "Staging is full" }, { status: 507 }),
         );
         await upload.flush();
@@ -316,7 +322,7 @@ describe("adaptive device scheduling integration", () => {
 
         // A new request still fills the healthy two-file limit, proving the hidden
         // no-progress interval did not count as a network stall and reduce it.
-        [...upload.chunks.values()][0].succeed();
+        [...upload.chunks.values()][0]?.succeed();
         await upload.flush();
         expect(upload.chunks.size).toBe(2);
         expect(upload.started).toHaveLength(3);
@@ -331,7 +337,7 @@ describe("adaptive device scheduling integration", () => {
         expect(upload.started).toHaveLength(2);
         expect(upload.aborted).toEqual([]);
 
-        [...upload.chunks.values()][0].succeed();
+        [...upload.chunks.values()][0]?.succeed();
         await upload.flush();
         expect(upload.chunks.size).toBe(2);
         expect(upload.started).toHaveLength(3);

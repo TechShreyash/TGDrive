@@ -160,6 +160,7 @@ export default function SettingsManagement({
         mounted.current = true;
         return () => {
             mounted.current = false;
+            // oxlint-disable-next-line react-hooks/exhaustive-deps -- monotonic request-generation counter must be incremented on cleanup to invalidate in-flight requests
             ++generation.current;
         };
     }, []);

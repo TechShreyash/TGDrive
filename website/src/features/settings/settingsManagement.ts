@@ -48,6 +48,7 @@ export function isCredentialRepair(
         draft.clients.every((row, index) => {
             const prior = settings.clients[index];
             return (
+                prior !== undefined &&
                 row.id === prior.id &&
                 !row.removed &&
                 row.kind === prior.kind &&

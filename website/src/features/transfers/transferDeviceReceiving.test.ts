@@ -33,7 +33,7 @@ describe("independent browser receiving and Telegram backlog", () => {
                     });
                 }
                 if (input.endsWith("/complete")) {
-                    const id = input.split("/")[4];
+                    const id = input.split("/")[4] ?? "";
                     handoffs.push(id);
                     return id === "file-0" || id === "file-1"
                         ? Response.json(
@@ -143,14 +143,14 @@ describe("independent browser receiving and Telegram backlog", () => {
             manager.setEnabled(false);
             created(Response.json(snapshot));
             await vi.waitFor(() =>
-                expect(manager.snapshot()[0].state).toBe("awaiting_file"),
+                expect(manager.snapshot()[0]?.state).toBe("awaiting_file"),
             );
             expect(cancellations).toBe(0);
             expect(send).not.toHaveBeenCalled();
             manager.setEnabled(true);
-            await manager.resume(manager.snapshot()[0].key, file);
+            await manager.resume(manager.snapshot()[0]?.key ?? "", file);
             await vi.waitFor(() =>
-                expect(manager.snapshot()[0].jobId).toBe("receipt"),
+                expect(manager.snapshot()[0]?.jobId).toBe("receipt"),
             );
             expect(creations).toBe(1);
             expect(checks).toBe(1);
@@ -181,9 +181,9 @@ describe("independent browser receiving and Telegram backlog", () => {
             manager.setEnabled(true);
             manager.add([new File(["data"], "file")], "/", 10);
             await vi.waitFor(() => expect(created).toBeDefined());
-            const cancelling = manager.cancel(manager.snapshot()[0].key);
+            const cancelling = manager.cancel(manager.snapshot()[0]?.key ?? "");
             manager.clearFinished();
-            expect(manager.snapshot()[0].state).toBe("cancelling");
+            expect(manager.snapshot()[0]?.state).toBe("cancelling");
             created(
                 Response.json({
                     id: "late",
@@ -220,7 +220,7 @@ describe("independent browser receiving and Telegram backlog", () => {
                         chunk_size: 4,
                     });
                 }
-                const id = input.split("/")[4];
+                const id = input.split("/")[4] ?? "";
                 if (input.endsWith("/complete")) {
                     handoffs.push(id);
                     if (handoffs.length === 1)
@@ -245,7 +245,7 @@ describe("independent browser receiving and Telegram backlog", () => {
             },
         );
         const manager = harness.manager(async (url) => {
-            patched.push(url.split("/")[4]);
+            patched.push(url.split("/")[4] ?? "");
             return new Response(null, {
                 status: 204,
                 headers: { "Upload-Offset": "4" },
@@ -302,7 +302,7 @@ describe("independent browser receiving and Telegram backlog", () => {
                     completing += 1;
                     maximumCompleting = Math.max(maximumCompleting, completing);
                     return new Promise<Response>((resolve) => {
-                        finishers.set(id, (response) => {
+                        finishers.set(id ?? "", (response) => {
                             completing -= 1;
                             resolve(response);
                         });
@@ -312,7 +312,7 @@ describe("independent browser receiving and Telegram backlog", () => {
             },
         );
         const manager = harness.manager(async (url) => {
-            patched.push(url.split("/")[4]);
+            patched.push(url.split("/")[4] ?? "");
             return new Response(null, {
                 status: 204,
                 headers: { "Upload-Offset": "4" },
@@ -339,6 +339,7 @@ describe("independent browser receiving and Telegram backlog", () => {
                 manager.snapshot().every((item) => !item.jobId && item.file),
             ).toBe(true);
             const cancelled = manager.snapshot()[4];
+            if (!cancelled) throw new Error("Expected cancelled item");
             await manager.cancel(cancelled.key);
             expect(cancelled.state).toBe("cancelled");
             // Release each admitted handoff; queued cancellations must never enter it.
@@ -390,7 +391,7 @@ describe("independent browser receiving and Telegram backlog", () => {
         const manager = harness.manager(
             (url, options) =>
                 new Promise<Response>((resolve, reject) => {
-                    patches.set(url.split("/")[4], resolve);
+                    patches.set(url.split("/")[4] ?? "", resolve);
                     options.signal.addEventListener("abort", () =>
                         reject(new DOMException("Upload paused", "AbortError")),
                     );
@@ -492,7 +493,7 @@ describe("independent browser receiving and Telegram backlog", () => {
                         checksums: [],
                     });
                 }
-                const id = input.split("/")[4];
+                const id = input.split("/")[4] ?? "";
                 if (options.method === "HEAD")
                     return new Response(null, {
                         headers: { "Upload-Offset": "0", "Upload-Length": "4" },
@@ -503,7 +504,7 @@ describe("independent browser receiving and Telegram backlog", () => {
                         headers: { "Upload-Offset": "4" },
                     });
                 if (input.endsWith("/complete")) {
-                    complete.push(id);
+                    complete.push(id ?? "");
                     return Response.json({ id });
                 }
                 return Response.json({
@@ -567,7 +568,7 @@ describe("independent browser receiving and Telegram backlog", () => {
                     return new Response(null, {
                         headers: { "Upload-Offset": "0", "Upload-Length": "4" },
                     });
-                const id = input.split("/")[4];
+                const id = input.split("/")[4] ?? "";
                 if (input.endsWith("/complete")) {
                     completed.push(id);
                     return Response.json({ id });
@@ -600,7 +601,7 @@ describe("independent browser receiving and Telegram backlog", () => {
             manager.setEnabled(true);
             await vi.waitFor(() => expect(completed).toHaveLength(6));
             expect(receipts).toBe(7);
-            expect(manager.snapshot()[0].state).toBe("receiving");
+            expect(manager.snapshot()[0]?.state).toBe("receiving");
             expect(
                 manager
                     .snapshot()
@@ -642,7 +643,7 @@ describe("independent browser receiving and Telegram backlog", () => {
                         chunk_size: 4,
                     });
                 }
-                const id = input.split("/")[4];
+                const id = input.split("/")[4] ?? "";
                 if (options.method === "HEAD")
                     return new Response(null, {
                         headers: {
@@ -719,9 +720,9 @@ describe("independent browser receiving and Telegram backlog", () => {
         try {
             manager.setEnabled(true);
             await vi.waitFor(() =>
-                expect(manager.snapshot()[0].serverStatus).toBe("running"),
+                expect(manager.snapshot()[0]?.serverStatus).toBe("running"),
             );
-            expect(manager.snapshot()[0].kind).toBe("remote");
+            expect(manager.snapshot()[0]?.kind).toBe("remote");
         } finally {
             manager.setEnabled(false);
         }

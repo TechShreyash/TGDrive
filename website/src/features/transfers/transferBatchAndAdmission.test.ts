@@ -127,7 +127,7 @@ describe("whole-batch recovery and bounded admission", () => {
         expect(
             reloaded.filter((item) => item.state === "completed"),
         ).toHaveLength(149);
-        expect(reloaded[149].state).toBe("awaiting_file");
+        expect(reloaded[149]?.state).toBe("awaiting_file");
         expect(new Set(reloaded.map((item) => item.batchId)).size).toBe(1);
     });
 
@@ -158,12 +158,14 @@ describe("whole-batch recovery and bounded admission", () => {
                     }) as Transfer,
             ),
         ).flat();
-        const failed = {
-            ...rows[0],
+        const first = rows[0];
+        if (!first) throw new Error("Expected row");
+        const failed: Transfer = {
+            ...first,
             key: "failed",
             batchId: "failed",
             folderUpload: undefined,
-            state: "error" as const,
+            state: "error",
         };
         const kept = retainTransferBatches([...rows, failed]);
         expect(kept).toHaveLength(61);
@@ -217,14 +219,15 @@ describe("whole-batch recovery and bounded admission", () => {
             folderBatch("Root", "/r"),
         );
         const reloaded = managerForTest();
-        const id = reloaded.snapshot()[0].batchId!;
+        const id = reloaded.snapshot()[0]?.batchId;
+        if (!id) throw new Error("Expected batchId");
         const result = await reloaded.resumeBatchFiles(id, [
             file("Root/b/notes.txt"),
         ]);
         expect(result).toMatchObject({ matched: 1, remaining: 1 });
-        expect(reloaded.snapshot()[0].state).toBe("awaiting_file");
-        expect(reloaded.snapshot()[1].state).toBe("queued");
-        expect(reloaded.snapshot()[1].destination).toBe("/r/b");
+        expect(reloaded.snapshot()[0]?.state).toBe("awaiting_file");
+        expect(reloaded.snapshot()[1]?.state).toBe("queued");
+        expect(reloaded.snapshot()[1]?.destination).toBe("/r/b");
         expect(
             new Set(reloaded.snapshot().map((item) => item.batchId)).size,
         ).toBe(1);
@@ -235,15 +238,14 @@ describe("whole-batch recovery and bounded admission", () => {
         const source = new File(["same"], "same.txt", { lastModified: 42 });
         manager.add([source, source], "/", 10);
         const reloaded = managerForTest();
-        const result = await reloaded.resumeBatchFiles(
-            reloaded.snapshot()[0].batchId!,
-            [source],
-        );
+        const batchId = reloaded.snapshot()[0]?.batchId;
+        if (!batchId) throw new Error("Expected batchId");
+        const result = await reloaded.resumeBatchFiles(batchId, [source]);
         expect(result.matched).toBe(1);
         expect(result.remaining).toBe(0);
         expect(result.errors).toEqual([]);
-        expect(reloaded.snapshot()[0].state).toBe("queued");
-        expect(reloaded.snapshot()[1].state).toBe("awaiting_file");
+        expect(reloaded.snapshot()[0]?.state).toBe("queued");
+        expect(reloaded.snapshot()[1]?.state).toBe("awaiting_file");
     });
 
     it("skips recognized folder members that no longer need their originals", async () => {
@@ -279,18 +281,21 @@ describe("whole-batch recovery and bounded admission", () => {
         );
         const members = manager.snapshot();
         members.forEach((item, index) => {
-            item.state = states[index];
+            const state = states[index];
+            if (state) item.state = state;
             if (index === 0) item.file = undefined;
             if ([4, 5, 7].includes(index)) {
                 item.jobId = "job-" + index;
                 item.file = undefined;
             }
         });
+        const firstFile = files[0];
+        if (!firstFile) throw new Error("Expected first file");
         manager.addEntries(
             [
                 {
-                    file: files[0],
-                    relativePath: "Root/" + files[0].name,
+                    file: firstFile,
+                    relativePath: "Root/" + firstFile.name,
                     destination: "/other",
                 },
             ],
@@ -357,17 +362,21 @@ describe("whole-batch recovery and bounded admission", () => {
             true,
             folder,
         );
-        const members = manager.snapshot();
-        members[0].state = "awaiting_file";
-        members[0].file = undefined;
-        members[1].state = "awaiting_file";
-        members[1].file = undefined;
-        members[2].state = "completed";
-        members[2].jobId = "completed-job";
-        members[2].file = undefined;
+        const [member0, member1, member2] = manager.snapshot();
+        if (!member0 || !member1 || !member2)
+            throw new Error("Expected three members");
+        member0.state = "awaiting_file";
+        member0.file = undefined;
+        member1.state = "awaiting_file";
+        member1.file = undefined;
+        member2.state = "completed";
+        member2.jobId = "completed-job";
+        member2.file = undefined;
 
+        const original0 = originals[0];
+        if (!original0) throw new Error("Expected original file");
         const result = await manager.resumeBatchFiles(folder.folderUpload.id, [
-            originals[0],
+            original0,
             file("Root/changed", "different size"),
             file("Root/completed", "different size"),
             file("Other/pending"),
@@ -465,8 +474,8 @@ describe("connection restart admission", () => {
             expect(receipts).toBe(0);
             manager.refreshJobs();
             await vi.waitFor(() => expect(polls).toBeGreaterThan(1));
-            await manager.cancel(manager.snapshot()[0].key);
-            expect(manager.snapshot()[0].state).toBe("cancelled");
+            await manager.cancel(manager.snapshot()[0]?.key ?? "");
+            expect(manager.snapshot()[0]?.state).toBe("cancelled");
             manager.add([new File(["test"], "next.txt")], "/", 10);
             expect(receipts).toBe(0);
             manager.setAdmissionPaused(false);
@@ -488,7 +497,9 @@ it("cancels only uploads included in the confirmed selection", async () => {
     const confirmedKeys = manager.snapshot().map((item) => item.key);
     manager.add([new File(["new"], "added-later.txt")], "/", 100);
     // A file can finish while the confirmation is open; it must be kept.
-    manager.snapshot()[0].state = "completed";
+    const first = manager.snapshot()[0];
+    if (!first) throw new Error("Expected first item");
+    first.state = "completed";
     await manager.cancelAll(confirmedKeys);
     expect(
         manager.snapshot().find((item) => item.name === "first.txt")?.state,
@@ -522,10 +533,10 @@ it("queues device files for automatic retry when staging is full", async () => {
         manager.setEnabled(true);
         await vi.waitFor(() => expect(receipts).toBe(2));
         await vi.waitFor(() =>
-            expect(manager.snapshot()[0].state).toBe("queued"),
+            expect(manager.snapshot()[0]?.state).toBe("queued"),
         );
-        expect(manager.snapshot()[0].phase).toBe("Waiting for server space");
-        expect(manager.snapshot()[0].file).toBeDefined();
+        expect(manager.snapshot()[0]?.phase).toBe("Waiting for server space");
+        expect(manager.snapshot()[0]?.file).toBeDefined();
         await new Promise((resolve) => setTimeout(resolve, 20));
         expect(receipts).toBe(2);
     } finally {

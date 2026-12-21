@@ -44,8 +44,9 @@ it("starts a server import and keeps private source parameters out of recovery s
     });
     manager.startTorrent(url, "/photos", requestId);
     expect(post).toHaveBeenCalledWith(url, "/photos", requestId);
-    await vi.waitFor(() => expect(manager.snapshot()[0].jobId).toBe(job.id));
+    await vi.waitFor(() => expect(manager.snapshot()[0]?.jobId).toBe(job.id));
     const row = manager.snapshot()[0];
+    if (!row) throw new Error("Expected row");
     expect(row.kind).toBe("torrent");
     expect(row.phase).toBe("Reading torrent metadata…");
     expect(needsDeviceUpload(row)).toBe(false);
@@ -66,9 +67,9 @@ it("recovers a lost start response without creating another torrent import", asy
         }),
     });
     manager.startTorrent(magnet, "/", requestId);
-    await vi.waitFor(() => expect(manager.snapshot()[0].jobId).toBe(job.id));
+    await vi.waitFor(() => expect(manager.snapshot()[0]?.jobId).toBe(job.id));
     expect(post).toHaveBeenCalledOnce();
-    expect(manager.snapshot()[0].kind).toBe("torrent");
+    expect(manager.snapshot()[0]?.kind).toBe("torrent");
 });
 
 it("retains torrent origin after reload and cancels an unconfirmed start by request identity", async () => {
@@ -100,7 +101,7 @@ it("retains torrent origin after reload and cancels an unconfirmed start by requ
     });
     await restored.cancel(key);
     expect(cancel).toHaveBeenCalledWith(requestId);
-    expect(restored.snapshot()[0].state).toBe("cancelled");
+    expect(restored.snapshot()[0]?.state).toBe("cancelled");
     resolve({ id: job.id });
     await Promise.resolve();
 });

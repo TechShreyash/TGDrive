@@ -6,7 +6,7 @@
     },
     "rules": {
         "react/rules-of-hooks": "error",
-        "react/exhaustive-deps": "warn",
+        "react/exhaustive-deps": "error",
         "react/refs": "off",
         "react/set-state-in-effect": "off",
         "react/immutability": "off",

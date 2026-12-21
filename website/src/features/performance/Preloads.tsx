@@ -191,8 +191,12 @@ export function CacheCapacity({
 }
 export function cachedFileComplete(file: CachedFile): boolean {
     const ranges = coverageRanges(file.ready_ranges || [], file.size);
+    const range = ranges[0];
     return (
-        ranges.length === 1 && ranges[0][0] === 0 && ranges[0][1] === file.size
+        ranges.length === 1 &&
+        range !== undefined &&
+        range[0] === 0 &&
+        range[1] === file.size
     );
 }
 /** Snapshots are newest first; older outcomes do not describe a file's current job. */

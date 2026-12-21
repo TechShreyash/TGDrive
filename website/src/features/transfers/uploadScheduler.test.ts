@@ -109,7 +109,7 @@ describe("device upload scheduling", () => {
                     if (isCreate) return receipt("rate-" + created);
                     if (options.method === "HEAD") return position();
                     if (options.method === "PATCH") return received();
-                    const id = url.split("/")[4];
+                    const id = url.split("/")[4] ?? "";
                     if (url.endsWith("/complete")) return Response.json({ id });
                     return receipt(id);
                 },
@@ -173,20 +173,22 @@ describe("device upload scheduling", () => {
         });
         const manager = managerForTest();
         manager.add([new File(["data"], "cancel.bin")], "/", 10);
-        manager.snapshot()[0].uploadId = "cancelled-receipt";
+        const first = manager.snapshot()[0];
+        if (!first) throw new Error("Expected transfer");
+        first.uploadId = "cancelled-receipt";
         manager.setEnabled(true);
         await snapshotStarted.promise;
-        const key = manager.snapshot()[0].key;
+        const key = first.key;
         const cancelling = manager.cancel(key);
-        expect(manager.snapshot()[0].state).toBe("cancelling");
+        expect(manager.snapshot()[0]?.state).toBe("cancelling");
 
         snapshot.resolve(receipt("cancelled-receipt"));
         await cancelling;
         await vi.waitFor(() =>
-            expect(manager.snapshot()[0].controller).toBeUndefined(),
+            expect(manager.snapshot()[0]?.controller).toBeUndefined(),
         );
-        expect(manager.snapshot()[0].state).toBe("cancelled");
-        expect(manager.snapshot()[0].file).toBeUndefined();
+        expect(manager.snapshot()[0]?.state).toBe("cancelled");
+        expect(manager.snapshot()[0]?.file).toBeUndefined();
         expect(chunks).toBe(0);
         expect(completions).toBe(0);
     });
@@ -234,13 +236,13 @@ describe("device upload scheduling", () => {
             await completionStarted.promise;
             manager.refreshJobs();
             await vi.waitFor(() =>
-                expect(manager.snapshot()[0].state).toBe("completed"),
+                expect(manager.snapshot()[0]?.state).toBe("completed"),
             );
-            expect(manager.snapshot()[0].current).toBe(4);
+            expect(manager.snapshot()[0]?.current).toBe(4);
 
             const laterStates: string[] = [];
             manager.subscribe(() =>
-                laterStates.push(manager.snapshot()[0].state),
+                laterStates.push(manager.snapshot()[0]?.state ?? ""),
             );
             completion.resolve(
                 response === "success"
@@ -251,7 +253,7 @@ describe("device upload scheduling", () => {
                       ),
             );
             await vi.waitFor(() =>
-                expect(manager.snapshot()[0].controller).toBeUndefined(),
+                expect(manager.snapshot()[0]?.controller).toBeUndefined(),
             );
             expect(manager.snapshot()[0]).toMatchObject({
                 jobId: "already-completed",
@@ -287,7 +289,7 @@ describe("device upload scheduling", () => {
                     );
                 return receipt(name, name === "small.bin" ? 4 : 8);
             }
-            const id = url.split("/")[4];
+            const id = url.split("/")[4] ?? "";
             const size = id === "small.bin" ? 4 : 8;
             if (options.method === "HEAD") return position(size);
             if (options.method === "PATCH")
@@ -349,7 +351,7 @@ describe("device upload scheduling", () => {
         const started: string[] = [];
         const sendChunk: UploadChunkTransport = (url, options) =>
             new Promise<Response>((resolve, reject) => {
-                const id = url.split("/")[4];
+                const id = url.split("/")[4] ?? "";
                 let settled = false;
                 const finish = (aborted = false) => {
                     if (settled) return;
@@ -380,7 +382,7 @@ describe("device upload scheduling", () => {
             if (url.endsWith("/cancel"))
                 return Response.json({ state: "cancelled" });
             if (options.method === "HEAD") return position();
-            const id = url.split("/")[4];
+            const id = url.split("/")[4] ?? "";
             if (url.endsWith("/complete")) return Response.json({ id });
             return receipt(id);
         });
@@ -398,7 +400,7 @@ describe("device upload scheduling", () => {
             expect(active).toBe(BROWSER_RECEIVE_INITIAL_CONCURRENCY),
         );
         expect(started).toHaveLength(BROWSER_RECEIVE_INITIAL_CONCURRENCY);
-        await manager.cancel(manager.snapshot()[0].key);
+        await manager.cancel(manager.snapshot()[0]?.key ?? "");
         await vi.waitFor(() =>
             expect(started).toHaveLength(
                 BROWSER_RECEIVE_INITIAL_CONCURRENCY + 1,
@@ -406,7 +408,7 @@ describe("device upload scheduling", () => {
         );
         expect(active).toBe(BROWSER_RECEIVE_INITIAL_CONCURRENCY);
         expect(maximum).toBe(BROWSER_RECEIVE_INITIAL_CONCURRENCY);
-        expect(manager.snapshot()[0].state).toBe("cancelled");
+        expect(manager.snapshot()[0]?.state).toBe("cancelled");
         for (const finish of Array.from(pending.values())) finish();
         await vi.waitFor(() =>
             expect(
@@ -445,7 +447,7 @@ describe("upload responsiveness", () => {
             manager.subscribe(published);
             report!(1);
             report!(2);
-            expect(manager.snapshot()[0].sentCurrent).toBe(2);
+            expect(manager.snapshot()[0]?.sentCurrent).toBe(2);
             expect(published).not.toHaveBeenCalled();
             await vi.advanceTimersByTimeAsync(249);
             expect(published).not.toHaveBeenCalled();
@@ -456,30 +458,32 @@ describe("upload responsiveness", () => {
             if (transition === "sent") {
                 report!(4);
                 expect(published).toHaveBeenCalledTimes(2);
-                expect(manager.snapshot()[0].phase).toContain(
+                expect(manager.snapshot()[0]?.phase).toContain(
                     "Waiting for server confirmation",
                 );
                 const stored = JSON.parse(
                     localStorage.getItem(
-                        "tgdrive.uploads.v2:" + manager.snapshot()[0].key,
+                        "tgdrive.uploads.v2:" + manager.snapshot()[0]?.key,
                     )!,
                 );
                 expect(stored.current).toBe(0);
                 expect(stored.sentCurrent).toBeUndefined();
             } else if (transition === "cancelled") {
-                const cancelling = manager.cancel(manager.snapshot()[0].key);
-                expect(manager.snapshot()[0].state).toBe("cancelling");
+                const cancelling = manager.cancel(
+                    manager.snapshot()[0]?.key ?? "",
+                );
+                expect(manager.snapshot()[0]?.state).toBe("cancelling");
                 expect(published.mock.calls.length).toBeGreaterThan(1);
                 chunk.resolve(received());
                 await cancelling;
                 await vi.advanceTimersByTimeAsync(0);
-                expect(manager.snapshot()[0].state).toBe("cancelled");
+                expect(manager.snapshot()[0]?.state).toBe("cancelled");
             } else if (transition === "error") {
                 chunk.resolve(
                     Response.json({ detail: "Rejected" }, { status: 403 }),
                 );
                 await vi.advanceTimersByTimeAsync(0);
-                expect(manager.snapshot()[0].state).toBe("error");
+                expect(manager.snapshot()[0]?.state).toBe("error");
                 expect(published.mock.calls.length).toBeGreaterThan(1);
             } else manager.setEnabled(false);
             const notifications = published.mock.calls.length;
@@ -561,10 +565,10 @@ describe("upload responsiveness", () => {
         firstChunk.resolve(received(4));
         await vi.advanceTimersByTimeAsync(0);
         expect(sent).toBe(BROWSER_RECEIVE_INITIAL_CONCURRENCY + 1);
-        expect(manager.snapshot()[0].current).toBe(4);
+        expect(manager.snapshot()[0]?.current).toBe(4);
         expect(scans).not.toHaveBeenCalled();
         expect(writes).toHaveBeenCalledOnce();
-        const stored = JSON.parse(writes.mock.calls[0][1]);
+        const stored = JSON.parse(writes.mock.calls[0]?.[1] ?? "null");
         expect(stored.current).toBe(4);
         expect(stored.sentCurrent).toBeUndefined();
         scans.mockRestore();
@@ -620,7 +624,7 @@ describe("upload responsiveness", () => {
             "tgdrive.uploads.v2:record-0",
         ]);
         expect(writes).toHaveBeenCalledOnce();
-        expect(JSON.parse(writes.mock.calls[0][1]).current).toBe(4);
+        expect(JSON.parse(writes.mock.calls[0]?.[1] ?? "null").current).toBe(4);
         expect(manager.recoveryWarning).toContain(
             "Some transfer recovery information",
         );
@@ -639,7 +643,7 @@ describe("upload responsiveness", () => {
         manager.refreshJobs();
         await vi.advanceTimersByTimeAsync(0);
         expect(writes).toHaveBeenCalledOnce();
-        expect(JSON.parse(writes.mock.calls[0][1]).current).toBe(5);
+        expect(JSON.parse(writes.mock.calls[0]?.[1] ?? "null").current).toBe(5);
         expect(manager.recoveryWarning).toContain(
             "Some transfer recovery information",
         );
@@ -692,7 +696,7 @@ describe("upload responsiveness", () => {
             manager.addJob("job", "source.bin", "/");
             manager.setEnabled(true);
             await vi.advanceTimersByTimeAsync(0);
-            const key = "tgdrive.uploads.v2:" + manager.snapshot()[0].key;
+            const key = "tgdrive.uploads.v2:" + manager.snapshot()[0]?.key;
             localStorage.setItem(key, malformed);
             current = 4;
             manager.refreshJobs();

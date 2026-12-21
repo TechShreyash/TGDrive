@@ -19,7 +19,7 @@ export function extractionFolderName(name: string): string {
 
 export function defaultArchiveName(items: DriveItem[]): string {
     const base =
-        items.length === 1
+        items.length === 1 && items[0]
             ? Array.from(items[0].name).slice(0, 251).join("")
             : "Archive";
     return base + ".zip";

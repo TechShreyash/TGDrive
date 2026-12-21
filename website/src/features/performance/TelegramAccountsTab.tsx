@@ -15,12 +15,15 @@ export function recentSamples<T extends { at: number }>(
     if (end === undefined || !Number.isFinite(end)) return [];
     let start = samples.length - 1;
     while (start > 0) {
-        const gap = samples[start].at - samples[start - 1].at;
+        const current = samples[start];
+        const previous = samples[start - 1];
+        if (!current || !previous) break;
+        const gap = current.at - previous.at;
         if (
             !Number.isFinite(gap) ||
             gap <= 0 ||
             gap > 30 ||
-            end - samples[start - 1].at > seconds
+            end - previous.at > seconds
         )
             break;
         start--;
@@ -45,8 +48,11 @@ export function loadPoints(
         (sample) => Number.isFinite(sample[key]) && Number.isFinite(sample.at),
     );
     if (!valid.length) return "";
-    const first = valid[0].at;
-    const duration = valid[valid.length - 1].at - first;
+    const firstSample = valid[0];
+    const lastSample = valid[valid.length - 1];
+    if (!firstSample || !lastSample) return "";
+    const first = firstSample.at;
+    const duration = lastSample.at - first;
     return valid
         .map(
             (sample) =>
@@ -83,12 +89,11 @@ export default function TelegramAccountsTab({
         (sample) => sample.active > 0 || sample.queued > 0,
     );
     const trafficHistory = traffic?.history || [];
+    const firstTraffic = trafficHistory[0];
+    const lastTraffic = trafficHistory.at(-1);
     const recentErrors =
-        trafficHistory.length >= 2
-            ? Math.max(
-                  0,
-                  trafficHistory.at(-1)!.errors - trafficHistory[0].errors,
-              )
+        firstTraffic && lastTraffic && trafficHistory.length >= 2
+            ? Math.max(0, lastTraffic.errors - firstTraffic.errors)
             : null;
     const waiting =
         telegram?.accounts.filter(
@@ -472,12 +477,16 @@ export default function TelegramAccountsTab({
                 aria-labelledby="recent-load-heading"
             >
                 <h3 id="recent-load-heading">Recent Telegram load</h3>
-                {history.length >= 2 && hasTelegramActivity ? (
+                {history.length >= 2 &&
+                history[0] &&
+                history[history.length - 1] &&
+                hasTelegramActivity ? (
                     <>
                         <p className="settings-help">
                             0–{ceiling} simultaneous operations ·{" "}
                             {historyDuration(
-                                history.at(-1)!.at - history[0].at,
+                                (history[history.length - 1]?.at ?? 0) -
+                                    history[0].at,
                             )}{" "}
                             of sampled activity
                         </p>

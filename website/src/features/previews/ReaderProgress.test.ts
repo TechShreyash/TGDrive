@@ -319,7 +319,7 @@ describe("ReaderProgress local storage adapter and legacy bookmarks", () => {
         await reader.start();
         await reader.save({ position_seconds: 30, duration_seconds: 120 });
         expect(events).toHaveLength(1);
-        expect(videoPositionChange(events[0])).toMatchObject({
+        expect(videoPositionChange(events[0]!)).toMatchObject({
             fileId: "known",
             mode: "share",
             position: { position_seconds: 30, duration_seconds: 120 },
@@ -423,7 +423,7 @@ describe("ReaderProgress server lifecycle, close/pagehide, and summaries", () =>
             new AbortController().signal,
             { ...noopTransport(), summaries },
         );
-        expect(rows.file.position_seconds / rows.file.duration_seconds).toBe(
+        expect(rows.file!.position_seconds / rows.file!.duration_seconds).toBe(
             0.25,
         );
         expect(summaries).toHaveBeenCalledWith(

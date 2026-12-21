@@ -137,6 +137,7 @@ export function useDriveSession({
         setConfigReady(false);
         void loadConfig();
         return () => {
+            // oxlint-disable-next-line react-hooks/exhaustive-deps -- monotonic request-generation counter must be incremented on cleanup to invalidate in-flight requests
             ++configGeneration.current;
         };
     }, [isPublic, loadConfig]);

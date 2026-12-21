@@ -285,7 +285,7 @@ function instanceDateTimeText(date: Date): string {
             .formatToParts(date)
             .map(({ type, value }) => [type, value]),
     );
-    return `${parts.year.padStart(4, "0")}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}:${parts.second}`;
+    return `${(parts.year ?? "").padStart(4, "0")}-${parts.month ?? ""}-${parts.day ?? ""}T${parts.hour ?? ""}:${parts.minute ?? ""}:${parts.second ?? ""}`;
 }
 export function formatDateTimeInput(
     value: string | number | null | undefined,
@@ -320,11 +320,12 @@ export function dateTimeInputToISO(text: string): string {
         if (instanceDateTimeText(new Date(candidate)) === text + ":00")
             matches.add(candidate);
     }
-    if (matches.size !== 1)
+    const [match] = matches;
+    if (matches.size !== 1 || match === undefined)
         throw new Error(
             `That time ${matches.size ? "occurs twice" : "does not exist"} in ${instanceTimezone} because the clocks change. Choose another expiry time.`,
         );
-    return new Date([...matches][0]).toISOString();
+    return new Date(match).toISOString();
 }
 export function formatTimestamp(
     value: string | number | null | undefined,

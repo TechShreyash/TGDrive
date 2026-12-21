@@ -93,14 +93,14 @@ describe("archive transfer presentation", () => {
             fromJob(job({ kind: "extract", status: "interrupted" })).phase,
         ).toBe("Extraction failed");
         expect(
-            mergeHistory([job({ status: "completed" })], [], "all")[0].phase,
+            mergeHistory([job({ status: "completed" })], [], "all")[0]?.phase,
         ).toBe("ZIP available in your drive");
         expect(
             mergeHistory(
                 [job({ kind: "extract", status: "completed" })],
                 [],
                 "all",
-            )[0].phase,
+            )[0]?.phase,
         ).toBe("Extracted files available in your drive");
         expect(fromJob(job({ status: "cancel_requested" })).phase).toBe(
             "Cancelling and cleaning up",

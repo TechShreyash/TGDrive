@@ -28,7 +28,7 @@ export function isMovTextCodec(codec?: string): boolean {
 export function decodeMovText(data: Uint8Array): string | null {
     if (data.byteLength < 2 || data.byteLength > MOVTEXT_LIMITS.packetBytes)
         return null;
-    const size = data[0] * 256 + data[1];
+    const size = (data[0] ?? 0) * 256 + (data[1] ?? 0);
     if (size > data.byteLength - 2) return null;
     if (!size) return "";
     const text = data.subarray(2, 2 + size);
@@ -121,7 +121,8 @@ export class MovTextCueBuffer {
             const removed =
                 expired >= 0
                     ? this.cues.splice(expired, 1)[0]
-                    : this.cues.pop()!;
+                    : this.cues.pop();
+            if (!removed) break;
             this.characters -= removed.text.length;
         }
     }

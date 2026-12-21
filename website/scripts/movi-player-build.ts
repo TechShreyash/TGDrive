@@ -92,12 +92,11 @@ export function moviPlayerBuild() {
         },
         transform(code: string, id: string) {
             if (id.startsWith("\0")) return null;
-            const [requestPath, search] = id.split("?", 2);
+            const [requestPath = "", search] = id.split("?", 2);
             const query = new URLSearchParams(search?.split("#", 1)[0]);
             if (query.has("raw") || query.has("url")) return null;
-            let path = normalizePath(
-                requestPath.split("#", 1)[0].replace(/^\/@fs(?=\/)/, ""),
-            );
+            const barePath = requestPath.split("#", 1)[0] ?? "";
+            let path = normalizePath(barePath.replace(/^\/@fs(?=\/)/, ""));
             if (path !== entry) {
                 if (basename(path) !== "element.slim.js") return null;
                 try {

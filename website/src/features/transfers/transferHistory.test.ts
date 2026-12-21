@@ -179,6 +179,7 @@ describe("history merged with live browser work", () => {
             true,
         );
 
+        if (!finished) throw new Error("Expected finished row");
         expect(finished).toMatchObject({
             key: liveFailure.key,
             state: "completed",
@@ -233,7 +234,7 @@ it("retains the current catalog destination when live progress replaces history"
         "all",
     );
     expect(rows).toHaveLength(1);
-    expect(rows[0].location).toEqual(location);
+    expect(rows[0]?.location).toEqual(location);
 });
 
 it("shows the prepared root when a destination's depth changed", () => {
@@ -270,6 +271,7 @@ it("shows the prepared root when a destination's depth changed", () => {
         ],
         "completed",
     );
+    if (!row) throw new Error("Expected row");
     expect(row.destination).toBe(destination);
     expect(row.folderUpload).toEqual(folderUpload);
     expect(row.relativePath).toBe("Photos/A/B/file.bin");

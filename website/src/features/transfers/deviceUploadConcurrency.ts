@@ -115,7 +115,10 @@ export class DeviceUploadConcurrency {
         if (this.probe) {
             this.probe.rates.push(rate);
             if (this.probe.rates.length < 2) return this.limit;
-            const average = (this.probe.rates[0] + this.probe.rates[1]) / 2;
+            const [firstRate, secondRate] = this.probe.rates;
+            if (firstRate === undefined || secondRate === undefined)
+                return this.limit;
+            const average = (firstRate + secondRate) / 2;
             const improved = average >= this.probe.baseline * 1.1;
             this.baseline = improved ? average : this.probe.baseline;
             if (!improved) this.concurrency = this.probe.previousLimit;

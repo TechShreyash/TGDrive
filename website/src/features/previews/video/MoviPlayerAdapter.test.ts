@@ -451,8 +451,8 @@ describe("MoviPlayerAdapter buffering hold and codec/buffer inspection", () => {
                 currentTime: 45,
                 buffered: {
                     length: ranges.length,
-                    start: (index) => ranges[index][0],
-                    end: (index) => ranges[index][1],
+                    start: (index) => ranges[index]![0],
+                    end: (index) => ranges[index]![1],
                 },
                 player: {
                     getSource: () => ({

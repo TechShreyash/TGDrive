@@ -72,20 +72,20 @@ describe("owner management HTTP boundary", () => {
             "/api/v1/settings/premium-login/verify",
             "/api/v1/settings/premium-login/opaque%2Fid",
         ]);
-        expect(JSON.parse(calls[0][1].body as string)).toEqual({
+        expect(JSON.parse(calls[0]![1].body as string)).toEqual({
             expected_revision: 4,
             phone: "+441234567890",
             label: "My account",
         });
-        expect(JSON.parse(calls[1][1].body as string)).toEqual({
+        expect(JSON.parse(calls[1]![1].body as string)).toEqual({
             challenge_id: "challenge",
             code: "12345",
         });
-        expect(JSON.parse(calls[2][1].body as string)).toEqual({
+        expect(JSON.parse(calls[2]![1].body as string)).toEqual({
             challenge_id: "challenge",
             password: "private-2fa",
         });
-        expect(calls[3][1].method).toBe("DELETE");
+        expect(calls[3]![1].method).toBe("DELETE");
     });
     it("retains a server Retry-After so guided login respects an actual provider wait", async () => {
         vi.stubGlobal(

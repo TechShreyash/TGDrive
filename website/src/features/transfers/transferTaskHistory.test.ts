@@ -87,6 +87,7 @@ describe("finished transfer task pages", () => {
                 }),
         );
         const rows = folder(3);
+        if (!rows[0]) throw new Error("Expected row");
         rows[0].state = "awaiting_file";
         const onLocalItems = vi.fn();
         const loading = loadTaskHistoryPage(
@@ -102,7 +103,7 @@ describe("finished transfer task pages", () => {
         await expect(loading).rejects.toThrow("History unavailable");
         const visible = visibleHistory(
             [],
-            onLocalItems.mock.calls[0][0],
+            onLocalItems.mock.calls[0]?.[0],
             "all",
             true,
             true,
@@ -139,7 +140,8 @@ describe("finished transfer task pages", () => {
         expect(
             summarizeBatches(rows, 0).find((task) => task.folder)?.count,
         ).toBe(72);
-        const context = backend.mock.calls[0][4]!;
+        const context = backend.mock.calls[0]?.[4];
+        if (!context) throw new Error("Expected context");
         expect(context.exclude_folders).toEqual(["folder-selection-id"]);
     });
 
@@ -151,7 +153,7 @@ describe("finished transfer task pages", () => {
             2,
             new AbortController().signal,
         );
-        expect(backend.mock.calls[0][4]?.offset).toBe(19);
+        expect(backend.mock.calls[0]?.[4]?.offset).toBe(19);
         expect(page.localItems).toEqual([]);
         expect(page.jobs.map((row) => row.id)).toEqual(
             Array.from({ length: 6 }, (_, index) => "job-" + (index + 19)),
@@ -176,7 +178,7 @@ describe("finished transfer task pages", () => {
         expect(page.total_tasks).toBe(28);
         expect(page.localItems).toHaveLength(5);
         expect(page.jobs).toHaveLength(3);
-        expect(backend.mock.calls[0][4]?.offset).toBe(0);
+        expect(backend.mock.calls[0]?.[4]?.offset).toBe(0);
         expect(summarizeBatches(page.localItems, 0)).toHaveLength(5);
     });
 
@@ -195,6 +197,7 @@ describe("finished transfer task pages", () => {
     it("keeps a locally pending folder out of finished server pages", async () => {
         const backend = serverHistory(0);
         const rows = folder(3);
+        if (!rows[0]) throw new Error("Expected row");
         rows[0].state = "receiving";
         const page = await loadTaskHistoryPage(
             rows,
@@ -204,7 +207,7 @@ describe("finished transfer task pages", () => {
         );
         expect(page.total_tasks).toBe(0);
         expect(page.localItems).toEqual([]);
-        expect(backend.mock.calls[0][4]?.exclude_folders).toEqual([
+        expect(backend.mock.calls[0]?.[4]?.exclude_folders).toEqual([
             "folder-selection-id",
         ]);
         expect(liveHistoryRows(rows)).toHaveLength(3);

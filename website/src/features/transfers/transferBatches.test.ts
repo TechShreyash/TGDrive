@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Transfer } from "./transfers";
 import { summarizeBatches, batchCategory } from "./transferBatches";
+import { at } from "./transferTestHarness";
 
 function item(overrides: Partial<Transfer> = {}): Transfer {
     const relativePath = Object.hasOwn(overrides, "relativePath")
@@ -37,7 +38,7 @@ function item(overrides: Partial<Transfer> = {}): Transfer {
     };
 }
 function summary(items: Transfer[], now = 10000) {
-    return summarizeBatches(items, now)[0];
+    return at(summarizeBatches(items, now), 0);
 }
 const rate = {
     serverObservedAt: 9000,
@@ -60,7 +61,7 @@ describe("truthful batch work", () => {
             expect(batch.pending).toBe(true);
             expect(batch.cleanup).toBe(1);
             expect(batch.active).toBe(0);
-            expect(batch.items[0].state).toBe(state);
+            expect(batch.items[0]?.state).toBe(state);
         },
     );
     it("weights file bytes instead of averaging file percentages", () => {
@@ -393,11 +394,11 @@ describe("stage rates and batch ETA", () => {
             displayEta: 6,
         });
         expect(
-            summarizeBatches([running], 24000, meter)[0].displayEta,
+            summarizeBatches([running], 24000, meter)[0]?.displayEta,
         ).toBeUndefined();
         meter.get("batch")!.stage = "device";
         expect(
-            summarizeBatches([running], 10000, meter)[0].displayEta,
+            summarizeBatches([running], 10000, meter)[0]?.displayEta,
         ).toBeUndefined();
     });
 
@@ -490,7 +491,7 @@ describe("batch identity, attention and elapsed time", () => {
             folder: true,
             count: 2,
         });
-        expect(summary([tasks[0].items[0]])).toMatchObject({
+        expect(summary([at(at(tasks, 0).items, 0)])).toMatchObject({
             id: folderUpload.id,
             folder: true,
             count: 1,
@@ -620,9 +621,9 @@ describe("batch identity, attention and elapsed time", () => {
             }),
         ];
         expect(summary(rows, 90000).elapsed).toBe(3);
-        expect(summary([{ ...rows[0], state: "error" }], 90000).elapsed).toBe(
-            86,
-        );
+        expect(
+            summary([{ ...at(rows, 0), state: "error" }], 90000).elapsed,
+        ).toBe(86);
         expect(
             summary([item({ createdAt: undefined, batchCreatedAt: undefined })])
                 .elapsed,

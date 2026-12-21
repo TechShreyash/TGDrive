@@ -23,8 +23,8 @@ const local = (change: Partial<Transfer> = {}): Transfer => ({
     folderUpload: change.relativePath
         ? {
               id: change.batchId || "folder",
-              name: change.relativePath.split("/")[0],
-              root_path: "/" + change.relativePath.split("/")[0],
+              name: change.relativePath.split("/")[0] ?? "",
+              root_path: "/" + (change.relativePath.split("/")[0] ?? ""),
               created_at: 1,
           }
         : undefined,
@@ -687,6 +687,7 @@ describe("visible device receipt feedback", () => {
             },
         });
         const batch = summarizeBatches([first, second], 10000)[0];
+        if (!batch) throw new Error("Expected batch");
         const html = renderToStaticMarkup(
             createElement(BatchTransfer, {
                 batch,

@@ -228,11 +228,11 @@ describe("performance settings and HTTP boundaries", () => {
         await performanceApi.clear("cache-id");
         await performanceApi.clear();
         const calls = fetcher.mock.calls as unknown as [string, RequestInit][];
-        expect(calls[0][0]).toBe("/api/v1/preloads/opaque%2Fid/cancel");
-        expect(JSON.parse(calls[1][1].body as string)).toEqual({
+        expect(calls[0]?.[0]).toBe("/api/v1/preloads/opaque%2Fid/cancel");
+        expect(JSON.parse(calls[1]?.[1].body as string)).toEqual({
             file_id: "cache-id",
         });
-        expect(JSON.parse(calls[2][1].body as string)).toEqual({});
+        expect(JSON.parse(calls[2]?.[1].body as string)).toEqual({});
     });
 });
 

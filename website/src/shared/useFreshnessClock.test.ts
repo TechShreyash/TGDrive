@@ -64,17 +64,17 @@ describe("useFreshnessClock helpers", () => {
         const refresh = vi.fn();
         const stop = startFreshnessClock(15000, refresh);
         expect(callbacks).toHaveLength(1);
-        expect(callbacks[0].delay).toBe(5000);
+        expect(callbacks[0]!.delay).toBe(5000);
 
         // Simulate an early wakeup 1ms before nextExpiry.
         vi.setSystemTime(14999);
-        callbacks[0].fn();
+        callbacks[0]!.fn();
         expect(refresh).not.toHaveBeenCalled();
         expect(callbacks).toHaveLength(2);
-        expect(callbacks[1].delay).toBe(1);
+        expect(callbacks[1]!.delay).toBe(1);
 
         vi.setSystemTime(15000);
-        callbacks[1].fn();
+        callbacks[1]!.fn();
         expect(refresh).toHaveBeenCalledTimes(1);
         stop();
     });

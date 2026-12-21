@@ -9,7 +9,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 function ranged(size = 4096) {
     return vi.fn(async (_url: string, options: RequestInit) => {
-        const range = (options.headers as Record<string, string>).Range;
+        const range = (options.headers as Record<string, string>).Range!;
         const [, begin, end] = /bytes=(\d+)-(\d+)/.exec(range)!;
         return new Response(
             new Uint8Array(Number(end) - Number(begin) + 1).fill(7),

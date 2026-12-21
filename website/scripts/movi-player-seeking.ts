@@ -352,6 +352,8 @@ export function patchMoviSeeking(source: string): string {
         ],
     ];
     for (const [before, after] of edits) {
+        if (!before || after === undefined)
+            throw new Error("Invalid Movi seek patch entry.");
         if (source.split(before).length !== 2)
             throw new Error("The reviewed Movi seek path changed.");
         source = source.replace(before, after);

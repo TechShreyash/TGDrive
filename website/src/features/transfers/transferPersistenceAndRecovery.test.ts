@@ -94,8 +94,8 @@ describe("safe resume and browser persistence", () => {
             ]),
         );
         const manager = managerForTest();
-        expect(manager.snapshot()[0].state).toBe("awaiting_file");
-        expect(manager.snapshot()[0].initiatedHere).toBe(true);
+        expect(manager.snapshot()[0]?.state).toBe("awaiting_file");
+        expect(manager.snapshot()[0]?.initiatedHere).toBe(true);
     });
 
     it("keeps URL jobs server-owned across a browser reload", async () => {
@@ -110,7 +110,7 @@ describe("safe resume and browser persistence", () => {
         });
         await expect(
             restored.resume(
-                restored.snapshot()[0].key,
+                restored.snapshot()[0]?.key ?? "",
                 new File(["data"], "URL file"),
             ),
         ).rejects.toThrow("resume on the server");
@@ -136,8 +136,8 @@ describe("safe resume and browser persistence", () => {
             ]),
         );
         const restored = managerForTest();
-        expect(restored.snapshot()[0].state).toBe("error");
-        expect(restored.snapshot()[0].phase).not.toContain("original");
+        expect(restored.snapshot()[0]?.state).toBe("error");
+        expect(restored.snapshot()[0]?.phase).not.toContain("original");
         await expect(restored.retry("missing")).rejects.toThrow(
             "no server job",
         );
@@ -162,7 +162,7 @@ describe("safe resume and browser persistence", () => {
         try {
             manager.setEnabled(true);
             await vi.waitFor(() => expect(manager.snapshot()).toHaveLength(1));
-            expect(manager.snapshot()[0].initiatedHere).not.toBe(true);
+            expect(manager.snapshot()[0]?.initiatedHere).not.toBe(true);
             const restored = managerForTest();
             // The server is authoritative for discovered rows; stale browser copies
             // must not resurrect a job removed by a fixture/drive reset.
@@ -172,8 +172,8 @@ describe("safe resume and browser persistence", () => {
                 await vi.waitFor(() =>
                     expect(restored.snapshot()).toHaveLength(1),
                 );
-                expect(restored.snapshot()[0].initiatedHere).not.toBe(true);
-                expect(restored.snapshot()[0].jobId).toBe("another-device");
+                expect(restored.snapshot()[0]?.initiatedHere).not.toBe(true);
+                expect(restored.snapshot()[0]?.jobId).toBe("another-device");
             } finally {
                 restored.setEnabled(false);
             }
@@ -223,8 +223,11 @@ describe("recovery records across reloads and open tabs", () => {
         const second = managerForTest();
         first.addJob("first-finished", "first.txt", "/");
         second.addJob("second-finished", "second.txt", "/");
-        first.snapshot()[0].state = "completed";
-        second.snapshot()[0].state = "completed";
+        const firstRow = first.snapshot()[0];
+        const secondRow = second.snapshot()[0];
+        if (!firstRow || !secondRow) throw new Error("Expected rows");
+        firstRow.state = "completed";
+        secondRow.state = "completed";
         const write = localStorage.setItem;
         let interleaved = false;
         const spy = vi
@@ -287,6 +290,7 @@ describe("recovery records across reloads and open tabs", () => {
         const emptyTab = managerForTest();
         first.add([new File(["abcdefgh"], "source.txt")], "/", 10);
         const item = first.snapshot()[0];
+        if (!item) throw new Error("Expected item");
         Object.assign(item, {
             uploadId: "receipt-id",
             current: 4,
@@ -325,11 +329,15 @@ describe("recovery records across reloads and open tabs", () => {
     it("does not resurrect a cleared local receipt from a stale tab", () => {
         const first = managerForTest();
         first.add([new File(["x"], "cancelled.txt")], "/", 10);
-        first.snapshot()[0].state = "cancelled";
+        const firstRow = first.snapshot()[0];
+        if (!firstRow) throw new Error("Expected first row");
+        firstRow.state = "cancelled";
         first.setAdmissionPaused(true);
         const stale = managerForTest();
         first.clearFinished();
-        stale.snapshot()[0].phase = "Late cancelled response";
+        const staleRow = stale.snapshot()[0];
+        if (!staleRow) throw new Error("Expected stale row");
+        staleRow.phase = "Late cancelled response";
         stale.add([new File(["x"], "next.txt")], "/", 10);
         expect(
             managerForTest()
@@ -403,7 +411,9 @@ describe("recovery records across reloads and open tabs", () => {
     it("does not let a stale controller overwrite another tab's dismissals", () => {
         const first = managerForTest();
         first.addJob("completed-job", "finished.jpg", "/");
-        first.snapshot()[0].state = "completed";
+        const firstRow = first.snapshot()[0];
+        if (!firstRow) throw new Error("Expected row");
+        firstRow.state = "completed";
         first.addJob("active-job", "active.mov", "/");
         const second = managerForTest();
         expect(

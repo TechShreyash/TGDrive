@@ -28,7 +28,7 @@ function attachPipControls(
         [".seek-back", "Rewind 10 seconds"],
         [".seek-fwd", "Forward 10 seconds"],
         [".back-to-tab", "Back to video"],
-    ]) {
+    ] as const) {
         const button = doc.querySelector<HTMLButtonElement>(selector);
         button?.setAttribute("aria-label", label);
         if (button) button.title = label;

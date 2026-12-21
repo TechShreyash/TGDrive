@@ -219,6 +219,7 @@ export default function ChannelBackup({
         mounted.current = true;
         return () => {
             mounted.current = false;
+            // oxlint-disable-next-line react-hooks/exhaustive-deps -- monotonic request-generation counter must be incremented on cleanup to invalidate in-flight requests
             ++generation.current;
         };
     }, []);
@@ -242,15 +243,18 @@ export default function ChannelBackup({
         }
     }, [state?.phase]);
 
+    const candidateChannel = state?.recovery_candidate?.channel;
+    const candidateComplete = state?.recovery_candidate?.complete;
+    const candidateHasDatabase = state?.recovery_candidate?.has_database;
+    const candidateSourceIsBackup = state?.recovery_candidate?.source_is_backup;
     useEffect(() => {
-        const candidate = state?.recovery_candidate;
-        if (candidate?.has_database && !candidate.complete)
-            setCatalogOnly(!candidate.source_is_backup);
+        if (candidateHasDatabase && !candidateComplete)
+            setCatalogOnly(!candidateSourceIsBackup);
     }, [
-        state?.recovery_candidate?.channel,
-        state?.recovery_candidate?.complete,
-        state?.recovery_candidate?.has_database,
-        state?.recovery_candidate?.source_is_backup,
+        candidateChannel,
+        candidateComplete,
+        candidateHasDatabase,
+        candidateSourceIsBackup,
     ]);
 
     useEffect(() => {

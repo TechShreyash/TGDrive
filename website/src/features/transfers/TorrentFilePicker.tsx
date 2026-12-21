@@ -12,7 +12,7 @@ export function torrentSelection(
     indexes.sort((a, b) => a - b);
     return {
         indexes,
-        size: indexes.reduce((total, i) => total + files[i].size, 0),
+        size: indexes.reduce((total, i) => total + (files[i]?.size ?? 0), 0),
     };
 }
 

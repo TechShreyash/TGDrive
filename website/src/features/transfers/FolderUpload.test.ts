@@ -39,7 +39,7 @@ describe("folder selection validation", () => {
     it("normalizes relative folder keys to the backend NFC contract", () => {
         const plan = planFolderUpload([picked("資料/Cafe\u0301/a.txt")], 100);
         expect(plan.folders).toEqual([["Café"]]);
-        expect(plan.files[0].parent).toBe("Café");
+        expect(plan.files[0]?.parent).toBe("Café");
     });
     it.each([
         "Project/../a",
@@ -114,8 +114,8 @@ describe("confirmed atomic folder preparation", () => {
             new AbortController().signal,
         );
         expect(result.root.name).toBe("Project (1)");
-        expect(result.entries[0].destination).toBe("/root-id/alpha-id");
-        expect(result.entries[0].relativePath).toBe("Project/alpha/a.txt");
+        expect(result.entries[0]?.destination).toBe("/root-id/alpha-id");
+        expect(result.entries[0]?.relativePath).toBe("Project/alpha/a.txt");
         expect(fetcher).toHaveBeenCalledTimes(1);
         const [url, options] = fetcher.mock.calls[0] as unknown as [
             string,
@@ -205,7 +205,7 @@ describe("confirmed atomic folder preparation", () => {
                 "stable-key",
                 new AbortController().signal,
             );
-            expect(prepared.entries[0].destination).toBe(
+            expect(prepared.entries[0]?.destination).toBe(
                 parent + "/root-id/alpha-id",
             );
         }

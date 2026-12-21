@@ -70,7 +70,7 @@ vi.mock("react", () => ({
             deps.length !== previous.deps?.length ||
             deps.some((dep, i) => !Object.is(dep, previous.deps?.[i]));
         if (changed) hookState.memos[index] = { value: factory(), deps };
-        return hookState.memos[index].value as T;
+        return hookState.memos[index]!.value as T;
     },
     useEffect(effect: () => void | (() => void), deps?: unknown[]) {
         const index = hookState.effectIndex++;

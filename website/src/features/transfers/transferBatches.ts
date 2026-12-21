@@ -94,7 +94,8 @@ function progress(
     total: number | undefined,
     uploadedBytes: number,
 ): number | undefined {
-    if (items.length === 1) return transferProgress(items[0]).fraction;
+    if (items.length === 1 && items[0])
+        return transferProgress(items[0]).fraction;
     if (items.every((item) => item.state === "completed")) return 1;
     if (
         !positive(total) ||
@@ -120,6 +121,7 @@ function summarize(
     let telegramRate = 0;
     for (let index = 0; index < items.length; index++) {
         const item = items[index];
+        if (!item) continue;
         if (item.state === "completed") completedBytes += sizes[index] ?? 0;
         const size = sizes[index];
         if (positive(size)) uploadedBytes += telegramBytes(item, size);
@@ -234,7 +236,7 @@ function summarize(
         id,
         name:
             source.find((item) => item.folderUpload)?.folderUpload?.name ||
-            source[0].name ||
+            source[0]?.name ||
             "Transfer",
         folder: source.some(isFolderTransfer),
         items,

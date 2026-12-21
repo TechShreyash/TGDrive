@@ -61,14 +61,14 @@ it("permits credential repair without treating account removal as repair", () =>
     const settings = snapshot();
     const draft = createConnectionDraft(settings);
     expect(isCredentialRepair(draft, settings)).toBe(false);
-    draft.clients[0].credential = "123456:replacement";
+    draft.clients[0]!.credential = "123456:replacement";
     expect(isCredentialRepair(draft, settings)).toBe(true);
-    draft.clients[0].removed = true;
+    draft.clients[0]!.removed = true;
     expect(isCredentialRepair(draft, settings)).toBe(false);
-    draft.clients[0].removed = false;
-    draft.clients[0].enabled = false;
+    draft.clients[0]!.removed = false;
+    draft.clients[0]!.enabled = false;
     expect(isCredentialRepair(draft, settings)).toBe(false);
-    draft.clients[0].enabled = true;
+    draft.clients[0]!.enabled = true;
     draft.apiId = "99999";
     expect(isCredentialRepair(draft, settings)).toBe(false);
 });
@@ -77,7 +77,7 @@ describe("write-only connection settings", () => {
     it("never prepopulates a credential from health/configuration", () => {
         const draft = createConnectionDraft(snapshot());
         expect(draft.apiHash).toBe("");
-        expect(draft.clients[0].credential).toBe("");
+        expect(draft.clients[0]?.credential).toBe("");
         expect(draft.clients[0]).not.toHaveProperty("connected");
         expect(draft.clients[0]).not.toHaveProperty("active_leases");
     });
@@ -104,11 +104,11 @@ describe("write-only connection settings", () => {
     it("uses a write-only replacement without leaking it into validation errors", () => {
         const draft = createConnectionDraft(snapshot());
         draft.apiHash = " a".trim().repeat(32);
-        draft.clients[0].credential = "12345:" + "x".repeat(25);
+        draft.clients[0]!.credential = "12345:" + "x".repeat(25);
         const update = prepareConnectionUpdate(draft);
         expect(update.api_hash).toBe("a".repeat(32));
-        expect(update.clients?.[0].credential).toBe("12345:" + "x".repeat(25));
-        draft.clients[0].credential = "very-private-invalid-value";
+        expect(update.clients?.[0]?.credential).toBe("12345:" + "x".repeat(25));
+        draft.clients[0]!.credential = "very-private-invalid-value";
         expect(() => prepareConnectionUpdate(draft)).toThrow(
             "valid Telegram bot token",
         );
@@ -139,7 +139,8 @@ describe("write-only connection settings", () => {
         expect(() => prepareConnectionUpdate(draft)).toThrow(
             "Telethon Session",
         );
-        draft.clients[1].credential = "a-session-to-be-validated-by-the-server";
+        draft.clients[1]!.credential =
+            "a-session-to-be-validated-by-the-server";
         const client = prepareConnectionUpdate(draft).clients?.[1];
         expect(client).not.toHaveProperty("id");
         expect(client).not.toHaveProperty("key");
@@ -147,19 +148,19 @@ describe("write-only connection settings", () => {
     it("omits removed rows but allows undo before saving", () => {
         const draft = createConnectionDraft(snapshot());
         draft.clients.push({
-            ...draft.clients[0],
+            ...draft.clients[0]!,
             key: "second",
             id: "second",
             label: "Second bot",
         });
-        draft.clients[1].removed = true;
+        draft.clients[1]!.removed = true;
         expect(prepareConnectionUpdate(draft).clients).toHaveLength(1);
-        draft.clients[1].removed = false;
+        draft.clients[1]!.removed = false;
         expect(prepareConnectionUpdate(draft).clients).toHaveLength(2);
     });
     it("requires an enabled bot even if Premium accounts exist", () => {
         const draft = createConnectionDraft(snapshot());
-        draft.clients[0].enabled = false;
+        draft.clients[0]!.enabled = false;
         draft.clients.push({
             key: "user",
             id: "user",
@@ -172,17 +173,18 @@ describe("write-only connection settings", () => {
         expect(() => prepareConnectionUpdate(draft)).toThrow(
             "enabled storage bot",
         );
-        draft.clients[0].removed = true;
+        draft.clients[0]!.removed = true;
         expect(() => prepareConnectionUpdate(draft)).toThrow(
             "enabled storage bot",
         );
     });
     it("bounds the saved client count and validates hidden disabled-new credentials too", () => {
         const draft = createConnectionDraft(snapshot());
+        const baseClient = draft.clients[0]!;
         draft.clients = Array.from(
             { length: MAX_STORAGE_CLIENTS + 1 },
             (_, i) => ({
-                ...draft.clients[0],
+                ...baseClient,
                 key: String(i),
                 id: String(i),
             }),
@@ -210,7 +212,7 @@ describe("write-only connection settings", () => {
         draft.apiHash = "secret-invalid-hash";
         expect(() => prepareConnectionUpdate(draft)).toThrow("32 hexadecimal");
         draft.apiHash = "";
-        draft.clients[0].label = "line\nbreak";
+        draft.clients[0]!.label = "line\nbreak";
         expect(() => prepareConnectionUpdate(draft)).toThrow(
             "control characters",
         );
@@ -257,7 +259,7 @@ describe("write-only connection settings", () => {
 describe("Telegram connection names", () => {
     it("prefers the Telegram name without changing the saved local label", () => {
         const client = {
-            ...snapshot().clients[0],
+            ...snapshot().clients[0]!,
             display_name: "Drive · संग्रह",
             username: "drive_bot",
         };
@@ -266,7 +268,7 @@ describe("Telegram connection names", () => {
         value.clients[0] = client;
         expect(
             prepareConnectionUpdate(createConnectionDraft(value)).clients?.[0]
-                .label,
+                ?.label,
         ).toBe("Storage Bot");
     });
     it("uses the username then local label when a Telegram name is unavailable", () => {

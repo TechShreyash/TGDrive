@@ -365,8 +365,11 @@ export default function MetricChart({
                                                             : 1),
                                                 ),
                                             );
-                                setSelectedAt(samples[next].at);
-                                setHoverAt(null);
+                                const target = samples[next];
+                                if (target) {
+                                    setSelectedAt(target.at);
+                                    setHoverAt(null);
+                                }
                             }}
                         />
                         <span className="sr-only" role="status">

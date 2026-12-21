@@ -237,7 +237,7 @@ describe("usePolledResource", () => {
                 }),
         );
         const stop = start(load, 5000);
-        const signal = load.mock.calls[0][0];
+        const signal = load.mock.calls[0]![0];
         expect(signal.aborted).toBe(false);
 
         visibility.dispatchEvent(new Event("visibilitychange"));

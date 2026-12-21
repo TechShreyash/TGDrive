@@ -67,7 +67,7 @@ export function DeleteConfirmDialog({
             description={
                 <>
                     This will remove{" "}
-                    {items.length === 1
+                    {items.length === 1 && items[0]
                         ? "“" + items[0].name + "”"
                         : items.length + " selected items"}{" "}
                     and all files inside from TGDrive’s database. The original

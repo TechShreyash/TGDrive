@@ -51,7 +51,7 @@ function updateCompactActions(player: PresentationPlayer) {
     const actions = [
         ["pip", "Picture in picture", ".movi-pip-btn"],
         ["chapters", "Chapters", ".movi-chapter-pill"],
-    ];
+    ] as const;
     for (const [action, label, selector] of actions) {
         const control = shadow.querySelector<HTMLButtonElement>(selector);
         let row = root.querySelector<HTMLButtonElement>(
@@ -410,8 +410,10 @@ export function attachVideoPresentation(
                                       : -1) +
                                   buttons.length) %
                               buttons.length;
-                buttons[target].focus({ preventScroll: true });
-                buttons[target].scrollIntoView({ block: "nearest" });
+                const targetButton = buttons[target];
+                if (!targetButton) return;
+                targetButton.focus({ preventScroll: true });
+                targetButton.scrollIntoView({ block: "nearest" });
             }
             return;
         }

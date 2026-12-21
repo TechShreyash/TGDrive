@@ -283,6 +283,7 @@ export function resolvePlaybackStatusView(
 function knownCodec(value: string | undefined): string | undefined {
     if (!value) return;
     const name = value.toLowerCase().split(".")[0];
+    if (!name) return;
     return /^(?:avc[13]|hev1|hvc1|vp09|av01|mp4a|av1|h26[345]|hevc|vp[689]|mpeg[124](?:video)?|theora|vc1|wmv[123]|aac|ac3|eac3|dts|truehd|opus|vorbis|flac|mp[23]|alac|pcm_[suf][0-9]{1,2}(?:le|be))$/.test(
         name,
     )

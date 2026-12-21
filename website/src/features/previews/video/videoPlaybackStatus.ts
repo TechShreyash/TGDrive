@@ -60,17 +60,21 @@ export function usePlaybackStatus(
     const statusSampleRef = useRef(statusSample);
     statusSampleRef.current = statusSample;
 
-    const currentContext = (phase: VideoLoadPhase = stateRef.current.phase) => {
-        const adapter = activeAdapter.current;
-        return {
-            offline: offlineRef.current,
-            delivery: statusSampleRef.current,
-            expectingVideo:
-                phase === "buffering" &&
-                adapter?.isExpectingVideo(document.hidden) === true,
-            positionSeconds: adapter?.currentTime(),
-        };
-    };
+    const currentContext = useMemo(
+        () =>
+            (phase: VideoLoadPhase = stateRef.current.phase) => {
+                const adapter = activeAdapter.current;
+                return {
+                    offline: offlineRef.current,
+                    delivery: statusSampleRef.current,
+                    expectingVideo:
+                        phase === "buffering" &&
+                        adapter?.isExpectingVideo(document.hidden) === true,
+                    positionSeconds: adapter?.currentTime(),
+                };
+            },
+        [activeAdapter],
+    );
 
     const showStatus =
         snapshot.state.phase === "ready"
@@ -126,7 +130,7 @@ export function usePlaybackStatus(
 
     useEffect(() => {
         engine.syncExternalContext(currentContext());
-    }, [engine, offline, statusSample]);
+    }, [engine, offline, statusSample, currentContext]);
 
     const waitingActive = snapshot.state.phase !== "ready";
     useEffect(() => {
@@ -139,6 +143,95 @@ export function usePlaybackStatus(
         return () => clearInterval(timer);
     }, [engine, waitingActive, activeAdapter]);
 
+    const actions = useMemo(
+        () => ({
+            transition(event: VideoLoadEvent) {
+                return engine.transition(
+                    event,
+                    undefined,
+                    currentContext(),
+                    activeAdapter.current?.waitClockSample() ?? undefined,
+                );
+            },
+            setPlaybackError(message: string) {
+                if (!message) {
+                    engine.clearPlaybackError(undefined, currentContext());
+                    return;
+                }
+                engine.setPlaybackError(message, undefined, currentContext());
+            },
+            setTransfer(sample: VideoBufferSnapshot | null) {
+                engine.setTransfer(sample);
+            },
+            recordWaitStart(
+                sample: VideoBufferSnapshot,
+                kind?: "buffering" | "seeking",
+            ) {
+                const waitKind =
+                    kind ??
+                    (stateRef.current.phase === "seeking"
+                        ? "seeking"
+                        : "buffering");
+                engine.beginWait(waitKind, sample, currentContext(waitKind));
+            },
+            recordSeek(isContinuing: boolean) {
+                const sample = activeAdapter.current?.waitClockSample();
+                const received =
+                    sample?.received ??
+                    activeAdapter.current?.bufferSnapshot()?.received ??
+                    0;
+                engine.beginSeek(
+                    received,
+                    isContinuing,
+                    undefined,
+                    sample ?? undefined,
+                );
+            },
+            recordBufferProgress(
+                sample: VideoBufferSnapshot,
+                waitingForVideo: boolean,
+            ) {
+                return engine.recordBufferProgress(
+                    sample,
+                    waitingForVideo,
+                    undefined,
+                    currentContext(),
+                );
+            },
+            recordRenderDeadline(missedAtMs?: number) {
+                engine.recordRenderDeadline(missedAtMs);
+            },
+            recordPlaybackProgress() {
+                engine.recordPlaybackProgress();
+            },
+            clearPendingWaitIndicators() {
+                engine.clearPendingWaitIndicators();
+            },
+            markRenderEvidenceBoundary() {
+                engine.markRenderEvidenceBoundary();
+            },
+            resetStatus() {
+                engine.reset();
+            },
+            recordOpening() {
+                engine.recordOpening();
+            },
+            recordStartupReconnect() {
+                engine.recordStartupReconnect();
+            },
+            recordFrame(mediaTime?: number) {
+                engine.recordFrame(mediaTime);
+            },
+            captureReport() {
+                return engine.formatReport(
+                    activeAdapter.current?.diagnosticsMedia() ?? null,
+                    currentContext(),
+                );
+            },
+        }),
+        [engine, activeAdapter, currentContext],
+    );
+
     const status = engine.statusView(currentContext());
     return {
         state: snapshot.state,
@@ -149,88 +242,6 @@ export function usePlaybackStatus(
         showStatus,
         waitSeconds: snapshot.waitSeconds,
         slow: snapshot.slow,
-        transition(event: VideoLoadEvent) {
-            return engine.transition(
-                event,
-                undefined,
-                currentContext(),
-                activeAdapter.current?.waitClockSample() ?? undefined,
-            );
-        },
-        setPlaybackError(message: string) {
-            if (!message) {
-                engine.clearPlaybackError(undefined, currentContext());
-                return;
-            }
-            engine.setPlaybackError(message, undefined, currentContext());
-        },
-        setTransfer(sample: VideoBufferSnapshot | null) {
-            engine.setTransfer(sample);
-        },
-        recordWaitStart(
-            sample: VideoBufferSnapshot,
-            kind?: "buffering" | "seeking",
-        ) {
-            const waitKind =
-                kind ??
-                (stateRef.current.phase === "seeking"
-                    ? "seeking"
-                    : "buffering");
-            engine.beginWait(waitKind, sample, currentContext(waitKind));
-        },
-        recordSeek(isContinuing: boolean) {
-            const sample = activeAdapter.current?.waitClockSample();
-            const received =
-                sample?.received ??
-                activeAdapter.current?.bufferSnapshot()?.received ??
-                0;
-            engine.beginSeek(
-                received,
-                isContinuing,
-                undefined,
-                sample ?? undefined,
-            );
-        },
-        recordBufferProgress(
-            sample: VideoBufferSnapshot,
-            waitingForVideo: boolean,
-        ) {
-            return engine.recordBufferProgress(
-                sample,
-                waitingForVideo,
-                undefined,
-                currentContext(),
-            );
-        },
-        recordRenderDeadline(missedAtMs?: number) {
-            engine.recordRenderDeadline(missedAtMs);
-        },
-        recordPlaybackProgress() {
-            engine.recordPlaybackProgress();
-        },
-        clearPendingWaitIndicators() {
-            engine.clearPendingWaitIndicators();
-        },
-        markRenderEvidenceBoundary() {
-            engine.markRenderEvidenceBoundary();
-        },
-        resetStatus() {
-            engine.reset();
-        },
-        recordOpening() {
-            engine.recordOpening();
-        },
-        recordStartupReconnect() {
-            engine.recordStartupReconnect();
-        },
-        recordFrame(mediaTime?: number) {
-            engine.recordFrame(mediaTime);
-        },
-        captureReport() {
-            return engine.formatReport(
-                activeAdapter.current?.diagnosticsMedia() ?? null,
-                currentContext(),
-            );
-        },
+        ...actions,
     };
 }

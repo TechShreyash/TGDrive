@@ -376,7 +376,7 @@ export class DeviceReceiptRunner {
                     item.key,
                     Date.now() +
                         Math.max(
-                            DEVICE_RETRY_DELAYS_MS[attempt],
+                            DEVICE_RETRY_DELAYS_MS[attempt] ?? 0,
                             error.retryAfter * 1000,
                         ),
                 );

@@ -32,19 +32,21 @@ describe("manual transfer history clearing", () => {
             true,
             folder,
         );
-        Object.assign(first.snapshot()[0], {
+        const [pendingItem, doneItem] = first.snapshot();
+        if (!pendingItem || !doneItem) throw new Error("Expected two items");
+        Object.assign(pendingItem, {
             state: "error",
             uploadId: "partial-receipt",
             current: 2,
         });
-        Object.assign(first.snapshot()[1], {
+        Object.assign(doneItem, {
             state: "completed",
             jobId: "finished-member",
         });
         first.clearFinished();
         const restored = managerForTest();
-        expect(restored.snapshot()[0].state).toBe("error");
-        expect(restored.snapshot()[0].file).toBeUndefined();
+        expect(restored.snapshot()[0]?.state).toBe("error");
+        expect(restored.snapshot()[0]?.file).toBeUndefined();
         await restored.clearHistory();
         expect(harness.fetch).toHaveBeenCalledWith(
             "/api/v1/transfers/history",
@@ -81,7 +83,8 @@ describe("manual transfer history clearing", () => {
             "awaiting_file",
         ] as const;
         manager.snapshot().forEach((item, index) => {
-            item.state = states[index];
+            const state = states[index];
+            if (state) item.state = state;
             if (index < 3) item.jobId = "job-" + item.name;
         });
         const folderUpload = {
@@ -209,7 +212,9 @@ describe("manual transfer history clearing", () => {
             10,
             true,
         );
-        Object.assign(manager.snapshot()[0], {
+        const upload = manager.snapshot()[0];
+        if (!upload) throw new Error("Expected upload");
+        Object.assign(upload, {
             jobId: "cleared-elsewhere",
             state: "uploading",
             file: undefined,
@@ -251,7 +256,7 @@ describe("deletion progress", () => {
         const manager = managerForTest();
         try {
             manager.trackDeletions([{ id: "deletion", name: "Old file" }]);
-            expect(manager.deletionSnapshot().jobs[0].status).toBe("queued");
+            expect(manager.deletionSnapshot().jobs[0]?.status).toBe("queued");
             manager.setEnabled(true);
             await vi.waitFor(() =>
                 expect(manager.deletionSnapshot().completed).toBe(1),
@@ -312,7 +317,7 @@ describe("deletion progress", () => {
             const changed = vi.fn();
             window.addEventListener("tgdrive:files-changed", changed);
             manager.subscribe(() =>
-                statuses.push(manager.deletionSnapshot().jobs[0]?.status),
+                statuses.push(manager.deletionSnapshot().jobs[0]?.status ?? ""),
             );
             try {
                 manager.trackDeletions([{ id: "deletion", name: "Old file" }]);
@@ -327,7 +332,7 @@ describe("deletion progress", () => {
                 await vi.waitFor(() => expect(polls).toBe(2));
                 changed.mockClear();
                 await manager.retryDeletion("deletion");
-                expect(manager.deletionSnapshot().jobs[0].status).toBe(
+                expect(manager.deletionSnapshot().jobs[0]?.status).toBe(
                     "queued",
                 );
                 expect(changed).toHaveBeenCalledTimes(refreshes);
@@ -363,7 +368,7 @@ describe("deletion progress", () => {
                     "Retrying automatically",
                 ),
             );
-            expect(manager.deletionSnapshot().jobs[0].status).toBe("queued");
+            expect(manager.deletionSnapshot().jobs[0]?.status).toBe("queued");
             manager.refreshJobs();
             await vi.waitFor(() =>
                 expect(manager.deletionSnapshot().completed).toBe(1),

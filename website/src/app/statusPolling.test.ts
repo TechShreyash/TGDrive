@@ -133,9 +133,10 @@ it("aborts and removes all wakeups when polling stops", async () => {
         () => new Promise((resolve) => (finish = resolve)),
     );
     const receive = start();
-    const signal = vi.mocked(api.status).mock.calls[0][0]!;
-    stops.pop()!();
-    expect(signal.aborted).toBe(true);
+    const signal = vi.mocked(api.status).mock.calls[0]?.[0];
+    expect(signal).toBeDefined();
+    stops.pop()?.();
+    expect(signal?.aborted).toBe(true);
     expect(work.listeners.size).toBe(0);
     finish({ telegram_ready: true });
     visibility.dispatchEvent(new Event("visibilitychange"));

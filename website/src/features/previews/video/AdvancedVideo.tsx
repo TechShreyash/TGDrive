@@ -1,4 +1,11 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+    useCallback,
+    useEffect,
+    useLayoutEffect,
+    useMemo,
+    useRef,
+    useState,
+} from "react";
 import { createPortal } from "react-dom";
 import { Copy, LoaderCircle, Play, RefreshCw } from "lucide-react";
 import { Button, Group, Textarea } from "@mantine/core";
@@ -49,6 +56,7 @@ export default function AdvancedVideo({
         if (url.origin === window.location.origin && url.pathname === "/file")
             url.searchParams.set("request_id", crypto.randomUUID());
         return url.href;
+        // oxlint-disable-next-line react-hooks/exhaustive-deps -- attempt intentionally triggers a fresh request_id on retry
     }, [src, attempt]);
     const [diagnosticsText, setDiagnosticsText] = useState("");
     const [copyResult, setCopyResult] = useState<
@@ -79,10 +87,10 @@ export default function AdvancedVideo({
         waitSeconds,
         slow,
     } = usePlaybackStatus(source, activeAdapter);
-    const openDiagnostics = () => {
+    const openDiagnostics = useCallback(() => {
         setCopyResult(null);
         setDiagnosticsText(captureReport());
-    };
+    }, [captureReport]);
     const copyReport = async () => {
         try {
             await navigator.clipboard.writeText(diagnosticsText);
@@ -168,7 +176,7 @@ export default function AdvancedVideo({
         playbackHasStarted.current = false;
         manualPosition.current = false;
         scopeNeedsChoice.current = false;
-        previousProgressMode.current = progressMode;
+        previousProgressMode.current = progressAccess.current;
         knownPosition.current = null;
         resumeAppliedAdapter.current = null;
     }, [fileId]);
@@ -184,7 +192,7 @@ export default function AdvancedVideo({
             previousProgressMode.current !== progressMode,
         );
         if (progressMode && progressMode !== "unavailable")
-            previousProgressMode.current = progressMode;
+            previousProgressMode.current = progressAccess.current;
         if (changedScope) manualPosition.current = false;
         scopeNeedsChoice.current ||= changedScope;
         knownPosition.current = null;
@@ -255,6 +263,7 @@ export default function AdvancedVideo({
             progressActive.current = false;
             controller.abort();
             cancelSavedSeek.current?.();
+            // oxlint-disable-next-line react-hooks/exhaustive-deps -- monotonic counter ref invalidates in-flight resume seeks on cleanup
             progressGeneration.current++;
             if (readerProgress.current === progress)
                 readerProgress.current = null;
@@ -1091,6 +1100,21 @@ export default function AdvancedVideo({
         attempt,
         onPlaybackFailure,
         onPlaybackReady,
+        openDiagnostics,
+        clearPendingWaitIndicators,
+        markRenderEvidenceBoundary,
+        recordBufferProgress,
+        recordFrame,
+        recordOpening,
+        recordPlaybackProgress,
+        recordRenderDeadline,
+        recordSeek,
+        recordStartupReconnect,
+        recordWaitStart,
+        resetStatus,
+        setPlaybackError,
+        setTransfer,
+        transition,
     ]);
     useLayoutEffect(
         () => () => {

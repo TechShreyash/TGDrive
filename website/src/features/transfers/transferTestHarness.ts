@@ -67,6 +67,16 @@ export function folderBatch(name: string, rootPath = "/" + name) {
     };
 }
 
+export function at<T>(items: readonly T[], index: number): T {
+    const value = items[index];
+    if (value === undefined) {
+        throw new Error(
+            `Expected item at index ${index} (length ${items.length})`,
+        );
+    }
+    return value;
+}
+
 export async function hash(data: string) {
     return [
         ...new Uint8Array(

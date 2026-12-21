@@ -805,6 +805,7 @@ export class TransferManager {
                 continue;
             }
             const file = candidates[0];
+            if (!file) continue;
             if (
                 file.name.normalize("NFC") !== item.name.normalize("NFC") ||
                 file.size !== item.size

@@ -82,8 +82,9 @@ export class PdfRangeReader {
     }
 
     private pump(): void {
-        while (!this.stopped && this.active < 2 && this.queue.length) {
+        while (!this.stopped && this.active < 2) {
             const job = this.queue[0];
+            if (!job) break;
             const length = job.end - job.begin;
             // One PDF.js metadata request may span most of a valid document. Run
             // that request alone rather than rejecting it or allocating peers too.

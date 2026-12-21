@@ -77,8 +77,13 @@ export function planFolderUpload(
             throw new Error(
                 "A selected file has an invalid folder path. Choose the folder again.",
             );
-        if (!plan.rootName) plan.rootName = parts[0];
-        if (parts[0] !== plan.rootName)
+        const root = parts[0];
+        if (!root)
+            throw new Error(
+                "A selected file has an invalid folder path. Choose the folder again.",
+            );
+        if (!plan.rootName) plan.rootName = root;
+        if (root !== plan.rootName)
             throw new Error("Choose one folder at a time.");
         const path = parts.join("/");
         if (
@@ -179,11 +184,18 @@ export async function prepareFolderUpload(
     }
     return {
         root: result.root,
-        entries: plan.files.map((entry) => ({
-            file: entry.file,
-            destination: result.folders[entry.parent],
-            relativePath: entry.relativePath,
-        })),
+        entries: plan.files.map((entry) => {
+            const target = result.folders[entry.parent];
+            if (typeof target !== "string")
+                throw new Error(
+                    "The server returned an incomplete folder tree. Retry Preparation.",
+                );
+            return {
+                file: entry.file,
+                destination: target,
+                relativePath: entry.relativePath,
+            };
+        }),
     };
 }
 

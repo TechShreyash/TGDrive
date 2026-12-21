@@ -638,7 +638,7 @@ export default function FileBrowser({
         visibleItems.some((item) => item.type === "folder");
     const gridSection = (item: DriveItem, index: number) =>
         groupedGrid &&
-        (index === 0 || visibleItems[index - 1].type !== item.type) ? (
+        (index === 0 || visibleItems[index - 1]?.type !== item.type) ? (
             <li key={"section-" + item.type} className="file-grid-section">
                 <h2>{item.type === "folder" ? "Folders" : "Files"}</h2>
             </li>
