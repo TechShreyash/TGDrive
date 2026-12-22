@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -385,7 +386,7 @@ def test_magnet_preserves_validated_web_seeds_and_drops_invalid_ones():
         + "&ws=https%3A%2F%2Fuser%3Apass%40seed.example%2Ffile"
         + "&ws=https%3A%2F%2Farchive.example%2Fdownload%2Fitem%2F"
     )
-    magnet, trackers = torrent._magnet(source)
+    magnet, trackers, web_seeds = torrent._magnet(source)
 
     assert magnet == (
         "magnet:?xt=urn:btih:"
@@ -396,6 +397,62 @@ def test_magnet_preserves_validated_web_seeds_and_drops_invalid_ones():
         "udp://tracker.example:80/announce",
         "https://tracker.example/announce",
     ]
+    assert web_seeds == ["https://archive.example/download/item/"]
+
+
+async def test_download_magnet_carries_ws_web_seeds_into_add_torrent(
+    monkeypatch, tmp_path
+):
+    source = metadata([{b"length": 4, b"path": [b"one.txt"]}])
+    info_hash = hashlib.sha1(
+        torrent._encode(source[b"info"]), usedforsecurity=False
+    ).hexdigest()
+    captured = {}
+
+    class Engine:
+        def __init__(self, directory, **_kwargs):
+            self.directory = directory
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            pass
+
+        async def call(self, method, *params):
+            if method == "addUri":
+                (self.directory / f"{info_hash}.torrent").write_bytes(
+                    torrent._encode(source)
+                )
+                return "meta-gid"
+            if method == "addTorrent":
+                captured["sanitized"] = torrent._decode(base64.b64decode(params[0]))
+                return "data-gid"
+            if method == "getFiles":
+                root = (tmp_path / "Collection").resolve()
+                return [{"path": str(root / "one.txt"), "length": "4"}]
+
+        async def wait(self, gid, progress=None):
+            if gid == "data-gid":
+                (tmp_path / "Collection").mkdir()
+                (tmp_path / "Collection/one.txt").write_bytes(b"1111")
+                if progress is not None:
+                    await progress(4, 4)
+
+    monkeypatch.setattr(torrent, "_Aria2", Engine)
+    remote = SimpleNamespace(download=AsyncMock(), min_free_bytes=0)
+    await torrent.download_torrent(
+        f"magnet:?xt=urn:btih:{info_hash}&ws=https%3A%2F%2Farchive.example%2Fitem%2F",
+        tmp_path,
+        remote=cast(RemoteClient, remote),
+        cancel_event=asyncio.Event(),
+        progress=AsyncMock(),
+        admit=AsyncMock(return_value=[0]),
+    )
+    assert captured["sanitized"][b"url-list"] == [b"https://archive.example/item/"]
+    cached_bytes = (tmp_path / ".tgdrive-torrent/source.torrent").read_bytes()
+    cached = torrent._decode(cached_bytes)
+    assert cached[b"url-list"] == [b"https://archive.example/item/"]
 
 
 async def test_resolve_trackers_keeps_http_and_https_and_pins_udp(monkeypatch):
@@ -549,9 +606,9 @@ async def test_udp_trackers_skip_unsafe_hosts_and_pin_public_ipv4(monkeypatch):
 
     monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", resolve)
 
-    assert await torrent._udp_trackers(
+    assert await torrent._resolve_trackers(
         [
-            "https://ignored.example/announce",
+            "ftp://ignored.example/announce",
             "udp://loopback.example:80/announce",
             "udp://mixed.example:80/announce",
             "udp://empty.example:80/announce",
@@ -560,7 +617,7 @@ async def test_udp_trackers_skip_unsafe_hosts_and_pin_public_ipv4(monkeypatch):
             "udp://public.example:1337/announce",
         ]
     ) == ["udp://93.184.216.34:1337/announce"]
-    assert await torrent._udp_trackers(["udp://loopback.example:80/announce"]) == []
+    assert await torrent._resolve_trackers(["udp://loopback.example:80/announce"]) == []
 
 
 async def test_cancellation_drains_worker_before_return(monkeypatch, tmp_path):

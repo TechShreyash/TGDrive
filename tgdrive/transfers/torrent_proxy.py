@@ -14,9 +14,9 @@ from tgdrive.transfers.remote import address_is_forbidden
 MAX_REQUEST_LINE_BYTES = 8 * 1024
 MAX_HEADER_BYTES = 64 * 1024
 MAX_REQUEST_BODY_BYTES = 1 * 1024 * 1024
-CONNECT_TIMEOUT = 10.0
-READ_TIMEOUT = 15.0
-RELAY_IDLE_TIMEOUT = 60.0
+CONNECT_TIMEOUT_SECONDS = 10.0
+READ_TIMEOUT_SECONDS = 15.0
+RELAY_IDLE_TIMEOUT_SECONDS = 60.0
 RELAY_CHUNK_BYTES = 64 * 1024
 
 _SUPPORTED_HTTP_METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "DELETE", "OPTIONS"})
@@ -108,7 +108,7 @@ async def _send_error(writer: asyncio.StreamWriter, status: int, reason: str) ->
         "Connection: close\r\n"
         "\r\n"
     ).encode("ascii") + body
-    with contextlib.suppress(OSError, ConnectionError):
+    with contextlib.suppress(OSError):
         writer.write(response)
         await writer.drain()
 
@@ -116,18 +116,18 @@ async def _send_error(writer: asyncio.StreamWriter, status: int, reason: str) ->
 async def _pipe(
     reader: asyncio.StreamReader,
     writer: asyncio.StreamWriter,
-    idle_timeout: float,
+    idle_timeout_seconds: float,
 ) -> None:
     try:
         while True:
             chunk = await asyncio.wait_for(
-                reader.read(RELAY_CHUNK_BYTES), timeout=idle_timeout
+                reader.read(RELAY_CHUNK_BYTES), timeout=idle_timeout_seconds
             )
             if not chunk:
                 break
             writer.write(chunk)
-            await asyncio.wait_for(writer.drain(), timeout=idle_timeout)
-    except OSError, ConnectionError, TimeoutError, asyncio.CancelledError:
+            await asyncio.wait_for(writer.drain(), timeout=idle_timeout_seconds)
+    except OSError, TimeoutError, asyncio.CancelledError:
         pass
     finally:
         if not writer.is_closing():
@@ -145,9 +145,9 @@ class LoopbackValidatingProxy:
         resolver: Resolver | None = None,
         allow_private: bool = False,
         is_forbidden: ForbiddenCheck | None = None,
-        connect_timeout: float = CONNECT_TIMEOUT,
-        read_timeout: float = READ_TIMEOUT,
-        relay_timeout: float = RELAY_IDLE_TIMEOUT,
+        connect_timeout_seconds: float = CONNECT_TIMEOUT_SECONDS,
+        read_timeout_seconds: float = READ_TIMEOUT_SECONDS,
+        relay_timeout_seconds: float = RELAY_IDLE_TIMEOUT_SECONDS,
         max_request_line_bytes: int = MAX_REQUEST_LINE_BYTES,
         max_header_bytes: int = MAX_HEADER_BYTES,
     ) -> None:
@@ -158,9 +158,9 @@ class LoopbackValidatingProxy:
             self._is_forbidden = lambda _ip: False
         else:
             self._is_forbidden = address_is_forbidden
-        self._connect_timeout = connect_timeout
-        self._read_timeout = read_timeout
-        self._relay_timeout = relay_timeout
+        self._connect_timeout_seconds = connect_timeout_seconds
+        self._read_timeout_seconds = read_timeout_seconds
+        self._relay_timeout_seconds = relay_timeout_seconds
         self._max_request_line_bytes = max_request_line_bytes
         self._max_header_bytes = max_header_bytes
         self._server: asyncio.Server | None = None
@@ -212,13 +212,13 @@ class LoopbackValidatingProxy:
     async def _resolve_and_validate(self, host: str, port: int) -> str:
         try:
             answers = await asyncio.wait_for(
-                self._resolver(host, port), timeout=self._connect_timeout
+                self._resolver(host, port), timeout=self._connect_timeout_seconds
             )
         except OSError, TimeoutError:
             raise _ProxyError(502, "Bad Gateway") from None
         if not answers:
             raise _ProxyError(502, "Bad Gateway")
-        validated: str | None = None
+        validated: list[str] = []
         for raw_ip in answers:
             try:
                 address = ipaddress.IPv4Address(raw_ip)
@@ -227,18 +227,15 @@ class LoopbackValidatingProxy:
             ip_text = str(address)
             if self._is_forbidden(ip_text):
                 raise _ProxyError(403, "Forbidden")
-            if validated is None:
-                validated = ip_text
-        if validated is None:
-            raise _ProxyError(502, "Bad Gateway")
-        return validated
+            validated.append(ip_text)
+        return validated[0]
 
     async def _read_request_head(
         self, reader: asyncio.StreamReader
-    ) -> tuple[str, str, str, list[tuple[str, str]]]:
+    ) -> tuple[str, str, list[tuple[str, str]]]:
         try:
             raw_line = await asyncio.wait_for(
-                reader.readline(), timeout=self._read_timeout
+                reader.readline(), timeout=self._read_timeout_seconds
             )
         except ValueError:
             raise _ProxyError(414, "URI Too Long") from None
@@ -248,10 +245,7 @@ class LoopbackValidatingProxy:
             raise _ProxyError(414, "URI Too Long")
         if not raw_line.endswith(b"\n"):
             raise _ProxyError(400, "Bad Request")
-        try:
-            line = raw_line.decode("latin-1").rstrip("\r\n")
-        except UnicodeDecodeError:
-            raise _ProxyError(400, "Bad Request") from None
+        line = raw_line.decode("latin-1").rstrip("\r\n")
         if _has_control_chars(line):
             raise _ProxyError(400, "Bad Request")
         parts = line.split(" ")
@@ -266,7 +260,7 @@ class LoopbackValidatingProxy:
         while True:
             try:
                 raw_header = await asyncio.wait_for(
-                    reader.readline(), timeout=self._read_timeout
+                    reader.readline(), timeout=self._read_timeout_seconds
                 )
             except ValueError:
                 raise _ProxyError(431, "Request Header Fields Too Large") from None
@@ -282,7 +276,7 @@ class LoopbackValidatingProxy:
                 raise _ProxyError(400, "Bad Request")
             name, value = header_line.split(":", 1)
             headers.append((name.strip(), value.strip()))
-        return method.upper(), target, version, headers
+        return method.upper(), target, headers
 
     async def _handle_client(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
@@ -292,17 +286,14 @@ class LoopbackValidatingProxy:
             peer = writer.get_extra_info("peername")
             if peer is not None and peer[0] != "127.0.0.1":
                 return
-            method, target, _version, headers = await self._read_request_head(reader)
+            method, target, headers = await self._read_request_head(reader)
             if method == "CONNECT":
                 host, port = _parse_connect_target(target)
                 validated_ip = await self._resolve_and_validate(host, port)
-                try:
-                    upstream_reader, upstream_writer = await asyncio.wait_for(
-                        asyncio.open_connection(validated_ip, port),
-                        timeout=self._connect_timeout,
-                    )
-                except OSError, TimeoutError:
-                    raise _ProxyError(502, "Bad Gateway") from None
+                upstream_reader, upstream_writer = await asyncio.wait_for(
+                    asyncio.open_connection(validated_ip, port),
+                    timeout=self._connect_timeout_seconds,
+                )
                 writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
                 await writer.drain()
                 await self._relay_bidirectional(
@@ -332,13 +323,10 @@ class LoopbackValidatingProxy:
                 filtered_headers.append((name, value))
             body_length = content_length or 0
 
-            try:
-                upstream_reader, upstream_writer = await asyncio.wait_for(
-                    asyncio.open_connection(validated_ip, port),
-                    timeout=self._connect_timeout,
-                )
-            except OSError, TimeoutError:
-                raise _ProxyError(502, "Bad Gateway") from None
+            upstream_reader, upstream_writer = await asyncio.wait_for(
+                asyncio.open_connection(validated_ip, port),
+                timeout=self._connect_timeout_seconds,
+            )
 
             request_lines = [
                 f"{method} {origin_path} HTTP/1.1",
@@ -351,13 +339,13 @@ class LoopbackValidatingProxy:
             upstream_writer.write("\r\n".join(request_lines).encode("latin-1"))
             if body_length > 0:
                 body = await asyncio.wait_for(
-                    reader.readexactly(body_length), timeout=self._read_timeout
+                    reader.readexactly(body_length), timeout=self._read_timeout_seconds
                 )
                 upstream_writer.write(body)
             await asyncio.wait_for(
-                upstream_writer.drain(), timeout=self._connect_timeout
+                upstream_writer.drain(), timeout=self._connect_timeout_seconds
             )
-            await _pipe(upstream_reader, writer, self._relay_timeout)
+            await _pipe(upstream_reader, writer, self._relay_timeout_seconds)
         except _ProxyError as error:
             await _send_error(writer, error.status, error.reason)
         except OSError, TimeoutError, asyncio.IncompleteReadError:
@@ -379,10 +367,10 @@ class LoopbackValidatingProxy:
         upstream_writer: asyncio.StreamWriter,
     ) -> None:
         client_to_upstream = asyncio.create_task(
-            _pipe(client_reader, upstream_writer, self._relay_timeout)
+            _pipe(client_reader, upstream_writer, self._relay_timeout_seconds)
         )
         upstream_to_client = asyncio.create_task(
-            _pipe(upstream_reader, client_writer, self._relay_timeout)
+            _pipe(upstream_reader, client_writer, self._relay_timeout_seconds)
         )
         done, pending = await asyncio.wait(
             (client_to_upstream, upstream_to_client),

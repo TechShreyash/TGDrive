@@ -525,8 +525,11 @@ of every Telegram-side effect.
 URL starts return a job before source I/O. Source retrieval has its own scheduler,
 staging file and storage claims, and releases its slot before Telegram upload.
 Warm connections (up to 8 extra links paced at 64 KiB/s) open immediately even
-when background admission is at 1 or a preview is active. `background_slot()`
-gates full-speed URL downloads only and is released on retry backoff.
+when background admission is at 1 or a preview is active. Full-speed URL
+promotion acquires `BackgroundAdmission` (`can_start()` / `try_acquire()` /
+`release()`) rather than wrapping `remote.download()` in `background_slot()`,
+and releases it on retry backoff; `background_slot()` continues to gate uploads
+and torrents.
 [URL intake](performance.md#url-import-intake) defines promotion, range checks,
 fallback/retry cleanup and expiry limits.
 

@@ -355,7 +355,7 @@ or [change the limits](configuration.md#transfer-limits).
 | Variable | Default | Validation and behavior |
 | --- | --- | --- |
 | `UPLOAD_SESSION_TTL_SECONDS` | 86400 | Integer at least 60; incomplete receipt idle lifetime in seconds, refreshed after each committed chunk. There is no declared upper bound in configuration. |
-| `MAX_CONCURRENT_TRANSFERS` | 2 | Integer `1–8`; seeds the live **Concurrent transfers** setting (`max_concurrent_transfers`) in **Settings → Performance**. Bounds URL full-speed downloads, torrent imports, uploads, and chunk receivers via separate limiters so slow peers do not occupy local upload-preparation slots. It does not cap Telegram uploads across bots. |
+| `MAX_CONCURRENT_TRANSFERS` | 2 | Integer at least 1 in env; clamped to `1–8` when seeding the live **Concurrent transfers** setting (`max_concurrent_transfers`) in **Settings → Performance**. Bounds URL full-speed downloads, torrent imports, uploads, and chunk receivers via separate limiters so slow peers do not occupy local upload-preparation slots. It does not cap Telegram uploads across bots. |
 | `TRANSFER_TTL_SECONDS` | 3600 | Integer, at least 60; terminal jobs become eligible for cleanup on admission or explicit pruning. Compact server-transfer history is kept separately; files are unaffected. |
 
 New documents use at most **2000 MiB (2,097,152,000 bytes)** for every account,

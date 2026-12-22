@@ -258,5 +258,5 @@ class ResizableSemaphore:
         await self.acquire()
         return self
 
-    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+    async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
         self.release()

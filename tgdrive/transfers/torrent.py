@@ -335,7 +335,7 @@ def _web_seed_urls(metadata: dict) -> list[bytes]:
     return result
 
 
-def _magnet(source: str) -> tuple[str, list[str]]:
+def _magnet(source: str) -> tuple[str, list[str], list[str]]:
     parsed = urlsplit(source)
     if parsed.scheme.lower() != "magnet" or parsed.netloc or parsed.path:
         raise TorrentError("Paste a magnet link or an HTTP(S) torrent file link.")
@@ -362,7 +362,7 @@ def _magnet(source: str) -> tuple[str, list[str]]:
             magnet = f"magnet:?xt=urn:btih:{digest.hex()}" + "".join(
                 f"&ws={quote(url, safe='')}" for url in web_seeds
             )
-            return magnet, query.get("tr", [])
+            return magnet, query.get("tr", []), web_seeds
     raise TorrentError("The magnet link must contain a valid BitTorrent v1 info hash.")
 
 
@@ -391,7 +391,7 @@ def validate_source(source: str) -> None:
         ) from None
 
 
-async def _pin_udp_tracker(value: str, remaining: float) -> str | None:
+async def _pin_udp_tracker(value: str, remaining_seconds: float) -> str | None:
     try:
         parsed = urlsplit(value)
         if parsed.scheme.lower() != "udp":
@@ -405,7 +405,7 @@ async def _pin_udp_tracker(value: str, remaining: float) -> str | None:
         ):
             return None
         port = parsed.port or 80
-        async with asyncio.timeout(remaining):
+        async with asyncio.timeout(remaining_seconds):
             answers = await asyncio.get_running_loop().getaddrinfo(
                 parsed.hostname, port, family=socket.AF_INET, type=socket.SOCK_DGRAM
             )
@@ -417,19 +417,6 @@ async def _pin_udp_tracker(value: str, remaining: float) -> str | None:
         return urlunsplit(("udp", f"{address}:{port}", parsed.path, parsed.query, ""))
     except ValueError, OSError, TimeoutError:
         return None
-
-
-async def _udp_trackers(values: list[str]) -> list[str]:
-    result = []
-    deadline = time.monotonic() + 10
-    for value in values[:MAX_TRACKERS]:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            break
-        pinned = await _pin_udp_tracker(value, remaining)
-        if pinned is not None and pinned not in result:
-            result.append(pinned)
-    return result
 
 
 async def _resolve_trackers(values: list[str]) -> list[str]:
@@ -871,10 +858,11 @@ async def _download(source, output_dir, remote, progress, admit, check_capacity)
             workspace=output_dir,
             bandwidth=getattr(remote, "bandwidth", None),
         ) as engine:
+            magnet_web_seeds: list[str] = []
             if cached.exists():
                 metadata_path, trackers = cached, []
             elif source.lower().startswith("magnet:"):
-                magnet, raw_trackers = _magnet(source)
+                magnet, raw_trackers, magnet_web_seeds = _magnet(source)
                 trackers = await _resolve_trackers(raw_trackers)
                 gid = await engine.call(
                     "addUri",
@@ -922,7 +910,16 @@ async def _download(source, output_dir, remote, progress, admit, check_capacity)
                 raise TorrentError(
                     "Private torrents require a public UDP or HTTP(S) tracker."
                 )
-            # The child returns info-only bytes; never reconstruct its raw graph.
+            # The child returns info-only (plus validated url-list) bytes;
+            # never reconstruct its raw graph. Inject magnet ws= web seeds into
+            # url-list so addTorrent and retries keep them for payload download.
+            if magnet_web_seeds and b"8:url-list" not in sanitized:
+                sanitized = (
+                    sanitized[:-1]
+                    + b"8:url-list"
+                    + _encode([value.encode("utf-8") for value in magnet_web_seeds])
+                    + b"e"
+                )
             cached_metadata = sanitized
             if trackers:
                 cached_metadata = (

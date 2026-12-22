@@ -194,10 +194,8 @@ export function performanceDraft(saved: PerformancePolicy): PerformanceDraft {
             key,
             String(
                 (saved[key] ??
-                    (key === "cache_ttl_seconds" ||
-                    key === "max_concurrent_transfers"
-                        ? appDefault * unit
-                        : 0)) / unit,
+                    (key === "cache_ttl_seconds" ? appDefault * unit : 0)) /
+                    unit,
             ),
         ]),
         ...resourceLimits.map(({ key, unit, zeroMode }) => [
