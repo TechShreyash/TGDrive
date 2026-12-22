@@ -37,6 +37,7 @@ export type ThumbnailRebuild = {
     current_bytes?: number;
     current_name?: string;
     failed_files?: ThumbnailRebuildIssue[];
+    failed_files_omitted?: number;
     recent_issues?: ThumbnailRebuildIssue[];
 };
 
@@ -205,7 +206,11 @@ export default function ThumbnailSettings({
                     {failedItems.length > 0 && (
                         <details>
                             <summary>
-                                Failed or skipped files ({failedItems.length})
+                                Failed or skipped files ({failedItems.length}
+                                {(state.failed_files_omitted ?? 0) > 0
+                                    ? `, ${state.failed_files_omitted} older omitted`
+                                    : ""}
+                                )
                             </summary>
                             <ul>
                                 {failedItems.map((issue, i) => (
@@ -251,7 +256,7 @@ export default function ThumbnailSettings({
                 >
                     {busy ? <Spinner /> : <RefreshCw size={16} />}{" "}
                     {active
-                        ? "Cancel rebuild"
+                        ? "Cancel Rebuild"
                         : "Regenerate Thumbnails, Posters, and Storyboards"}
                 </Button>
             </div>

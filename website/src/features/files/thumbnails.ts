@@ -171,7 +171,7 @@ async function fetchThumbnailOnce(
             // Each mount revalidates permission; HTTP ETags can reuse the small body.
             cache: "no-cache",
         });
-        if (response.status === 503) {
+        if ([502, 503, 504].includes(response.status)) {
             await response.body?.cancel();
             const header = response.headers.get("retry-after");
             const retryAfter =

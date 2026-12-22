@@ -332,7 +332,7 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
         from tgdrive.media.thumbnail_worker import VIDEO_FORMATS
 
         suffix = Path(file_name).suffix.lower()
-        is_video = suffix in VIDEO_FORMATS and suffix != ".avif"
+        is_video = suffix in VIDEO_FORMATS
         existing_failures = plan.get("preview_failures") or {}
         needs_previews = (
             suffix in SUPPORTED
@@ -816,6 +816,7 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
                 RPCError,
                 TransferError,
                 TelegramConnectionError,
+                TimeoutError,
                 ValueError,
             ):
                 if sidecar.get("send_started"):

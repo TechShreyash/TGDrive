@@ -408,7 +408,7 @@ class ThumbnailRebuild:
     async def render_file(self, source):
         data = source.data
         suffix = Path(data["name"]).suffix.lower()
-        is_video = suffix in VIDEO_FORMATS and suffix != ".avif"
+        is_video = suffix in VIDEO_FORMATS
         source.cover_version = None
         if (
             source.mode == "missing_or_failed"
@@ -551,7 +551,7 @@ class ThumbnailRebuild:
 
     def _needed_assets(self, data: dict, mode: str) -> tuple[bool, bool, bool]:
         suffix = Path(data["name"]).suffix.lower()
-        is_video = suffix in VIDEO_FORMATS and suffix != ".avif"
+        is_video = suffix in VIDEO_FORMATS
         if mode == "force":
             return True, is_video, is_video
         return (
@@ -742,7 +742,17 @@ class ThumbnailRebuild:
                                             data["name"],
                                             f"Partial preview failure ({summary})",
                                         )
-                                elif sb_skipped and not asset_failures:
+                                elif asset_failures:
+                                    summary = ", ".join(
+                                        f"{k}: {v}"
+                                        for k, v in sorted(asset_failures.items())
+                                    )
+                                    self.state["failed"] += 1
+                                    self.issue(
+                                        data["name"],
+                                        f"Preview failure ({summary})",
+                                    )
+                                elif sb_skipped:
                                     self.state["skipped"] += 1
                                 else:
                                     self.state["skipped"] += 1

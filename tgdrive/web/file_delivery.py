@@ -36,7 +36,12 @@ from tgdrive.media.posters import (
 )
 from tgdrive.media.previews import describe_media, describe_preview
 from tgdrive.media.ranges import RangeNotSatisfiable, parse_byte_range
-from tgdrive.media.thumbnails import Thumbnail, ThumbnailBusy, load_thumbnail
+from tgdrive.media.thumbnails import (
+    Thumbnail,
+    ThumbnailBusy,
+    ThumbnailCache,
+    load_thumbnail,
+)
 from tgdrive.recovery.backup import RecoveryConflict
 from tgdrive.storage.catalog_shares import ShareDenied
 from tgdrive.storage.mongo_store import MongoStore
@@ -402,7 +407,6 @@ def build_file_delivery_router(
             service.authorized_file, request, path, auth
         )
         file_data = cast(dict[str, Any], raw_data)
-        # A verified poster can supply a small cover without reading the video.
         headers = {"Cache-Control": "private, no-cache", "Vary": "Cookie"}
 
         def file_identity(data: dict[str, Any]) -> object:
@@ -419,18 +423,7 @@ def build_file_delivery_router(
 
         identity = cast(tuple[object, ...], file_identity(file_data))
         key = (settings.storage_channel, *identity)
-        from tgdrive.media.media_reader import peek_media_cache
-
-        runtime = context.runtime(request)
-        pool = runtime.pool
-        cache = getattr(runtime, "media_cache", None) or peek_media_cache(pool)
-        source = {
-            "channel_id": settings.storage_channel,
-            "message_id": file_data["message_id"],
-            "size": file_data["size"],
-            "parts": file_data.get("parts"),
-        }
-        version = cache.cached_source_version(**source) if cache is not None else None
+        pool = context.runtime(request).pool
 
         recheck = service.file_access_check(
             request, path, auth, file_data, source_identity=file_identity
@@ -496,7 +489,6 @@ def build_file_delivery_router(
                 key,
                 load_cover,
                 load_scope=service.image_load_scope(request, file_data["id"], auth),
-                missing_revision=version.data_revision if version is not None else None,
             )
         except ThumbnailBusy:
             await recheck()
@@ -528,7 +520,7 @@ def build_file_delivery_router(
         auth: str | None,
         *,
         field_name: str,
-        cache: Any,
+        cache: ThumbnailCache,
         loader: Callable[..., Awaitable[Thumbnail | None]],
         busy_code: str,
         busy_detail: str,

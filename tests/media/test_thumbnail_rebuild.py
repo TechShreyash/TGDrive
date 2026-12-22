@@ -1011,7 +1011,8 @@ async def test_upload_sidecar_none_records_upload_failed_without_local_fallback(
     await manager.task
     assert manager.state["thumbnails_generated"] == 0
     assert manager.state["generated"] == 0
-    assert manager.state["skipped"] == 1
+    assert manager.state["failed"] == 1
+    assert manager.state["skipped"] == 0
     assert read(manager.directory, manager.settings.storage_channel, 22) is None
     updated = store.get_file(store.resolve_id(photo["id"]))
     assert updated.get("preview_failures") == {"thumbnail": "upload_failed"}

@@ -433,7 +433,7 @@ async def generate_video_images(
 ) -> tuple[bytes | None, bytes | None]:
     """Render a video's two sizes from one picture; other files keep one cover."""
     suffix = Path(name).suffix.lower()
-    images = suffix in VIDEO_FORMATS and suffix != ".avif"
+    images = suffix in VIDEO_FORMATS
     content = await _generate(
         path,
         name,
@@ -550,7 +550,7 @@ async def generate_storyboard(
     or non-video files, or ("failed", None, None) on timeout/error.
     """
     suffix = Path(name).suffix.lower()
-    if suffix not in VIDEO_FORMATS or suffix == ".avif":
+    if suffix not in VIDEO_FORMATS:
         return "skipped", None, None
     slot = _background_slots.setdefault(
         asyncio.get_running_loop(), asyncio.Semaphore(1)

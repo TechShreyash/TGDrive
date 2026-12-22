@@ -29,12 +29,12 @@ IMAGE_CODECS = {
 IMAGE_FORMATS = {
     ".heic": "mov",
     ".heif": "mov",
+    ".avif": "mov",
 }
 VIDEO_FORMATS = {
     ".mp4": "mov",
     ".m4v": "mov",
     ".mov": "mov",
-    ".avif": "mov",
     ".mkv": "matroska",
     ".webm": "matroska",
     ".avi": "avi",
@@ -234,7 +234,7 @@ def render(
             command += ["-c:v", IMAGE_CODECS[suffix]]
         else:
             command += ["-f", (IMAGE_FORMATS | VIDEO_FORMATS | AUDIO_FORMATS)[suffix]]
-            if suffix in VIDEO_FORMATS and suffix != ".avif":
+            if suffix in VIDEO_FORMATS:
                 command += [
                     "-ss",
                     video_seek_time(
@@ -257,7 +257,7 @@ def render(
             # Decode large JPEGs at one-eighth resolution before scaling; a
             # full-resolution RGB allocation can exceed the worker's budget.
             command += ["-lowres", "3"]
-        if suffix in VIDEO_FORMATS and suffix != ".avif":
+        if suffix in VIDEO_FORMATS:
             # A cover needs one picture; keyframes decode without reference chains.
             command += ["-skip_frame", "nokey"]
         command += [
@@ -339,7 +339,7 @@ def render(
 def render_video_images(
     path: Path, suffix: str, *, remote_url=None, source_size=None
 ) -> tuple[bytes, bytes]:
-    if suffix not in VIDEO_FORMATS or suffix == ".avif":
+    if suffix not in VIDEO_FORMATS:
         return render(path, suffix, remote_url=remote_url, source_size=source_size), b""
     poster = render(
         path, suffix, remote_url=remote_url, source_size=source_size, poster=True
@@ -371,7 +371,7 @@ def render_storyboard(
     path: Path, suffix: str
 ) -> tuple[str, bytes, dict[str, int | float] | None]:
     """Generate one JPEG Storyboard (<= 512 KiB) for videos >= 15 s."""
-    if suffix not in VIDEO_FORMATS or suffix == ".avif":
+    if suffix not in VIDEO_FORMATS:
         return "skipped", b"", None
     duration = video_duration(path, suffix)
     if duration is None:
