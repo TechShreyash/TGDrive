@@ -159,7 +159,7 @@ export default function ThumbnailSettings({
             legend={
                 <span className="configuration-group-title">
                     <Image size={18} aria-hidden="true" />
-                    Thumbnails, posters, and storyboards
+                    Thumbnails, Posters, and Storyboards
                 </span>
             }
         >
@@ -252,7 +252,7 @@ export default function ThumbnailSettings({
                     {busy ? <Spinner /> : <RefreshCw size={16} />}{" "}
                     {active
                         ? "Cancel rebuild"
-                        : "Regenerate thumbnails, posters, and storyboards"}
+                        : "Regenerate Thumbnails, Posters, and Storyboards"}
                 </Button>
             </div>
             {confirm && (
@@ -311,7 +311,7 @@ export default function ThumbnailSettings({
                             disabled={busy}
                             onClick={() => void change("start")}
                         >
-                            {busy && <Spinner />} Start regeneration
+                            {busy && <Spinner />} Start Regeneration
                         </Button>
                     </div>
                 </Modal>

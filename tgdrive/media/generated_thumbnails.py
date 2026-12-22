@@ -471,37 +471,36 @@ async def generate_video_images(
 STORYBOARD_TIMEOUT_SECONDS = 60
 
 
-async def generate_storyboard(
-    path: Path,
-    name: str,
-) -> tuple[str, bytes | None, dict[str, int | float] | None]:
-    """Generate a JPEG Storyboard sprite sheet via an isolated worker process.
-
-    Returns ("ok", jpeg_bytes, meta), ("skipped", None, None) for videos < 15 s,
-    or ("failed", None, None) on timeout/error.
-    """
-    suffix = Path(name).suffix.lower()
-    if suffix not in SUPPORTED:
-        return "skipped", None, None
-    slot = _background_slots.setdefault(
-        asyncio.get_running_loop(), asyncio.Semaphore(1)
-    )
+async def _run_worker(
+    args: list[str],
+    *,
+    slot: asyncio.Semaphore,
+    run_timeout: float,
+    maximum: int,
+    on_start=None,
+    raise_busy: bool = False,
+    acquire_timeout: float | None = None,
+) -> tuple[bytes | None, int | None]:
+    """Run thumbnail_worker in an isolated process group under slot and timeout."""
     try:
-        await asyncio.wait_for(slot.acquire(), timeout=STORYBOARD_TIMEOUT_SECONDS)
-    except TimeoutError:
-        return "failed", None, None
+        if acquire_timeout is None:
+            await slot.acquire()
+        else:
+            await asyncio.wait_for(slot.acquire(), timeout=acquire_timeout)
+    except TimeoutError as exc:
+        if raise_busy:
+            raise ThumbnailRendererBusy from exc
+        return None, None
     try:
         process = None
         try:
-            async with asyncio.timeout(STORYBOARD_TIMEOUT_SECONDS):
+            async with asyncio.timeout(run_timeout):
                 opening = asyncio.create_task(
                     asyncio.create_subprocess_exec(
                         sys.executable,
                         "-m",
                         "tgdrive.media.thumbnail_worker",
-                        str(await asyncio.to_thread(path.resolve)),
-                        suffix,
-                        "storyboard",
+                        *args,
                         stdout=asyncio.subprocess.PIPE,
                         stderr=asyncio.subprocess.DEVNULL,
                         start_new_session=os.name == "posix",
@@ -516,38 +515,17 @@ async def generate_storyboard(
                 if interrupted:
                     raise asyncio.CancelledError
                 assert process is not None and process.stdout is not None
+                if on_start is not None:
+                    on_start()
                 content = bytearray()
-                maximum = STORYBOARD_HEADER.size + 4096 + MAX_STORYBOARD_BYTES
                 while block := await process.stdout.read(8192):
                     content.extend(block)
                     if len(content) > maximum:
-                        return "failed", None, None
-                await process.wait()
+                        return None, None
                 data = bytes(content)
-                if process.returncode != 0 or len(data) < STORYBOARD_HEADER.size:
-                    return "failed", None, None
-                magic, meta_len, jpeg_len = STORYBOARD_HEADER.unpack_from(data)
-                if (
-                    magic != STORYBOARD_MAGIC
-                    or meta_len > 4096
-                    or jpeg_len > MAX_STORYBOARD_BYTES
-                    or len(data) != STORYBOARD_HEADER.size + meta_len + jpeg_len
-                ):
-                    return "failed", None, None
-                meta_end = STORYBOARD_HEADER.size + meta_len
-                meta = json.loads(data[STORYBOARD_HEADER.size : meta_end])
-                if not isinstance(meta, dict):
-                    return "failed", None, None
-                if meta.get("skipped") is True and jpeg_len == 0:
-                    return "skipped", None, None
-                image = data[meta_end:]
-                if (
-                    0 < len(image) <= MAX_STORYBOARD_BYTES
-                    and image.startswith(b"\xff\xd8\xff")
-                    and image.endswith(b"\xff\xd9")
-                ):
-                    return "ok", image, meta
-        except OSError, TimeoutError, ValueError:
+                await process.wait()
+                return data, process.returncode
+        except OSError, TimeoutError:
             pass
         finally:
             if process is not None:
@@ -559,6 +537,58 @@ async def generate_storyboard(
                 await _owned_task(asyncio.create_task(process.wait()))
     finally:
         slot.release()
+    return None, None
+
+
+async def generate_storyboard(
+    path: Path,
+    name: str,
+) -> tuple[str, bytes | None, dict[str, int | float] | None]:
+    """Generate a JPEG Storyboard via an isolated worker process.
+
+    Returns ("ok", jpeg_bytes, meta), ("skipped", None, None) for videos < 15 s
+    or non-video files, or ("failed", None, None) on timeout/error.
+    """
+    suffix = Path(name).suffix.lower()
+    if suffix not in VIDEO_FORMATS or suffix == ".avif":
+        return "skipped", None, None
+    slot = _background_slots.setdefault(
+        asyncio.get_running_loop(), asyncio.Semaphore(1)
+    )
+    resolved = str(await asyncio.to_thread(path.resolve))
+    data, returncode = await _run_worker(
+        [resolved, suffix, "storyboard"],
+        slot=slot,
+        run_timeout=STORYBOARD_TIMEOUT_SECONDS,
+        maximum=STORYBOARD_HEADER.size + 4096 + MAX_STORYBOARD_BYTES,
+        acquire_timeout=STORYBOARD_TIMEOUT_SECONDS,
+    )
+    if returncode != 0 or data is None or len(data) < STORYBOARD_HEADER.size:
+        return "failed", None, None
+    try:
+        magic, meta_len, jpeg_len = STORYBOARD_HEADER.unpack_from(data)
+        if (
+            magic != STORYBOARD_MAGIC
+            or meta_len > 4096
+            or jpeg_len > MAX_STORYBOARD_BYTES
+            or len(data) != STORYBOARD_HEADER.size + meta_len + jpeg_len
+        ):
+            return "failed", None, None
+        meta_end = STORYBOARD_HEADER.size + meta_len
+        meta = json.loads(data[STORYBOARD_HEADER.size : meta_end])
+        if not isinstance(meta, dict):
+            return "failed", None, None
+        if meta.get("skipped") is True and jpeg_len == 0:
+            return "skipped", None, None
+        image = data[meta_end:]
+        if (
+            0 < len(image) <= MAX_STORYBOARD_BYTES
+            and image.startswith(b"\xff\xd8\xff")
+            and image.endswith(b"\xff\xd9")
+        ):
+            return "ok", image, meta
+    except ValueError:
+        pass
     return "failed", None, None
 
 
@@ -578,80 +608,40 @@ async def _generate(
         return None
     slots = _background_slots if background else _slots
     slot = slots.setdefault(asyncio.get_running_loop(), asyncio.Semaphore(1))
-    try:
-        if background or not raise_busy:
-            await slot.acquire()
-        else:
-            await asyncio.wait_for(slot.acquire(), timeout=NATIVE_ADMISSION_SECONDS)
-    except TimeoutError as exc:
-        if raise_busy:
-            raise ThumbnailRendererBusy from exc
-        return None
-    try:
-        process = None
-        try:
-            # shortcut: outer hang guard above the worker's stall rule; tune if real
-            # slow-network renders hit it.
-            async with asyncio.timeout(900 if remote_url else 180):
-                opening = asyncio.create_task(
-                    asyncio.create_subprocess_exec(
-                        sys.executable,
-                        "-m",
-                        "tgdrive.media.thumbnail_worker",
-                        remote_url or str(await asyncio.to_thread(path.resolve)),
-                        suffix,
-                        *(
-                            ["remote", str(source_size)]
-                            if remote_url
-                            else ["background"]
-                            if background
-                            else []
-                        ),
-                        *(["images"] if images else []),
-                        stdout=asyncio.subprocess.PIPE,
-                        stderr=asyncio.subprocess.DEVNULL,
-                        start_new_session=os.name == "posix",
-                        env={
-                            "PATH": os.defpath,
-                            "LANG": "C.UTF-8",
-                            "PYTHONPATH": PROJECT_ROOT,
-                        },
-                    )
-                )
-                process, interrupted = await _finish_owned(opening)
-                if interrupted:
-                    raise asyncio.CancelledError
-                assert process is not None and process.stdout is not None
-                if on_start is not None:
-                    on_start()
-                content = bytearray()
-                maximum = (
-                    VIDEO_IMAGES_HEADER.size + MAX_BYTES + MAX_POSTER_BYTES
-                    if images
-                    else MAX_BYTES
-                )
-                while block := await process.stdout.read(8192):
-                    content.extend(block)
-                    if len(content) > maximum:
-                        return None
-                data = bytes(content)
-                await process.wait()
-                if process.returncode == 0 and (
-                    images or data.startswith(b"\xff\xd8\xff")
-                ):
-                    return data
-        except OSError, TimeoutError:
-            pass
-        finally:
-            if process is not None:
-                with suppress(ProcessLookupError):
-                    if os.name == "posix":
-                        os.killpg(process.pid, signal.SIGKILL)
-                    elif process.returncode is None:
-                        process.kill()
-                await _owned_task(asyncio.create_task(process.wait()))
-    finally:
-        slot.release()
+    args = [
+        remote_url or str(await asyncio.to_thread(path.resolve)),
+        suffix,
+        *(
+            ["remote", str(source_size)]
+            if remote_url
+            else ["background"]
+            if background
+            else []
+        ),
+        *(["images"] if images else []),
+    ]
+    maximum = (
+        VIDEO_IMAGES_HEADER.size + MAX_BYTES + MAX_POSTER_BYTES if images else MAX_BYTES
+    )
+    # shortcut: outer hang guard above the worker's stall rule; tune if real
+    # slow-network renders hit it.
+    data, returncode = await _run_worker(
+        args,
+        slot=slot,
+        run_timeout=900 if remote_url else 180,
+        maximum=maximum,
+        on_start=on_start,
+        raise_busy=raise_busy,
+        acquire_timeout=(
+            None if (background or not raise_busy) else NATIVE_ADMISSION_SECONDS
+        ),
+    )
+    if (
+        returncode == 0
+        and data is not None
+        and (images or data.startswith(b"\xff\xd8\xff"))
+    ):
+        return data
     return None
 
 
@@ -717,7 +707,13 @@ def save(
             data,
             storage_settings=storage_settings,
             backing_capacity_dir=backing_capacity_dir,
-            min_free_bytes=max(64 * 1024**2, min_free_bytes),
+            min_free_bytes=max(
+                64 * 1024**2,
+                min_free_bytes,
+                getattr(storage_settings, "min_free_bytes", 0)
+                if storage_settings is not None
+                else 0,
+            ),
             outstanding_bytes=outstanding_bytes,
             prefix=".thumbnail-",
         )

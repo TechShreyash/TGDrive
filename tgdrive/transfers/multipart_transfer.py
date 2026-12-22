@@ -16,7 +16,7 @@ from typing import Any
 from telethon.errors import FloodPremiumWaitError, FloodWaitError, RPCError
 
 from tgdrive.core import encryption
-from tgdrive.core.concurrency import await_owned
+from tgdrive.core.concurrency import await_owned, owned_worker
 from tgdrive.media.port import MediaQueueFull
 from tgdrive.storage.file_parts import (
     MAX_POSTER_BYTES,
@@ -321,8 +321,8 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
         storyboard_path = upload_storyboard_path(local_path)
         from tgdrive.media.generated_thumbnails import (
             MAX_BYTES,
+            STORYBOARD_TIMEOUT_SECONDS,
             SUPPORTED,
-            _owned_disk_call,
             generate,
             generate_storyboard,
             generate_video_images,
@@ -337,7 +337,8 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
         needs_previews = (
             suffix in SUPPORTED
             and not plan.get("images_generated")
-            and not existing_failures
+            and "thumbnail" not in existing_failures
+            and (not is_video or "poster" not in existing_failures)
             and not plan.get("thumbnail")
             and (not is_video or not plan.get("poster"))
         )
@@ -368,10 +369,23 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
         async def _generate_storyboard() -> tuple[
             str, bytes | None, dict[str, int | float] | None
         ]:
+            deadline = time.monotonic() + STORYBOARD_TIMEOUT_SECONDS
             for _attempt in range(2):
-                status, image, meta = await generate_storyboard(local_path, file_name)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return "failed", None, None
+                try:
+                    status, image, meta = await asyncio.wait_for(
+                        generate_storyboard(local_path, file_name),
+                        timeout=remaining,
+                    )
+                except TimeoutError:
+                    return "failed", None, None
                 if status in {"ok", "skipped"}:
                     return status, image, meta
+                # Do not retry if the attempt consumed the timeout budget.
+                if time.monotonic() >= deadline - 1:
+                    return "failed", None, None
             return "failed", None, None
 
         async def _generate_previews() -> tuple[
@@ -702,72 +716,82 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
                 task.cancel()
             await asyncio.gather(*all_workers, return_exceptions=True)
             raise
-        if preview_task is not None:
-            try:
-                thumbnail_bytes, poster_bytes, failures = await preview_task
-            except Exception:
-                thumbnail_bytes = None
-                poster_bytes = None
-                failures = {"thumbnail": "generation_failed"}
-                if is_video:
-                    failures["poster"] = "generation_failed"
-            generated_any = False
-            try:
-                if thumbnail_bytes:
-                    await _owned_disk_call(
-                        _stage_image,
-                        thumbnail_path,
-                        thumbnail_bytes,
-                        settings=manager.settings,
-                        outstanding_bytes=staging_usage(manager)[1],
-                    )
-                    plan["thumbnail"] = _make_sidecar_plan(-2, thumbnail_bytes)
-                    generated_any = True
-                if poster_bytes:
-                    await _owned_disk_call(
-                        _stage_image,
-                        poster_path,
-                        poster_bytes,
-                        settings=manager.settings,
-                        outstanding_bytes=staging_usage(manager)[1],
-                    )
-                    plan["poster"] = _make_sidecar_plan(-1, poster_bytes)
-                    generated_any = True
-            except OSError, StorageUnavailable:
-                pass  # Optional image staging must not fail the original upload.
-            if generated_any:
-                plan["images_generated"] = True
-            if failures:
-                plan["preview_failures"] = {
-                    **(plan.get("preview_failures") or {}),
-                    **failures,
-                }
-            await persist()
-        if storyboard_task is not None:
-            try:
-                sb_status, sb_bytes, sb_meta = await storyboard_task
-            except Exception:
-                sb_status, sb_bytes, sb_meta = "failed", None, None
-            if sb_status == "ok" and sb_bytes and sb_meta:
+        try:
+            if preview_task is not None:
                 try:
-                    await _owned_disk_call(
-                        _stage_image,
-                        storyboard_path,
-                        sb_bytes,
-                        settings=manager.settings,
-                        outstanding_bytes=staging_usage(manager)[1],
-                    )
-                    plan["storyboard"] = _make_sidecar_plan(-3, sb_bytes, sb_meta)
-                except OSError, StorageUnavailable:
-                    # Optional Storyboard staging must not fail the original upload.
-                    pass
-            elif sb_status == "failed":
-                plan["preview_failures"] = {
-                    **(plan.get("preview_failures") or {}),
-                    "storyboard": "generation_failed",
-                }
-            plan["storyboard_checked"] = True
-            await persist()
+                    thumbnail_bytes, poster_bytes, failures = await preview_task
+                except Exception:
+                    thumbnail_bytes = None
+                    poster_bytes = None
+                    failures = {"thumbnail": "generation_failed"}
+                    if is_video:
+                        failures["poster"] = "generation_failed"
+                generated_any = False
+                if thumbnail_bytes:
+                    try:
+                        await owned_worker(
+                            _stage_image,
+                            thumbnail_path,
+                            thumbnail_bytes,
+                            settings=manager.settings,
+                            outstanding_bytes=staging_usage(manager)[1],
+                        )
+                        plan["thumbnail"] = _make_sidecar_plan(-2, thumbnail_bytes)
+                        generated_any = True
+                    except OSError, StorageUnavailable:
+                        failures["thumbnail"] = "staging_failed"
+                if poster_bytes:
+                    try:
+                        await owned_worker(
+                            _stage_image,
+                            poster_path,
+                            poster_bytes,
+                            settings=manager.settings,
+                            outstanding_bytes=staging_usage(manager)[1],
+                        )
+                        plan["poster"] = _make_sidecar_plan(-1, poster_bytes)
+                        generated_any = True
+                    except OSError, StorageUnavailable:
+                        failures["poster"] = "staging_failed"
+                if generated_any:
+                    plan["images_generated"] = True
+                if failures:
+                    plan["preview_failures"] = {
+                        **(plan.get("preview_failures") or {}),
+                        **failures,
+                    }
+                await persist()
+            if storyboard_task is not None:
+                try:
+                    sb_status, sb_bytes, sb_meta = await storyboard_task
+                except Exception:
+                    sb_status, sb_bytes, sb_meta = "failed", None, None
+                if sb_status == "ok" and sb_bytes and sb_meta:
+                    try:
+                        await owned_worker(
+                            _stage_image,
+                            storyboard_path,
+                            sb_bytes,
+                            settings=manager.settings,
+                            outstanding_bytes=staging_usage(manager)[1],
+                        )
+                        plan["storyboard"] = _make_sidecar_plan(-3, sb_bytes, sb_meta)
+                    except OSError, StorageUnavailable:
+                        plan["preview_failures"] = {
+                            **(plan.get("preview_failures") or {}),
+                            "storyboard": "staging_failed",
+                        }
+                elif sb_status == "failed":
+                    plan["preview_failures"] = {
+                        **(plan.get("preview_failures") or {}),
+                        "storyboard": "generation_failed",
+                    }
+                plan["storyboard_checked"] = True
+                await persist()
+        finally:
+            if storyboard_task is not None and not storyboard_task.done():
+                storyboard_task.cancel()
+                await asyncio.gather(storyboard_task, return_exceptions=True)
         destination = await manager._check_destination_or_cancel(record, destination)
         sidecar_results: dict[str, dict[str, Any]] = {}
         failures_map: dict[str, str] = dict(plan.get("preview_failures") or {})
@@ -868,10 +892,10 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
             doc = sidecar_results.get(kind)
             if not doc:
                 continue
-            content = await _owned_disk_call(_read_image, sidecar_path, maximum)
+            content = await owned_worker(_read_image, sidecar_path, maximum)
             if content:
                 with suppress(OSError):
-                    await _owned_disk_call(
+                    await owned_worker(
                         save,
                         cache_dir,
                         manager.settings.storage_channel,
@@ -879,6 +903,8 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
                         content,
                         maximum=maximum,
                         storage_settings=manager.settings,
+                        min_free_bytes=manager.settings.min_free_bytes,
+                        outstanding_bytes=staging_usage(manager)[1],
                     )
         await manager._protect_committed_upload(record, size)
         cleanup = True

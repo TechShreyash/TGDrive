@@ -106,7 +106,7 @@ stored Telegram document again — never re-decoding the original file.
 Use **Pause** and **Resume** to suspend or continue a run without losing
 progress, or **Cancel rebuild** to stop further work while keeping already
 generated assets. Progress is saved locally between files and during reads when
-possible. After a server restart, the run is **interrupted**: use **Resume**
+possible. After a server restart, the run is **paused**: use **Resume**
 to continue. Demo visitors cannot start, pause, resume, or cancel regeneration.
 
 The worker processes one file at a time and yields to active transfers and

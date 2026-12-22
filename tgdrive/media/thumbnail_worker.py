@@ -370,7 +370,7 @@ def storyboard_layout(duration: float) -> dict[str, int | float]:
 def render_storyboard(
     path: Path, suffix: str
 ) -> tuple[str, bytes, dict[str, int | float] | None]:
-    """Generate one JPEG Storyboard sprite sheet (<= 512 KiB) for videos >= 15 s."""
+    """Generate one JPEG Storyboard (<= 512 KiB) for videos >= 15 s."""
     if suffix not in VIDEO_FORMATS or suffix == ".avif":
         return "skipped", b"", None
     duration = video_duration(path, suffix)
@@ -453,6 +453,9 @@ def render_storyboard(
 
 
 def main():
+    mode = sys.argv[3] if len(sys.argv) > 3 else ""
+    images = len(sys.argv) > 3 and sys.argv[-1] == "images"
+    storyboard = len(sys.argv) > 3 and sys.argv[-1] == "storyboard"
     try:
         import resource
 
@@ -460,7 +463,8 @@ def main():
         resource.setrlimit(
             resource.RLIMIT_AS, (ADDRESS_SPACE_BYTES, ADDRESS_SPACE_BYTES)
         )
-        resource.setrlimit(resource.RLIMIT_CPU, (30, 30))
+        cpu_limit = 60 if storyboard else 30
+        resource.setrlimit(resource.RLIMIT_CPU, (cpu_limit, cpu_limit))
         resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
     except ImportError:
         pass
@@ -469,9 +473,6 @@ def main():
     # Native tools inherit only a minimal environment, not Telegram credentials.
     os.environ.clear()
     os.environ.update(PATH=os.defpath, LANG="C.UTF-8")
-    mode = sys.argv[3] if len(sys.argv) > 3 else ""
-    images = len(sys.argv) > 3 and sys.argv[-1] == "images"
-    storyboard = len(sys.argv) > 3 and sys.argv[-1] == "storyboard"
     if mode in {"remote", "background", "storyboard"} and hasattr(os, "nice"):
         os.nice(10)
     if storyboard:

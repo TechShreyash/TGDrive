@@ -444,13 +444,19 @@ def build_file_delivery_router(
             legacy_dir = settings.resolved_cache_dir / "thumbnails"
             thumb_doc = file_data.get("thumbnail")
 
-            # 1. Unified 512 MiB disk LRU cache.
+            # 1. Stored Telegram Thumbnail document (verifies size, JPEG EOI,
+            # and sha256 on the unified disk LRU cache before Telegram).
             if thumb_doc is not None:
-                content = await asyncio.to_thread(
-                    read, cache_dir, settings.storage_channel, thumb_doc["message_id"]
+                return await resolved_hooks.load_thumbnail_document(
+                    pool=pool,
+                    channel_id=settings.storage_channel,
+                    thumbnail=thumb_doc,
+                    directory=cache_dir,
+                    authorize=recheck,
+                    name=file_data["name"],
                 )
-                if content:
-                    return Thumbnail(content, "image/jpeg")
+
+            # 2. Pre-v2.3 fallback: unified disk LRU cache keyed by message_id.
             content = await asyncio.to_thread(
                 read,
                 cache_dir,
@@ -460,23 +466,6 @@ def build_file_delivery_router(
             )
             if content:
                 return Thumbnail(content, "image/jpeg")
-
-            # 2. Stored Telegram Thumbnail document (zero live rendering).
-            provider_error: ThumbnailBusy | None = None
-            if thumb_doc is not None:
-                try:
-                    image = await resolved_hooks.load_thumbnail_document(
-                        pool=pool,
-                        channel_id=settings.storage_channel,
-                        thumbnail=thumb_doc,
-                        directory=cache_dir,
-                        authorize=recheck,
-                        name=file_data["name"],
-                    )
-                    if image is not None:
-                        return image
-                except ThumbnailBusy as exc:
-                    provider_error = exc
 
             # 3. Legacy local cache (read-only fallback for pre-v2.3 files).
             for legacy_version in (poster_identity(file_data), None):
@@ -491,19 +480,14 @@ def build_file_delivery_router(
                     return Thumbnail(content, "image/jpeg")
 
             # 4. Native Telegram thumbnail.
-            try:
-                provider = await resolved_hooks.load_thumbnail(
-                    pool=pool,
-                    channel_id=settings.storage_channel,
-                    message_id=file_data["message_id"],
-                )
-                if provider is not None:
-                    return provider
-            except ThumbnailBusy as exc:
-                provider_error = exc
+            provider = await resolved_hooks.load_thumbnail(
+                pool=pool,
+                channel_id=settings.storage_channel,
+                message_id=file_data["message_id"],
+            )
+            if provider is not None:
+                return provider
 
-            if provider_error is not None:
-                raise provider_error
             # 5. 204 (icon fallback).
             return None
 
@@ -538,11 +522,17 @@ def build_file_delivery_router(
             thumbnail.content, media_type=thumbnail.media_type, headers=headers
         )
 
-    @router.get("/api/v1/poster")
-    async def file_poster(
+    async def _serve_sidecar_route(
         request: Request,
-        path: Annotated[str, Query(min_length=1)],
-        auth: Annotated[str | None, Query(max_length=512)] = None,
+        path: str,
+        auth: str | None,
+        *,
+        field_name: str,
+        cache: Any,
+        loader: Callable[..., Awaitable[Thumbnail | None]],
+        busy_code: str,
+        busy_detail: str,
+        extra_headers: Callable[[dict[str, Any]], dict[str, str]] | None = None,
     ) -> Response:
         path, raw_data = await asyncio.to_thread(
             service.authorized_file, request, path, auth
@@ -550,39 +540,41 @@ def build_file_delivery_router(
         file_data = cast(dict[str, Any], raw_data)
         headers = {"Cache-Control": "private, no-cache", "Vary": "Cookie"}
 
-        def poster_source(data: dict[str, Any]) -> object:
-            return stored_file_identity(data), data.get("poster")
+        def sidecar_source(data: dict[str, Any]) -> object:
+            return stored_file_identity(data), data.get(field_name)
 
         authorize = service.file_access_check(
-            request, path, auth, file_data, source_identity=poster_source
+            request, path, auth, file_data, source_identity=sidecar_source
         )
         request.scope[FILE_DELIVERY_CHECK] = authorize
-        poster = file_data.get("poster")
-        if poster is None:
+        sidecar = file_data.get(field_name)
+        if sidecar is None:
             await authorize()
             return Response(status_code=204, headers=headers)
+        if extra_headers is not None:
+            headers.update(extra_headers(sidecar))
         key = (
             settings.storage_channel,
-            poster["message_id"],
-            poster["size"],
-            poster["sha256"],
-            poster.get("document_id"),
+            sidecar["message_id"],
+            sidecar["size"],
+            sidecar["sha256"],
+            sidecar.get("document_id"),
         )
 
         async def load() -> Thumbnail | None:
             from tgdrive.media.generated_thumbnails import preview_cache_dir
 
-            return await resolved_hooks.load_poster(
+            return await loader(
                 pool=context.runtime(request).pool,
                 channel_id=settings.storage_channel,
-                poster=poster,
+                **{field_name: sidecar},
                 directory=preview_cache_dir(settings.resolved_cache_dir),
                 authorize=authorize,
                 name=file_data["name"],
             )
 
         try:
-            image = await app.state.posters.get(
+            image = await cache.get(
                 key,
                 load,
                 load_scope=service.image_load_scope(request, file_data["id"], auth),
@@ -590,7 +582,7 @@ def build_file_delivery_router(
         except ThumbnailBusy:
             await authorize()
             return JSONResponse(
-                {"code": "POSTER_BUSY", "detail": "Poster temporarily unavailable"},
+                {"code": busy_code, "detail": busy_detail},
                 status_code=503,
                 headers={**headers, "Retry-After": "5"},
             )
@@ -601,6 +593,23 @@ def build_file_delivery_router(
         if _not_modified(request, image.etag):
             return Response(status_code=304, headers=headers)
         return Response(image.content, media_type="image/jpeg", headers=headers)
+
+    @router.get("/api/v1/poster")
+    async def file_poster(
+        request: Request,
+        path: Annotated[str, Query(min_length=1)],
+        auth: Annotated[str | None, Query(max_length=512)] = None,
+    ) -> Response:
+        return await _serve_sidecar_route(
+            request,
+            path,
+            auth,
+            field_name="poster",
+            cache=app.state.posters,
+            loader=resolved_hooks.load_poster,
+            busy_code="POSTER_BUSY",
+            busy_detail="Poster temporarily unavailable",
+        )
 
     @router.get("/api/v1/storyboard")
     async def file_storyboard(
@@ -608,76 +617,24 @@ def build_file_delivery_router(
         path: Annotated[str, Query(min_length=1)],
         auth: Annotated[str | None, Query(max_length=512)] = None,
     ) -> Response:
-        path, raw_data = await asyncio.to_thread(
-            service.authorized_file, request, path, auth
+        return await _serve_sidecar_route(
+            request,
+            path,
+            auth,
+            field_name="storyboard",
+            cache=app.state.storyboards,
+            loader=resolved_hooks.load_storyboard,
+            busy_code="STORYBOARD_BUSY",
+            busy_detail="Storyboard temporarily unavailable",
+            extra_headers=lambda sb: {
+                "X-Storyboard-Cols": str(sb["cols"]),
+                "X-Storyboard-Rows": str(sb["rows"]),
+                "X-Storyboard-Count": str(sb["count"]),
+                "X-Storyboard-Interval-Sec": str(sb["interval_sec"]),
+                "X-Storyboard-Tile-W": str(sb["tile_w"]),
+                "X-Storyboard-Tile-H": str(sb["tile_h"]),
+            },
         )
-        file_data = cast(dict[str, Any], raw_data)
-        headers = {"Cache-Control": "private, no-cache", "Vary": "Cookie"}
-
-        def storyboard_source(data: dict[str, Any]) -> object:
-            return stored_file_identity(data), data.get("storyboard")
-
-        authorize = service.file_access_check(
-            request, path, auth, file_data, source_identity=storyboard_source
-        )
-        request.scope[FILE_DELIVERY_CHECK] = authorize
-        storyboard = file_data.get("storyboard")
-        if storyboard is None:
-            await authorize()
-            return Response(status_code=204, headers=headers)
-        headers.update(
-            {
-                "X-Storyboard-Cols": str(storyboard["cols"]),
-                "X-Storyboard-Rows": str(storyboard["rows"]),
-                "X-Storyboard-Count": str(storyboard["count"]),
-                "X-Storyboard-Interval-Sec": str(storyboard["interval_sec"]),
-                "X-Storyboard-Tile-W": str(storyboard["tile_w"]),
-                "X-Storyboard-Tile-H": str(storyboard["tile_h"]),
-            }
-        )
-        key = (
-            settings.storage_channel,
-            storyboard["message_id"],
-            storyboard["size"],
-            storyboard["sha256"],
-            storyboard.get("document_id"),
-        )
-
-        async def load() -> Thumbnail | None:
-            from tgdrive.media.generated_thumbnails import preview_cache_dir
-
-            return await resolved_hooks.load_storyboard(
-                pool=context.runtime(request).pool,
-                channel_id=settings.storage_channel,
-                storyboard=storyboard,
-                directory=preview_cache_dir(settings.resolved_cache_dir),
-                authorize=authorize,
-                name=file_data["name"],
-            )
-
-        try:
-            image = await app.state.storyboards.get(
-                key,
-                load,
-                load_scope=service.image_load_scope(request, file_data["id"], auth),
-            )
-        except ThumbnailBusy:
-            await authorize()
-            return JSONResponse(
-                {
-                    "code": "STORYBOARD_BUSY",
-                    "detail": "Storyboard temporarily unavailable",
-                },
-                status_code=503,
-                headers={**headers, "Retry-After": "5"},
-            )
-        await authorize()
-        if image is None:
-            return Response(status_code=204, headers=headers)
-        headers["ETag"] = image.etag
-        if _not_modified(request, image.etag):
-            return Response(status_code=304, headers=headers)
-        return Response(image.content, media_type="image/jpeg", headers=headers)
 
     @router.get("/api/v1/media")
     async def file_media(

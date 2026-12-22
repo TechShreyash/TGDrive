@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from tests.support.app_fixtures import FakeRuntime, login, make_settings
 from tests.support.mongo_fixtures import new_store, register_test_backend
 from tgdrive.core.errors import TrashedItemError
+from tgdrive.media import rebuild_source as source_module
 from tgdrive.media import thumbnail_rebuild as module
 from tgdrive.media.generated_thumbnails import read, save
 from tgdrive.media.posters import poster_identity
@@ -41,10 +42,31 @@ async def rebuild(tmp_path):
     registry.close()
 
 
+def _install_fake_uploader(manager, monkeypatch):
+    next_id = 1000
+
+    async def upload_sidecar(kind: str, content: bytes, *, meta: dict | None = None):
+        nonlocal next_id
+        next_id += 1
+        record = {
+            "message_id": next_id,
+            "size": len(content),
+            "sha256": hashlib.sha256(content).hexdigest(),
+            "document_id": next_id * 10,
+            "nonce": "f" * 32,
+        }
+        if meta:
+            record.update(meta)
+        return record
+
+    monkeypatch.setattr(manager, "upload_sidecar", upload_sidecar)
+
+
 async def test_force_replaces_existing_covers_counts_skips_and_ignores_trash(
     rebuild, monkeypatch
 ):
     manager, store, _ = rebuild
+    _install_fake_uploader(manager, monkeypatch)
     folder = store.create_folder("/", "Nested")
     photo = store.add_file("/" + folder["id"], "photo.jpg", 2, 10)
     store.add_file("/", "notes.txt", 3, 10)
@@ -66,8 +88,16 @@ async def test_force_replaces_existing_covers_counts_skips_and_ignores_trash(
     assert manager.state["status"] == "completed"
     assert manager.state["total"] == manager.state["processed"] == 2
     assert manager.state["generated"] == manager.state["skipped"] == 1
-    assert read(manager.directory, manager.settings.storage_channel, 2) == COVER
-    assert store.get_file(store.resolve_id(photo["id"]))["message_id"] == 2
+    updated = store.get_file(store.resolve_id(photo["id"]))
+    assert updated["message_id"] == 2
+    assert (
+        read(
+            manager.directory,
+            manager.settings.storage_channel,
+            updated["thumbnail"]["message_id"],
+        )
+        == COVER
+    )
     assert json.loads(manager.path.read_text())["status"] == "completed"
     if os.name == "posix":
         assert manager.path.stat().st_mode & 0o077 == 0
@@ -123,8 +153,8 @@ async def test_sparse_reader_bounds_origin_work_and_reuses_hot_blocks(
         calls.append((start, length))
         return b"x" * length
 
-    monkeypatch.setattr(module, "read_range", fetch)
-    monkeypatch.setattr(module, "RATE", 10**12)
+    monkeypatch.setattr(source_module, "read_range", fetch)
+    monkeypatch.setattr(source_module, "RATE", 10**12)
     offset = 3 * 1024**3
     assert await source.read(offset, 16) == b"x" * 16
     assert await source.read(offset + 10, 16) == b"x" * 16
@@ -147,8 +177,8 @@ async def test_loopback_decoder_source_checks_token_and_exact_http_ranges(
     async def fetch(*args, **kwargs):
         return b"abcdef"
 
-    monkeypatch.setattr(module, "read_range", fetch)
-    monkeypatch.setattr(module, "RATE", 10**12)
+    monkeypatch.setattr(source_module, "read_range", fetch)
+    monkeypatch.setattr(source_module, "RATE", 10**12)
     source = module.RebuildSource(manager, item)
     url = await source.open()
     try:
@@ -177,6 +207,7 @@ async def test_native_rebuild_uses_selected_bytes_and_preserves_originals(
     if not shutil.which("ffmpeg"):
         pytest.skip("native decoder unavailable")
     manager, store, _ = rebuild
+    _install_fake_uploader(manager, monkeypatch)
     original = (
         png()
         if name.endswith("png")
@@ -193,14 +224,19 @@ async def test_native_rebuild_uses_selected_bytes_and_preserves_originals(
         calls.append((start, count))
         return original[start : start + count]
 
-    monkeypatch.setattr(module, "read_range", fetch)
-    monkeypatch.setattr(module, "RATE", 10**12)
+    monkeypatch.setattr(source_module, "read_range", fetch)
+    monkeypatch.setattr(source_module, "RATE", 10**12)
     await manager.start()
     assert manager.task is not None
     await manager.task
     assert manager.state["generated"] == 1, manager.snapshot()
     assert manager.state["failed"] == manager.state["skipped"] == 0
-    assert read(manager.directory, manager.settings.storage_channel, item["message_id"])
+    updated = store.get_file(store.resolve_id(item["id"]))
+    assert read(
+        manager.directory,
+        manager.settings.storage_channel,
+        updated["thumbnail"]["message_id"],
+    )
     assert sum(count for _, count in calls) < 4 * module.BLOCK
     assert original.startswith(b"\x89PNG" if name.endswith("png") else b"\x00")
     assert not list(manager.directory.glob(".repair-*.source"))
@@ -230,6 +266,7 @@ async def test_rebuild_prefers_verified_poster_and_retains_native_fallback(
     rebuild, monkeypatch, poster_result
 ):
     manager, store, _ = rebuild
+    _install_fake_uploader(manager, monkeypatch)
     poster = dict(
         message_id=21,
         size=len(COVER),
@@ -262,21 +299,19 @@ async def test_rebuild_prefers_verified_poster_and_retains_native_fallback(
     await manager.task
     assert manager.state["generated"] == 1 and manager.state["skipped"] == 0
     assert reads == [len(COVER)]
+    updated = store.get_file(store.resolve_id(item["id"]))
+    assert (
+        read(
+            manager.directory,
+            manager.settings.storage_channel,
+            updated["thumbnail"]["message_id"],
+        )
+        == COVER
+    )
     if poster_result == "valid":
         assert renders == [("cover.jpg", None)]
-        assert (
-            read(
-                manager.directory,
-                manager.settings.storage_channel,
-                20,
-                version=poster_identity(item),
-            )
-            == COVER
-        )
-        assert read(manager.directory, manager.settings.storage_channel, 20) is None
     else:
         assert renders[-1][0] == "large.mkv" and renders[-1][1]
-        assert read(manager.directory, manager.settings.storage_channel, 20) == COVER
     assert not list(manager.directory.glob(".repair-*.source"))
 
 
@@ -284,6 +319,7 @@ async def test_poster_retries_reuse_verified_bytes_and_keep_admission(
     rebuild, monkeypatch
 ):
     manager, store, _ = rebuild
+    _install_fake_uploader(manager, monkeypatch)
     poster = dict(
         message_id=21, size=len(COVER), sha256=hashlib.sha256(COVER).hexdigest()
     )
@@ -321,6 +357,7 @@ async def test_poster_retries_reuse_verified_bytes_and_keep_admission(
 
 async def test_poster_budget_and_identity_fail_before_publication(rebuild, monkeypatch):
     manager, store, _ = rebuild
+    _install_fake_uploader(manager, monkeypatch)
     poster = dict(
         message_id=21, size=len(COVER), sha256=hashlib.sha256(COVER).hexdigest()
     )
@@ -357,7 +394,7 @@ async def test_foreground_after_native_admission_defers_without_skipping(
     runtime.pool = SimpleNamespace(
         performance_snapshot=lambda: {"active": int(foreground)}
     )
-    monkeypatch.setattr(module, "RATE", 10**12)
+    monkeypatch.setattr(source_module, "RATE", 10**12)
     fetches = []
 
     async def fetch(pool, channel, data, start, count, authorize, *, background):
@@ -365,7 +402,8 @@ async def test_foreground_after_native_admission_defers_without_skipping(
         fetches.append((start, count))
         return payload[start : start + count]
 
-    monkeypatch.setattr(module, "read_range", fetch)
+    monkeypatch.setattr(source_module, "read_range", fetch)
+    _install_fake_uploader(manager, monkeypatch)
     generate = module.covers.generate
     attempts = 0
 
@@ -418,8 +456,11 @@ async def test_foreground_after_native_admission_defers_without_skipping(
         assert manager.state["generated"] == 1
         assert manager.state["processed"] == 1
         assert manager.state["source_bytes"] == len(payload)
+        updated = store.get_file(store.resolve_id(item["id"]))
         assert read(
-            manager.directory, manager.settings.storage_channel, item["message_id"]
+            manager.directory,
+            manager.settings.storage_channel,
+            updated["thumbnail"]["message_id"],
         )
     assert manager.state["skipped"] == manager.state["failed"] == 0
 
@@ -439,7 +480,7 @@ async def test_interrupted_source_read_does_not_refund_its_budget(rebuild, monke
         finally:
             cleaned.set()
 
-    monkeypatch.setattr(module, "read_range", fetch)
+    monkeypatch.setattr(source_module, "read_range", fetch)
     task = asyncio.create_task(source.read(0, 1))
     await asyncio.wait_for(started.wait(), 2)
     task.cancel()
@@ -464,7 +505,7 @@ async def test_pdf_deferral_closes_staging_before_wait_and_reuses_source(
     runtime.pool = SimpleNamespace(
         performance_snapshot=lambda: {"active": int(foreground)}
     )
-    monkeypatch.setattr(module, "RATE", 10**12)
+    monkeypatch.setattr(source_module, "RATE", 10**12)
     opened = []
     open_source = manager.staging._open_source
 
@@ -482,7 +523,7 @@ async def test_pdf_deferral_closes_staging_before_wait_and_reuses_source(
         foreground = start == 0
         return b"x" * count
 
-    monkeypatch.setattr(module, "read_range", fetch)
+    monkeypatch.setattr(source_module, "read_range", fetch)
 
     async def wait_turn():
         nonlocal foreground
@@ -538,14 +579,14 @@ async def test_retries_reuse_hot_blocks_identity_and_cumulative_budget(
     manager.drive_id = store.drive_id
     source = module.RebuildSource(manager, item)
     source.budget = 2 * module.BLOCK
-    monkeypatch.setattr(module, "RATE", 10**12)
+    monkeypatch.setattr(source_module, "RATE", 10**12)
     fetches = []
 
     async def fetch(pool, channel, data, start, count, authorize, *, background):
         fetches.append(start)
         return b"x" * count
 
-    monkeypatch.setattr(module, "read_range", fetch)
+    monkeypatch.setattr(source_module, "read_range", fetch)
     attempts = 0
 
     async def render(current):
@@ -683,6 +724,7 @@ async def test_restart_retains_progress_and_cursor_as_paused_without_autostart(
         return COVER
 
     monkeypatch.setattr(restored, "render_file", render)
+    _install_fake_uploader(restored, monkeypatch)
     resumed = await restored.resume()
     assert resumed["status"] == "running"
     assert restored.task is not None
@@ -749,6 +791,7 @@ async def test_mode_selection_missing_or_failed_vs_force(rebuild, monkeypatch):
         return COVER
 
     monkeypatch.setattr(manager, "render_file", render)
+    _install_fake_uploader(manager, monkeypatch)
     await manager.start(mode="missing_or_failed")
     assert manager.task is not None
     await manager.task
@@ -784,6 +827,7 @@ async def test_pause_and_resume_persists_cursor_and_full_failure_list(
         return None
 
     monkeypatch.setattr(manager, "render_file", render)
+    _install_fake_uploader(manager, monkeypatch)
     await manager.start(mode="force")
     await asyncio.wait_for(paused_event.wait(), 5)
     paused = await manager.pause()
@@ -794,6 +838,7 @@ async def test_pause_and_resume_persists_cursor_and_full_failure_list(
     assert paused["cursor"] is not None
 
     monkeypatch.setattr(manager, "render_file", lambda _source: asyncio.sleep(0, COVER))
+    _install_fake_uploader(manager, monkeypatch)
     await manager.resume()
     assert manager.task is not None
     await manager.task
@@ -905,3 +950,85 @@ def test_rebuild_state_preserves_last_snapshot_when_backing_is_unavailable(tmp_p
         module.write_state(path, {"status": "running"}, backing_capacity_dir=probe)
     assert path.read_bytes() == previous
     assert not list(path.parent.glob(".thumbnail-job-*"))
+
+
+async def test_failed_files_is_capped_and_tracks_omitted_count(rebuild):
+    manager, _, _ = rebuild
+    for i in range(module.MAX_FAILED_FILES + 25):
+        manager.issue(f"file_{i}.mp4", "generation_failed")
+    assert len(manager.state["failed_files"]) == module.MAX_FAILED_FILES
+    assert manager.state["failed_files_omitted"] == 25
+    assert manager.state["failed_files"][0]["name"] == "file_25.mp4"
+    assert manager.state["failed_files"][-1]["name"] == (
+        f"file_{module.MAX_FAILED_FILES + 24}.mp4"
+    )
+    assert len(manager.state["recent_issues"]) == 5
+
+
+async def test_short_video_storyboard_skip_does_not_record_issue(rebuild, monkeypatch):
+    manager, store, _ = rebuild
+    thumb_doc = dict(
+        message_id=60,
+        size=len(COVER),
+        sha256=hashlib.sha256(COVER).hexdigest(),
+        document_id=600,
+        nonce="a" * 32,
+    )
+    poster_doc = dict(
+        message_id=61,
+        size=len(COVER),
+        sha256=hashlib.sha256(COVER).hexdigest(),
+        document_id=601,
+        nonce="b" * 32,
+    )
+    store.add_file("/", "short.mp4", 15, 100, thumbnail=thumb_doc, poster=poster_doc)
+
+    async def render(source):
+        return {"storyboard_skipped": True}
+
+    monkeypatch.setattr(manager, "render_file", render)
+    await manager.start(mode="missing_or_failed")
+    assert manager.task is not None
+    await manager.task
+    assert manager.state["status"] == "completed"
+    assert manager.state["skipped"] == 1
+    assert manager.state["failed"] == 0
+    assert manager.state["failed_files"] == []
+
+
+async def test_upload_sidecar_none_records_upload_failed_without_local_fallback(
+    rebuild, monkeypatch
+):
+    manager, store, _ = rebuild
+    photo = store.add_file("/", "photo.jpg", 22, 100)
+
+    async def render(source):
+        return COVER
+
+    monkeypatch.setattr(manager, "render_file", render)
+    await manager.start(mode="missing_or_failed")
+    assert manager.task is not None
+    await manager.task
+    assert manager.state["thumbnails_generated"] == 0
+    assert manager.state["generated"] == 0
+    assert manager.state["skipped"] == 1
+    assert read(manager.directory, manager.settings.storage_channel, 22) is None
+    updated = store.get_file(store.resolve_id(photo["id"]))
+    assert updated.get("preview_failures") == {"thumbnail": "upload_failed"}
+    assert len(manager.state["failed_files"]) == 1
+
+
+async def test_pause_and_cancel_acquire_start_lock(rebuild):
+    manager, _, _ = rebuild
+    await manager.start_lock.acquire()
+    try:
+        pause_task = asyncio.create_task(manager.pause())
+        cancel_task = asyncio.create_task(manager.cancel())
+        await asyncio.sleep(0.05)
+        assert not pause_task.done()
+        assert not cancel_task.done()
+    finally:
+        manager.start_lock.release()
+    paused, cancelled = await asyncio.gather(pause_task, cancel_task)
+    assert paused["status"] == "idle"
+    assert cancelled["status"] == "idle"

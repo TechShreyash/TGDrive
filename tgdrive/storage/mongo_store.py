@@ -34,6 +34,7 @@ from tgdrive.storage.catalog_listings import (
 from tgdrive.storage.catalog_progress import CatalogProgressDomain
 from tgdrive.storage.catalog_session import CatalogSession
 from tgdrive.storage.catalog_shares import CatalogShareDomain
+from tgdrive.storage.catalog_tree import _UNSET as _PREVIEW_UNSET
 from tgdrive.storage.catalog_tree import CatalogTreeDomain
 from tgdrive.storage.mongo import MongoBackend
 from tgdrive.storage.portable_catalog import (
@@ -684,9 +685,19 @@ class MongoStore:
     def set_file_previews(
         self,
         path: str,
-        **kwargs: Any,
+        *,
+        thumbnail: dict[str, Any] | None = _PREVIEW_UNSET,
+        poster: dict[str, Any] | None = _PREVIEW_UNSET,
+        storyboard: dict[str, Any] | None = _PREVIEW_UNSET,
+        preview_failures: dict[str, str] | None = _PREVIEW_UNSET,
     ) -> dict[str, Any]:
-        return self._tree.set_file_previews(path, **kwargs)
+        return self._tree.set_file_previews(
+            path,
+            thumbnail=thumbnail,
+            poster=poster,
+            storyboard=storyboard,
+            preview_failures=preview_failures,
+        )
 
     def create_folder(self, parent_path: str, name: str) -> dict[str, Any]:
         return self._tree.create_folder(parent_path, name)

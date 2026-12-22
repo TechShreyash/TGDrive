@@ -210,3 +210,64 @@ def test_local_decoders_smoke_heic_svg_pdf_and_mkv(tmp_path: Path) -> None:
     )
     pdf_out = render(pdf, ".pdf")
     assert pdf_out.startswith(b"\xff\xd8\xff") and pdf_out.endswith(b"\xff\xd9")
+
+
+def test_thumbnail_route_verifies_thumb_doc_before_legacy_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hashlib
+
+    from fastapi.testclient import TestClient
+
+    from tests.support.app_fixtures import FakeRuntime, login, make_settings
+    from tests.support.mongo_fixtures import new_store, register_test_backend
+    from tgdrive.media.thumbnails import Thumbnail
+    from tgdrive.web.app import create_app
+
+    valid = _jpeg(b"valid-thumb")
+    tampered = _jpeg(b"tampered-bytes")
+    legacy = _jpeg(b"legacy-cover")
+    thumb_doc = {
+        "message_id": 77,
+        "size": len(valid),
+        "sha256": hashlib.sha256(valid).hexdigest(),
+        "document_id": 770,
+        "nonce": "a" * 32,
+    }
+    settings = make_settings(tmp_path)
+    store = new_store(tmp_path / "store.json")
+    item = store.add_file("/", "clip.mp4", 10, 1000, thumbnail=thumb_doc)
+    cache_dir = covers.preview_cache_dir(settings.resolved_cache_dir)
+    # Plant tampered bytes under thumb_doc message_id and valid bytes under legacy keys.
+    covers.save(cache_dir, settings.storage_channel, 77, tampered)
+    covers.save(cache_dir, settings.storage_channel, 10, legacy)
+    covers.save(
+        settings.resolved_cache_dir / "thumbnails",
+        settings.storage_channel,
+        10,
+        legacy,
+    )
+
+    calls: list[str] = []
+
+    async def fake_read_range(pool, channel_id, source, start, length, authorize, **kw):
+        calls.append(f"range:{source['message_id']}")
+        assert source["message_id"] == 77
+        return valid
+
+    async def fake_load_native(**kwargs):
+        calls.append("native")
+        return Thumbnail(legacy, "image/jpeg")
+
+    monkeypatch.setattr("tgdrive.media.file_range.read_range", fake_read_range)
+    monkeypatch.setattr("tgdrive.web.app.load_thumbnail", fake_load_native)
+    runtime = FakeRuntime(store)
+    register_test_backend(monkeypatch, settings, runtime.mongo)
+    app = create_app(settings, runtime=runtime)
+    with TestClient(app, base_url="https://testserver") as client:
+        login(client)
+        res = client.get("/api/v1/thumbnail", params={"path": "/" + item["id"]})
+        assert res.status_code == 200
+        assert res.content == valid
+        assert calls == ["range:77"]
+    store.close()

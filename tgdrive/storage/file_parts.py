@@ -92,7 +92,7 @@ def _validate_sidecar(
 
 
 def validate_storyboard_meta(value: dict[str, Any]) -> None:
-    """Validate Storyboard sprite-sheet grid layout metadata."""
+    """Validate Storyboard grid layout metadata."""
     cols, rows, count = value.get("cols"), value.get("rows"), value.get("count")
     tile_w, tile_h = value.get("tile_w"), value.get("tile_h")
     interval_sec = value.get("interval_sec")

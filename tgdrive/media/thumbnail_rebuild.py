@@ -6,17 +6,13 @@ import asyncio
 import copy
 import hashlib
 import json
-import re
 import secrets
 import time
-from collections import OrderedDict
 from contextlib import suppress
 from pathlib import Path
-from typing import Literal
-
-from aiohttp import web
 
 from tgdrive.core import encryption
+from tgdrive.core.concurrency import finish_owned, owned_worker
 from tgdrive.core.errors import (
     NotDirectoryError,
     NotFileError,
@@ -24,12 +20,22 @@ from tgdrive.core.errors import (
     TrashedItemError,
 )
 from tgdrive.media import generated_thumbnails as covers
-from tgdrive.media.file_range import read_range
 from tgdrive.media.media_cache import write_checked_atomic
 from tgdrive.media.media_reader import media_capacity_options
 from tgdrive.media.media_scheduler import media_priority
 from tgdrive.media.port import MediaUnavailableError
-from tgdrive.media.posters import load_poster, poster_identity
+from tgdrive.media.posters import poster_identity
+from tgdrive.media.rebuild_source import (
+    BLOCK,
+    PDF_BUDGET,
+    RATE,
+    SOURCE_BUDGET,
+    RebuildMode,
+    RebuildSource,
+    SourceDeferred,
+    SourceLimit,
+    file_identity,
+)
 from tgdrive.media.thumbnail_worker import (
     AUDIO_FORMATS,
     IMAGE_CODECS,
@@ -42,19 +48,25 @@ from tgdrive.media.thumbnails import ThumbnailBusy
 from tgdrive.storage import pacing
 from tgdrive.storage.file_parts import STORYBOARD_META_KEYS
 
-RebuildMode = Literal["missing_or_failed", "force"]
+__all__ = [
+    "BLOCK",
+    "MAX_FAILED_FILES",
+    "PDF_BUDGET",
+    "RATE",
+    "SOURCE_BUDGET",
+    "RebuildMode",
+    "RebuildSource",
+    "SourceDeferred",
+    "SourceLimit",
+    "ThumbnailRebuild",
+    "file_identity",
+    "write_state",
+]
+
 VALID_MODES = {"missing_or_failed", "force"}
 STATE_MAX_BYTES = 1024 * 1024
-
-BLOCK = 1024**2
-SOURCE_BUDGET = 64 * BLOCK
-PDF_BUDGET = 256 * BLOCK
-RATE = 2 * BLOCK
+MAX_FAILED_FILES = 500
 SUPPORTED = covers.SUPPORTED
-
-
-def file_identity(data):
-    return data["message_id"], data["size"], data.get("parts"), poster_identity(data)
 
 
 def write_state(
@@ -76,213 +88,6 @@ def write_state(
         outstanding_bytes=outstanding_bytes,
         prefix=".thumbnail-job-",
     )
-
-
-class SourceLimit(Exception):
-    pass
-
-
-class SourceDeferred(Exception):
-    pass
-
-
-class RebuildSource:
-    """Four hot blocks and a cumulative per-file read limit, including repeat reads."""
-
-    def __init__(
-        self,
-        owner,
-        data,
-        *,
-        mode: RebuildMode = "missing_or_failed",
-        need_thumb: bool = True,
-        need_poster: bool = False,
-        need_storyboard: bool = False,
-    ):
-        self.owner, self.data = owner, data
-        self.mode = mode
-        self.need_thumb = need_thumb
-        self.need_poster = need_poster
-        self.need_storyboard = need_storyboard
-        self.blocks = OrderedDict()
-        self.used = 0
-        self.admitted_bytes = 0
-        self.deferred = False
-        self.failure_reason = None
-        self.poster_loaded = False
-        self.poster_content = None
-        self.cover_version = None
-        self.budget = (
-            PDF_BUDGET if Path(data["name"]).suffix.lower() == ".pdf" else SOURCE_BUDGET
-        )
-        self.lock = asyncio.Lock()
-        self.token = secrets.token_urlsafe(32)
-        self.runner = None
-
-    async def authorize(self):
-        await pacing.background.wait()
-        store = self.owner.runtime().store
-        current = await asyncio.to_thread(store.get_file, "/" + self.data["id"])
-        if store.drive_id != self.owner.drive_id or file_identity(
-            current
-        ) != file_identity(self.data):
-            raise SourceLimit("File removed or changed")
-
-    async def read(self, start, count):
-        if start < 0 or count < 1 or start + count > self.data["size"]:
-            raise SourceLimit("Invalid source range")
-        output = bytearray()
-        async with self.lock:
-            await self.authorize()
-            while len(output) < count:
-                offset = start + len(output)
-                index = offset // BLOCK
-                if index not in self.blocks:
-                    length = min(BLOCK, self.data["size"] - index * BLOCK)
-                    if self.admitted_bytes + length > self.budget:
-                        raise SourceLimit("Source read budget reached")
-                    if self.owner.busy():
-                        self.deferred = True
-                        raise SourceDeferred
-                    # Interrupted reads still consume admission across retries.
-                    self.admitted_bytes += length
-                    began = time.monotonic()
-                    data = await read_range(
-                        self.owner.runtime().pool,
-                        self.owner.settings.storage_channel,
-                        self.data,
-                        index * BLOCK,
-                        length,
-                        self.authorize,
-                        background=True,
-                    )
-                    if len(data) != length:
-                        raise SourceLimit("Source ended early")
-                    self.used += len(data)
-                    self.owner.state["source_bytes"] += len(data)
-                    self.owner.state["current_bytes"] = self.used
-                    self.blocks[index] = data
-                    while len(self.blocks) > 4:
-                        self.blocks.popitem(last=False)
-                    await self.owner.persist_progress()
-                    await asyncio.sleep(
-                        max(0, length / RATE - (time.monotonic() - began))
-                    )
-                self.blocks.move_to_end(index)
-                block = self.blocks[index]
-                position = offset % BLOCK
-                output.extend(
-                    block[
-                        position : position
-                        + min(count - len(output), len(block) - position)
-                    ]
-                )
-        return bytes(output)
-
-    async def read_poster(self):
-        await self.authorize()
-        if self.poster_loaded:
-            return self.poster_content
-        poster = self.data.get("poster")
-        if poster is None:
-            return None
-        if self.admitted_bytes + poster["size"] > self.budget:
-            raise SourceLimit("Source read budget reached")
-        if self.owner.busy():
-            self.deferred = True
-            raise SourceDeferred
-        self.admitted_bytes += poster["size"]
-        self.poster_loaded = True
-        began = time.monotonic()
-        try:
-            image = await load_poster(
-                pool=self.owner.runtime().pool,
-                channel_id=self.owner.settings.storage_channel,
-                poster=poster,
-                directory=covers.preview_cache_dir(
-                    self.owner.settings.resolved_cache_dir
-                ),
-                authorize=self.authorize,
-                name=self.data["name"],
-            )
-        except ThumbnailBusy:
-            return None
-        if image is not None:
-            self.poster_content = image.content
-            self.used += len(image.content)
-            self.owner.state["source_bytes"] += len(image.content)
-            self.owner.state["current_bytes"] = self.used
-            await self.owner.persist_progress()
-            await asyncio.sleep(
-                max(0, len(image.content) / RATE - (time.monotonic() - began))
-            )
-        return self.poster_content
-
-    async def serve(self, request):
-        if request.path != "/" + self.token or request.method not in {"GET", "HEAD"}:
-            raise web.HTTPNotFound()
-        size = self.data["size"]
-        start, end, partial = 0, size - 1, False
-        if value := request.headers.get("Range"):
-            match = (
-                re.fullmatch(r"bytes=(\d+)-(\d*)", value) if len(value) < 128 else None
-            )
-            if not match:
-                raise web.HTTPRequestRangeNotSatisfiable()
-            start, raw_end = match.groups()
-            start, end = int(start), min(int(raw_end), end) if raw_end else end
-            partial = True
-        if not 0 <= start <= end < size:
-            raise web.HTTPRequestRangeNotSatisfiable()
-        try:
-            await self.authorize()
-        except SourceLimit as error:
-            self.failure_reason = str(error)
-            raise web.HTTPConflict() from None
-        headers = {
-            "Accept-Ranges": "bytes",
-            "Content-Length": str(end - start + 1),
-            "Content-Type": "application/octet-stream",
-        }
-        if partial:
-            headers["Content-Range"] = f"bytes {start}-{end}/{size}"
-        response = web.StreamResponse(status=206 if partial else 200, headers=headers)
-        await response.prepare(request)
-        if request.method == "HEAD":
-            return response
-        try:
-            while start <= end:
-                # Keep at most one chunk queued to the local decoder; its seeks
-                # close abandoned streams before another origin block is read.
-                data = await self.read(start, min(65536, end - start + 1))
-                await response.write(data)
-                start += len(data)
-                await asyncio.sleep(len(data) / RATE)
-            await response.write_eof()
-        except SourceLimit as error:
-            self.failure_reason = str(error)
-            response.force_close()
-        except ConnectionError, SourceDeferred, asyncio.CancelledError:
-            response.force_close()
-        return response
-
-    async def open(self):
-        app = web.Application(client_max_size=1024)
-        app.router.add_route("*", "/{tail:.*}", self.serve)
-        self.runner = web.AppRunner(
-            app, access_log=None, shutdown_timeout=0.1, handler_cancellation=True
-        )
-        await self.runner.setup()
-        site = web.TCPSite(self.runner, "127.0.0.1", 0)
-        await site.start()
-        addresses = self.runner.addresses
-        port = addresses[0][1]
-        return f"http://127.0.0.1:{port}/{self.token}"
-
-    async def close(self):
-        if self.runner is not None:
-            runner, self.runner = self.runner, None
-            await covers._owned_task(asyncio.create_task(runner.cleanup()))
 
 
 class ThumbnailRebuild:
@@ -312,6 +117,7 @@ class ThumbnailRebuild:
             "eta_seconds": None,
             "cursor": None,
             "failed_files": [],
+            "failed_files_omitted": 0,
             "recent_issues": [],
         }
         self.task: asyncio.Task[None] | None = None
@@ -367,7 +173,15 @@ class ThumbnailRebuild:
                 value.setdefault("elapsed_seconds", 0.0)
                 value.setdefault("eta_seconds", None)
                 value.setdefault("cursor", None)
-                value.setdefault("failed_files", list(value.get("recent_issues") or []))
+                failed = list(
+                    value.get("failed_files", value.get("recent_issues") or [])
+                )
+                omitted = int(value.get("failed_files_omitted") or 0)
+                if len(failed) > MAX_FAILED_FILES:
+                    omitted += len(failed) - MAX_FAILED_FILES
+                    failed = failed[-MAX_FAILED_FILES:]
+                value["failed_files"] = failed
+                value["failed_files_omitted"] = omitted
                 self.state = value
                 self._base_elapsed = float(self.state.get("elapsed_seconds") or 0.0)
                 self._run_started_mono = None
@@ -390,7 +204,7 @@ class ThumbnailRebuild:
 
     async def persist(self):
         try:
-            await covers._owned_disk_call(
+            await owned_worker(
                 write_state,
                 self.path,
                 self.snapshot(),
@@ -462,6 +276,7 @@ class ThumbnailRebuild:
             "eta_seconds": None,
             "cursor": None,
             "failed_files": [],
+            "failed_files_omitted": 0,
             "recent_issues": [],
         }
         self._base_elapsed = 0.0
@@ -500,25 +315,26 @@ class ThumbnailRebuild:
             return self.snapshot()
 
     async def pause(self):
-        if self.task is not None and not self.task.done():
-            self.pausing = True
-            self.task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self.task
-            if self.state["status"] == "running":
+        async with self.start_lock:
+            if self.task is not None and not self.task.done():
+                self.pausing = True
+                self.task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await self.task
+                if self.state["status"] == "running":
+                    self._refresh_timing()
+                    self._base_elapsed = float(self.state.get("elapsed_seconds") or 0.0)
+                    self._run_started_mono = None
+                    self.state.update(status="paused", phase="Paused")
+                    await self.persist()
+            elif self.state.get("status") == "running":
                 self._refresh_timing()
                 self._base_elapsed = float(self.state.get("elapsed_seconds") or 0.0)
                 self._run_started_mono = None
                 self.state.update(status="paused", phase="Paused")
                 await self.persist()
-        elif self.state.get("status") == "running":
-            self._refresh_timing()
-            self._base_elapsed = float(self.state.get("elapsed_seconds") or 0.0)
-            self._run_started_mono = None
-            self.state.update(status="paused", phase="Paused")
-            await self.persist()
-        self.pausing = False
-        return self.snapshot()
+            self.pausing = False
+            return self.snapshot()
 
     async def upload_sidecar(
         self, kind: str, content: bytes, *, meta: dict | None = None
@@ -539,14 +355,14 @@ class ThumbnailRebuild:
                     outstanding_bytes=self._outstanding_staging(),
                 )
             )
-            opened, interrupted = await covers._finish_owned(opening)
+            opened, interrupted = await finish_owned(opening)
             if opened is not None:
                 output, tmp_path = opened
             if interrupted:
                 raise asyncio.CancelledError
             assert output is not None and tmp_path is not None
-            await covers._owned_disk_call(output.write, content)
-            await covers._owned_disk_call(output.flush)
+            await owned_worker(output.write, content)
+            await owned_worker(output.flush)
             async with pool.lease(
                 allow_users=True,
                 prefer_premium=True,
@@ -587,9 +403,7 @@ class ThumbnailRebuild:
             return record
         finally:
             if output is not None:
-                await covers._owned_disk_call(
-                    self.staging._cleanup_source, output, tmp_path
-                )
+                await owned_worker(self.staging._cleanup_source, output, tmp_path)
 
     async def render_file(self, source):
         data = source.data
@@ -623,20 +437,19 @@ class ThumbnailRebuild:
         try:
             if is_video and source.need_poster:
                 result: dict = {}
-                if source.need_thumb or source.need_poster:
-                    url = await source.open()
-                    small, poster = await covers.generate_video_images(
-                        Path("remote"),
-                        data["name"],
-                        background=True,
-                        remote_url=url,
-                        source_size=data["size"],
-                    )
-                    await source.close()
-                    if source.need_thumb and small:
-                        result["thumbnail"] = small
-                    if source.need_poster and poster:
-                        result["poster"] = poster
+                url = await source.open()
+                small, poster = await covers.generate_video_images(
+                    Path("remote"),
+                    data["name"],
+                    background=True,
+                    remote_url=url,
+                    source_size=data["size"],
+                )
+                await source.close()
+                if source.need_thumb and small:
+                    result["thumbnail"] = small
+                if source.need_poster and poster:
+                    result["poster"] = poster
                 if source.need_storyboard:
                     result.update(await self._render_storyboard(source))
                 return result or None
@@ -668,9 +481,14 @@ class ThumbnailRebuild:
             if data["size"] > PDF_BUDGET:
                 raise SourceLimit("PDF exceeds 256 MiB rebuild limit")
             opening = asyncio.create_task(
-                asyncio.to_thread(self.staging._open_source, data["size"], 64 * BLOCK)
+                asyncio.to_thread(
+                    self.staging._open_source,
+                    data["size"],
+                    64 * BLOCK,
+                    outstanding_bytes=self._outstanding_staging(),
+                )
             )
-            opened, interrupted = await covers._finish_owned(opening)
+            opened, interrupted = await finish_owned(opening)
             if opened is not None:
                 output, temporary = opened
             if interrupted:
@@ -678,17 +496,15 @@ class ThumbnailRebuild:
             assert output is not None and temporary is not None
             for start in range(0, data["size"], BLOCK):
                 block = await source.read(start, min(BLOCK, data["size"] - start))
-                await covers._owned_disk_call(output.write, block)
-            await covers._owned_disk_call(output.flush)
+                await owned_worker(output.write, block)
+            await owned_worker(output.flush)
             return await covers.generate(temporary, "cover" + suffix, background=True)
         finally:
             try:
                 await source.close()
             finally:
                 if output is not None:
-                    await covers._owned_disk_call(
-                        self.staging._cleanup_source, output, temporary
-                    )
+                    await owned_worker(self.staging._cleanup_source, output, temporary)
 
     async def _render_storyboard(self, source) -> dict:
         data = source.data
@@ -700,9 +516,14 @@ class ThumbnailRebuild:
         output = temporary = None
         try:
             opening = asyncio.create_task(
-                asyncio.to_thread(self.staging._open_source, data["size"], 64 * BLOCK)
+                asyncio.to_thread(
+                    self.staging._open_source,
+                    data["size"],
+                    64 * BLOCK,
+                    outstanding_bytes=self._outstanding_staging(),
+                )
             )
-            opened, interrupted = await covers._finish_owned(opening)
+            opened, interrupted = await finish_owned(opening)
             if opened is not None:
                 output, temporary = opened
             if interrupted:
@@ -710,13 +531,15 @@ class ThumbnailRebuild:
             assert output is not None and temporary is not None
             for start in range(0, data["size"], BLOCK):
                 block = await source.read(start, min(BLOCK, data["size"] - start))
-                await covers._owned_disk_call(output.write, block)
-            await covers._owned_disk_call(output.flush)
+                await owned_worker(output.write, block)
+            await owned_worker(output.flush)
             status, sb_bytes, sb_meta = await covers.generate_storyboard(
                 temporary, data["name"]
             )
             if status == "ok" and sb_bytes and sb_meta:
                 return {"storyboard": sb_bytes, "storyboard_meta": sb_meta}
+            if status == "skipped":
+                return {"storyboard_skipped": True}
             if status == "failed":
                 return {"failures": {"storyboard": "generation_failed"}}
             return {}
@@ -724,9 +547,7 @@ class ThumbnailRebuild:
             return {"failures": {"storyboard": "source_limit"}}
         finally:
             if output is not None:
-                await covers._owned_disk_call(
-                    self.staging._cleanup_source, output, temporary
-                )
+                await owned_worker(self.staging._cleanup_source, output, temporary)
 
     def _needed_assets(self, data: dict, mode: str) -> tuple[bool, bool, bool]:
         suffix = Path(data["name"]).suffix.lower()
@@ -739,7 +560,9 @@ class ThumbnailRebuild:
             is_video and data.get("storyboard") is None,
         )
 
-    async def _store_assets(self, source, data: dict, rendered) -> tuple[int, int, int]:
+    async def _store_assets(
+        self, source, data: dict, rendered
+    ) -> tuple[int, int, int, dict[str, str]]:
         payload: dict = (
             {"thumbnail": rendered} if isinstance(rendered, bytes) else dict(rendered)
         )
@@ -748,72 +571,59 @@ class ThumbnailRebuild:
         capacity = media_capacity_options(pool)
         updates: dict = {}
         failures: dict[str, str] = dict(data.get("preview_failures") or {})
-        new_failures = payload.get("failures") or {}
+        new_failures: dict[str, str] = dict(payload.get("failures") or {})
         thumbs = posters = storyboards = 0
         old_ids = [data["message_id"]]
-        for kind, max_bytes in (
-            ("thumbnail", covers.MAX_BYTES),
-            ("poster", MAX_POSTER_BYTES),
-            ("storyboard", MAX_STORYBOARD_BYTES),
-        ):
-            content = payload.get(kind)
-            if not content:
-                if kind in new_failures:
-                    failures[kind] = new_failures[kind]
-                continue
-            meta = payload.get("storyboard_meta") if kind == "storyboard" else None
-            sidecar = await self.upload_sidecar(kind, content, meta=meta)
-            if sidecar is not None:
-                old = data.get(kind)
-                if isinstance(old, dict) and isinstance(old.get("message_id"), int):
-                    old_ids.append(old["message_id"])
-                updates[kind] = sidecar
-                failures.pop(kind, None)
-                await asyncio.to_thread(
-                    covers.save,
-                    self.directory,
-                    self.settings.storage_channel,
-                    sidecar["message_id"],
-                    content,
-                    maximum=max_bytes,
-                    **capacity,
-                )
-                if kind == "thumbnail":
-                    thumbs += 1
-                elif kind == "poster":
-                    posters += 1
+        try:
+            for kind, max_bytes in (
+                ("thumbnail", covers.MAX_BYTES),
+                ("poster", MAX_POSTER_BYTES),
+                ("storyboard", MAX_STORYBOARD_BYTES),
+            ):
+                content = payload.get(kind)
+                if not content:
+                    if kind in new_failures:
+                        failures[kind] = new_failures[kind]
+                    continue
+                meta = payload.get("storyboard_meta") if kind == "storyboard" else None
+                sidecar = await self.upload_sidecar(kind, content, meta=meta)
+                if sidecar is not None:
+                    old = data.get(kind)
+                    if isinstance(old, dict) and isinstance(old.get("message_id"), int):
+                        old_ids.append(old["message_id"])
+                    updates[kind] = sidecar
+                    failures.pop(kind, None)
+                    await asyncio.to_thread(
+                        covers.save,
+                        self.directory,
+                        self.settings.storage_channel,
+                        sidecar["message_id"],
+                        content,
+                        maximum=max_bytes,
+                        **capacity,
+                    )
+                    if kind == "thumbnail":
+                        thumbs += 1
+                    elif kind == "poster":
+                        posters += 1
+                    else:
+                        storyboards += 1
                 else:
-                    storyboards += 1
-            elif kind == "thumbnail":
-                await asyncio.to_thread(
-                    covers.save,
-                    self.directory,
-                    self.settings.storage_channel,
-                    data["message_id"],
-                    content,
-                    version=source.cover_version,
-                    **capacity,
+                    failures[kind] = "upload_failed"
+                    new_failures[kind] = "upload_failed"
+        finally:
+            if updates or new_failures:
+                setter = getattr(store, "set_file_previews", None)
+                if callable(setter):
+                    kwargs = {**updates}
+                    if new_failures or failures != (data.get("preview_failures") or {}):
+                        kwargs["preview_failures"] = failures or None
+                    await asyncio.to_thread(setter, "/" + data["id"], **kwargs)
+            for msg_id in old_ids:
+                await self.thumbnails.invalidate_file(
+                    self.settings.storage_channel, msg_id
                 )
-                stored = await asyncio.to_thread(
-                    covers.read,
-                    self.directory,
-                    self.settings.storage_channel,
-                    data["message_id"],
-                    version=source.cover_version,
-                )
-                if stored != content:
-                    raise SourceLimit("Thumbnail cache is full or unavailable")
-                thumbs += 1
-        if updates or new_failures:
-            setter = getattr(store, "set_file_previews", None)
-            if callable(setter):
-                kwargs = {**updates}
-                if new_failures or failures != (data.get("preview_failures") or {}):
-                    kwargs["preview_failures"] = failures or None
-                await asyncio.to_thread(setter, "/" + data["id"], **kwargs)
-        for msg_id in old_ids:
-            await self.thumbnails.invalidate_file(self.settings.storage_channel, msg_id)
-        return thumbs, posters, storyboards
+        return thumbs, posters, storyboards, new_failures
 
     async def render_when_runnable(self, source):
         remaining_seconds = 960.0
@@ -907,15 +717,33 @@ class ThumbnailRebuild:
                             rendered = await self.render_when_runnable(source)
                             await source.authorize()
                             if rendered:
-                                thumbs, posters, storyboards = await self._store_assets(
-                                    source, data, rendered
-                                )
+                                (
+                                    thumbs,
+                                    posters,
+                                    storyboards,
+                                    asset_failures,
+                                ) = await self._store_assets(source, data, rendered)
                                 asset_count = thumbs + posters + storyboards
                                 self.state["thumbnails_generated"] += thumbs
                                 self.state["posters_generated"] += posters
                                 self.state["storyboards_generated"] += storyboards
+                                sb_skipped = (
+                                    isinstance(rendered, dict)
+                                    and rendered.get("storyboard_skipped") is True
+                                )
                                 if asset_count > 0:
                                     self.state["generated"] += 1
+                                    if asset_failures:
+                                        summary = ", ".join(
+                                            f"{k}: {v}"
+                                            for k, v in sorted(asset_failures.items())
+                                        )
+                                        self.issue(
+                                            data["name"],
+                                            f"Partial preview failure ({summary})",
+                                        )
+                                elif sb_skipped and not asset_failures:
+                                    self.state["skipped"] += 1
                                 else:
                                     self.state["skipped"] += 1
                                     self.issue(
@@ -948,7 +776,6 @@ class ThumbnailRebuild:
                 status="completed",
                 phase="Finished",
                 current_name="",
-                eta_seconds=0.0,
                 finished_at=time.time(),
             )
         except asyncio.CancelledError:
@@ -985,41 +812,50 @@ class ThumbnailRebuild:
 
     def issue(self, name, reason):
         entry = {"name": name, "reason": reason}
-        self.state["failed_files"] = [*self.state.get("failed_files", []), entry]
+        failed = [*self.state.get("failed_files", []), entry]
+        if len(failed) > MAX_FAILED_FILES:
+            omitted = len(failed) - MAX_FAILED_FILES
+            failed = failed[-MAX_FAILED_FILES:]
+            self.state["failed_files_omitted"] = (
+                int(self.state.get("failed_files_omitted") or 0) + omitted
+            )
+        self.state["failed_files"] = failed
         self.state["recent_issues"] = [
             *self.state.get("recent_issues", []),
             entry,
         ][-5:]
 
     async def cancel(self):
-        if self.task is not None and not self.task.done():
-            self.task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self.task
-            if self.state["status"] == "running":
-                self._refresh_timing()
-                self._base_elapsed = float(self.state.get("elapsed_seconds") or 0.0)
-                self._run_started_mono = None
+        async with self.start_lock:
+            if self.task is not None and not self.task.done():
+                self.task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await self.task
+                if self.state["status"] == "running":
+                    self._refresh_timing()
+                    self._base_elapsed = float(self.state.get("elapsed_seconds") or 0.0)
+                    self._run_started_mono = None
+                    self.state.update(
+                        status="paused" if self.stopping else "cancelled",
+                        phase=(
+                            "Paused after server restart; resume to continue"
+                            if self.stopping
+                            else "Stopped"
+                        ),
+                        **({} if self.stopping else {"finished_at": time.time()}),
+                    )
+                    await self.persist()
+            elif (
+                self.state.get("status") in {"paused", "interrupted"}
+                and not self.stopping
+            ):
                 self.state.update(
-                    status="paused" if self.stopping else "cancelled",
-                    phase=(
-                        "Paused after server restart; resume to continue"
-                        if self.stopping
-                        else "Stopped"
-                    ),
-                    **({} if self.stopping else {"finished_at": time.time()}),
+                    status="cancelled",
+                    phase="Stopped",
+                    finished_at=time.time(),
                 )
                 await self.persist()
-        elif (
-            self.state.get("status") in {"paused", "interrupted"} and not self.stopping
-        ):
-            self.state.update(
-                status="cancelled",
-                phase="Stopped",
-                finished_at=time.time(),
-            )
-            await self.persist()
-        return self.snapshot()
+            return self.snapshot()
 
     async def close(self):
         self.stopping = True
