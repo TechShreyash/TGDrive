@@ -92,7 +92,6 @@ export class DeviceReceiptRunner {
     private readonly host: DeviceReceiptHost;
     private receiving = new Set<string>();
     private processing = new Set<string>();
-    private lastReceivingBatch: string | undefined;
     private completing = 0;
     private completionQueue: (() => void)[] = [];
     private deviceConcurrency = new DeviceUploadConcurrency();
@@ -150,16 +149,30 @@ export class DeviceReceiptRunner {
                         Date.now() >= (this.stagingRetries.get(item.key) || 0),
                 );
                 if (!eligible.length) break;
-                // Give each selection/folder a turn. A newly added folder can use the
-                // next free device slot without waiting behind an older folder's tail.
-                const batches = [...new Set(eligible.map(transferTaskId))];
-                const previous = batches.indexOf(this.lastReceivingBatch || "");
-                const nextBatch = batches[(previous + 1) % batches.length];
-                const item = eligible.find(
-                    (candidate) => transferTaskId(candidate) === nextBatch,
+                // Keep the active/oldest batch together (FIFO) until its queued
+                // device uploads are all admitted.
+                const active = items.find((item) =>
+                    this.receiving.has(item.key),
                 );
+                const activeBatch = active ? transferTaskId(active) : undefined;
+                const item =
+                    (activeBatch
+                        ? eligible.find(
+                              (candidate) =>
+                                  transferTaskId(candidate) === activeBatch,
+                          )
+                        : undefined) ??
+                    [...eligible].sort((a, b) => {
+                        const created = (candidate: Transfer) =>
+                            candidate.batchCreatedAt ??
+                            candidate.createdAt ??
+                            0;
+                        return (
+                            created(a) - created(b) ||
+                            transferTaskId(a).localeCompare(transferTaskId(b))
+                        );
+                    })[0];
                 if (!item) break;
-                this.lastReceivingBatch = transferTaskId(item);
                 this.stagingRetries.delete(item.key);
                 this.receiving.add(item.key);
                 this.processing.add(item.key);
@@ -196,17 +209,19 @@ export class DeviceReceiptRunner {
             return;
         }
         const previous = this.deviceConcurrency.limit;
+        const items = this.host.getItems();
+        const active = items.find((item) => this.receiving.has(item.key));
+        const activeBatch = active ? transferTaskId(active) : undefined;
         const hasBacklog =
             now >= this.admissionRetryAt &&
-            this.host
-                .getItems()
-                .some(
-                    (item) =>
-                        item.state === "queued" &&
-                        item.file &&
-                        !this.processing.has(item.key) &&
-                        now >= (this.stagingRetries.get(item.key) || 0),
-                );
+            items.some(
+                (item) =>
+                    item.state === "queued" &&
+                    item.file &&
+                    !this.processing.has(item.key) &&
+                    now >= (this.stagingRetries.get(item.key) || 0) &&
+                    (!activeBatch || transferTaskId(item) === activeBatch),
+            );
         this.deviceConcurrency.sample(now, hasBacklog);
         if (previous !== this.deviceConcurrency.limit) this.startNext();
     }

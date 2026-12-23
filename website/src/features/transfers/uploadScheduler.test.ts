@@ -344,7 +344,7 @@ describe("device upload scheduling", () => {
         }
     });
 
-    it("starts with two device slots and fills a cancelled slot immediately", async () => {
+    it("starts with one device slot and fills a cancelled slot immediately", async () => {
         let active = 0;
         let maximum = 0;
         const pending = new Map<string, () => void>();

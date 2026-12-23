@@ -3,6 +3,7 @@ import {
     createMemoryDeviceLocks,
     createTestTransferApi,
 } from "./transferTestLocks";
+import { folderBatch } from "./transferTestHarness";
 import { TransferManager } from "./transfers";
 import type { UploadChunkTransport } from "./uploadTransport";
 
@@ -103,13 +104,14 @@ async function runningUploads(count = 10, resumeFirstFile = false) {
     });
     managers.push(manager);
     const contents = new Uint8Array(FILE_SIZE);
-    manager.add(
-        Array.from(
-            { length: count },
-            (_, index) => new File([contents], `file-${index}.bin`),
-        ),
-        "/",
+    manager.addEntries(
+        Array.from({ length: count }, (_, index) => ({
+            file: new File([contents], `file-${index}.bin`),
+            destination: "/",
+        })),
         FILE_SIZE,
+        false,
+        folderBatch("Upload", "/"),
     );
     if (resumeFirstFile) {
         const first = manager.snapshot()[0];
@@ -173,21 +175,25 @@ afterEach(async () => {
 });
 
 describe("adaptive device scheduling integration", () => {
-    it("starts two requests and does not grow just because files remain queued", async () => {
+    it("starts one request and does not grow just because files remain queued", async () => {
         const upload = await runningUploads();
-        expect(upload.chunks.size).toBe(2);
-        expect(upload.started).toHaveLength(2);
+        expect(upload.chunks.size).toBe(1);
+        expect(upload.started).toHaveLength(1);
 
         await vi.advanceTimersByTimeAsync(90_000);
-        expect(upload.started).toHaveLength(2);
+        expect(upload.started).toHaveLength(1);
     });
 
-    it("probes three then four only while more streams improve aggregate byte throughput", async () => {
+    it("probes two, three then four within the active batch only while more streams improve aggregate byte throughput", async () => {
         const upload = await runningUploads();
-        await upload.flow(40, () => 64 * 1024);
+        await upload.flow(80, () => 64 * 1024);
 
+        expect(upload.observedConcurrency).toContain(2);
         expect(upload.observedConcurrency).toContain(3);
         expect(upload.observedConcurrency).toContain(4);
+        expect(upload.observedConcurrency.indexOf(2)).toBeLessThan(
+            upload.observedConcurrency.indexOf(3),
+        );
         expect(upload.observedConcurrency.indexOf(3)).toBeLessThan(
             upload.observedConcurrency.indexOf(4),
         );
@@ -200,21 +206,21 @@ describe("adaptive device scheduling integration", () => {
         const upload = await runningUploads();
         await upload.flow(30, (active) => Math.floor((128 * 1024) / active));
 
-        expect(upload.observedConcurrency).toContain(3);
-        expect(upload.observedConcurrency).not.toContain(4);
-        // An admission reduction leaves the three already-started requests alone.
-        expect(upload.chunks.size).toBe(3);
+        expect(upload.observedConcurrency).toContain(2);
+        expect(upload.observedConcurrency).not.toContain(3);
+        // An admission reduction leaves the two already-started requests alone.
+        expect(upload.chunks.size).toBe(2);
         expect(upload.aborted).toEqual([]);
         const first = [...upload.chunks.values()][0];
         if (!first) throw new Error("Expected chunk");
         first.succeed();
         await upload.flush();
-        expect(upload.chunks.size).toBe(2);
-        expect(upload.started).toHaveLength(3);
+        expect(upload.chunks.size).toBe(1);
+        expect(upload.started).toHaveLength(2);
         [...upload.chunks.values()][0]?.succeed();
         await upload.flush();
-        expect(upload.chunks.size).toBe(2);
-        expect(upload.started).toHaveLength(4);
+        expect(upload.chunks.size).toBe(1);
+        expect(upload.started).toHaveLength(3);
     });
 
     it("replaces a cancelled request without reducing the healthy device limit", async () => {
@@ -225,8 +231,8 @@ describe("adaptive device scheduling integration", () => {
         await upload.flush();
 
         expect(upload.manager.snapshot()[0]?.state).toBe("cancelled");
-        expect(upload.started).toHaveLength(3);
-        expect(upload.chunks.size).toBe(2);
+        expect(upload.started).toHaveLength(2);
+        expect(upload.chunks.size).toBe(1);
         expect(upload.aborted).toEqual([cancelled.name]);
         expect(
             [...upload.chunks.values()].every((chunk) => !chunk.signal.aborted),
@@ -237,6 +243,7 @@ describe("adaptive device scheduling integration", () => {
         "reduces new admissions after a %s error while leaving other requests running",
         async (failure) => {
             const upload = await runningUploads();
+            await upload.flow(12, () => 64 * 1024);
             const [failed, remaining] = [...upload.chunks.values()];
             if (!failed || !remaining) throw new Error("Expected two chunks");
             if (failure === "network")
@@ -271,8 +278,8 @@ describe("adaptive device scheduling integration", () => {
             state: "queued",
             phase: "Waiting for server space",
         });
-        expect(upload.started).toHaveLength(3);
-        expect(upload.chunks.size).toBe(2);
+        expect(upload.started).toHaveLength(2);
+        expect(upload.chunks.size).toBe(1);
         expect(upload.aborted).toEqual([]);
     });
 
@@ -288,17 +295,13 @@ describe("adaptive device scheduling integration", () => {
             state: "error",
             error: "Checksum runtime error",
         });
-        expect(upload.started).toEqual(["file-1.bin", "file-2.bin"]);
-        expect(upload.chunks.size).toBe(2);
+        expect(upload.started).toEqual(["file-1.bin"]);
+        expect(upload.chunks.size).toBe(1);
 
         upload.chunks.get("file-1.bin")!.succeed();
         await upload.flush();
-        expect(upload.chunks.size).toBe(2);
-        expect(upload.started).toEqual([
-            "file-1.bin",
-            "file-2.bin",
-            "file-3.bin",
-        ]);
+        expect(upload.chunks.size).toBe(1);
+        expect(upload.started).toEqual(["file-1.bin", "file-2.bin"]);
         expect(upload.aborted).toEqual([]);
     });
 
@@ -313,33 +316,33 @@ describe("adaptive device scheduling integration", () => {
         visibility.visibilityState = "hidden";
         await upload.flow(40, () => 64 * 1024);
         await vi.advanceTimersByTimeAsync(30_000);
-        expect(upload.started).toHaveLength(2);
+        expect(upload.started).toHaveLength(1);
         expect(upload.aborted).toEqual([]);
 
         visibility.visibilityState = "visible";
         await upload.flow(1, () => 64 * 1024);
-        expect(upload.started).toHaveLength(2);
+        expect(upload.started).toHaveLength(1);
 
-        // A new request still fills the healthy two-file limit, proving the hidden
+        // A new request still fills the healthy one-file limit, proving the hidden
         // no-progress interval did not count as a network stall and reduce it.
         [...upload.chunks.values()][0]?.succeed();
         await upload.flush();
-        expect(upload.chunks.size).toBe(2);
-        expect(upload.started).toHaveLength(3);
+        expect(upload.chunks.size).toBe(1);
+        expect(upload.started).toHaveLength(2);
         await upload.flow(3, () => 64 * 1024);
-        expect(upload.started).toHaveLength(3);
+        expect(upload.started).toHaveLength(2);
     });
 
     it("does not treat a fully sent body waiting for acknowledgement as a device stall", async () => {
         const upload = await runningUploads();
         for (const chunk of upload.chunks.values()) chunk.progress(FILE_SIZE);
         await vi.advanceTimersByTimeAsync(60_000);
-        expect(upload.started).toHaveLength(2);
+        expect(upload.started).toHaveLength(1);
         expect(upload.aborted).toEqual([]);
 
         [...upload.chunks.values()][0]?.succeed();
         await upload.flush();
-        expect(upload.chunks.size).toBe(2);
-        expect(upload.started).toHaveLength(3);
+        expect(upload.chunks.size).toBe(1);
+        expect(upload.started).toHaveLength(2);
     });
 });

@@ -262,10 +262,10 @@ describe("independent browser receiving and Telegram backlog", () => {
             );
             manager.setEnabled(true);
             await vi.advanceTimersByTimeAsync(0);
-            expect(handoffs).toHaveLength(2);
+            expect(handoffs).toHaveLength(1);
             expect(patched.length).toBeGreaterThan(handoffs.length);
             await vi.advanceTimersByTimeAsync(9999);
-            expect(handoffs).toHaveLength(2);
+            expect(handoffs).toHaveLength(1);
             await vi.advanceTimersByTimeAsync(1);
             expect(handoffs).toHaveLength(3);
         } finally {
@@ -366,7 +366,7 @@ describe("independent browser receiving and Telegram backlog", () => {
         }
     });
 
-    it("gives a newly added folder the next device slot before an older folder's backlog", async () => {
+    it("finishes the older folder batch before starting a newly added folder", async () => {
         const admitted: string[] = [];
         const patches = new Map<string, (response: Response) => void>();
         harness.fetch = vi.fn(
@@ -411,30 +411,29 @@ describe("independent browser receiving and Telegram backlog", () => {
                 }),
             );
         try {
-            manager.addEntries(
-                entries("old", 5),
-                10,
-                true,
-                folderBatch("Old", "/old"),
-            );
+            const oldBatch = folderBatch("Old", "/old");
+            oldBatch.folderUpload.created_at = 1_000;
+            const newBatch = folderBatch("New", "/new");
+            newBatch.folderUpload.created_at = 2_000;
+            manager.addEntries(entries("old", 5), 10, true, oldBatch);
             manager.setEnabled(true);
-            await vi.waitFor(() => expect(patches.size).toBe(2));
-            manager.addEntries(
-                entries("new", 2),
-                10,
-                true,
-                folderBatch("New", "/new"),
-            );
-            acknowledge("old0");
-            await vi.waitFor(() => expect(admitted).toHaveLength(3));
-            expect(admitted).toEqual(["old0", "old1", "new0"]);
-            await vi.waitFor(() => expect(patches.has("new0")).toBe(true));
-            acknowledge("new0");
-            await vi.waitFor(() => expect(admitted).toHaveLength(4));
-            expect(admitted[3]).toBe("old2");
-            acknowledge("old1");
-            await vi.waitFor(() => expect(admitted).toHaveLength(5));
-            expect(admitted[4]).toBe("new1");
+            await vi.waitFor(() => expect(patches.has("old0")).toBe(true));
+            manager.addEntries(entries("new", 2), 10, true, newBatch);
+            const seen: string[] = [];
+            for (const id of [
+                "old0",
+                "old1",
+                "old2",
+                "old3",
+                "old4",
+                "new0",
+                "new1",
+            ]) {
+                await vi.waitFor(() => expect(patches.has(id)).toBe(true));
+                seen.push(id);
+                expect(admitted).toEqual(seen);
+                if (id !== "new1") acknowledge(id);
+            }
         } finally {
             manager.setEnabled(false);
         }
@@ -542,53 +541,37 @@ describe("independent browser receiving and Telegram backlog", () => {
         }
     });
 
-    it("keeps sending around a slow file even when progress polling is unavailable", async () => {
+    it("completes uploads even when progress polling is unavailable", async () => {
         let receipts = 0;
         const completed: string[] = [];
-        let release!: () => void;
-        const slow = new Promise<void>((resolve) => {
-            release = resolve;
-        });
-        harness.fetch = vi.fn(
-            async (input: string, options: RequestInit = {}) => {
-                if (input === "/api/v1/jobs")
-                    return Response.json(
-                        { detail: "Progress unavailable" },
-                        { status: 503 },
-                    );
-                if (input === "/api/v1/uploads")
-                    return Response.json({
-                        id: "receipt-" + ++receipts,
-                        offset: 0,
-                        total_size: 4,
-                        chunk_size: 4,
-                        checksums: [],
-                    });
-                if (options.method === "HEAD")
-                    return new Response(null, {
-                        headers: { "Upload-Offset": "0", "Upload-Length": "4" },
-                    });
-                const id = input.split("/")[4] ?? "";
-                if (input.endsWith("/complete")) {
-                    completed.push(id);
-                    return Response.json({ id });
-                }
+        harness.fetch = vi.fn(async (input: string) => {
+            if (input === "/api/v1/jobs")
+                return Response.json(
+                    { detail: "Progress unavailable" },
+                    { status: 503 },
+                );
+            if (input === "/api/v1/uploads")
                 return Response.json({
-                    id,
+                    id: "receipt-" + ++receipts,
                     offset: 0,
                     total_size: 4,
                     chunk_size: 4,
                     checksums: [],
                 });
-            },
-        );
-        const manager = harness.manager(async (url) => {
-            if (url.endsWith("receipt-1")) await slow;
-            return new Response(null, {
-                status: 204,
-                headers: { "Upload-Offset": "4" },
-            });
+            const id = input.split("/")[4] ?? "";
+            if (input.endsWith("/complete")) {
+                completed.push(id);
+                return Response.json({ id });
+            }
+            throw new Error("Unexpected receipt check: " + input);
         });
+        const manager = harness.manager(
+            async () =>
+                new Response(null, {
+                    status: 204,
+                    headers: { "Upload-Offset": "4" },
+                }),
+        );
         try {
             manager.add(
                 Array.from(
@@ -599,19 +582,14 @@ describe("independent browser receiving and Telegram backlog", () => {
                 10,
             );
             manager.setEnabled(true);
-            await vi.waitFor(() => expect(completed).toHaveLength(6));
+            await vi.waitFor(() => expect(completed).toHaveLength(7));
             expect(receipts).toBe(7);
-            expect(manager.snapshot()[0]?.state).toBe("receiving");
             expect(
                 manager
                     .snapshot()
-                    .slice(1)
-                    .every((item) => item.jobId),
+                    .every((item) => Boolean(item.jobId) && !item.controller),
             ).toBe(true);
-            release();
-            await vi.waitFor(() => expect(completed).toHaveLength(7));
         } finally {
-            release();
             manager.setEnabled(false);
         }
     });
