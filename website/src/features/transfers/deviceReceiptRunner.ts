@@ -21,6 +21,8 @@ const TERMINAL_STATES = new Set<TransferState>([
     "cancelled",
     "error",
 ]);
+const scheduleGroup = (item: Transfer) =>
+    item.folderUpload?.id || item.scheduleGroupId || transferTaskId(item);
 
 export async function verifyReceivedChunks(
     file: File,
@@ -139,15 +141,15 @@ export class DeviceReceiptRunner {
 
     private activeBatchId(items: Transfer[]) {
         const active = items.find((item) => this.receiving.has(item.key));
-        return active ? transferTaskId(active) : undefined;
+        return active ? scheduleGroup(active) : undefined;
     }
 
     private focusedBatchId(items: Transfer[], eligible: Transfer[]) {
         const active = this.activeBatchId(items);
         if (active) {
-            // Keep adaptive concurrency and later batches inside this batch.
+            // Keep adaptive concurrency and later groups inside this group.
             return eligible.some(
-                (candidate) => transferTaskId(candidate) === active,
+                (candidate) => scheduleGroup(candidate) === active,
             )
                 ? active
                 : undefined;
@@ -156,9 +158,9 @@ export class DeviceReceiptRunner {
             (a, b) =>
                 (a.batchCreatedAt || a.createdAt || 0) -
                     (b.batchCreatedAt || b.createdAt || 0) ||
-                transferTaskId(a).localeCompare(transferTaskId(b)),
+                scheduleGroup(a).localeCompare(scheduleGroup(b)),
         )[0];
-        return next ? transferTaskId(next) : undefined;
+        return next ? scheduleGroup(next) : undefined;
     }
 
     startNext() {
@@ -178,7 +180,7 @@ export class DeviceReceiptRunner {
             const focusedBatch = this.focusedBatchId(items, eligible);
             for (const item of eligible) {
                 if (this.receiving.size >= this.deviceConcurrency.limit) break;
-                if (transferTaskId(item) !== focusedBatch) continue;
+                if (scheduleGroup(item) !== focusedBatch) continue;
                 this.stagingRetries.delete(item.key);
                 this.receiving.add(item.key);
                 this.processing.add(item.key);

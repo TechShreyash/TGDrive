@@ -20,7 +20,11 @@ interface PendingChunk {
 }
 
 /** Real manager scheduling with controllable browser byte events and responses. */
-async function runningUploads(count = 10, resumeFirstFile = false) {
+async function runningUploads(
+    count = 10,
+    resumeFirstFile = false,
+    loose = false,
+) {
     const chunks = new Map<string, PendingChunk>();
     const started: string[] = [];
     const aborted: string[] = [];
@@ -104,15 +108,18 @@ async function runningUploads(count = 10, resumeFirstFile = false) {
     });
     managers.push(manager);
     const contents = new Uint8Array(FILE_SIZE);
-    manager.addEntries(
-        Array.from({ length: count }, (_, index) => ({
-            file: new File([contents], `file-${index}.bin`),
-            destination: "/",
-        })),
-        FILE_SIZE,
-        false,
-        folderBatch("Upload", "/"),
+    const files = Array.from(
+        { length: count },
+        (_, index) => new File([contents], `file-${index}.bin`),
     );
+    if (loose) manager.add(files, "/", FILE_SIZE);
+    else
+        manager.addEntries(
+            files.map((file) => ({ file, destination: "/" })),
+            FILE_SIZE,
+            false,
+            folderBatch("Upload", "/"),
+        );
     if (resumeFirstFile) {
         const first = manager.snapshot()[0];
         if (first)
@@ -184,10 +191,38 @@ describe("adaptive device scheduling integration", () => {
         expect(upload.started).toHaveLength(1);
     });
 
-    it("probes two, three then four within the active batch only while more streams improve aggregate byte throughput", async () => {
+    it("probes two, three then four within the active folder only while more streams improve aggregate byte throughput", async () => {
         const upload = await runningUploads();
         await upload.flow(80, () => 64 * 1024);
 
+        expect(upload.observedConcurrency[0]).toBe(1);
+        expect(upload.observedConcurrency).toContain(2);
+        expect(upload.observedConcurrency).toContain(3);
+        expect(upload.observedConcurrency).toContain(4);
+        expect(upload.observedConcurrency.indexOf(2)).toBeLessThan(
+            upload.observedConcurrency.indexOf(3),
+        );
+        expect(upload.observedConcurrency.indexOf(3)).toBeLessThan(
+            upload.observedConcurrency.indexOf(4),
+        );
+        expect(Math.max(...upload.observedConcurrency)).toBe(4);
+        expect(upload.started).toHaveLength(4);
+        expect(upload.aborted).toEqual([]);
+    });
+
+    it("probes two, three then four within a loose multi-file selection without merging UI rows", async () => {
+        const upload = await runningUploads(6, false, true);
+        const snapshot = upload.manager.snapshot();
+        expect(snapshot.every((item) => !item.folderUpload)).toBe(true);
+        expect(new Set(snapshot.map((item) => item.batchId)).size).toBe(6);
+        expect(new Set(snapshot.map((item) => item.scheduleGroupId)).size).toBe(
+            1,
+        );
+        expect(upload.chunks.size).toBe(1);
+
+        await upload.flow(80, () => 64 * 1024);
+
+        expect(upload.observedConcurrency[0]).toBe(1);
         expect(upload.observedConcurrency).toContain(2);
         expect(upload.observedConcurrency).toContain(3);
         expect(upload.observedConcurrency).toContain(4);
@@ -395,6 +430,32 @@ describe("adaptive device scheduling integration", () => {
             "file-1.bin",
             "file-2.bin",
             "file-3.bin",
+            "later.bin",
+        ]);
+        expect(upload.aborted).toEqual([]);
+    });
+
+    it("waits for a second loose selection until the first selection's payloads finish", async () => {
+        const upload = await runningUploads(2, false, true);
+        upload.manager.add(
+            [new File([new Uint8Array(FILE_SIZE)], "later.bin")],
+            "/",
+            FILE_SIZE,
+        );
+
+        await upload.flow(12, () => 64 * 1024);
+        expect(upload.started).toEqual(["file-0.bin", "file-1.bin"]);
+
+        upload.chunks.get("file-0.bin")!.succeed();
+        await upload.flush();
+        expect(upload.started).toEqual(["file-0.bin", "file-1.bin"]);
+        expect(upload.chunks.has("file-1.bin")).toBe(true);
+
+        upload.chunks.get("file-1.bin")!.succeed();
+        await upload.flush();
+        expect(upload.started).toEqual([
+            "file-0.bin",
+            "file-1.bin",
             "later.bin",
         ]);
         expect(upload.aborted).toEqual([]);

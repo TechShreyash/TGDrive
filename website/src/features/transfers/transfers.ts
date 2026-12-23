@@ -76,6 +76,7 @@ export interface Transfer {
     relativePath?: string;
     folderUpload?: FolderUploadMetadata;
     batchId?: string;
+    scheduleGroupId?: string;
     batchName?: string;
     batchCreatedAt?: number;
     state: TransferState;
@@ -477,6 +478,7 @@ export class TransferManager {
         if (!accepted.length) return rejected;
         const folder = batch?.folderUpload;
         const createdAt = folder ? folder.created_at * 1000 : Date.now();
+        const scheduleGroupId = folder?.id || crypto.randomUUID();
         for (const { file, destination, relativePath } of accepted) {
             const key = crypto.randomUUID();
             this.items.push({
@@ -484,6 +486,7 @@ export class TransferManager {
                 initiatedHere: true,
                 createdAt: Date.now(),
                 batchId: folder?.id || key,
+                scheduleGroupId,
                 batchName: folder?.name || file.name,
                 batchCreatedAt: createdAt,
                 relativePath,
