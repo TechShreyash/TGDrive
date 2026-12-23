@@ -285,14 +285,14 @@ function batchCreatedAt(batch: TransferBatch): number {
 export function compareBatchCreatedAt(
     a: TransferBatch,
     b: TransferBatch,
-    newestFirst: boolean,
+    oldestFirst: boolean,
 ): number {
     const left = batchCreatedAt(a);
     const right = batchCreatedAt(b);
     if (!left || !right) {
         if (left !== right) return left ? -1 : 1;
     } else if (left !== right) {
-        return newestFirst ? right - left : left - right;
+        return oldestFirst ? left - right : right - left;
     }
     return a.id.localeCompare(b.id);
 }
@@ -316,7 +316,7 @@ export function summarizeBatches(
             const aActive = ["running", "queued"].includes(batchCategory(a));
             const bActive = ["running", "queued"].includes(batchCategory(b));
             if (aActive !== bActive) return aActive ? -1 : 1;
-            return compareBatchCreatedAt(a, b, !aActive);
+            return compareBatchCreatedAt(a, b, aActive);
         });
 }
 

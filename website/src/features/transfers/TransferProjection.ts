@@ -473,14 +473,20 @@ export function projectCollapsedSummary(
     const activeStages = batches.map((batch) =>
         batch.items.filter(isActiveTransferStage),
     );
-    const uploading = activeStages.filter((items) =>
-        items.some((item) => !isWaitingStage(item)),
-    ).length;
+    const uploading = batches.filter((batch, index) => {
+        const stages = activeStages[index] ?? [];
+        return (
+            stages.some((item) => !isWaitingStage(item)) ||
+            (batchCategory(batch) === "running" &&
+                stages.length === 0 &&
+                batch.queued > 0)
+        );
+    }).length;
     const waiting = activeStages.filter(
         (items) => items.length > 0 && items.every(isWaitingStage),
     ).length;
     const queued = batches.filter(
-        (batch) => !batch.active && batch.queued > 0,
+        (batch) => batchCategory(batch) === "queued",
     ).length;
     const attention = batches.filter(
         (batch) => batch.failed || batch.awaiting || batch.cleanup,
@@ -734,46 +740,45 @@ export function projectBatch(
         isTransferActive(item) &&
         item.state !== "awaiting_file" &&
         (!deviceStage || needsDeviceUpload(item));
-    const activeCount = batch.items.filter(activeFile).length;
-    const receivedCount = batch.items.filter((item) =>
-        isReceivedInDeviceStage(item, deviceStage),
-    ).length;
+    const filterFor = (item: Transfer) => {
+        if (activeFile(item)) return "active";
+        if (
+            botCleanupPending(item) ||
+            item.state === "error" ||
+            item.state === "awaiting_file"
+        )
+            return "attention";
+        if (item.state === "cancelled") return "cancelled";
+        if (
+            deviceStage
+                ? isReceivedInDeviceStage(item, deviceStage)
+                : item.state === "completed"
+        )
+            return "completed";
+        return "attention";
+    };
+    const counts = { active: 0, attention: 0, completed: 0, cancelled: 0 };
+    for (const item of batch.items) counts[filterFor(item)]++;
     const mixedStatuses =
-        [
-            activeCount,
-            batch.failed + batch.awaiting + batch.cleanup,
-            deviceStage ? receivedCount : batch.completed,
-            batch.cancelled,
-        ].filter((count) => count > 0).length > 1;
+        Object.values(counts).filter((count) => count > 0).length > 1;
     const filtered = batch.items.filter(
         (item) =>
-            !mixedStatuses ||
-            filter === "all" ||
-            (filter === "active" && activeFile(item)) ||
-            (filter === "attention" &&
-                (botCleanupPending(item) ||
-                    item.state === "error" ||
-                    item.state === "awaiting_file")) ||
-            (filter === "completed" &&
-                (deviceStage
-                    ? isReceivedInDeviceStage(item, deviceStage)
-                    : item.state === "completed")) ||
-            (filter === "cancelled" && item.state === "cancelled"),
+            !mixedStatuses || filter === "all" || filterFor(item) === filter,
     );
     const filters = [
         { key: "all", label: "All", count: batch.count },
-        { key: "active", label: "Active", count: activeCount },
+        { key: "active", label: "Active", count: counts.active },
         {
             key: "attention",
             label: "Needs Attention",
-            count: batch.failed + batch.awaiting + batch.cleanup,
+            count: counts.attention,
         },
         {
             key: "completed",
             label: deviceStage ? "Received" : "Done",
-            count: deviceStage ? receivedCount : batch.completed,
+            count: counts.completed,
         },
-        { key: "cancelled", label: "Cancelled", count: batch.cancelled },
+        { key: "cancelled", label: "Cancelled", count: counts.cancelled },
     ].filter(
         (entry) =>
             entry.key === "all" || entry.count > 0 || entry.key === filter,
@@ -839,7 +844,7 @@ export function projectPanelGroups(
             const oldestFirst =
                 category.key === "running" || category.key === "queued";
             groupedBatches.sort((a, b) =>
-                compareBatchCreatedAt(a, b, !oldestFirst),
+                compareBatchCreatedAt(a, b, oldestFirst),
             );
             return {
                 ...category,

@@ -33,6 +33,13 @@ function transfer(overrides: Partial<Transfer> = {}): Transfer {
     };
 }
 
+const folderUpload = {
+    id: "folder",
+    name: "Pictures",
+    root_path: "/Pictures",
+    created_at: 1,
+};
+
 describe("TransferProjection", () => {
     it("labels device upload stages with unified Uploading from device wording", () => {
         const receiving = transfer({
@@ -253,12 +260,6 @@ describe("TransferProjection", () => {
     });
 
     it("keeps device-stage folder filters mutually exclusive for failed Durable Jobs", () => {
-        const folderUpload = {
-            id: "folder",
-            name: "Pictures",
-            root_path: "/Pictures",
-            created_at: 1,
-        };
         const items = [
             transfer({
                 key: "received-done",
@@ -330,13 +331,47 @@ describe("TransferProjection", () => {
         ).toBe(false);
     });
 
+    it("keeps cleanup-pending rows out of Received so folder filter counts sum to total", () => {
+        const items = [
+            transfer({
+                key: "cleanup",
+                state: "completed",
+                jobId: "job-cleanup",
+                botIntakeCleanupPending: true,
+                batchId: "folder",
+                folderUpload,
+                relativePath: "Pictures/cleanup.jpg",
+            }),
+            transfer({
+                key: "done",
+                state: "completed",
+                jobId: "job-done",
+                batchId: "folder",
+                folderUpload,
+                relativePath: "Pictures/done.jpg",
+            }),
+        ].map((item) => ({ ...item, initiatedHere: true }));
+        const batch = summarizeBatches(items, 10000)[0];
+        if (!batch) throw new Error("Expected batch");
+        const view = projectBatch(batch, true, "all", false);
+        expect(
+            Object.fromEntries(
+                view.filters.map((entry) => [entry.key, entry.count]),
+            ),
+        ).toEqual({ all: 2, attention: 1, completed: 1 });
+        expect(
+            projectBatch(batch, true, "attention", false).filtered.map(
+                (item) => item.key,
+            ),
+        ).toEqual(["cleanup"]);
+        expect(
+            projectBatch(batch, true, "completed", false).filtered.map(
+                (item) => item.key,
+            ),
+        ).toEqual(["done"]);
+    });
+
     it("shows failed Durable Jobs in collapsed folder summaries while device uploads run", () => {
-        const folderUpload = {
-            id: "folder",
-            name: "Pictures",
-            root_path: "/Pictures",
-            created_at: 1,
-        };
         const items = [
             transfer({
                 key: "failed",

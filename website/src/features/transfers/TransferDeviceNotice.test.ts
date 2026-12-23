@@ -60,7 +60,11 @@ function renderCollapsedSummary(items: Transfer[]) {
     );
 }
 
-function renderExpandedBatches(items: Transfer[], noticeBatch?: string) {
+function renderBatches(
+    items: Transfer[],
+    noticeBatch?: string,
+    expanded = true,
+) {
     const batches = summarizeBatches(items, 10000);
     const deviceUploadsPending = batches.some((batch) => batch.device.pending);
     return renderToStaticMarkup(
@@ -79,7 +83,7 @@ function renderExpandedBatches(items: Transfer[], noticeBatch?: string) {
                               }
                             : undefined,
                     deviceUploadsPending,
-                    expanded: true,
+                    expanded,
                     onToggleExpanded: () => {},
                     now: 10000,
                     run: () => {},
@@ -257,7 +261,7 @@ describe("visible device receipt feedback", () => {
     });
 
     it("keeps dismissible resume feedback inside its originating folder", () => {
-        const html = renderExpandedBatches(
+        const html = renderBatches(
             [
                 local({
                     key: "jee-file",
@@ -348,7 +352,7 @@ describe("visible device receipt feedback", () => {
                 rate: 20,
             },
         });
-        const pending = renderExpandedBatches([accepted, sending]);
+        const pending = renderBatches([accepted, sending]);
         expect(pending).toContain('class="transfer-phase">Received');
         expect(pending).toContain("40 / 100 B");
         expect(pending).toContain("20 B/s");
@@ -356,7 +360,7 @@ describe("visible device receipt feedback", () => {
         expect(pending).not.toContain("25 / 100 B");
         expect(pending).not.toContain("10 B/s");
 
-        const complete = renderExpandedBatches([
+        const complete = renderBatches([
             accepted,
             {
                 ...sending,
@@ -406,7 +410,7 @@ describe("visible device receipt feedback", () => {
                 rate: 20,
             },
         });
-        const pending = renderExpandedBatches([first, second]);
+        const pending = renderBatches([first, second]);
         expect(pending.match(/data-stage="device"/g)).toHaveLength(2);
         expect(pending.match(/<progress/g)).toHaveLength(2);
         expect(pending).toContain(
@@ -419,7 +423,7 @@ describe("visible device receipt feedback", () => {
         expect(pending).not.toContain("10 B/s");
         expect(pending).not.toContain("0 of 1");
 
-        const complete = renderExpandedBatches([
+        const complete = renderBatches([
             first,
             {
                 ...second,
@@ -456,13 +460,13 @@ describe("visible device receipt feedback", () => {
             serverObservedAt: 9000,
         });
         const pending = local({ key: "pending", batchId: "device" });
-        const html = renderExpandedBatches([server, pending]);
+        const html = renderBatches([server, pending]);
         expect(html).toContain('class="transfer-phase">Received');
         expect(html).not.toContain("Telegram");
         expect(html).not.toContain("25 / 100 B");
         expect(html).not.toContain("10 B/s");
 
-        const complete = renderExpandedBatches([server]);
+        const complete = renderBatches([server]);
         expect(complete).toContain("Uploading to Telegram");
         expect(complete).toContain("25 / 100 B");
         expect(complete).toContain("10 B/s");
@@ -749,7 +753,7 @@ describe("visible device receipt feedback", () => {
     });
 
     it("keeps failed Durable Jobs out of Received while showing collapsed folder failures", () => {
-        const html = renderExpandedBatches([
+        const items = [
             local({
                 key: "failed",
                 name: "Failed.jpg",
@@ -768,12 +772,14 @@ describe("visible device receipt feedback", () => {
                 phase: "Uploading from device",
                 current: 20,
             }),
-        ]);
+        ];
+        const html = renderBatches(items);
         expect(html).toContain("1 failed");
         expect(html).toContain("Retry Failed");
         expect(html).toContain('data-filter="attention"');
         expect(html).not.toContain('data-filter="completed"');
         expect(html).not.toContain('class="transfer-phase">Received');
+        expect(renderBatches(items, undefined, false)).toContain("1 failed");
     });
 
     it("renders running batches oldest-first", () => {
@@ -817,6 +823,9 @@ describe("visible device receipt feedback", () => {
         const html = render([folder, queued], false);
         expect(html).toContain("1 upload in progress");
         expect(html).not.toContain("waiting");
+        const collapsed = renderCollapsedSummary([folder, queued]);
+        expect(collapsed).toContain("1 uploading");
+        expect(collapsed).not.toContain("queued");
     });
 
     it("renders files from one ordinary selection as separate tasks", () => {
