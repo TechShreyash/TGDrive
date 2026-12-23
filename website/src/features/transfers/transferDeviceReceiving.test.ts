@@ -53,13 +53,14 @@ describe("independent browser receiving and Telegram backlog", () => {
                 }),
         );
         try {
-            manager.add(
-                Array.from(
-                    { length: 6 },
-                    (_, i) => new File(["data"], "file-" + i),
-                ),
-                "/",
+            manager.addEntries(
+                Array.from({ length: 6 }, (_, i) => ({
+                    file: new File(["data"], "file-" + i),
+                    destination: "/",
+                })),
                 10,
+                false,
+                folderBatch("Files", "/"),
             );
             manager.setEnabled(true);
             await vi.waitFor(() => expect(handoffs).toHaveLength(6));
@@ -319,13 +320,14 @@ describe("independent browser receiving and Telegram backlog", () => {
             });
         });
         try {
-            manager.add(
-                Array.from(
-                    { length: 7 },
-                    (_, i) => new File(["data"], "file-" + i),
-                ),
-                "/",
+            manager.addEntries(
+                Array.from({ length: 7 }, (_, i) => ({
+                    file: new File(["data"], "file-" + i),
+                    destination: "/",
+                })),
                 10,
+                false,
+                folderBatch("Files", "/"),
             );
             manager.setEnabled(true);
             await vi.waitFor(() => expect(patched).toHaveLength(7));
@@ -343,16 +345,19 @@ describe("independent browser receiving and Telegram backlog", () => {
             await manager.cancel(cancelled.key);
             expect(cancelled.state).toBe("cancelled");
             // Release each admitted handoff; queued cancellations must never enter it.
-            for (const id of [
-                "file-0",
-                "file-1",
-                "file-2",
-                "file-3",
-                "file-5",
-                "file-6",
-            ]) {
-                await vi.waitFor(() => expect(finishers.has(id)).toBe(true));
-                finishers.get(id)!(Response.json({ id }));
+            const released = new Set<string>();
+            for (let remaining = 6; remaining > 0; remaining--) {
+                await vi.waitFor(() =>
+                    expect(
+                        [...finishers.keys()].some((key) => !released.has(key)),
+                    ).toBe(true),
+                );
+                const [id, finish] = [...finishers].find(
+                    ([key]) => !released.has(key),
+                )!;
+                released.add(id);
+                expect(id).not.toBe("file-4");
+                finish(Response.json({ id }));
             }
             await vi.waitFor(() =>
                 expect(
@@ -517,16 +522,20 @@ describe("independent browser receiving and Telegram backlog", () => {
         );
         const manager = managerForTest();
         try {
-            manager.add(
+            manager.addEntries(
                 [
-                    ...Array.from(
-                        { length: 4 },
-                        (_, i) => new File(["large-data"], "large-" + i),
-                    ),
-                    new File(["data"], "small"),
+                    ...Array.from({ length: 4 }, (_, i) => ({
+                        file: new File(["large-data"], "large-" + i),
+                        destination: "/",
+                    })),
+                    {
+                        file: new File(["data"], "small"),
+                        destination: "/",
+                    },
                 ],
-                "/",
                 100,
+                false,
+                folderBatch("Files", "/"),
             );
             manager.setEnabled(true);
             await vi.waitFor(() => expect(complete).toEqual(["small"]));

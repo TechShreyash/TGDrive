@@ -124,11 +124,8 @@ describe("device upload scheduling", () => {
                 10,
             );
             if (stage === "head")
-                for (const [index, item] of manager
-                    .snapshot()
-                    .slice(0, BROWSER_RECEIVE_INITIAL_CONCURRENCY)
-                    .entries())
-                    item.uploadId = "resumed-" + index;
+                for (const item of manager.snapshot())
+                    item.uploadId = "resumed-" + item.name;
             const initialCreations =
                 stage === "head" ? 0 : BROWSER_RECEIVE_INITIAL_CONCURRENCY;
             try {
@@ -330,10 +327,9 @@ describe("device upload scheduling", () => {
                 [...attempts.values()].filter((count) => count > 1),
             ).toHaveLength(0);
             await vi.advanceTimersByTimeAsync(1);
-            expect([...attempts.values()]).toEqual([
-                ...Array(BROWSER_RECEIVE_CONCURRENCY).fill(2),
-                1,
-            ]);
+            expect(attempts.get("small.bin")).toBe(1);
+            for (const [name, count] of attempts)
+                expect(count, name).toBe(name === "small.bin" ? 1 : 2);
             expect(
                 manager.snapshot().every((item) => Boolean(item.jobId)),
             ).toBe(true);
@@ -400,7 +396,11 @@ describe("device upload scheduling", () => {
             expect(active).toBe(BROWSER_RECEIVE_INITIAL_CONCURRENCY),
         );
         expect(started).toHaveLength(BROWSER_RECEIVE_INITIAL_CONCURRENCY);
-        await manager.cancel(manager.snapshot()[0]?.key ?? "");
+        const running = manager
+            .snapshot()
+            .find((item) => item.state === "receiving");
+        if (!running) throw new Error("Expected receiving item");
+        await manager.cancel(running.key);
         await vi.waitFor(() =>
             expect(started).toHaveLength(
                 BROWSER_RECEIVE_INITIAL_CONCURRENCY + 1,
@@ -408,7 +408,7 @@ describe("device upload scheduling", () => {
         );
         expect(active).toBe(BROWSER_RECEIVE_INITIAL_CONCURRENCY);
         expect(maximum).toBe(BROWSER_RECEIVE_INITIAL_CONCURRENCY);
-        expect(manager.snapshot()[0]?.state).toBe("cancelled");
+        expect(running.state).toBe("cancelled");
         for (const finish of Array.from(pending.values())) finish();
         await vi.waitFor(() =>
             expect(
@@ -565,7 +565,9 @@ describe("upload responsiveness", () => {
         firstChunk.resolve(received(4));
         await vi.advanceTimersByTimeAsync(0);
         expect(sent).toBe(BROWSER_RECEIVE_INITIAL_CONCURRENCY + 1);
-        expect(manager.snapshot()[0]?.current).toBe(4);
+        expect(manager.snapshot().some((item) => item.current === 4)).toBe(
+            true,
+        );
         expect(scans).not.toHaveBeenCalled();
         expect(writes).toHaveBeenCalledOnce();
         const stored = JSON.parse(writes.mock.calls[0]?.[1] ?? "null");

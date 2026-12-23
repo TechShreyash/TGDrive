@@ -300,11 +300,13 @@ Visitor steps and deployment limits live in [public demo mode](configuration.md#
 
 Browser receiving and Telegram dispatch run independently. An **upload receipt**
 records the device bytes the server has confirmed. Each completed receipt creates
-a durable job without waiting for its batch. Device receives start at two
-files and adapt between one and four; staging space and disk headroom gate
+a durable job without waiting for its batch. Device receives start at one
+file and adapt between one and four; staging space and disk headroom gate
 admission.
 
-Device slots rotate between eligible batches. A new receipt reuses the creation
+Device slots stay within the active receiving batch until its payloads finish,
+then take the oldest eligible batch (batch ID tiebreak); adaptive concurrency
+above one stays within that batch. A new receipt reuses the creation
 response; existing receipts fetch their confirmed offset and checksums before
 resuming. After the last chunk is acknowledged, the device slot admits another
 file while a separate lane runs at most two completion requests. This overlaps
@@ -409,7 +411,8 @@ Freed slots admit eligible files immediately; reductions let active files finish
 
 | Policy | Value |
 | --- | --- |
-| Start/range/reset after queue drains | 2 / 1–4 / 2 files |
+| Start/range/reset after queue drains | 1 / 1–4 / 1 files |
+| Batch order | Active receiving batch until its payloads finish, then oldest eligible batch (batch ID tiebreak) |
 | Sample | 4-second HTTP PATCH payload windows; confirmed-byte fallback |
 | Eligible window | Ready backlog; payload occupies ≥70% of receive slots |
 | Probe | After 2 stable windows (within 25% of baseline), add one file |

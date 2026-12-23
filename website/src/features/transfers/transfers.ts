@@ -477,10 +477,7 @@ export class TransferManager {
         if (!accepted.length) return rejected;
         const folder = batch?.folderUpload;
         const createdAt = folder ? folder.created_at * 1000 : Date.now();
-        for (const [
-            index,
-            { file, destination, relativePath },
-        ] of accepted.entries()) {
+        for (const { file, destination, relativePath } of accepted) {
             const key = crypto.randomUUID();
             this.items.push({
                 key,
@@ -488,7 +485,7 @@ export class TransferManager {
                 createdAt: Date.now(),
                 batchId: folder?.id || key,
                 batchName: folder?.name || file.name,
-                batchCreatedAt: folder ? createdAt : createdAt + index,
+                batchCreatedAt: createdAt,
                 relativePath,
                 ...(folder ? { folderUpload: folder } : {}),
                 name: file.name,

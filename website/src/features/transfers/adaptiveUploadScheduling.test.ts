@@ -345,4 +345,58 @@ describe("adaptive device scheduling integration", () => {
         expect(upload.chunks.size).toBe(1);
         expect(upload.started).toHaveLength(2);
     });
+
+    it("ramps only within the active folder and finishes it before starting the next folder", async () => {
+        const upload = await runningUploads(4);
+        upload.manager.addEntries(
+            [
+                {
+                    file: new File([new Uint8Array(FILE_SIZE)], "later.bin"),
+                    destination: "/later",
+                },
+            ],
+            FILE_SIZE,
+            false,
+            folderBatch("Later", "/later"),
+        );
+        await upload.flow(12, () => 64 * 1024);
+        expect(upload.started).toEqual(["file-0.bin", "file-1.bin"]);
+
+        upload.chunks.get("file-0.bin")!.succeed();
+        await upload.flush();
+        expect(upload.started).toEqual([
+            "file-0.bin",
+            "file-1.bin",
+            "file-2.bin",
+        ]);
+
+        upload.chunks.get("file-1.bin")!.succeed();
+        await upload.flush();
+        expect(upload.started).toEqual([
+            "file-0.bin",
+            "file-1.bin",
+            "file-2.bin",
+            "file-3.bin",
+        ]);
+
+        upload.chunks.get("file-2.bin")!.succeed();
+        await upload.flush();
+        expect(upload.started).toEqual([
+            "file-0.bin",
+            "file-1.bin",
+            "file-2.bin",
+            "file-3.bin",
+        ]);
+
+        upload.chunks.get("file-3.bin")!.succeed();
+        await upload.flush();
+        expect(upload.started).toEqual([
+            "file-0.bin",
+            "file-1.bin",
+            "file-2.bin",
+            "file-3.bin",
+            "later.bin",
+        ]);
+        expect(upload.aborted).toEqual([]);
+    });
 });
