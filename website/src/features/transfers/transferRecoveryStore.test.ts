@@ -23,7 +23,14 @@ describe("TransferRecoveryStore", () => {
     it("persists and restores initiated transfers via RecoveryStoragePort", () => {
         const storage = createMemoryStorage();
         const store = new TransferRecoveryStore(storage);
-        const items = [makeItem({ key: "a", name: "a.bin", uploadId: "u1" })];
+        const items = [
+            makeItem({
+                key: "a",
+                name: "a.bin",
+                uploadId: "u1",
+                scheduleGroupId: "selection-1",
+            }),
+        ];
 
         store.persist(items);
 
@@ -34,6 +41,7 @@ describe("TransferRecoveryStore", () => {
             key: "a",
             name: "a.bin",
             uploadId: "u1",
+            scheduleGroupId: "selection-1",
             state: "awaiting_file",
             phase: "Choose the original file to resume",
         });

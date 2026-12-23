@@ -379,7 +379,7 @@ reservations.
 
 Device receives start at one concurrent file and adapt between one and four
 per active upload selection or folder batch, finishing that group's device
-uploads before starting the next group; loose files keep individual UI rows.
+payloads before starting the next group; loose files keep individual UI rows.
 Each accepted file queues immediately. Staging/account waits still apply. See the canonical
 [transfer pipeline](architecture.md#transfer-pipeline) for adaptation, admission,
 retry and cancellation rules.

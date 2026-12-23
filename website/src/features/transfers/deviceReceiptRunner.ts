@@ -139,22 +139,22 @@ export class DeviceReceiptRunner {
         );
     }
 
-    private activeBatchId(items: Transfer[]) {
+    private activeGroupId(items: Transfer[]) {
         const active = items.find((item) => this.receiving.has(item.key));
         return active ? scheduleGroup(active) : undefined;
     }
 
-    private focusedBatchId(items: Transfer[], eligible: Transfer[]) {
-        const active = this.activeBatchId(items);
+    private focusedGroupId(items: Transfer[], ready: Transfer[]) {
+        const active = this.activeGroupId(items);
         if (active) {
-            // Keep adaptive concurrency and later groups inside this group.
-            return eligible.some(
+            // Keep receiving slots inside the active scheduling group.
+            return ready.some(
                 (candidate) => scheduleGroup(candidate) === active,
             )
                 ? active
                 : undefined;
         }
-        const next = [...eligible].sort(
+        const next = [...ready].sort(
             (a, b) =>
                 (a.batchCreatedAt || a.createdAt || 0) -
                     (b.batchCreatedAt || b.createdAt || 0) ||
@@ -177,10 +177,10 @@ export class DeviceReceiptRunner {
             this.startCompletions();
             const items = this.host.getItems();
             const eligible = this.eligible(items, Date.now());
-            const focusedBatch = this.focusedBatchId(items, eligible);
+            const focusedGroup = this.focusedGroupId(items, eligible);
             for (const item of eligible) {
                 if (this.receiving.size >= this.deviceConcurrency.limit) break;
-                if (scheduleGroup(item) !== focusedBatch) continue;
+                if (scheduleGroup(item) !== focusedGroup) continue;
                 this.stagingRetries.delete(item.key);
                 this.receiving.add(item.key);
                 this.processing.add(item.key);
@@ -220,7 +220,7 @@ export class DeviceReceiptRunner {
         const items = this.host.getItems();
         const hasBacklog =
             now >= this.admissionRetryAt &&
-            Boolean(this.focusedBatchId(items, this.eligible(items, now)));
+            Boolean(this.focusedGroupId(items, this.eligible(items, now)));
         this.deviceConcurrency.sample(now, hasBacklog);
         if (previous !== this.deviceConcurrency.limit) this.startNext();
     }
