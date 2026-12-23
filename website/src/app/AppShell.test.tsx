@@ -1,11 +1,6 @@
-import {
-    Children,
-    isValidElement,
-    type ReactElement,
-    type ReactNode,
-} from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { findButton } from "../shared/testTree";
 import { PageHeading, type PageHeadingProps } from "./AppShell";
 
 function makeProps(
@@ -49,26 +44,6 @@ function makeProps(
         onNavigate: () => {},
         ...overrides,
     };
-}
-
-type ButtonProps = {
-    children?: ReactNode;
-    "aria-label"?: string;
-    title?: string;
-    onClick?: () => void;
-};
-
-function findButton(
-    node: ReactNode,
-    label: string,
-): ReactElement<ButtonProps> | undefined {
-    for (const child of Children.toArray(node)) {
-        if (!isValidElement<ButtonProps>(child)) continue;
-        if (child.type === "button" && child.props["aria-label"] === label)
-            return child;
-        const nested = findButton(child.props.children, label);
-        if (nested) return nested;
-    }
 }
 
 describe("file browser page heading", () => {

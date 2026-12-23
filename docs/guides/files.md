@@ -6,7 +6,7 @@
 
 ## Browse and organize
 
-Open **My Files**. Use **List** to compare names, dates, and sizes, or **Grid** to see thumbnails. Double-click a file to open it. On a touchscreen, tap it once.
+Open **My Files**. Use **List** to compare names, dates, and sizes, or **Grid** to see thumbnails. Double-click a file to open it. On a touchscreen, tap it once. Inside a nested folder, choose the arrow button beside the folder title (**Back to** `<folder>`) to open its parent folder.
 
 Open **⋯** next to a file or folder for actions like **Rename**, **Move**, or **Share Link**.
 

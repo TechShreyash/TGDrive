@@ -1,12 +1,7 @@
-import {
-    Children,
-    createElement,
-    isValidElement,
-    type ReactElement,
-    type ReactNode,
-} from "react";
+import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
+import { findButton } from "../../shared/testTree";
 import { HistoryPagination } from "./TransferHistory";
 
 function render(page = 1, totalPages = 3, loading = false) {
@@ -19,24 +14,6 @@ function render(page = 1, totalPages = 3, loading = false) {
             onPageChange: () => {},
         }),
     );
-}
-
-type ButtonProps = {
-    children?: ReactNode;
-    "aria-label"?: string;
-    onClick?: () => void;
-};
-function findButton(
-    node: ReactNode,
-    label: string,
-): ReactElement<ButtonProps> | undefined {
-    for (const child of Children.toArray(node)) {
-        if (!isValidElement<ButtonProps>(child)) continue;
-        if (child.type === "button" && child.props["aria-label"] === label)
-            return child;
-        const nested = findButton(child.props.children, label);
-        if (nested) return nested;
-    }
 }
 
 describe("numbered transfer task pages", () => {

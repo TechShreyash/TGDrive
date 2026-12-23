@@ -237,97 +237,91 @@ export function PageHeading({
     search,
     onNavigate,
 }: PageHeadingProps) {
-    const parentCrumb =
+    const showBreadcrumbs =
         showCrumbs &&
         !isSearch &&
         view !== "trash" &&
         view !== "starred" &&
         !isRecent &&
-        crumbs.length > 1
-            ? crumbs.at(-2)
-            : undefined;
+        crumbs.length > 1;
+    const parentCrumb = showBreadcrumbs ? crumbs.at(-2) : undefined;
+    const parentLabel = parentCrumb ? "Back to " + parentCrumb.name : "";
     return (
         <div className="page-heading">
             <div>
-                {showCrumbs &&
-                    !isSearch &&
-                    view !== "trash" &&
-                    view !== "starred" &&
-                    !isRecent &&
-                    crumbs.length > 1 && (
-                        <nav className="breadcrumbs" aria-label="Breadcrumb">
-                            {crumbs.slice(0, -1).map((crumb, index, shown) =>
-                                // Deep paths show the first and last two
-                                // folders; the button reveals the rest.
-                                !crumbsExpanded &&
-                                shown.length > 5 &&
-                                index > 0 &&
-                                index < shown.length - 2 ? (
-                                    index === 1 && (
-                                        <span key="collapsed">
-                                            <ChevronRight
-                                                size={14}
-                                                aria-hidden="true"
-                                            />
-                                            <button
-                                                type="button"
-                                                className="text-button"
-                                                aria-label={
-                                                    "Show " +
-                                                    (shown.length - 3) +
-                                                    " hidden folders"
-                                                }
-                                                onClick={onExpandCrumbs}
-                                            >
-                                                …
-                                            </button>
-                                        </span>
-                                    )
-                                ) : (
-                                    <span key={crumb.path}>
-                                        {index > 0 && (
-                                            <ChevronRight
-                                                size={14}
-                                                aria-hidden="true"
-                                            />
-                                        )}
-                                        <a
-                                            href={
-                                                "/?" +
-                                                new URLSearchParams({
-                                                    path: crumb.path,
-                                                    ...(auth ? { auth } : {}),
-                                                })
+                {showBreadcrumbs && (
+                    <nav className="breadcrumbs" aria-label="Breadcrumb">
+                        {crumbs.slice(0, -1).map((crumb, index, shown) =>
+                            // Deep paths show the first and last two
+                            // folders; the button reveals the rest.
+                            !crumbsExpanded &&
+                            shown.length > 5 &&
+                            index > 0 &&
+                            index < shown.length - 2 ? (
+                                index === 1 && (
+                                    <span key="collapsed">
+                                        <ChevronRight
+                                            size={14}
+                                            aria-hidden="true"
+                                        />
+                                        <button
+                                            type="button"
+                                            className="text-button"
+                                            aria-label={
+                                                "Show " +
+                                                (shown.length - 3) +
+                                                " hidden folders"
                                             }
-                                            onClick={(event) => {
-                                                if (!handleLocalLink(event))
-                                                    return;
-                                                onNavigate(
-                                                    crumb.path,
-                                                    "files",
-                                                    auth,
-                                                );
-                                            }}
-                                            aria-current={
-                                                index === crumbs.length - 1
-                                                    ? "page"
-                                                    : undefined
-                                            }
+                                            onClick={onExpandCrumbs}
                                         >
-                                            {crumb.name}
-                                        </a>
+                                            …
+                                        </button>
                                     </span>
-                                ),
-                            )}
-                        </nav>
-                    )}
+                                )
+                            ) : (
+                                <span key={crumb.path}>
+                                    {index > 0 && (
+                                        <ChevronRight
+                                            size={14}
+                                            aria-hidden="true"
+                                        />
+                                    )}
+                                    <a
+                                        href={
+                                            "/?" +
+                                            new URLSearchParams({
+                                                path: crumb.path,
+                                                ...(auth ? { auth } : {}),
+                                            })
+                                        }
+                                        onClick={(event) => {
+                                            if (!handleLocalLink(event)) return;
+                                            onNavigate(
+                                                crumb.path,
+                                                "files",
+                                                auth,
+                                            );
+                                        }}
+                                        aria-current={
+                                            index === crumbs.length - 1
+                                                ? "page"
+                                                : undefined
+                                        }
+                                    >
+                                        {crumb.name}
+                                    </a>
+                                </span>
+                            ),
+                        )}
+                    </nav>
+                )}
                 <div className="page-title-line">
                     {parentCrumb && (
                         <button
                             type="button"
                             className="icon-button folder-back-button"
-                            aria-label={"Back to " + parentCrumb.name}
-                            title={"Back to " + parentCrumb.name}
+                            aria-label={parentLabel}
+                            title={parentLabel}
                             onClick={() =>
                                 onNavigate(parentCrumb.path, "files", auth)
                             }
