@@ -274,9 +274,12 @@ async def test_telegram_recovery_clears_waiting_error_before_completion(
         await dispose(manager)
 
 
-async def test_lost_response_replays_same_sender_random_id_skips_confirmed_parts(
-    tmp_path,
+async def test_lost_response_replays_same_sender_random_id_and_completes(
+    tmp_path, monkeypatch
 ):
+    import tgdrive.transfers.tasks as tasks_module
+
+    monkeypatch.setattr(tasks_module, "UPLOAD_RETRY_DELAYS", (0.0, 0.0, 0.0))
     manager, ledger = await manager_for(tmp_path)
     ledger.lose_once = True
     source = staged(manager, b"abcdefghij")
@@ -284,23 +287,14 @@ async def test_lost_response_replays_same_sender_random_id_skips_confirmed_parts
     try:
         assert record.task is not None
         await record.task
-        assert record.status == TransferStatus.ERROR
+        assert record.status == TransferStatus.COMPLETED
         plan = record.context["multipart_plan"]
         identities = [(p["sender"], p["random_id"]) for p in plan["parts"]]
-        assert not manager.store.list_directory("/")
-        before_count = len(ledger.messages)
-        record = await manager.retry_job(record.id)
-        assert record.task is not None
-        await record.task
-        assert record.status == TransferStatus.COMPLETED
-        for before, part in zip(identities, plan["parts"], strict=True):
-            assert part["random_id"] == before[1]
-            if before[0] is not None:
-                assert part["sender"] == before[0]
+        assert all(random_id is not None for _, random_id in identities)
         assert len(ledger.messages) == 3
-        assert before_count <= 3
         assert len(ledger.requests) == 3
         assert len(stored(manager)["parts"]) == 3
+        assert "retry_at" not in record.context
     finally:
         await dispose(manager)
 
@@ -703,16 +697,55 @@ async def test_cancel_recovery_skips_deleted_unconfirmed_parts(
         await dispose(manager)
 
 
-async def test_restart_restores_flood_cooldown_from_terminal_error_job(tmp_path):
-    manager, ledger = await manager_for(tmp_path, flood=True)
-    ledger.flood_seconds = 30
-    ledger.lose_once = True
+async def test_restart_restores_flood_cooldown_from_terminal_error_job(
+    tmp_path, monkeypatch
+):
+    import tgdrive.transfers.tasks as tasks_module
+
+    monkeypatch.setattr(tasks_module, "UPLOAD_RETRY_DELAYS", (0.0, 0.0, 0.0))
+    manager, ledger = await manager_for(tmp_path)
     source = staged(manager, b"abcdefghij")
-    failed = await manager.enqueue_upload(source, "/", "ten.bin", 10)
-    assert failed.task is not None
-    await failed.task
-    assert failed.status == TransferStatus.ERROR
-    assert failed.context["multipart_plan"]["parts"][0]["retry_at"] > time.time()
+    part_retry_at = time.time() + 30
+    failed = await manager.registry.create(
+        "uploading",
+        total=10,
+        context={
+            "kind": "upload",
+            "name": "ten.bin",
+            "destination": "/",
+            "local_path": str(source),
+            "size": 10,
+            "restart_retryable": True,
+            "multipart_plan": {
+                "version": 1,
+                "kind": "bot",
+                "parts": [
+                    {
+                        "index": 0,
+                        "offset": 0,
+                        "size": 10,
+                        "sha256": hashlib.sha256(b"abcdefghij").hexdigest(),
+                        "nonce": "nonce",
+                        "random_id": 7,
+                        "sender": "bot-one",
+                        "send_started": True,
+                        "message_id": None,
+                        "confirmed": False,
+                        "retry_at": part_retry_at,
+                    }
+                ],
+            },
+        },
+    )
+    await manager.registry.update(
+        failed.id,
+        status=TransferStatus.ERROR,
+        phase="uploading",
+        error=(
+            "The connection was interrupted. "
+            "Restore the connection and retry this transfer."
+        ),
+    )
     await manager.close()
     manager.registry.close()
     manager.store.close()

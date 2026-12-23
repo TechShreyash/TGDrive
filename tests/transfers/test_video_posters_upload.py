@@ -130,8 +130,11 @@ async def test_single_video_commits_two_documents_without_changing_original(
 
 
 async def test_lost_poster_reply_reuses_identity_and_does_not_regenerate(
-    tmp_path, images
+    tmp_path, images, monkeypatch
 ):
+    import tgdrive.transfers.tasks as tasks_module
+
+    monkeypatch.setattr(tasks_module, "UPLOAD_RETRY_DELAYS", (0.0, 0.0, 0.0))
     manager, ledger = await manager_for(tmp_path)
     ledger.lose_poster_reply = True
     source = multipart_tests.staged(manager, PAYLOAD)
@@ -139,24 +142,18 @@ async def test_lost_poster_reply_reuses_identity_and_does_not_regenerate(
         record = await manager.enqueue_upload(source, "/", "clip.mp4", len(PAYLOAD))
         assert record.task is not None
         await record.task
-        assert record.status is TransferStatus.ERROR
-        poster = record.context["multipart_plan"]["poster"]
-        identity = poster["sender"], poster["random_id"]
-        assert poster["send_started"] and not poster["confirmed"]
-        assert not manager.store.list_directory("/")
-        assert source.exists()
-        record = await manager.retry_job(record.id)
-        assert record.task is not None
-        await record.task
         assert record.status is TransferStatus.COMPLETED
         attempts = [
             row for row in ledger.options if row["file_name"] == "tgdrive-poster.jpg"
         ]
-        assert [(row["sender"], row["random_id"]) for row in attempts] == [identity] * 2
+        identities = [(row["sender"], row["random_id"]) for row in attempts]
+        assert len(identities) == 2
+        assert identities[0] == identities[1]
         assert len(ledger.messages) == len(ledger.requests) == 3
         assert images.await_count == 1
         poster_id = multipart_tests.stored(manager)["poster"]["message_id"]
         assert poster_id in ledger.messages
+        assert "retry_at" not in record.context
     finally:
         await multipart_tests.dispose(manager)
 

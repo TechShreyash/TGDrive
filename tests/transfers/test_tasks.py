@@ -398,8 +398,11 @@ def test_multipart_progress_distinguishes_sent_bytes_from_channel_publication():
     ],
 )
 async def test_only_temporary_connection_errors_remain_retryable(
-    tmp_path, error, retryable
+    tmp_path, error, retryable, monkeypatch
 ):
+    import tgdrive.transfers.tasks as tasks_module
+
+    monkeypatch.setattr(tasks_module, "UPLOAD_RETRY_DELAYS", (0.0, 0.0, 0.0))
     backend = FakeMongoBackend()
     registry = TransferRegistry(mongo=backend.db.jobs, mongo_backend=backend)
     record = await registry.create("uploading")
@@ -417,5 +420,182 @@ async def test_only_temporary_connection_errors_remain_retryable(
             assert "retry this transfer" in record.error
         (await registry.retry(record.id))
         assert "restart_retryable" not in record.context
+    finally:
+        registry.close()
+
+
+async def test_ordinary_upload_retries_transient_failure_then_succeeds(monkeypatch):
+    import tgdrive.transfers.tasks as tasks_module
+
+    monkeypatch.setattr(tasks_module, "UPLOAD_RETRY_DELAYS", (0.0, 0.0, 0.0))
+    registry = TransferRegistry()
+    record = await registry.create(
+        "queued",
+        total=5,
+        context={"kind": "upload", "name": "file.bin", "size": 5},
+    )
+    attempts = 0
+
+    async def work(item):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise TimeoutError("transient transport drop")
+        await registry.update(
+            item.id,
+            status=TransferStatus.COMPLETED,
+            phase="completed",
+            current=5,
+            total=5,
+        )
+
+    try:
+        await registry.spawn(record.id, work)
+        assert attempts == 2
+        assert record.status is TransferStatus.COMPLETED
+        assert "retry_at" not in record.context
+        assert "retry_attempt" not in record.context
+    finally:
+        registry.close()
+
+
+async def test_ordinary_upload_exposes_retry_wait_and_cancels_immediately(monkeypatch):
+    import tgdrive.transfers.tasks as tasks_module
+
+    monkeypatch.setattr(tasks_module, "UPLOAD_RETRY_DELAYS", (30.0, 0.0, 0.0))
+    backend = FakeMongoBackend()
+    registry = TransferRegistry(mongo=backend.db.jobs, mongo_backend=backend)
+    record = await registry.create(
+        "queued",
+        total=5,
+        context={"kind": "upload", "name": "file.bin", "size": 5},
+    )
+    attempted = asyncio.Event()
+    attempts = 0
+
+    async def work(_item):
+        nonlocal attempts
+        attempts += 1
+        attempted.set()
+        raise ConnectionError("transient transport drop")
+
+    try:
+        task = registry.spawn(record.id, work)
+        await attempted.wait()
+        async with asyncio.timeout(1):
+            while record.phase != "retry_wait":  # noqa: ASYNC110 - observe committed state
+                await asyncio.sleep(0.001)
+        assert record.status is TransferStatus.QUEUED
+        snapshot = record.as_dict()
+        assert snapshot["wait_reason"] == "retry_backoff"
+        assert snapshot["retry_at"] > time.time()
+        assert record.context["retry_attempt"] == 1
+        saved = backend.db.jobs.find_one({"_id": record.id})["data"]
+        assert saved["status"] == "queued"
+        assert saved["phase"] == "retry_wait"
+        assert saved["lifecycle"]["retry_at"] > time.time()
+        assert saved["lifecycle"]["retry_attempt"] == 1
+
+        await registry.cancel(record.id)
+        await asyncio.wait_for(task, timeout=1)
+        assert attempts == 1
+        assert record.status is TransferStatus.CANCELLED
+        assert record.phase == "cancelled"
+        assert "retry_at" not in record.context
+        assert "retry_attempt" not in record.context
+        saved = backend.db.jobs.find_one({"_id": record.id})["data"]
+        assert "retry_at" not in saved["lifecycle"]
+        assert "retry_attempt" not in saved["lifecycle"]
+    finally:
+        registry.close()
+
+
+async def test_ordinary_upload_exhausts_three_retries_before_error(monkeypatch):
+    import tgdrive.transfers.tasks as tasks_module
+
+    monkeypatch.setattr(tasks_module, "UPLOAD_RETRY_DELAYS", (0.0, 0.0, 0.0))
+    registry = TransferRegistry()
+    record = await registry.create(
+        "queued",
+        total=5,
+        context={"kind": "upload", "name": "file.bin", "size": 5},
+    )
+    attempts = 0
+
+    async def work(_item):
+        nonlocal attempts
+        attempts += 1
+        raise ConnectionError("persistent transport drop")
+
+    try:
+        await registry.spawn(record.id, work)
+        assert attempts == 4
+        assert record.status is TransferStatus.ERROR
+        assert record.error is not None
+        assert "interrupted" in record.error and "retry this transfer" in record.error
+        assert record.context.get("restart_retryable") is True
+        assert "retry_at" not in record.context
+        assert "retry_attempt" not in record.context
+    finally:
+        registry.close()
+
+
+async def test_ordinary_upload_non_retryable_error_is_not_auto_retried(monkeypatch):
+    import tgdrive.transfers.tasks as tasks_module
+
+    monkeypatch.setattr(tasks_module, "UPLOAD_RETRY_DELAYS", (0.0, 0.0, 0.0))
+    registry = TransferRegistry()
+    record = await registry.create(
+        "queued",
+        total=5,
+        context={"kind": "upload", "name": "file.bin", "size": 5},
+    )
+    attempts = 0
+
+    async def work(_item):
+        nonlocal attempts
+        attempts += 1
+        raise ValueError("invalid upload state")
+
+    try:
+        await registry.spawn(record.id, work)
+        assert attempts == 1
+        assert record.status is TransferStatus.ERROR
+        assert "retry_attempt" not in record.context
+        assert "restart_retryable" not in record.context
+    finally:
+        registry.close()
+
+
+@pytest.mark.parametrize(
+    "context",
+    [
+        {"kind": "remote", "source_kind": "remote", "url": "https://example.com/a"},
+        {"kind": "torrent", "source_kind": "torrent", "source": "magnet:?xt=x"},
+        {"kind": "archive", "source_kind": "archive", "workspace_kind": "archive"},
+        {"kind": "delete", "deletion_id": "del-1"},
+    ],
+)
+async def test_other_durable_jobs_are_not_auto_retried_by_upload_loop(
+    monkeypatch, context
+):
+    import tgdrive.transfers.tasks as tasks_module
+
+    monkeypatch.setattr(tasks_module, "UPLOAD_RETRY_DELAYS", (0.0, 0.0, 0.0))
+    registry = TransferRegistry()
+    record = await registry.create("queued", total=5, context=context)
+    attempts = 0
+
+    async def work(_item):
+        nonlocal attempts
+        attempts += 1
+        raise ConnectionError("transient transport drop")
+
+    try:
+        await registry.spawn(record.id, work)
+        assert attempts == 1
+        assert record.status is TransferStatus.ERROR
+        assert "retry_at" not in record.context
+        assert "retry_attempt" not in record.context
     finally:
         registry.close()

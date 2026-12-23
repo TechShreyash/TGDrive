@@ -11,6 +11,7 @@ import secrets
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable, Iterable
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
@@ -52,6 +53,17 @@ _DEFAULT_CANCEL_GRACE_SECONDS = 10.0
 _SHUTDOWN_DRAIN_SECONDS = 5.0
 _PROGRESS_JOURNAL_SECONDS = 0.5
 _PROGRESS_STALE_SECONDS = 15.0
+UPLOAD_RETRY_DELAYS = (5.0, 15.0, 45.0)
+_UPLOAD_RETRY_DELAYS = UPLOAD_RETRY_DELAYS
+_DEFAULT_UPLOAD_RETRY_DELAYS = UPLOAD_RETRY_DELAYS
+
+
+def _upload_retry_delays() -> tuple[float, ...]:
+    if UPLOAD_RETRY_DELAYS != _DEFAULT_UPLOAD_RETRY_DELAYS:
+        return UPLOAD_RETRY_DELAYS
+    return _UPLOAD_RETRY_DELAYS
+
+
 _BYTE_PHASES = frozenset(
     {
         "saving",
@@ -1156,7 +1168,10 @@ class TransferRegistry:
             )
         if current[3] > max(now, previous[3]):
             reason = (
-                "recovery_checkpoint"
+                "upload_retry"
+                if record.context.get("retry_attempt")
+                and record.context.get("retry_at") == current[3]
+                else "recovery_checkpoint"
                 if record.context.get("backup_retry_at") == current[3]
                 else "catalog_verification"
                 if record.context.get("lineage_retry_at") == current[3]
@@ -1650,14 +1665,11 @@ class TransferRegistry:
         async def runner() -> None:
             nonlocal started
             started = True
-            try:
-                from tgdrive.storage.demo_files import write_policy
+            retries = 0
 
-                with write_policy(
-                    self.demo_mode and record.context.get("demo_read_only") is True
-                ):
-                    await work(record)
-            except asyncio.CancelledError:
+            async def settle_interruption() -> None:
+                record.context.pop("retry_at", None)
+                record.context.pop("retry_attempt", None)
                 if (
                     self._mongo is not None
                     and self._shutting_down
@@ -1683,50 +1695,113 @@ class TransferRegistry:
                         status=TransferStatus.CANCELLED,
                         error="Transfer cancelled",
                     )
-                raise
-            except Exception as exc:
-                retryable = _retry_after_restart(exc)
-                code, action = _failure_diagnostic(exc)
-                logger.error(
-                    "Transfer failed id=%s phase=%s error_type=%s retryable=%s "
-                    "code=%s; %s",
-                    record.id,
-                    record.phase,
-                    type(exc).__name__,
-                    retryable,
-                    code,
-                    action,
-                )
-                logger.debug("Transfer failure detail id=%s", record.id, exc_info=True)
-                if record.cancel_event.is_set() and record.context.get("send_started"):
-                    record.status = TransferStatus.QUEUED
-                    record.phase = "cleanup_pending"
-                    record.error = str(exc)[:500] or type(exc).__name__
-                    await self.persist(record)
-                else:
-                    if retryable:
-                        workspace_kind = record.workspace_job_kind
-                        if workspace_kind is None or (
-                            workspace_kind in ARCHIVE_KINDS
-                            and record.context.get("send_started") is True
+
+            try:
+                from tgdrive.storage.demo_files import write_policy
+
+                while True:
+                    try:
+                        with write_policy(
+                            self.demo_mode
+                            and record.context.get("demo_read_only") is True
                         ):
-                            record.context["restart_retryable"] = True
-                        recovery = (
-                            "Restore the connection and retry this transfer."
-                            if record.ordinary_upload or workspace_kind
-                            else "Retry this transfer, or restart TGDrive after "
-                            "restoring the connection."
+                            await work(record)
+                        return
+                    except asyncio.CancelledError:
+                        await settle_interruption()
+                        raise
+                    except Exception as exc:
+                        delays = _upload_retry_delays()
+                        if (
+                            record.ordinary_upload
+                            and retries < len(delays)
+                            and _retry_after_restart(exc)
+                            and not record.cancel_event.is_set()
+                            and not record.context.get("cancel_requested")
+                        ):
+                            delay = max(0.0, delays[retries])
+                            retries += 1
+                            record.context["retry_at"] = time.time() + delay
+                            record.context["retry_attempt"] = retries
+                            await self.update(
+                                record.id,
+                                status=TransferStatus.QUEUED,
+                                phase="retry_wait",
+                                error=None,
+                            )
+                            if delay > 0:
+                                try:
+                                    with suppress(TimeoutError):
+                                        await asyncio.wait_for(
+                                            record.cancel_event.wait(), delay
+                                        )
+                                except asyncio.CancelledError:
+                                    await settle_interruption()
+                                    raise
+                            if record.cancel_event.is_set():
+                                record.context.pop("retry_at", None)
+                                record.context.pop("retry_attempt", None)
+                                return
+                            record.context.pop("retry_at", None)
+                            record.context.pop("retry_attempt", None)
+                            await self.update(
+                                record.id,
+                                status=TransferStatus.RUNNING,
+                                phase="queued",
+                                error=None,
+                            )
+                            continue
+                        retryable = _retry_after_restart(exc)
+                        code, action = _failure_diagnostic(exc)
+                        logger.error(
+                            "Transfer failed id=%s phase=%s error_type=%s retryable=%s "
+                            "code=%s; %s",
+                            record.id,
+                            record.phase,
+                            type(exc).__name__,
+                            retryable,
+                            code,
+                            action,
                         )
-                        error = "The connection was interrupted. " + recovery
-                    else:
-                        record.context.pop("restart_retryable", None)
-                        error = str(exc) or type(exc).__name__
-                    await self.update(
-                        record.id,
-                        status=TransferStatus.ERROR,
-                        error=error,
-                        diagnostic=(code, action),
-                    )
+                        logger.debug(
+                            "Transfer failure detail id=%s",
+                            record.id,
+                            exc_info=True,
+                        )
+                        if record.cancel_event.is_set() and record.context.get(
+                            "send_started"
+                        ):
+                            record.status = TransferStatus.QUEUED
+                            record.phase = "cleanup_pending"
+                            record.error = str(exc)[:500] or type(exc).__name__
+                            await self.persist(record)
+                        else:
+                            if retryable:
+                                workspace_kind = record.workspace_job_kind
+                                if workspace_kind is None or (
+                                    workspace_kind in ARCHIVE_KINDS
+                                    and record.context.get("send_started") is True
+                                ):
+                                    record.context["restart_retryable"] = True
+                                recovery = (
+                                    "Restore the connection and retry this transfer."
+                                    if record.ordinary_upload or workspace_kind
+                                    else (
+                                        "Retry this transfer, or restart TGDrive "
+                                        "after restoring the connection."
+                                    )
+                                )
+                                error = "The connection was interrupted. " + recovery
+                            else:
+                                record.context.pop("restart_retryable", None)
+                                error = str(exc) or type(exc).__name__
+                            await self.update(
+                                record.id,
+                                status=TransferStatus.ERROR,
+                                error=error,
+                                diagnostic=(code, action),
+                            )
+                        return
             finally:
                 await self._settle_cancelled(record)
 

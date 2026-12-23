@@ -22,7 +22,12 @@ from tgdrive.transfers.tasks import TransferNotFound, TransferStatus
 pytestmark = pytest.mark.usefixtures("mongo_backend")
 
 
-async def test_lost_send_response_retries_same_sender_and_random_id(tmp_path):
+async def test_lost_send_response_retries_same_sender_and_random_id(
+    tmp_path, monkeypatch
+):
+    import tgdrive.transfers.tasks as tasks_module
+
+    monkeypatch.setattr(tasks_module, "UPLOAD_RETRY_DELAYS", (0.0, 0.0, 0.0))
     telegram = Telegram()
     pool = ClientPool([telegram])
     await pool.start()
@@ -33,24 +38,14 @@ async def test_lost_send_response_retries_same_sender_and_random_id(tmp_path):
     job = await manager.enqueue_upload(source, "/", "one.bin", source.stat().st_size)
     assert job.task is not None
     await job.task
-    assert job.status == TransferStatus.ERROR
-    assert source.exists()
+    assert job.status == TransferStatus.COMPLETED
+    assert not source.exists()
     assert len(telegram.messages) == 1
     sender, random_id = job.context["sender"], job.context["random_id"]
-    recovered = manager_for(
-        tmp_path,
-        pool,
-        store=reopen_store(tmp_path / "drive"),
-        registry=registry_for(tmp_path / "jobs"),
-    )
-    retry = await recovered.retry_job(job.id)
-    assert retry.task is not None
-    await retry.task
-    assert retry.status == TransferStatus.COMPLETED
-    assert retry.context["sender"] == sender
     assert telegram.calls == [random_id, random_id]
-    assert len(recovered.store.list_directory("/")) == len(telegram.messages) == 1
-    assert not source.exists()
+    assert len(manager.store.list_directory("/")) == len(telegram.messages) == 1
+    assert sender is not None
+    assert "retry_at" not in job.context
     await pool.stop()
 
 
@@ -826,14 +821,25 @@ async def test_abandoned_registry_leaves_shared_mongo_connection_and_records_ava
     restored.close()
 
 
-async def test_restart_does_not_replay_an_unanswered_telegram_send(tmp_path):
+async def test_restart_does_not_replay_an_unanswered_telegram_send(
+    tmp_path, monkeypatch
+):
+    import tgdrive.transfers.tasks as tasks_module
+
+    monkeypatch.setattr(tasks_module, "UPLOAD_RETRY_DELAYS", (0.0, 0.0, 0.0))
     telegram = Telegram()
+    original_send = telegram.send_staged
+
+    async def lose_every_response(*args, **kwargs):
+        telegram.lose_response = True
+        return await original_send(*args, **kwargs)
+
+    monkeypatch.setattr(telegram, "send_staged", lose_every_response)
     pool = ClientPool([telegram])
     await pool.start()
     manager = manager_for(tmp_path, pool)
     source = manager.cache_dir / "receipt.part"
     source.write_bytes(b"immutable payload")
-    telegram.lose_response = True
     job = await manager.enqueue_upload(source, "/", "one.bin", source.stat().st_size)
     assert job.task is not None
     await job.task
@@ -842,6 +848,8 @@ async def test_restart_does_not_replay_an_unanswered_telegram_send(tmp_path):
     assert job.error is not None
     assert "retry this transfer" in job.error
     random_id = job.context["random_id"]
+    assert set(telegram.calls) == {random_id}
+    assert len(telegram.calls) == 4
     await manager.close()
     manager.registry.close()
     manager.store.close()
@@ -851,7 +859,7 @@ async def test_restart_does_not_replay_an_unanswered_telegram_send(tmp_path):
         failed = recovered.registry.get(job.id)
         assert failed.task is None
         assert failed.status == TransferStatus.ERROR
-        assert telegram.calls == [random_id]
+        assert telegram.calls == [random_id] * 4
         assert len(telegram.messages) == 1
         assert telegram.deleted == []
         assert recovered.store.list_directory("/") == {}
@@ -894,9 +902,24 @@ async def test_restart_does_not_retry_nontransient_transfer_failure(tmp_path):
         await pool.stop()
 
 
-async def test_recovery_retries_a_finished_task_without_process_restart(tmp_path):
+async def test_recovery_retries_a_finished_task_without_process_restart(
+    tmp_path, monkeypatch
+):
+    import tgdrive.transfers.tasks as tasks_module
+
+    monkeypatch.setattr(tasks_module, "UPLOAD_RETRY_DELAYS", (0.0, 0.0, 0.0))
     telegram = Telegram()
-    telegram.lose_response = True
+    original_send = telegram.send_staged
+    attempts = 0
+
+    async def fail_four_times(*args, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts <= 4:
+            raise TimeoutError("transient transport drop")
+        return await original_send(*args, **kwargs)
+
+    monkeypatch.setattr(telegram, "send_staged", fail_four_times)
     pool = ClientPool([telegram])
     await pool.start()
     manager = manager_for(tmp_path, pool)
@@ -911,13 +934,16 @@ async def test_recovery_retries_a_finished_task_without_process_restart(tmp_path
         await failed_task
         assert job.status is TransferStatus.ERROR
         assert job.context["restart_retryable"] is True
+        assert attempts == 4
         await manager.recover()
         assert job.task is not failed_task
         assert job.task is not None
         await job.task
         assert job.status is TransferStatus.COMPLETED
+        assert attempts == 5
         assert len(telegram.messages) == 1
         assert len(manager.store.list_directory("/")) == 1
+        assert "retry_at" not in job.context
     finally:
         await manager.close()
         manager.registry.close()
