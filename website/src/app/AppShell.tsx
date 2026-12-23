@@ -14,6 +14,7 @@ import {
 import { UnstyledButton } from "@mantine/core";
 import {
     ArrowDownUp,
+    ArrowLeft,
     BookOpen,
     ChartNoAxesCombined,
     ChevronRight,
@@ -236,6 +237,15 @@ export function PageHeading({
     search,
     onNavigate,
 }: PageHeadingProps) {
+    const parentCrumb =
+        showCrumbs &&
+        !isSearch &&
+        view !== "trash" &&
+        view !== "starred" &&
+        !isRecent &&
+        crumbs.length > 1
+            ? crumbs.at(-2)
+            : undefined;
     return (
         <div className="page-heading">
             <div>
@@ -312,6 +322,19 @@ export function PageHeading({
                         </nav>
                     )}
                 <div className="page-title-line">
+                    {parentCrumb && (
+                        <button
+                            type="button"
+                            className="icon-button folder-back-button"
+                            aria-label={"Back to " + parentCrumb.name}
+                            title={"Back to " + parentCrumb.name}
+                            onClick={() =>
+                                onNavigate(parentCrumb.path, "files", auth)
+                            }
+                        >
+                            <ArrowLeft size={18} aria-hidden="true" />
+                        </button>
+                    )}
                     <h1 title={isFiles ? title : undefined}>{title}</h1>
                     {demoData && (
                         <span

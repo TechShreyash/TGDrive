@@ -1273,6 +1273,12 @@ textarea,
 .page-title-line h1 {
     margin-bottom: 0;
 }
+.page-title-line:has(.folder-back-button) h1 {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
 .demo-marker {
     display: inline-flex;
     align-items: center;
