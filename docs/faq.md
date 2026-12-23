@@ -75,16 +75,22 @@ selected, subject to the link's password or expiration settings.
 
 ### Are my files encrypted?
 
-New uploads in v2.3 are encrypted with your drive's `ENCRYPTION_KEY` before
-storage in Telegram. Older files and optional plaintext bot copies can be
-unencrypted. The host can read files and temporary uploads.
+New uploads in v2.3 and `.tgdb` database backup files are encrypted using your
+drive's `ENCRYPTION_KEY`—it is the single key for everything and cannot be
+changed later (including when moving to another server). Older v2.2 files and
+optional plaintext bot copies can be unencrypted. The host can read files and
+temporary uploads.
 [Encryption coverage](reference.md#stored-file-encryption)
 
 ### What should I keep in case I lose my drive?
 
-Keep a confirmed backup and the original encryption key somewhere safe outside
-the host. A catalog backup still needs the matching files in Telegram. Keep a
-separate copy of irreplaceable files.
+Always keep your original `ENCRYPTION_KEY` and a confirmed `.tgdb` backup
+somewhere safe outside the server. `ENCRYPTION_KEY` is the only key for
+everything (encrypted files and database backups) and cannot be changed when
+reinstalling or moving servers. **Losing it means permanently losing all your
+TGDrive data**—neither encrypted files nor `.tgdb` backups can be recovered. A
+catalog backup still needs the matching files in Telegram. Keep a separate copy
+of irreplaceable files.
 [What to save and how to restore](backup-recovery.md)
 
 ## Integrations and help

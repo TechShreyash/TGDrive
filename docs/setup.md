@@ -174,8 +174,12 @@ openssl rand -hex 32
 ~~~
 
 > [!IMPORTANT]
-> Save the original `ENCRYPTION_KEY` in a password manager outside the server.
-> Keep the same key whenever you reopen the drive.
+> **`ENCRYPTION_KEY` is the only key for everything.** It encrypts all your
+> TGDrive files stored in Telegram and your `.tgdb` database backup files.
+> The owner must always keep a copy in a password manager outside the server.
+> It **cannot be changed** later—not even when moving TGDrive to another server,
+> reinstalling, or restoring. **Losing it means permanently losing all your
+> TGDrive data**—neither encrypted files nor `.tgdb` backups can be recovered.
 > [Encryption coverage](reference.md#stored-file-encryption) ·
 > [Off-host recovery material](backup-recovery.md#save-off-host-recovery-material)
 
@@ -347,7 +351,9 @@ More help: [Troubleshooting](operations.md#troubleshooting).
 ## Reinstall or move to another machine
 
 [Reopen the existing drive](operations.md#reopen-after-losing-the-local-installation)
-using the same MongoDB database. **Do not initialize it again.**
+using the **same MongoDB database and the exact same original `ENCRYPTION_KEY`**.
+The encryption key cannot be changed when moving to another server.
+**Do not initialize the drive again.**
 
 ## Additional bots and Premium accounts
 

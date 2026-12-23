@@ -153,6 +153,13 @@ and preserve the volumes for local configuration and recovery state. Use the
 
 ## Move to another host
 
+> [!IMPORTANT]
+> **`ENCRYPTION_KEY` cannot be changed when moving to another server.** It is
+> the single key for all encrypted TGDrive files in Telegram and your `.tgdb`
+> database backup files. The new server must use the exact same original key;
+> startup stops if it differs. **Losing it means permanently losing all your
+> TGDrive data**—neither encrypted files nor `.tgdb` backups can be recovered.
+
 Before server access ends, save what the replacement installation needs.
 Completed files can reopen elsewhere without re-uploading if their catalog and
 Telegram documents remain accessible.

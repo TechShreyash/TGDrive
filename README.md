@@ -47,6 +47,16 @@ An open-source, self-hosted Google Drive alternative that stores files in your p
 
 [Install the published v2.2.0 release](https://github.com/TechShreyash/TGDrive/blob/v2.2.0/docs/setup.md)
 
+> [!IMPORTANT]
+> **Save your `ENCRYPTION_KEY` permanently.** In v2.3, `ENCRYPTION_KEY` is the
+> single key for everything: it encrypts your stored TGDrive files in Telegram
+> and your `.tgdb` database backup files. You must always keep a copy outside
+> the server, and it cannot be changed later (including when moving to another
+> server). **Losing it means permanently losing all your TGDrive data**—neither
+> encrypted files nor `.tgdb` backups can be recovered.
+> [How to generate and save it](docs/setup.md#save-your-encryption-key) ·
+> [Encryption coverage](docs/reference.md#stored-file-encryption)
+
 <a name="find-your-guide"></a>
 
 ## Documentation

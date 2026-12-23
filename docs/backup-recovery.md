@@ -26,9 +26,17 @@ that still holds the file parts.
 
 ## Save off-host recovery material
 
+> [!IMPORTANT]
+> **`ENCRYPTION_KEY` is the only key for everything.** It encrypts both your
+> TGDrive files in Telegram and your `.tgdb` database backup files. The owner
+> must always keep a copy off-host, and it **cannot be changed** when moving to
+> another server, reinstalling, or restoring. **Losing it means permanently
+> losing all your TGDrive data**—neither encrypted files nor `.tgdb` backups can
+> be recovered.
+
 | Keep | Where or why |
 | --- | --- |
-| Original `ENCRYPTION_KEY` | Store it in a password manager apart from the archive. Use the same key for every restart, reinstall, or restore of this drive. |
+| Original `ENCRYPTION_KEY` | Single key for encrypted TGDrive files and `.tgdb` database backups. Store it in a password manager apart from the archive. It cannot be changed; use the exact same key for every restart, reinstall, server move, or restore. |
 | Confirmed downloaded `.tgdb` | Record the backup date and TGDrive version with the file. Keep a copy off-host and outside Telegram. |
 | Private deployment configuration | Preserve the MongoDB URI and database name, Telegram API ID and hash, storage channel ID, and bot tokens. Include `MAIN_BOT_TOKEN` and `TELEGRAM_ADMIN_IDS` if set. Preserve `SESSION_SECRET`. Auto-generated deployment secrets live in the private `DATA_DIR/deployment-secrets.json`. |
 | Owner credentials | Supply an explicit `ADMIN_PASSWORD` or `ADMIN_PASSWORD_HASH` when restoring into an empty database. Reopening a surviving MongoDB can reuse its saved hash. |
