@@ -1,0 +1,2109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TGDrive v2.3.0 — Complete Technical Architecture &amp; Flow Guide</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 0;
+      background: var(--background);
+      color: var(--foreground);
+      font-size: 13px;
+      line-height: 1.5;
+    }
+
+    .diagram-grid {
+      background-image: radial-gradient(color-mix(in srgb, var(--muted-foreground) 18%, transparent) 1px, transparent 1px);
+      background-size: 24px 24px;
+      background-color: var(--content);
+    }
+
+    .arch-node {
+      cursor: pointer;
+      transition: opacity 220ms ease;
+    }
+    .arch-node .node-box {
+      transition: stroke-width 180ms ease, filter 180ms ease;
+    }
+    .arch-node:hover .node-box {
+      stroke-width: 2.6;
+      filter: drop-shadow(0 6px 14px color-mix(in srgb, var(--foreground) 14%, transparent));
+    }
+    .arch-node.selected .node-box {
+      stroke-width: 3.2;
+      filter: drop-shadow(0 0 12px color-mix(in srgb, var(--primary) 35%, transparent));
+    }
+    .arch-node.step-focus .node-box {
+      stroke-width: 3.2;
+      filter: drop-shadow(0 0 14px color-mix(in srgb, var(--primary) 38%, transparent));
+    }
+
+    .arch-edge {
+      transition: opacity 220ms ease;
+    }
+    .dimmed {
+      opacity: 0.12 !important;
+    }
+    .edge-active path.edge-line {
+      stroke-width: 3.2;
+      stroke-dasharray: 10 6;
+      animation: flowDash 1s linear infinite;
+    }
+    .edge-soft {
+      opacity: 0.34 !important;
+    }
+    @keyframes flowDash {
+      from { stroke-dashoffset: 32; }
+      to { stroke-dashoffset: 0; }
+    }
+
+    .no-scrollbar::-webkit-scrollbar { height: 6px; }
+    .no-scrollbar::-webkit-scrollbar-track { background: transparent; }
+    .no-scrollbar::-webkit-scrollbar-thumb {
+      background: color-mix(in srgb, var(--muted-foreground) 35%, transparent);
+      border-radius: 999px;
+    }
+
+    .flow-pill, .step-chip {
+      transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+      white-space: nowrap;
+    }
+    .flow-pill[data-active="true"] {
+      background: var(--primary);
+      color: var(--primary-foreground);
+      border-color: var(--primary);
+    }
+    .step-chip[data-active="true"] {
+      background: var(--primary);
+      color: var(--primary-foreground);
+      border-color: var(--primary);
+    }
+
+    .pan-area { cursor: grab; touch-action: none; }
+    .pan-area.panning { cursor: grabbing; }
+
+    #diagram-card:fullscreen {
+      border-radius: 0;
+      border: none;
+      display: flex;
+      flex-direction: column;
+      background: var(--card);
+    }
+    #diagram-card:fullscreen #pan-container {
+      flex: 1 1 auto;
+      height: auto !important;
+    }
+
+    svg text {
+      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    }
+  </style>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased min-w-0">
+
+  <!-- Top Header -->
+  <header class="border-b border-[var(--border)] bg-[var(--card)] px-4 sm:px-6 py-3">
+    <div class="max-w-[2500px] mx-auto flex flex-wrap items-center justify-between gap-3">
+      <div class="min-w-0">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-semibold mono border border-[var(--border)] bg-[var(--content)] text-[var(--primary)]">
+            TGDrive v2.3.0
+          </span>
+          <h1 class="text-base sm:text-lg font-semibold tracking-tight text-[var(--foreground)]">
+            Complete System Architecture &amp; Step-by-Step Operational Guide
+          </h1>
+        </div>
+        <p class="text-xs text-[var(--muted-foreground)] mt-0.5">
+          Python 3.14 &bull; Single-process FastAPI runtime &bull; Telegram holds AES-256-CTR encrypted file bytes &bull; MongoDB Replica Set holds Schema v5 catalog &bull; Select a flow to step through it hop-by-hop, or click any component box.
+        </p>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-1.5 text-xs">
+        <button id="btn-zoom-out" title="Zoom out" class="px-2.5 py-1.5 rounded-md border border-[var(--border)] bg-[var(--content)] hover:border-[var(--primary)] text-[var(--foreground)] font-medium">−</button>
+        <span id="zoom-readout" class="mono px-2 py-1.5 text-[var(--muted-foreground)] min-w-[54px] text-center tabular-nums">100%</span>
+        <button id="btn-zoom-in" title="Zoom in" class="px-2.5 py-1.5 rounded-md border border-[var(--border)] bg-[var(--content)] hover:border-[var(--primary)] text-[var(--foreground)] font-medium">+</button>
+        <button id="btn-fit" title="Fit diagram" class="px-2.5 py-1.5 rounded-md border border-[var(--border)] bg-[var(--content)] hover:border-[var(--primary)] text-[var(--foreground)] font-medium">Fit</button>
+        <button id="btn-reset" title="Reset view & selection" class="px-2.5 py-1.5 rounded-md border border-[var(--border)] bg-[var(--content)] hover:border-[var(--primary)] text-[var(--foreground)] font-medium">Reset</button>
+        <button id="btn-fullscreen" title="Toggle fullscreen" class="px-2.5 py-1.5 rounded-md border border-[var(--border)] bg-[var(--content)] hover:border-[var(--primary)] text-[var(--foreground)] font-medium">Fullscreen</button>
+        <button id="btn-export-svg" title="Download standalone SVG" class="px-2.5 py-1.5 rounded-md border border-[var(--primary)] bg-[var(--card)] hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] text-[var(--primary)] font-medium transition-colors">Export SVG</button>
+        <button id="btn-theme-toggle" title="Toggle light/dark theme" class="hidden px-2.5 py-1.5 rounded-md border border-[var(--border)] bg-[var(--content)] hover:border-[var(--primary)] text-[var(--foreground)] font-medium">Light</button>
+      </div>
+    </div>
+
+    <!-- Flow Selector Pills -->
+    <div class="max-w-[2500px] mx-auto mt-3 flex items-center gap-2 overflow-x-auto no-scrollbar pb-1" role="tablist" aria-label="Operational flows">
+      <button class="flow-pill px-3 py-1.5 rounded-full border border-[var(--border)] bg-[var(--content)] text-xs font-medium text-[var(--foreground)]" data-flow="all" data-active="true">
+        All Flows (Full Blueprint)
+      </button>
+      <button class="flow-pill px-3 py-1.5 rounded-full border border-[var(--border)] bg-[var(--content)] text-xs font-medium text-[var(--foreground)]" data-flow="upload" data-active="false">
+        <span class="inline-block w-2 h-2 rounded-full mr-1.5" style="background: var(--chart-1)"></span>1. Device Upload
+      </button>
+      <button class="flow-pill px-3 py-1.5 rounded-full border border-[var(--border)] bg-[var(--content)] text-xs font-medium text-[var(--foreground)]" data-flow="ingest" data-active="false">
+        <span class="inline-block w-2 h-2 rounded-full mr-1.5" style="background: var(--chart-2)"></span>2. URL / Torrent / Archive / Bot
+      </button>
+      <button class="flow-pill px-3 py-1.5 rounded-full border border-[var(--border)] bg-[var(--content)] text-xs font-medium text-[var(--foreground)]" data-flow="media" data-active="false">
+        <span class="inline-block w-2 h-2 rounded-full mr-1.5" style="background: var(--chart-3)"></span>3. Streaming, Downloads &amp; Previews
+      </button>
+      <button class="flow-pill px-3 py-1.5 rounded-full border border-[var(--border)] bg-[var(--content)] text-xs font-medium text-[var(--foreground)]" data-flow="catalog" data-active="false">
+        <span class="inline-block w-2 h-2 rounded-full mr-1.5" style="background: var(--chart-4)"></span>4. Catalog, Shares &amp; Deletion
+      </button>
+      <button class="flow-pill px-3 py-1.5 rounded-full border border-[var(--border)] bg-[var(--content)] text-xs font-medium text-[var(--foreground)]" data-flow="backup" data-active="false">
+        <span class="inline-block w-2 h-2 rounded-full mr-1.5" style="background: var(--chart-5)"></span>5. Backup, Replica &amp; Recovery
+      </button>
+      <button class="flow-pill px-3 py-1.5 rounded-full border border-[var(--border)] bg-[var(--content)] text-xs font-medium text-[var(--foreground)]" data-flow="lifecycle" data-active="false">
+        <span class="inline-block w-2 h-2 rounded-full mr-1.5" style="background: var(--chart-6)"></span>6. Startup, Governor &amp; Settings
+      </button>
+    </div>
+  </header>
+
+  <!-- Guided Step-by-Step Walkthrough Panel (visible whenever a flow is active) -->
+  <section id="walkthrough-bar" class="hidden border-b border-[var(--border)] bg-[var(--card)] px-4 sm:px-6 py-3">
+    <div class="max-w-[2500px] mx-auto space-y-2.5">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center gap-2 min-w-0">
+          <span id="wt-dot" class="inline-block w-2.5 h-2.5 rounded-full shrink-0"></span>
+          <h2 id="wt-title" class="text-sm font-semibold text-[var(--foreground)]"></h2>
+          <span id="wt-summary" class="text-xs text-[var(--muted-foreground)]"></span>
+        </div>
+        <div class="flex items-center gap-1.5 text-xs shrink-0">
+          <button id="btn-step-prev" class="px-2.5 py-1 rounded-md border border-[var(--border)] bg-[var(--content)] hover:border-[var(--primary)] text-[var(--foreground)] font-medium">◀ Prev</button>
+          <button id="btn-step-all" class="px-2.5 py-1 rounded-md border border-[var(--border)] bg-[var(--content)] hover:border-[var(--primary)] text-[var(--foreground)] font-medium">All Steps</button>
+          <button id="btn-step-next" class="px-2.5 py-1 rounded-md border border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)] font-medium">Next ▶</button>
+          <button id="btn-clear-flow" class="ml-1 text-xs text-[var(--link)] hover:underline font-medium">Exit flow</button>
+        </div>
+      </div>
+
+      <!-- Clickable Step Pills -->
+      <div id="wt-step-chips" class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5"></div>
+
+      <!-- Focused Step Explanation Card (shown when stepping 1-by-1) -->
+      <div id="wt-detail-card" class="hidden rounded-lg border border-[var(--border)] bg-[var(--content)] p-3 grid grid-cols-1 lg:grid-cols-2 gap-3 text-xs">
+        <div>
+          <div class="font-semibold text-[var(--foreground)] mb-1" id="wt-detail-heading"></div>
+          <p class="text-[var(--muted-foreground)]" id="wt-detail-plain"></p>
+        </div>
+        <div class="border-t lg:border-t-0 lg:border-l border-[var(--border)] pt-2 lg:pt-0 lg:pl-3">
+          <div class="font-semibold text-[var(--foreground)] mb-1">Under the Hood (TGDrive v2.3.0 Spec)</div>
+          <p class="text-[var(--muted-foreground)]" id="wt-detail-tech"></p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Main Diagram Workspace -->
+  <main class="max-w-[2500px] mx-auto p-3 sm:p-4 space-y-3">
+
+    <!-- Master Diagram Card -->
+    <section id="diagram-card" class="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden shadow-sm">
+      <div id="pan-container" class="diagram-grid pan-area relative w-full overflow-hidden" style="height: clamp(540px, 76vh, 920px);">
+        <svg id="arch-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2480 1560" width="100%" height="100%" class="block select-none">
+          <defs>
+            <marker id="arrow-muted" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="var(--muted-foreground)" />
+            </marker>
+            <marker id="arrow-c1" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="var(--chart-1)" />
+            </marker>
+            <marker id="arrow-c2" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="var(--chart-2)" />
+            </marker>
+            <marker id="arrow-c3" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="var(--chart-3)" />
+            </marker>
+            <marker id="arrow-c4" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="var(--chart-4)" />
+            </marker>
+            <marker id="arrow-c5" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="var(--chart-5)" />
+            </marker>
+            <marker id="arrow-c6" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="var(--chart-6)" />
+            </marker>
+          </defs>
+
+          <g id="viewport-group">
+
+            <!-- ========================================================= -->
+            <!-- BAND BACKGROUNDS & SINGLE-PROCESS BOUNDARY                -->
+            <!-- ========================================================= -->
+
+            <!-- Band 1: Write, Upload & Ingest -->
+            <rect x="18" y="116" width="2444" height="456" rx="16"
+              fill="var(--chart-1)" fill-opacity="0.03"
+              stroke="var(--chart-1)" stroke-opacity="0.2" stroke-width="1" />
+            <text x="38" y="138" font-size="12" font-weight="700" fill="var(--chart-1)" letter-spacing="0.06em">BAND 1 • WRITE, UPLOAD &amp; SERVER INGESTION</text>
+
+            <!-- Band 2: Read, Streaming, Cache & Previews -->
+            <rect x="18" y="616" width="2444" height="428" rx="16"
+              fill="var(--chart-3)" fill-opacity="0.03"
+              stroke="var(--chart-3)" stroke-opacity="0.2" stroke-width="1" />
+            <text x="38" y="638" font-size="12" font-weight="700" fill="var(--chart-3)" letter-spacing="0.06em">BAND 2 • READ, STREAMING, CACHE &amp; PREVIEWS</text>
+
+            <!-- Band 3: Catalog, Backups, Replica & Governance -->
+            <rect x="18" y="1068" width="2444" height="432" rx="16"
+              fill="var(--chart-4)" fill-opacity="0.03"
+              stroke="var(--chart-4)" stroke-opacity="0.2" stroke-width="1" />
+            <text x="38" y="1088" font-size="12" font-weight="700" fill="var(--chart-4)" letter-spacing="0.06em">BAND 3 • CATALOG, BACKUPS, CHANNEL REPLICA &amp; GOVERNANCE</text>
+
+            <!-- Single-Process FastAPI Runtime Frame (Cols 2–4) -->
+            <rect x="444" y="54" width="1592" height="1484" rx="20"
+              fill="none" stroke="var(--primary)" stroke-width="1.8" stroke-dasharray="12 7" />
+            <rect x="970" y="38" width="540" height="30" rx="15"
+              fill="var(--card)" stroke="var(--primary)" stroke-width="1.6" />
+            <text x="1240" y="58" text-anchor="middle" font-size="13" font-weight="700" fill="var(--primary)">
+              Single-Process FastAPI Server (uvicorn --workers 1 • No Redis / Broker)
+            </text>
+
+            <!-- Column Titles -->
+            <text x="190" y="88" text-anchor="middle" font-size="14" font-weight="700" fill="var(--foreground)">1. Clients &amp; Ingress</text>
+            <text x="630" y="88" text-anchor="middle" font-size="14" font-weight="700" fill="var(--foreground)">2. Edge &amp; Control Plane</text>
+            <text x="1240" y="88" text-anchor="middle" font-size="14" font-weight="700" fill="var(--foreground)">3. Core Engine Pipelines</text>
+            <text x="1850" y="88" text-anchor="middle" font-size="14" font-weight="700" fill="var(--foreground)">4. Transport &amp; Local Disk</text>
+            <text x="2290" y="88" text-anchor="middle" font-size="14" font-weight="700" fill="var(--foreground)">5. External Authoritative Stores</text>
+
+            <!-- ========================================================= -->
+            <!-- EDGES LAYER (Dedicated non-overlapping lanes in corridors)-->
+            <!-- ========================================================= -->
+            <g id="edges-layer">
+
+              <!-- Corridor 1 (x=350..470) -->
+              <g class="arch-edge" data-edge="e-app-gw" data-flows="upload catalog lifecycle">
+                <path class="edge-line" d="M 350 228 L 470 228" fill="none" stroke="var(--chart-1)" stroke-width="2.2" marker-end="url(#arrow-c1)" />
+                <rect x="372" y="214" width="76" height="24" rx="12" fill="var(--card)" stroke="var(--border)" stroke-width="1" />
+                <text x="410" y="230" text-anchor="middle" font-size="12" fill="var(--foreground)">HTTPS</text>
+              </g>
+
+              <g class="arch-edge" data-edge="e-app-delivery" data-flows="media">
+                <path class="edge-line" d="M 350 296 L 392 296 Q 402 296 402 306 L 402 720 Q 402 730 412 730 L 470 730"
+                  fill="none" stroke="var(--chart-3)" stroke-width="2.1" marker-end="url(#arrow-c3)" />
+              </g>
+
+              <g class="arch-edge" data-edge="e-vis-delivery" data-flows="media catalog">
+                <path class="edge-line" d="M 350 786 L 470 786" fill="none" stroke="var(--chart-3)" stroke-width="2.2" marker-end="url(#arrow-c3)" />
+                <rect x="366" y="772" width="88" height="24" rx="12" fill="var(--card)" stroke="var(--border)" stroke-width="1" />
+                <text x="410" y="788" text-anchor="middle" font-size="12" fill="var(--foreground)">Share/Range</text>
+              </g>
+
+              <g class="arch-edge" data-edge="e-ext-ingest" data-flows="ingest">
+                <path class="edge-line" d="M 350 464 L 420 464 Q 430 464 430 454 L 430 110 Q 430 100 440 100 L 1410 100 Q 1420 100 1420 110 L 1420 148"
+                  fill="none" stroke="var(--chart-2)" stroke-width="2.1" marker-end="url(#arrow-c2)" />
+                <rect x="816" y="86" width="228" height="24" rx="12" fill="var(--card)" stroke="var(--border)" stroke-width="1" />
+                <text x="930" y="102" text-anchor="middle" font-size="12" fill="var(--foreground)">HTTP/S URLs • Torrents • Bot</text>
+              </g>
+
+              <!-- Corridor 2 (x=790..910) -->
+              <g class="arch-edge" data-edge="e-gw-receipt" data-flows="upload">
+                <path class="edge-line" d="M 790 228 L 910 228" fill="none" stroke="var(--chart-1)" stroke-width="2.2" marker-end="url(#arrow-c1)" />
+                <rect x="802" y="214" width="96" height="24" rx="12" fill="var(--card)" stroke="var(--border)" stroke-width="1" />
+                <text x="850" y="230" text-anchor="middle" font-size="12" fill="var(--foreground)">PATCH 8 MiB</text>
+              </g>
+
+              <g class="arch-edge" data-edge="e-gw-catalog" data-flows="catalog">
+                <path class="edge-line" d="M 790 340 L 818 340 Q 828 340 828 350 L 828 1148 Q 828 1158 838 1158 L 910 1158"
+                  fill="none" stroke="var(--chart-4)" stroke-width="2.1" marker-end="url(#arrow-c4)" />
+              </g>
+
+              <g class="arch-edge" data-edge="e-jobs-catalog" data-flows="upload ingest">
+                <path class="edge-line" d="M 910 510 L 866 510 Q 856 510 856 520 L 856 1218 Q 856 1228 866 1228 L 910 1228"
+                  fill="none" stroke="var(--chart-1)" stroke-width="1.9" stroke-dasharray="6 4" marker-end="url(#arrow-c1)" />
+              </g>
+
+              <g class="arch-edge" data-edge="e-gov-jobs" data-flows="lifecycle">
+                <path class="edge-line" d="M 790 1170 L 874 1170 Q 884 1170 884 1160 L 884 456 Q 884 446 894 446 L 910 446"
+                  fill="none" stroke="var(--chart-6)" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#arrow-c6)" />
+              </g>
+
+              <g class="arch-edge" data-edge="e-delivery-sched" data-flows="media">
+                <path class="edge-line" d="M 790 786 L 910 786" fill="none" stroke="var(--chart-3)" stroke-width="2.2" marker-end="url(#arrow-c3)" />
+                <rect x="814" y="772" width="72" height="24" rx="12" fill="var(--card)" stroke="var(--border)" stroke-width="1" />
+                <text x="850" y="788" text-anchor="middle" font-size="12" fill="var(--foreground)">1 MiB req</text>
+              </g>
+
+              <g class="arch-edge" data-edge="e-delivery-catalog" data-flows="catalog">
+                <path class="edge-line" d="M 790 916 L 836 916 Q 846 916 846 926 L 846 1184 Q 846 1194 856 1194 L 910 1194"
+                  fill="none" stroke="var(--chart-4)" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#arrow-c4)" />
+              </g>
+
+              <g class="arch-edge" data-edge="e-gov-catalog" data-flows="lifecycle">
+                <path class="edge-line" d="M 790 1296 L 910 1296" fill="none" stroke="var(--chart-6)" stroke-width="2" marker-end="url(#arrow-c6)" />
+                <rect x="808" y="1282" width="84" height="24" rx="12" fill="var(--card)" stroke="var(--border)" stroke-width="1" />
+                <text x="850" y="1298" text-anchor="middle" font-size="12" fill="var(--foreground)">4→5 / Lease</text>
+              </g>
+
+              <g class="arch-edge" data-edge="e-gov-gw" data-flows="lifecycle">
+                <path class="edge-line" d="M 470 1146 L 460 1146 Q 450 1146 450 1136 L 450 348 Q 450 338 460 338 L 470 338"
+                  fill="none" stroke="var(--chart-6)" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#arrow-c6)" />
+              </g>
+
+              <!-- Inner Col 3 Connectors -->
+              <g class="arch-edge" data-edge="e-receipt-jobs" data-flows="upload">
+                <path class="edge-line" d="M 1060 324 L 1060 384" fill="none" stroke="var(--chart-1)" stroke-width="2.2" marker-end="url(#arrow-c1)" />
+              </g>
+
+              <g class="arch-edge" data-edge="e-ingest-jobs" data-flows="ingest">
+                <path class="edge-line" d="M 1420 324 L 1420 384" fill="none" stroke="var(--chart-2)" stroke-width="2.2" marker-end="url(#arrow-c2)" />
+              </g>
+
+              <g class="arch-edge" data-edge="e-sched-cache" data-flows="media">
+                <path class="edge-line" d="M 1210 786 L 1270 786" fill="none" stroke="var(--chart-3)" stroke-width="2.2" marker-end="url(#arrow-c3)" marker-start="url(#arrow-c3)" />
+              </g>
+
+              <g class="arch-edge" data-edge="e-catalog-backup" data-flows="backup">
+                <path class="edge-line" d="M 1210 1182 L 1270 1182" fill="none" stroke="var(--chart-5)" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arrow-c5)" />
+              </g>
+
+              <g class="arch-edge" data-edge="e-catalog-replica" data-flows="catalog backup">
+                <path class="edge-line" d="M 1210 1390 L 1270 1390" fill="none" stroke="var(--chart-5)" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arrow-c5)" />
+                <rect x="1216" y="1358" width="48" height="22" rx="11" fill="var(--card)" stroke="var(--border)" stroke-width="1" />
+                <text x="1240" y="1373" text-anchor="middle" font-size="12" fill="var(--muted-foreground)">chk</text>
+              </g>
+
+              <!-- Corridor 3 (x=1570..1690) — dedicated vertical lanes at x=1586, 1606, 1626, 1646, 1666 -->
+              <g class="arch-edge" data-edge="e-pool-ingest" data-flows="ingest">
+                <path class="edge-line" d="M 1690 206 L 1570 206" fill="none" stroke="var(--chart-2)" stroke-width="2.1" marker-end="url(#arrow-c2)" />
+                <rect x="1592" y="192" width="76" height="24" rx="12" fill="var(--card)" stroke="var(--border)" stroke-width="1" />
+                <text x="1630" y="208" text-anchor="middle" font-size="12" fill="var(--foreground)">Bot DM</text>
+              </g>
+
+              <g class="arch-edge" data-edge="e-receipt-disk" data-flows="upload">
+                <path class="edge-line" d="M 1210 264 L 1234 264 Q 1244 264 1244 274 L 1244 344 Q 1244 354 1254 354 L 1596 354 Q 1606 354 1606 364 L 1606 838 Q 1606 848 1616 848 L 1690 848"
+                  fill="none" stroke="var(--chart-1)" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#arrow-c1)" />
+              </g>
+
+              <g class="arch-edge" data-edge="e-ingest-disk" data-flows="ingest">
+                <path class="edge-line" d="M 1570 264 L 1616 264 Q 1626 264 1626 274 L 1626 882 Q 1626 892 1636 892 L 1690 892"
+                  fill="none" stroke="var(--chart-2)" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#arrow-c2)" />
+              </g>
+
+              <g class="arch-edge" data-edge="e-jobs-pool" data-flows="upload ingest">
+                <path class="edge-line" d="M 1570 468 L 1690 468" fill="none" stroke="var(--chart-1)" stroke-width="2.4" marker-end="url(#arrow-c1)" />
+                <rect x="1584" y="454" width="92" height="24" rx="12" fill="var(--card)" stroke="var(--border)" stroke-width="1" />
+                <text x="1630" y="470" text-anchor="middle" font-size="12" fill="var(--foreground)">AES-CTR</text>
+              </g>
+
+              <g class="arch-edge" data-edge="e-sched-pool" data-flows="media">
+                <path class="edge-line" d="M 1060 676 L 1060 598 Q 1060 588 1070 588 L 1656 588 Q 1666 588 1666 578 L 1666 524 Q 1666 514 1676 514 L 1690 514"
+                  fill="none" stroke="var(--chart-3)" stroke-width="2.2" marker-end="url(#arrow-c3)" />
+                <rect x="1312" y="574" width="136" height="24" rx="12" fill="var(--card)" stroke="var(--border)" stroke-width="1" />
+                <text x="1380" y="590" text-anchor="middle" font-size="12" fill="var(--foreground)">Cache Miss Fetch</text>
+              </g>
+
+              <g class="arch-edge" data-edge="e-cache-disk" data-flows="media">
+                <path class="edge-line" d="M 1570 742 L 1690 742" fill="none" stroke="var(--chart-3)" stroke-width="1.9" stroke-dasharray="6 4" marker-end="url(#arrow-c3)" marker-start="url(#arrow-c3)" />
+                <rect x="1590" y="728" width="80" height="24" rx="12" fill="var(--card)" stroke="var(--border)" stroke-width="1" />
+                <text x="1630" y="744" text-anchor="middle" font-size="12" fill="var(--muted-foreground)">Cache I/O</text>
+              </g>
+
+              <g class="arch-edge" data-edge="e-backup-disk" data-flows="backup">
+                <path class="edge-line" d="M 1570 1142 L 1636 1142 Q 1646 1142 1646 1132 L 1646 958 Q 1646 948 1656 948 L 1690 948"
+                  fill="none" stroke="var(--chart-5)" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#arrow-c5)" />
+              </g>
+
+              <g class="arch-edge" data-edge="e-backup-staging" data-flows="backup">
+                <path class="edge-line" d="M 1570 1208 L 1690 1208" fill="none" stroke="var(--chart-5)" stroke-width="2.1" marker-end="url(#arrow-c5)" />
+                <rect x="1588" y="1194" width="84" height="24" rx="12" fill="var(--card)" stroke="var(--border)" stroke-width="1" />
+                <text x="1630" y="1210" text-anchor="middle" font-size="12" fill="var(--foreground)">V2 SQLite</text>
+              </g>
+
+              <g class="arch-edge" data-edge="e-replica-bot" data-flows="backup">
+                <path class="edge-line" d="M 1570 1390 L 1690 1390" fill="none" stroke="var(--chart-5)" stroke-width="2.2" marker-end="url(#arrow-c5)" />
+              </g>
+
+              <!-- Bottom Control Bus (y=1514..1524) -->
+              <g class="arch-edge" data-edge="e-gov-pool" data-flows="lifecycle">
+                <path class="edge-line" d="M 630 1480 L 630 1510 Q 630 1520 640 1520 L 1576 1520 Q 1586 1520 1586 1510 L 1586 410 Q 1586 400 1596 400 L 1690 400"
+                  fill="none" stroke="var(--chart-6)" stroke-width="1.9" stroke-dasharray="6 4" marker-end="url(#arrow-c6)" />
+                <rect x="1080" y="1506" width="236" height="24" rx="12" fill="var(--card)" stroke="var(--border)" stroke-width="1" />
+                <text x="1198" y="1522" text-anchor="middle" font-size="12" fill="var(--foreground)">Live ClientPool.reconfigure</text>
+              </g>
+
+              <g class="arch-edge" data-edge="e-gov-disk" data-flows="lifecycle">
+                <path class="edge-line" d="M 790 1444 L 826 1444 Q 836 1444 836 1454 L 836 1492 Q 836 1502 846 1502 L 1656 1502 Q 1666 1502 1666 1492 L 1666 990 Q 1666 980 1676 980 L 1690 980"
+                  fill="none" stroke="var(--chart-6)" stroke-width="1.6" stroke-dasharray="4 4" marker-end="url(#arrow-c6)" />
+              </g>
+
+              <!-- Corridor 4 (x=2010..2130) — dedicated vertical lanes at x=2044, 2074, 2104 -->
+              <g class="arch-edge" data-edge="e-pool-primary" data-flows="upload ingest media">
+                <path class="edge-line" d="M 2010 340 L 2130 340" fill="none" stroke="var(--chart-1)" stroke-width="2.5" marker-end="url(#arrow-c1)" marker-start="url(#arrow-c3)" />
+                <rect x="2030" y="326" width="80" height="24" rx="12" fill="var(--card)" stroke="var(--border)" stroke-width="1" />
+                <text x="2070" y="342" text-anchor="middle" font-size="12" fill="var(--foreground)">MTProto</text>
+              </g>
+
+              <g class="arch-edge" data-edge="e-catalog-mongo" data-flows="catalog upload ingest lifecycle">
+                <path class="edge-line" d="M 1060 1092 L 1060 1036 Q 1060 1026 1070 1026 L 2064 1026 Q 2074 1026 2074 1016 L 2074 836 Q 2074 826 2084 826 L 2130 826"
+                  fill="none" stroke="var(--chart-4)" stroke-width="2.4" marker-end="url(#arrow-c4)" />
+                <rect x="1508" y="1012" width="234" height="24" rx="12" fill="var(--card)" stroke="var(--border)" stroke-width="1" />
+                <text x="1625" y="1028" text-anchor="middle" font-size="12" fill="var(--foreground)">Majority Txns • zstd/zlib wire</text>
+              </g>
+
+              <g class="arch-edge" data-edge="e-backup-primary" data-flows="backup">
+                <path class="edge-line" d="M 1420 1092 L 1420 1064 Q 1420 1054 1430 1054 L 2034 1054 Q 2044 1054 2044 1044 L 2044 506 Q 2044 496 2054 496 L 2130 496"
+                  fill="none" stroke="var(--chart-5)" stroke-width="2.1" stroke-dasharray="8 5" marker-end="url(#arrow-c5)" />
+                <rect x="1674" y="1040" width="212" height="24" rx="12" fill="var(--card)" stroke="var(--border)" stroke-width="1" />
+                <text x="1780" y="1056" text-anchor="middle" font-size="12" fill="var(--foreground)">Pin AES-GCM .tgdb</text>
+              </g>
+
+              <g class="arch-edge" data-edge="e-staging-mongo" data-flows="backup">
+                <path class="edge-line" d="M 2010 1184 L 2094 1184 Q 2104 1184 2104 1174 L 2104 940 Q 2104 930 2114 930 L 2130 930"
+                  fill="none" stroke="var(--chart-5)" stroke-width="2.1" stroke-dasharray="7 4" marker-end="url(#arrow-c5)" />
+                <rect x="2020" y="1170" width="72" height="24" rx="12" fill="var(--card)" stroke="var(--border)" stroke-width="1" />
+                <text x="2056" y="1186" text-anchor="middle" font-size="12" fill="var(--foreground)">Activate</text>
+              </g>
+
+              <g class="arch-edge" data-edge="e-bot-backup" data-flows="backup">
+                <path class="edge-line" d="M 2010 1350 L 2130 1350" fill="none" stroke="var(--chart-5)" stroke-width="2.3" stroke-dasharray="8 5" marker-end="url(#arrow-c5)" />
+                <rect x="2024" y="1336" width="92" height="24" rx="12" fill="var(--card)" stroke="var(--border)" stroke-width="1" />
+                <text x="2070" y="1352" text-anchor="middle" font-size="12" fill="var(--foreground)">1–4s pace</text>
+              </g>
+
+            </g>
+
+            <!-- ========================================================= -->
+            <!-- NODES LAYER (Verified zero-overlap bounding boxes)        -->
+            <!-- ========================================================= -->
+
+            <!-- COL 1, BAND 1 TOP: Owner Web App -->
+            <g class="arch-node" data-node="owner-web-app" data-flows="upload media catalog lifecycle">
+              <rect class="node-box" x="30" y="148" width="320" height="176" rx="12" fill="var(--card)" stroke="var(--chart-1)" stroke-width="1.8" />
+              <rect x="30" y="148" width="320" height="38" rx="12" fill="var(--chart-1)" fill-opacity="0.14" />
+              <rect x="30" y="172" width="320" height="14" fill="var(--chart-1)" fill-opacity="0.14" />
+              <text x="48" y="173" font-size="15" font-weight="700" fill="var(--foreground)">Owner Web App</text>
+              <text x="48" y="208" font-size="12" class="mono" fill="var(--muted-foreground)">website/src/ (React + Mantine)</text>
+              <text x="48" y="236" font-size="13" fill="var(--foreground)">• Adaptive uploader (1–4 slots, 8 MiB)</text>
+              <text x="48" y="260" font-size="13" fill="var(--foreground)">• Per-transfer Web Locks &amp; resume</text>
+              <text x="48" y="284" font-size="13" fill="var(--foreground)">• Movi/WASM video &amp; sparse PDF.js</text>
+              <text x="48" y="308" font-size="12" fill="var(--muted-foreground)">Device-first progress • 250ms UI ticks</text>
+            </g>
+
+            <!-- COL 1, BAND 1 BOTTOM: External Ingress -->
+            <g class="arch-node" data-node="external-ingress" data-flows="ingest">
+              <rect class="node-box" x="30" y="376" width="320" height="176" rx="12" fill="var(--card)" stroke="var(--chart-2)" stroke-width="1.8" />
+              <rect x="30" y="376" width="320" height="38" rx="12" fill="var(--chart-2)" fill-opacity="0.14" />
+              <rect x="30" y="400" width="320" height="14" fill="var(--chart-2)" fill-opacity="0.14" />
+              <text x="48" y="401" font-size="15" font-weight="700" fill="var(--foreground)">External Ingress</text>
+              <text x="48" y="436" font-size="12" class="mono" fill="var(--muted-foreground)">Remote Origins &amp; Bot Chat</text>
+              <text x="48" y="464" font-size="13" fill="var(--foreground)">• HTTP / HTTPS direct URLs</text>
+              <text x="48" y="488" font-size="13" fill="var(--foreground)">• BitTorrent / Magnet links</text>
+              <text x="48" y="512" font-size="13" fill="var(--foreground)">• Telegram Bot DMs (Admin IDs)</text>
+              <text x="48" y="536" font-size="12" fill="var(--muted-foreground)">HTTP/S blocked from private/CGNAT IPs</text>
+            </g>
+
+            <!-- COL 1, BAND 2: Share & Demo Visitors -->
+            <g class="arch-node" data-node="share-visitors" data-flows="media catalog">
+              <rect class="node-box" x="30" y="676" width="320" height="200" rx="12" fill="var(--card)" stroke="var(--chart-3)" stroke-width="1.8" />
+              <rect x="30" y="676" width="320" height="38" rx="12" fill="var(--chart-3)" fill-opacity="0.14" />
+              <rect x="30" y="700" width="320" height="14" fill="var(--chart-3)" fill-opacity="0.14" />
+              <text x="48" y="701" font-size="15" font-weight="700" fill="var(--foreground)">Share &amp; Demo Visitors</text>
+              <text x="48" y="736" font-size="12" class="mono" fill="var(--muted-foreground)">Public / Embed / Demo Clients</text>
+              <text x="48" y="764" font-size="13" fill="var(--foreground)">• Argon2id unlock cookie + HMAC</text>
+              <text x="48" y="788" font-size="13" fill="var(--foreground)">• Demo Visitor vs Admin key</text>
+              <text x="48" y="812" font-size="13" fill="var(--foreground)">• Cross-origin /embed support</text>
+              <text x="48" y="836" font-size="13" fill="var(--foreground)">• Browser-local watch history</text>
+              <text x="48" y="860" font-size="12" fill="var(--muted-foreground)">Telegram IDs &amp; owner progress hidden</text>
+            </g>
+
+            <!-- COL 1, BAND 3 TOP: Core v2.3.0 Rules -->
+            <g class="arch-node" data-node="invariants" data-flows="all">
+              <rect class="node-box" x="30" y="1092" width="320" height="252" rx="12" fill="var(--card)" fill-opacity="0.72" stroke="var(--border)" stroke-width="1.6" stroke-dasharray="6 5" />
+              <text x="48" y="1124" font-size="14" font-weight="700" fill="var(--foreground)">TGDrive v2.3.0 Golden Rules</text>
+              <text x="48" y="1156" font-size="13" fill="var(--foreground)">• Files = AES-256-CTR (range seek)</text>
+              <text x="48" y="1182" font-size="13" fill="var(--foreground)">• Backups = AES-256-GCM (.tgdb)</text>
+              <text x="48" y="1208" font-size="13" fill="var(--foreground)">• Parts ≤ 2000 MiB (&lt;hex&gt;.bin)</text>
+              <text x="48" y="1234" font-size="13" fill="var(--foreground)">• Telegram msgs never deleted</text>
+              <text x="48" y="1260" font-size="13" fill="var(--foreground)">• Zero live render on browse tiles</text>
+              <text x="48" y="1286" font-size="13" fill="var(--foreground)">• 1 writable server per MongoDB</text>
+              <text x="48" y="1320" font-size="12" fill="var(--muted-foreground)">Click any card for exact code &amp; limits</text>
+            </g>
+
+            <!-- COL 1, BAND 3 BOTTOM: Connector Legend -->
+            <g id="svg-legend">
+              <rect x="30" y="1368" width="320" height="112" rx="10" fill="var(--card)" fill-opacity="0.88" stroke="var(--border)" stroke-width="1.2" />
+              <text x="48" y="1392" font-size="12" font-weight="700" fill="var(--foreground)">Connector Legend</text>
+              <line x1="48" y1="1416" x2="96" y2="1416" stroke="var(--foreground)" stroke-width="2.2" marker-end="url(#arrow-muted)" />
+              <text x="108" y="1420" font-size="12" fill="var(--muted-foreground)">Sync / Primary Data Flow</text>
+              <line x1="48" y1="1442" x2="96" y2="1442" stroke="var(--foreground)" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#arrow-muted)" />
+              <text x="108" y="1446" font-size="12" fill="var(--muted-foreground)">Async / Disk / Control / Backup</text>
+              <line x1="48" y1="1466" x2="96" y2="1466" stroke="var(--primary)" stroke-width="1.8" stroke-dasharray="10 6" />
+              <text x="108" y="1470" font-size="12" fill="var(--muted-foreground)">Single-Process FastAPI Boundary</text>
+            </g>
+
+            <!-- COL 2, BAND 1: FastAPI Gateway & Auth -->
+            <g class="arch-node" data-node="web-gateway" data-flows="upload catalog lifecycle">
+              <rect class="node-box" x="470" y="148" width="320" height="248" rx="12" fill="var(--card)" stroke="var(--chart-1)" stroke-width="1.8" />
+              <rect x="470" y="148" width="320" height="38" rx="12" fill="var(--chart-1)" fill-opacity="0.14" />
+              <rect x="470" y="172" width="320" height="14" fill="var(--chart-1)" fill-opacity="0.14" />
+              <text x="488" y="173" font-size="15" font-weight="700" fill="var(--foreground)">FastAPI Gateway &amp; Auth</text>
+              <text x="488" y="208" font-size="12" class="mono" fill="var(--muted-foreground)">tgdrive/web/ (app.py · http_guard.py)</text>
+              <text x="488" y="238" font-size="13" fill="var(--foreground)">• SameOrigin, CSP &amp; ApiBodyGuard</text>
+              <text x="488" y="264" font-size="13" fill="var(--foreground)">• Argon2id login (5 fails/5m, 1 check)</text>
+              <text x="488" y="290" font-size="13" fill="var(--foreground)">• HttpOnly SameSite=Strict cookie</text>
+              <text x="488" y="316" font-size="13" fill="var(--foreground)">• DriveMode &amp; Demo folder guard</text>
+              <text x="488" y="342" font-size="13" fill="var(--foreground)">• Catalog, Transfer &amp; Archive APIs</text>
+              <text x="488" y="374" font-size="12" fill="var(--muted-foreground)">Auth enforced before body/cache read</text>
+            </g>
+
+            <!-- COL 2, BAND 2: Delivery, Range & Bandwidth -->
+            <g class="arch-node" data-node="delivery-guard" data-flows="media catalog">
+              <rect class="node-box" x="470" y="676" width="320" height="280" rx="12" fill="var(--card)" stroke="var(--chart-3)" stroke-width="1.8" />
+              <rect x="470" y="676" width="320" height="38" rx="12" fill="var(--chart-3)" fill-opacity="0.14" />
+              <rect x="470" y="700" width="320" height="14" fill="var(--chart-3)" fill-opacity="0.14" />
+              <text x="488" y="701" font-size="15" font-weight="700" fill="var(--foreground)">Delivery, Range &amp; Bandwidth</text>
+              <text x="488" y="736" font-size="12" class="mono" fill="var(--muted-foreground)">file_delivery · media_streaming · thumb</text>
+              <text x="488" y="766" font-size="13" fill="var(--foreground)">• HTTP Range + 304 ETag revalidation</text>
+              <text x="488" y="792" font-size="13" fill="var(--foreground)">• Rechecks share scope &amp; expiry</text>
+              <text x="498" y="812" font-size="12" fill="var(--muted-foreground)">on cache hits &amp; delayed blocks</text>
+              <text x="488" y="840" font-size="13" fill="var(--foreground)">• FileBandwidth in/out speed caps</text>
+              <text x="488" y="866" font-size="13" fill="var(--foreground)">• Preview routes (204 if missing)</text>
+              <text x="488" y="892" font-size="13" fill="var(--foreground)">• Owner watch/PDF progress CAS</text>
+              <text x="488" y="928" font-size="12" fill="var(--muted-foreground)">HTML/code passive • PDF scripts off</text>
+            </g>
+
+            <!-- COL 2, BAND 3: Runtime, Governor & Observability -->
+            <g class="arch-node" data-node="runtime-governor" data-flows="lifecycle upload ingest backup">
+              <rect class="node-box" x="470" y="1092" width="320" height="388" rx="12" fill="var(--card)" stroke="var(--chart-6)" stroke-width="1.8" />
+              <rect x="470" y="1092" width="320" height="38" rx="12" fill="var(--chart-6)" fill-opacity="0.14" />
+              <rect x="470" y="1116" width="320" height="14" fill="var(--chart-6)" fill-opacity="0.14" />
+              <text x="488" y="1117" font-size="15" font-weight="700" fill="var(--foreground)">Runtime, Governor &amp; Ops</text>
+              <text x="488" y="1152" font-size="12" class="mono" fill="var(--muted-foreground)">core/ · settings/ · observability/</text>
+              <text x="488" y="1182" font-size="13" fill="var(--foreground)">• Startup: flock → lease → 4→5 → key</text>
+              <text x="488" y="1208" font-size="13" fill="var(--foreground)">• 60s Mongo lease (15s renew)</text>
+              <text x="488" y="1234" font-size="13" fill="var(--foreground)">• 5s Governor (cgroup v2 + disk)</text>
+              <text x="488" y="1260" font-size="13" fill="var(--foreground)">• BackgroundAdmission scaling</text>
+              <text x="488" y="1286" font-size="13" fill="var(--foreground)">• ResizableSemaphore (1–8 live)</text>
+              <text x="488" y="1312" font-size="13" fill="var(--foreground)">• ConnectionVerifier (2 probes)</text>
+              <text x="488" y="1338" font-size="13" fill="var(--foreground)">• Premium 5m in-memory login</text>
+              <text x="488" y="1364" font-size="13" fill="var(--foreground)">• Owner Logs (private file)</text>
+              <text x="488" y="1390" font-size="13" fill="var(--foreground)">• 31d telemetry (3d min → hr)</text>
+              <text x="488" y="1428" font-size="12" fill="var(--muted-foreground)">Crypto: ENCRYPTION_KEY + HMAC</text>
+              <text x="488" y="1450" font-size="12" fill="var(--muted-foreground)">Telemetry excluded from .tgdb</text>
+            </g>
+
+            <!-- COL 3A, BAND 1 TOP: Upload Receipts -->
+            <g class="arch-node" data-node="upload-receipts" data-flows="upload">
+              <rect class="node-box" x="910" y="148" width="300" height="176" rx="12" fill="var(--card)" stroke="var(--chart-1)" stroke-width="1.8" />
+              <rect x="910" y="148" width="300" height="36" rx="12" fill="var(--chart-1)" fill-opacity="0.14" />
+              <rect x="910" y="170" width="300" height="14" fill="var(--chart-1)" fill-opacity="0.14" />
+              <text x="928" y="172" font-size="15" font-weight="700" fill="var(--foreground)">Upload Receipts</text>
+              <text x="928" y="206" font-size="12" class="mono" fill="var(--muted-foreground)">transfers/uploads.py</text>
+              <text x="928" y="234" font-size="13" fill="var(--foreground)">• Sequential 8 MiB chunks</text>
+              <text x="928" y="258" font-size="13" fill="var(--foreground)">• Flush disk → commit offset</text>
+              <text x="928" y="282" font-size="13" fill="var(--foreground)">• ≤2 async verification lanes</text>
+              <text x="928" y="306" font-size="12" fill="var(--muted-foreground)">Per-upload lock • 24h idle TTL</text>
+            </g>
+
+            <!-- COL 3B, BAND 1 TOP: Server Ingest Workers -->
+            <g class="arch-node" data-node="ingest-workers" data-flows="ingest">
+              <rect class="node-box" x="1270" y="148" width="300" height="176" rx="12" fill="var(--card)" stroke="var(--chart-2)" stroke-width="1.8" />
+              <rect x="1270" y="148" width="300" height="36" rx="12" fill="var(--chart-2)" fill-opacity="0.14" />
+              <rect x="1270" y="170" width="300" height="14" fill="var(--chart-2)" fill-opacity="0.14" />
+              <text x="1288" y="172" font-size="15" font-weight="700" fill="var(--foreground)">Server Ingest Workers</text>
+              <text x="1288" y="206" font-size="12" class="mono" fill="var(--muted-foreground)">URL · aria2c · libarchive · Bot</text>
+              <text x="1288" y="234" font-size="13" fill="var(--foreground)">• URL: 8 warm (64 KiB/s) → 2–8x</text>
+              <text x="1288" y="258" font-size="13" fill="var(--foreground)">• aria2c + SSRF loopback proxy</text>
+              <text x="1288" y="282" font-size="13" fill="var(--foreground)">• libarchive / PDF worker</text>
+              <text x="1288" y="306" font-size="13" fill="var(--foreground)">• Bot: stage enc OR native copy</text>
+            </g>
+
+            <!-- COL 3A+3B, BAND 1 BOTTOM: Durable Jobs, Preview Gen & AES-256-CTR Splitter -->
+            <g class="arch-node" data-node="jobs-splitter" data-flows="upload ingest lifecycle">
+              <rect class="node-box" x="910" y="384" width="660" height="168" rx="12" fill="var(--card)" stroke="var(--chart-1)" stroke-width="1.8" />
+              <rect x="910" y="384" width="660" height="36" rx="12" fill="var(--chart-1)" fill-opacity="0.14" />
+              <rect x="910" y="406" width="660" height="14" fill="var(--chart-1)" fill-opacity="0.14" />
+              <text x="928" y="408" font-size="15" font-weight="700" fill="var(--foreground)">Durable Jobs, Preview Gen &amp; AES-256-CTR Splitter</text>
+              <text x="928" y="442" font-size="12" class="mono" fill="var(--muted-foreground)">manager.py · WorkspaceChildRunner · multipart_transfer.py · thumbnail_worker.py</text>
+              <text x="928" y="472" font-size="13" fill="var(--foreground)">• Journaled job state &amp; cancel-pre-signal</text>
+              <text x="928" y="498" font-size="13" fill="var(--foreground)">• Split ≤ 2000 MiB • Random 128-bit nonce</text>
+              <text x="928" y="524" font-size="13" fill="var(--foreground)">• 512 KiB RPCs (4 pipeline) • &lt;hex&gt;.bin</text>
+              <text x="1264" y="472" font-size="13" fill="var(--foreground)">• FFmpeg / pdftoppm (768 MiB VAS)</text>
+              <text x="1264" y="498" font-size="13" fill="var(--foreground)">• Thumb (≤64 KiB) • Poster (≤1 MiB)</text>
+              <text x="1264" y="524" font-size="13" fill="var(--foreground)">• Storyboard (≥15s, ≤100 frames)</text>
+            </g>
+
+            <!-- COL 3A, BAND 2: MediaScheduler & TelegramMediaPort -->
+            <g class="arch-node" data-node="media-scheduler" data-flows="media">
+              <rect class="node-box" x="910" y="676" width="300" height="280" rx="12" fill="var(--card)" stroke="var(--chart-3)" stroke-width="1.8" />
+              <rect x="910" y="676" width="300" height="38" rx="12" fill="var(--chart-3)" fill-opacity="0.14" />
+              <rect x="910" y="700" width="300" height="14" fill="var(--chart-3)" fill-opacity="0.14" />
+              <text x="928" y="701" font-size="15" font-weight="700" fill="var(--foreground)">MediaScheduler &amp; Port</text>
+              <text x="928" y="736" font-size="12" class="mono" fill="var(--muted-foreground)">media_scheduler.py · port.py</text>
+              <text x="928" y="766" font-size="13" fill="var(--foreground)">• Preview priority (8:1) &gt; Preload</text>
+              <text x="928" y="792" font-size="13" fill="var(--foreground)">• Fair 1 MiB turns • 5s bridge</text>
+              <text x="928" y="818" font-size="13" fill="var(--foreground)">• 1..N aligned part range stitch</text>
+              <text x="928" y="844" font-size="13" fill="var(--foreground)">• AES-256-CTR decrypt (16B align)</text>
+              <text x="928" y="870" font-size="13" fill="var(--foreground)">• Full-part plaintext SHA-256</text>
+              <text x="928" y="896" font-size="13" fill="var(--foreground)">• 5s→60s stall + 1s slow handoff</text>
+              <text x="928" y="928" font-size="12" fill="var(--muted-foreground)">AUTO_PRELOAD warms 8–16s ahead</text>
+            </g>
+
+            <!-- COL 3B, BAND 2: BlockCache & Preview Readers -->
+            <g class="arch-node" data-node="block-cache" data-flows="media">
+              <rect class="node-box" x="1270" y="676" width="300" height="280" rx="12" fill="var(--card)" stroke="var(--chart-3)" stroke-width="1.8" />
+              <rect x="1270" y="676" width="300" height="38" rx="12" fill="var(--chart-3)" fill-opacity="0.14" />
+              <rect x="1270" y="700" width="300" height="14" fill="var(--chart-3)" fill-opacity="0.14" />
+              <text x="1288" y="701" font-size="15" font-weight="700" fill="var(--foreground)">BlockCache &amp; Previews</text>
+              <text x="1288" y="736" font-size="12" class="mono" fill="var(--muted-foreground)">block_cache · previews · zip_worker</text>
+              <text x="1288" y="766" font-size="13" fill="var(--foreground)">• RAM: 256 MiB (10m idle TTL)</text>
+              <text x="1288" y="792" font-size="13" fill="var(--foreground)">• Scratch: 32–256 MiB adaptive</text>
+              <text x="1288" y="818" font-size="13" fill="var(--foreground)">• Ciphertext blocks + 32B digest</text>
+              <text x="1288" y="844" font-size="13" fill="var(--foreground)">• Previews: 512 MiB LRU (no live)</text>
+              <text x="1288" y="870" font-size="13" fill="var(--foreground)">• ZIP dir worker (384 MiB VAS)</text>
+              <text x="1288" y="896" font-size="13" fill="var(--foreground)">• Manual Rebuild (2 MiB/s bg)</text>
+              <text x="1288" y="928" font-size="12" fill="var(--muted-foreground)">Probation → 75% protected tier</text>
+            </g>
+
+            <!-- COL 3A, BAND 3: Fenced CatalogSession -->
+            <g class="arch-node" data-node="catalog-session" data-flows="catalog upload ingest lifecycle">
+              <rect class="node-box" x="910" y="1092" width="300" height="388" rx="12" fill="var(--card)" stroke="var(--chart-4)" stroke-width="1.8" />
+              <rect x="910" y="1092" width="300" height="38" rx="12" fill="var(--chart-4)" fill-opacity="0.14" />
+              <rect x="910" y="1116" width="300" height="14" fill="var(--chart-4)" fill-opacity="0.14" />
+              <text x="928" y="1117" font-size="15" font-weight="700" fill="var(--foreground)">Fenced CatalogSession</text>
+              <text x="928" y="1152" font-size="12" class="mono" fill="var(--muted-foreground)">tgdrive/storage/ (Schema v5)</text>
+              <text x="928" y="1182" font-size="13" fill="var(--foreground)">• Ownership-fenced majority txns</text>
+              <text x="928" y="1208" font-size="13" fill="var(--foreground)">• Idempotent operation_id</text>
+              <text x="928" y="1234" font-size="13" fill="var(--foreground)">• $graphLookup ancestry/scope</text>
+              <text x="928" y="1260" font-size="13" fill="var(--foreground)">• Case-folded unique siblings</text>
+              <text x="928" y="1286" font-size="13" fill="var(--foreground)">• Word-start search (≤1k ranked)</text>
+              <text x="928" y="1312" font-size="13" fill="var(--foreground)">• Argon2id + HMAC share links</text>
+              <text x="928" y="1338" font-size="13" fill="var(--foreground)">• Deletion intents (+512 rows)</text>
+              <text x="928" y="1364" font-size="13" fill="var(--foreground)">• History index (20 tasks/page)</text>
+              <text x="928" y="1390" font-size="13" fill="var(--foreground)">• Watch &amp; PDF progress CAS</text>
+              <text x="928" y="1428" font-size="12" fill="var(--muted-foreground)">Purge checks backup barrier first</text>
+              <text x="928" y="1450" font-size="12" fill="var(--muted-foreground)">Bottom-up batched subtree delete</text>
+            </g>
+
+            <!-- COL 3B, BAND 3 TOP: Primary Backup & V2 Recovery -->
+            <g class="arch-node" data-node="primary-backup" data-flows="backup">
+              <rect class="node-box" x="1270" y="1092" width="300" height="180" rx="12" fill="var(--card)" stroke="var(--chart-5)" stroke-width="1.8" />
+              <rect x="1270" y="1092" width="300" height="36" rx="12" fill="var(--chart-5)" fill-opacity="0.14" />
+              <rect x="1270" y="1114" width="300" height="14" fill="var(--chart-5)" fill-opacity="0.14" />
+              <text x="1288" y="1116" font-size="15" font-weight="700" fill="var(--foreground)">Primary Backup &amp; Restore</text>
+              <text x="1288" y="1150" font-size="12" class="mono" fill="var(--muted-foreground)">tgdrive/recovery/</text>
+              <text x="1288" y="1178" font-size="13" fill="var(--foreground)">• Compressed AES-256-GCM .tgdb</text>
+              <text x="1288" y="1202" font-size="13" fill="var(--foreground)">• Key = HMAC(ENCRYPTION_KEY)</text>
+              <text x="1288" y="1226" font-size="13" fill="var(--foreground)">• Pin + read-back confirm (24h)</text>
+              <text x="1288" y="1252" font-size="12" fill="var(--muted-foreground)">Empty DB auto-discovers pinned .tgdb</text>
+            </g>
+
+            <!-- COL 3B, BAND 3 BOTTOM: Channel Replica (V2) -->
+            <g class="arch-node" data-node="channel-replica" data-flows="backup catalog">
+              <rect class="node-box" x="1270" y="1300" width="300" height="180" rx="12" fill="var(--card)" stroke="var(--chart-5)" stroke-width="1.8" />
+              <rect x="1270" y="1300" width="300" height="36" rx="12" fill="var(--chart-5)" fill-opacity="0.14" />
+              <rect x="1270" y="1322" width="300" height="14" fill="var(--chart-5)" fill-opacity="0.14" />
+              <text x="1288" y="1324" font-size="15" font-weight="700" fill="var(--foreground)">Channel Replica (V2 Only)</text>
+              <text x="1288" y="1358" font-size="12" class="mono" fill="var(--muted-foreground)">tgdrive/replication/</text>
+              <text x="1288" y="1386" font-size="13" fill="var(--foreground)">• 60s revision coalesce window</text>
+              <text x="1288" y="1410" font-size="13" fill="var(--foreground)">• 1s→4s FloodWait backoff</text>
+              <text x="1288" y="1434" font-size="13" fill="var(--foreground)">• 32-part verify • 1h idle check</text>
+              <text x="1288" y="1460" font-size="12" fill="var(--muted-foreground)">Persists random_id pre-send</text>
+            </g>
+
+            <!-- COL 4, BAND 1: Telegram ClientPool & Main Bot -->
+            <g class="arch-node" data-node="client-pool" data-flows="upload ingest media lifecycle">
+              <rect class="node-box" x="1690" y="148" width="320" height="404" rx="12" fill="var(--card)" stroke="var(--chart-1)" stroke-width="1.8" />
+              <rect x="1690" y="148" width="320" height="38" rx="12" fill="var(--chart-1)" fill-opacity="0.14" />
+              <rect x="1690" y="172" width="320" height="14" fill="var(--chart-1)" fill-opacity="0.14" />
+              <text x="1708" y="173" font-size="15" font-weight="700" fill="var(--foreground)">Telegram ClientPool &amp; Bot</text>
+              <text x="1708" y="208" font-size="12" class="mono" fill="var(--muted-foreground)">tgdrive/telegram/ (Telethon+cryptg)</text>
+              <text x="1708" y="238" font-size="13" fill="var(--foreground)">• FIFO least-active lease</text>
+              <text x="1708" y="264" font-size="13" fill="var(--foreground)">• Premium-preferred + Bot fallback</text>
+              <text x="1708" y="290" font-size="13" fill="var(--foreground)">• Defaults: 1 upload, 3 media/bot</text>
+              <text x="1708" y="316" font-size="13" fill="var(--foreground)">• 8 RPCs, 48 req/s, 256 max queue</text>
+              <text x="1708" y="342" font-size="13" fill="var(--foreground)">• Persisted FloodWait deadlines</text>
+              <text x="1708" y="368" font-size="13" fill="var(--foreground)">• Account quarantine &amp; ref refresh</text>
+              <line x1="1708" y1="388" x2="1992" y2="388" stroke="var(--border)" stroke-width="1" />
+              <text x="1708" y="414" font-size="13" font-weight="600" fill="var(--foreground)">Main Bot Interface</text>
+              <text x="1708" y="440" font-size="13" fill="var(--foreground)">• Private chat uploads &amp; /set_folder</text>
+              <text x="1708" y="466" font-size="13" fill="var(--foreground)">• 30s auto-reconnect loop</text>
+              <text x="1708" y="502" font-size="12" fill="var(--muted-foreground)">Stable IDs survive token reorder</text>
+              <text x="1708" y="524" font-size="12" fill="var(--muted-foreground)">In-place ClientPool.reconfigure</text>
+            </g>
+
+            <!-- COL 4, BAND 2: Local Disk (Exact DATA_DIR vs CACHE_DIR) -->
+            <g class="arch-node" data-node="local-disk" data-flows="upload ingest media backup lifecycle">
+              <rect class="node-box" x="1690" y="640" width="320" height="360" rx="12" fill="var(--card)" stroke="var(--warning)" stroke-width="1.8" />
+              <rect x="1690" y="640" width="320" height="38" rx="12" fill="var(--warning)" fill-opacity="0.16" />
+              <rect x="1690" y="664" width="320" height="14" fill="var(--warning)" fill-opacity="0.16" />
+              <text x="1708" y="665" font-size="15" font-weight="700" fill="var(--foreground)">Local Persistent Disk</text>
+
+              <text x="1708" y="704" font-size="12" font-weight="700" class="mono" fill="var(--warning)">DATA_DIR (/app/data)</text>
+              <text x="1708" y="728" font-size="13" fill="var(--foreground)">• .instance.lock • secrets (0600)</text>
+              <text x="1708" y="752" font-size="13" fill="var(--foreground)">• sessions/ (bots, user, replica)</text>
+              <text x="1708" y="776" font-size="13" fill="var(--foreground)">• media-cache/ (Auto 10 GiB, 24h)</text>
+              <text x="1708" y="800" font-size="13" fill="var(--foreground)">• recovery-archive/ • Owner Logs</text>
+
+              <line x1="1708" y1="820" x2="1992" y2="820" stroke="var(--border)" stroke-width="1" />
+
+              <text x="1708" y="846" font-size="12" font-weight="700" class="mono" fill="var(--chart-1)">CACHE_DIR (/app/cache)</text>
+              <text x="1708" y="870" font-size="13" fill="var(--foreground)">• receipts/ (8 MiB) • uploads/</text>
+              <text x="1708" y="894" font-size="13" fill="var(--foreground)">• remote/ torrents/ archives/ bot/</text>
+              <text x="1708" y="918" font-size="13" fill="var(--foreground)">• previews/ (512 MiB shared LRU)</text>
+              <text x="1708" y="942" font-size="13" fill="var(--foreground)">• mongo-backups/ (temp .tgdb)</text>
+              <text x="1708" y="974" font-size="12" fill="var(--muted-foreground)">Auto reserve: max(1 GiB, 5% disk)</text>
+            </g>
+
+            <!-- COL 4, BAND 3: Backup Bot & V2 Staged Recovery -->
+            <g class="arch-node" data-node="backup-bot-staging" data-flows="backup">
+              <rect class="node-box" x="1690" y="1092" width="320" height="388" rx="12" fill="var(--card)" stroke="var(--chart-5)" stroke-width="1.8" />
+              <rect x="1690" y="1092" width="320" height="38" rx="12" fill="var(--chart-5)" fill-opacity="0.14" />
+              <rect x="1690" y="1116" width="320" height="14" fill="var(--chart-5)" fill-opacity="0.14" />
+              <text x="1708" y="1117" font-size="15" font-weight="700" fill="var(--foreground)">V2 Staging &amp; Backup Bot</text>
+
+              <text x="1708" y="1156" font-size="12" font-weight="700" class="mono" fill="var(--chart-5)">V2 SQLite Recovery Activation</text>
+              <text x="1708" y="1182" font-size="13" fill="var(--foreground)">• Authenticates full .tgdb GCM</text>
+              <text x="1708" y="1208" font-size="13" fill="var(--foreground)">• Validates graph in local SQLite</text>
+              <text x="1708" y="1234" font-size="13" fill="var(--foreground)">• Rejects obsolete V1 manifests</text>
+              <text x="1708" y="1260" font-size="13" fill="var(--foreground)">• Batched fenced Mongo replace</text>
+              <text x="1708" y="1286" font-size="12" fill="var(--muted-foreground)">Revokes sessions → restart_required</text>
+
+              <line x1="1708" y1="1308" x2="1992" y2="1308" stroke="var(--border)" stroke-width="1" />
+
+              <text x="1708" y="1336" font-size="12" font-weight="700" class="mono" fill="var(--chart-5)">Independent Replica Transport</text>
+              <text x="1708" y="1362" font-size="13" fill="var(--foreground)">• Isolated bot in DATA_DIR/sessions</text>
+              <text x="1708" y="1388" font-size="13" fill="var(--foreground)">• Fresh privacy &amp; auto-delete chk</text>
+              <text x="1708" y="1414" font-size="13" fill="var(--foreground)">• Downloads .tgdb to verify SHA</text>
+              <text x="1708" y="1446" font-size="12" fill="var(--muted-foreground)">Separate from upload pool tuning</text>
+            </g>
+
+            <!-- COL 5, BAND 1: Telegram Primary Channel -->
+            <g class="arch-node" data-node="tg-primary" data-flows="upload ingest media backup">
+              <rect class="node-box" x="2130" y="148" width="320" height="404" rx="12" fill="var(--card)" stroke="var(--success)" stroke-width="2.2" />
+              <rect x="2130" y="148" width="320" height="40" rx="12" fill="var(--success)" fill-opacity="0.16" />
+              <rect x="2130" y="174" width="320" height="14" fill="var(--success)" fill-opacity="0.16" />
+              <text x="2148" y="174" font-size="15" font-weight="700" fill="var(--foreground)">Telegram Primary Channel</text>
+              <text x="2148" y="210" font-size="12" class="mono" fill="var(--muted-foreground)">STORAGE_CHANNEL (Immutable Bytes)</text>
+              <text x="2148" y="244" font-size="13" fill="var(--foreground)">• AES-256-CTR docs (≤2000 MiB)</text>
+              <text x="2148" y="272" font-size="13" fill="var(--foreground)">• Random &lt;hex&gt;.bin, no caption</text>
+              <text x="2148" y="300" font-size="13" fill="var(--foreground)">• Encrypted Thumbnail docs</text>
+              <text x="2148" y="328" font-size="13" fill="var(--foreground)">• Encrypted Video Posters</text>
+              <text x="2148" y="356" font-size="13" fill="var(--foreground)">• Encrypted Storyboard sprites</text>
+              <text x="2148" y="384" font-size="13" fill="var(--foreground)">• Pinned tgdrive-backup.tgdb</text>
+              <line x1="2148" y1="410" x2="2432" y2="410" stroke="var(--border)" stroke-width="1" />
+              <text x="2148" y="438" font-size="12" fill="var(--muted-foreground)">Legacy v2.2 &amp; encryption-off bot</text>
+              <text x="2148" y="458" font-size="12" fill="var(--muted-foreground)">docs without nonce read plaintext.</text>
+              <text x="2148" y="492" font-size="12" font-weight="600" fill="var(--success)">Messages NEVER deleted on purge.</text>
+            </g>
+
+            <!-- COL 5, BAND 2: MongoDB Replica Set -->
+            <g class="arch-node" data-node="mongodb" data-flows="catalog upload ingest backup lifecycle">
+              <rect class="node-box" x="2130" y="640" width="320" height="392" rx="12" fill="var(--card)" stroke="var(--chart-4)" stroke-width="2.2" />
+              <rect x="2130" y="640" width="320" height="40" rx="12" fill="var(--chart-4)" fill-opacity="0.16" />
+              <rect x="2130" y="666" width="320" height="14" fill="var(--chart-4)" fill-opacity="0.16" />
+              <text x="2148" y="666" font-size="15" font-weight="700" fill="var(--foreground)">MongoDB Replica Set</text>
+              <text x="2148" y="702" font-size="12" class="mono" fill="var(--muted-foreground)">Schema v5 · Majority R/W · Pool 12</text>
+              <text x="2148" y="734" font-size="13" fill="var(--foreground)">• catalog • nodes (parts + refs)</text>
+              <text x="2148" y="760" font-size="13" fill="var(--foreground)">• shares • share_open_events</text>
+              <text x="2148" y="786" font-size="13" fill="var(--foreground)">• receipts • jobs • preparations</text>
+              <text x="2148" y="812" font-size="13" fill="var(--foreground)">• operations • transfer_tasks</text>
+              <text x="2148" y="838" font-size="13" fill="var(--foreground)">• deletions (+512-ID rows)</text>
+              <text x="2148" y="864" font-size="13" fill="var(--foreground)">• runtime (_id: "owner" lease)</text>
+              <text x="2148" y="890" font-size="13" fill="var(--foreground)">• settings • sessions • identities</text>
+              <text x="2148" y="916" font-size="13" fill="var(--foreground)">• backups • replica_state/copies</text>
+              <text x="2148" y="942" font-size="13" fill="var(--foreground)">• telemetry_minutes / _state</text>
+              <text x="2148" y="978" font-size="12" fill="var(--muted-foreground)">TTL: 7d / 30d expired records</text>
+              <text x="2148" y="1000" font-size="12" fill="var(--muted-foreground)">Required: no local DB fallback</text>
+            </g>
+
+            <!-- COL 5, BAND 3: Telegram Backup Channel -->
+            <g class="arch-node" data-node="tg-backup" data-flows="backup">
+              <rect class="node-box" x="2130" y="1112" width="320" height="368" rx="12" fill="var(--card)" stroke="var(--chart-5)" stroke-width="2.2" />
+              <rect x="2130" y="1112" width="320" height="40" rx="12" fill="var(--chart-5)" fill-opacity="0.16" />
+              <rect x="2130" y="1138" width="320" height="14" fill="var(--chart-5)" fill-opacity="0.16" />
+              <text x="2148" y="1138" font-size="15" font-weight="700" fill="var(--foreground)">Telegram Backup Channel</text>
+              <text x="2148" y="1174" font-size="12" class="mono" fill="var(--muted-foreground)">Optional Independent Replica</text>
+              <text x="2148" y="1208" font-size="13" fill="var(--foreground)">• Replicated encrypted file parts</text>
+              <text x="2148" y="1236" font-size="13" fill="var(--foreground)">• Replicated thumbs / posters</text>
+              <text x="2148" y="1264" font-size="13" fill="var(--foreground)">• Replicated storyboards</text>
+              <text x="2148" y="1292" font-size="13" fill="var(--foreground)">• Verified .tgdb checkpoints</text>
+              <line x1="2148" y1="1322" x2="2432" y2="1322" stroke="var(--border)" stroke-width="1" />
+              <text x="2148" y="1352" font-size="12" fill="var(--muted-foreground)">Operated by unrelated backup bot.</text>
+              <text x="2148" y="1374" font-size="12" fill="var(--muted-foreground)">Survives loss of BOTH MongoDB</text>
+              <text x="2148" y="1396" font-size="12" fill="var(--muted-foreground)">and Primary Storage Channel.</text>
+              <text x="2148" y="1434" font-size="12" font-weight="600" fill="var(--chart-5)">Destructive ops check barrier.</text>
+            </g>
+
+            <!-- Numbered Step Badges Layer -->
+            <g id="badges-layer"></g>
+
+          </g>
+        </svg>
+      </div>
+
+      <div class="border-t border-[var(--border)] bg-[var(--card)] px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--muted-foreground)]">
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
+          <span>Scroll/pinch or +/− to zoom</span>
+          <span>Drag to pan</span>
+          <span>Use <strong class="text-[var(--foreground)]">← / →</strong> keys in flow walkthrough</span>
+          <span>Click any box for deep technical guide</span>
+        </div>
+        <span class="mono">Verified against TGDrive v2.3.0 source &middot; pyproject.toml &middot; tgdrive/</span>
+      </div>
+    </section>
+
+    <!-- Component Deep-Dive Inspector (click any box in the diagram) -->
+    <section id="inspector" class="hidden rounded-xl border border-[var(--border)] bg-[var(--card)] p-4 sm:p-5">
+      <div class="flex items-start justify-between gap-3">
+        <div class="min-w-0">
+          <div class="flex flex-wrap items-center gap-2">
+            <span id="insp-badge" class="inline-block w-2.5 h-2.5 rounded-full"></span>
+            <h3 id="insp-title" class="text-sm sm:text-base font-semibold text-[var(--foreground)]"></h3>
+            <code id="insp-path" class="mono text-xs px-2 py-0.5 rounded bg-[var(--content)] border border-[var(--border)] text-[var(--code-foreground)]"></code>
+          </div>
+          <p id="insp-plain" class="text-xs sm:text-sm text-[var(--foreground)] mt-1.5 max-w-5xl"></p>
+          <p id="insp-why" class="text-xs text-[var(--muted-foreground)] mt-1 max-w-5xl"></p>
+        </div>
+        <button id="btn-close-inspector" class="px-2.5 py-1 rounded-md border border-[var(--border)] text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:border-[var(--primary)]">Close</button>
+      </div>
+      <div class="mt-4 grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+        <div class="rounded-lg border border-[var(--border)] bg-[var(--content)] p-3">
+          <h4 class="font-semibold text-[var(--foreground)] mb-1.5">Exact v2.3.0 Modules &amp; Contracts</h4>
+          <ul id="insp-modules" class="space-y-1 text-[var(--muted-foreground)] list-disc list-inside"></ul>
+        </div>
+        <div class="rounded-lg border border-[var(--border)] bg-[var(--content)] p-3">
+          <h4 class="font-semibold text-[var(--foreground)] mb-1.5">Bounds, Limits &amp; Guarantees</h4>
+          <ul id="insp-limits" class="space-y-1 text-[var(--muted-foreground)] list-disc list-inside"></ul>
+        </div>
+        <div class="rounded-lg border border-[var(--border)] bg-[var(--content)] p-3">
+          <h4 class="font-semibold text-[var(--foreground)] mb-1.5">Walk Through Flows Using This Block</h4>
+          <div id="insp-flows" class="flex flex-wrap gap-1.5"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6 End-to-End Operation Cards (Presentation Cheat Sheet) -->
+    <section class="rounded-xl border border-[var(--border)] bg-[var(--card)] p-4 sm:p-5">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <h2 class="text-sm font-semibold text-[var(--foreground)]">TGDrive v2.3.0 — End-to-End Flow Cheat Sheet (Click any flow to step through)</h2>
+        <span class="text-xs text-[var(--muted-foreground)]">Tip: Open <strong class="text-[var(--foreground)]">Fullscreen</strong> when presenting</span>
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+        <button class="text-left rounded-lg border border-[var(--border)] bg-[var(--content)] hover:border-[var(--chart-1)] p-3 transition-colors" data-jump-flow="upload">
+          <div class="flex items-center gap-2 font-semibold text-[var(--foreground)]">
+            <span class="w-2 h-2 rounded-full" style="background: var(--chart-1)"></span>1. Device Upload (7 Steps)
+          </div>
+          <p class="text-[var(--muted-foreground)] mt-1">Web Lock + adaptive 1–4 slots → 8 MiB PATCH → Receipt + CACHE_DIR flush → Durable Job + FFmpeg Thumb/Poster/Storyboard → AES-256-CTR split ≤2000 MiB → MTProto ClientPool → Atomic MongoDB commit.</p>
+        </button>
+        <button class="text-left rounded-lg border border-[var(--border)] bg-[var(--content)] hover:border-[var(--chart-2)] p-3 transition-colors" data-jump-flow="ingest">
+          <div class="flex items-center gap-2 font-semibold text-[var(--foreground)]">
+            <span class="w-2 h-2 rounded-full" style="background: var(--chart-2)"></span>2. URL / Torrent / Archive / Bot (6 Steps)
+          </div>
+          <p class="text-[var(--muted-foreground)] mt-1">URL 8 warm links (64 KiB/s) → 2–8x ranges; aria2c via SSRF loopback proxy; libarchive subprocess; Bot DM (encrypted stage OR native plaintext copy) → WorkspaceChildRunner → Standard encrypted upload.</p>
+        </button>
+        <button class="text-left rounded-lg border border-[var(--border)] bg-[var(--content)] hover:border-[var(--chart-3)] p-3 transition-colors" data-jump-flow="media">
+          <div class="flex items-center gap-2 font-semibold text-[var(--foreground)]">
+            <span class="w-2 h-2 rounded-full" style="background: var(--chart-3)"></span>3. Streaming, Downloads &amp; Previews (6 Steps)
+          </div>
+          <p class="text-[var(--muted-foreground)] mt-1">Auth/share recheck → MediaScheduler (8:1 preview priority, 5s bridge) → Shared ciphertext BlockCache + 512 MiB preview LRU (zero live render) → MTProto fetch + AES-256-CTR decrypt + SHA-256 verify.</p>
+        </button>
+        <button class="text-left rounded-lg border border-[var(--border)] bg-[var(--content)] hover:border-[var(--chart-4)] p-3 transition-colors" data-jump-flow="catalog">
+          <div class="flex items-center gap-2 font-semibold text-[var(--foreground)]">
+            <span class="w-2 h-2 rounded-full" style="background: var(--chart-4)"></span>4. Catalog, Shares &amp; Deletion (5 Steps)
+          </div>
+          <p class="text-[var(--muted-foreground)] mt-1">SameOrigin/DriveMode/Demo guard → Fenced CatalogSession → Majority txns, $graphLookup, word-start search (≤1k), Argon2id/HMAC shares → Backup barrier + Deletion intents (Telegram msgs untouched).</p>
+        </button>
+        <button class="text-left rounded-lg border border-[var(--border)] bg-[var(--content)] hover:border-[var(--chart-5)] p-3 transition-colors" data-jump-flow="backup">
+          <div class="flex items-center gap-2 font-semibold text-[var(--foreground)]">
+            <span class="w-2 h-2 rounded-full" style="background: var(--chart-5)"></span>5. Backup, Replica &amp; Recovery (5 Steps)
+          </div>
+          <p class="text-[var(--muted-foreground)] mt-1">MongoDB snapshot → Compressed AES-256-GCM .tgdb pinned in Primary Channel → Optional V2 Channel Replica bot (60s coalesce, 1–4s pacing) → Empty-DB pin discovery + V2 SQLite staged atomic activation.</p>
+        </button>
+        <button class="text-left rounded-lg border border-[var(--border)] bg-[var(--content)] hover:border-[var(--chart-6)] p-3 transition-colors" data-jump-flow="lifecycle">
+          <div class="flex items-center gap-2 font-semibold text-[var(--foreground)]">
+            <span class="w-2 h-2 rounded-full" style="background: var(--chart-6)"></span>6. Startup, Governor &amp; Settings (4 Steps)
+          </div>
+          <p class="text-[var(--muted-foreground)] mt-1">flock + 60s/15s Mongo lease + Schema 4→5 + ENCRYPTION_KEY fingerprint → 5s Governor (cgroup v2, ResizableSemaphore 1–8) → Live ClientPool.reconfigure → Owner Logs &amp; 31d telemetry.</p>
+        </button>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      // Standalone browser theme bootstrap (runs ONLY outside Antigravity)
+      const STANDALONE_THEMES = {
+        dark: {
+          '--background': '#0b1020',
+          '--content': '#0f1629',
+          '--card': '#151e35',
+          '--sidebar': '#11182c',
+          '--card-border': '#26324d',
+          '--border': '#2d3b59',
+          '--foreground': '#e6edf7',
+          '--muted-foreground': '#94a3b8',
+          '--placeholder': '#64748b',
+          '--code-foreground': '#93c5fd',
+          '--primary': '#3b82f6',
+          '--primary-foreground': '#ffffff',
+          '--secondary': '#1e293b',
+          '--secondary-foreground': '#e2e8f0',
+          '--accent': '#60a5fa',
+          '--link': '#60a5fa',
+          '--success': '#22c55e',
+          '--warning': '#f59e0b',
+          '--error': '#ef4444',
+          '--chart-1': '#38bdf8',
+          '--chart-2': '#a78bfa',
+          '--chart-3': '#34d399',
+          '--chart-4': '#fbbf24',
+          '--chart-5': '#f472b6',
+          '--chart-6': '#fb923c'
+        },
+        light: {
+          '--background': '#f4f6fa',
+          '--content': '#f8fafc',
+          '--card': '#ffffff',
+          '--sidebar': '#f1f5f9',
+          '--card-border': '#cbd5e1',
+          '--border': '#cbd5e1',
+          '--foreground': '#0f172a',
+          '--muted-foreground': '#475569',
+          '--placeholder': '#64748b',
+          '--code-foreground': '#1d4ed8',
+          '--primary': '#2563eb',
+          '--primary-foreground': '#ffffff',
+          '--secondary': '#e2e8f0',
+          '--secondary-foreground': '#0f172a',
+          '--accent': '#2563eb',
+          '--link': '#1d4ed8',
+          '--success': '#16a34a',
+          '--warning': '#d97706',
+          '--error': '#dc2626',
+          '--chart-1': '#0284c7',
+          '--chart-2': '#7c3aed',
+          '--chart-3': '#059669',
+          '--chart-4': '#b45309',
+          '--chart-5': '#db2777',
+          '--chart-6': '#ea580c'
+        }
+      };
+
+      const themeToggleBtn = document.getElementById('btn-theme-toggle');
+      const hostHasTheme = Boolean(getComputedStyle(document.documentElement).getPropertyValue('--background').trim());
+      if (!hostHasTheme) {
+        let currentTheme = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        const applyStandaloneTheme = (mode) => {
+          currentTheme = mode;
+          const palette = STANDALONE_THEMES[mode];
+          Object.keys(palette).forEach((k) => document.documentElement.style.setProperty(k, palette[k]));
+          if (themeToggleBtn) themeToggleBtn.textContent = mode === 'dark' ? 'Light' : 'Dark';
+        };
+        applyStandaloneTheme(currentTheme);
+        if (themeToggleBtn) {
+          themeToggleBtn.classList.remove('hidden');
+          themeToggleBtn.addEventListener('click', () => applyStandaloneTheme(currentTheme === 'dark' ? 'light' : 'dark'));
+        }
+      }
+
+      // Ground-truth TGDrive v2.3.0 Flows with Step-by-Step Walkthrough metadata
+      const FLOWS = {
+        upload: {
+          title: '1. Device Upload Pipeline',
+          color: 'var(--chart-1)',
+          summary: 'Browser receives & server Telegram dispatch run independently with resumable receipts.',
+          steps: [
+            {
+              n: '1',
+              label: 'Browser 8 MiB PATCH',
+              nodes: ['owner-web-app', 'web-gateway'],
+              edges: ['e-app-gw'],
+              badge: { x: 410, y: 196 },
+              plain: 'Your browser locks each file upload across tabs (Web Locks) and streams it in sequential 8 MiB chunks over HTTPS. Concurrency starts at 2 files and adapts between 1 and 4 based on throughput.',
+              tech: 'website/src/features/transfers/deviceUploadConcurrency.ts samples 4s PATCH windows (probe up on 2 stable windows, keep if ≥10% gain, reduce on <65% or 15s stall). Chunk requests time out after 60s without byte progress.'
+            },
+            {
+              n: '2',
+              label: 'Gateway Admission',
+              nodes: ['web-gateway', 'upload-receipts'],
+              edges: ['e-gw-receipt'],
+              badge: { x: 850, y: 196 },
+              plain: 'FastAPI verifies the HttpOnly owner session cookie, SameOrigin header, DriveMode (must be ready), and Demo Mode folder protection before accepting any bytes.',
+              tech: 'tgdrive/web/http_guard.py (SameOriginMiddleware, UploadGuardMiddleware) + tgdrive/core/runtime.py (DriveAdmission.check_upload_allowed). HTTP 429 pauses admission globally; 507 defers only that file.'
+            },
+            {
+              n: '3',
+              label: 'Receipt & Disk Stage',
+              nodes: ['upload-receipts', 'local-disk'],
+              edges: ['e-receipt-disk'],
+              badge: { x: 1606, y: 604 },
+              plain: 'The server writes each 8 MiB chunk to local temporary storage, computes its checksum, flushes to disk, and records the confirmed byte offset in MongoDB so interrupted uploads resume cleanly.',
+              tech: 'tgdrive/transfers/uploads.py writes to CACHE_DIR/receipts/ under a per-upload lock and commits offset/checksums to MongoDB receipts (24h idle TTL). Staging is bounded by Auto 16 GiB ceiling + free-space reserve.'
+            },
+            {
+              n: '4',
+              label: 'Durable Job & Previews',
+              nodes: ['upload-receipts', 'jobs-splitter'],
+              edges: ['e-receipt-jobs'],
+              badge: { x: 1060, y: 354 },
+              plain: 'After the final chunk, a separate verification lane (up to 2 concurrent) confirms checksums, hands off to a server-owned Durable Job (now safe to close the browser tab!), and generates Thumbnails, Posters, and Storyboards locally.',
+              tech: 'tgdrive/transfers/manager.py creates the job in MongoDB jobs. tgdrive/media/thumbnail_worker.py runs FFmpeg / pdftoppm (1 thread, 768 MiB VAS, 30s CPU) for Thumbnail (≤320px, ≤64 KiB), Poster (≤1920×1080, ≤1 MiB), and Storyboard (videos ≥15s, ≤100 frames, ≤512 KiB, ~60s cap).'
+            },
+            {
+              n: '5',
+              label: 'Split & AES-256-CTR',
+              nodes: ['jobs-splitter', 'client-pool'],
+              edges: ['e-jobs-pool'],
+              badge: { x: 1630, y: 432 },
+              plain: 'Files larger than 2000 MiB (or your split preference) are sliced into ordered parts. Every part and preview image is encrypted on the fly with AES-256-CTR using a unique random nonce so range seeking still works.',
+              tech: 'tgdrive/core/encryption.py (AES-256-CTR, random 128-bit nonce per document, preserves exact byte offsets). Client._upload_parts streams 512 KiB RPCs (4-deep pipeline) disguised as <random_hex>.bin (application/octet-stream, no caption).'
+            },
+            {
+              n: '6',
+              label: 'MTProto to Telegram',
+              nodes: ['client-pool', 'tg-primary'],
+              edges: ['e-pool-primary'],
+              badge: { x: 2070, y: 306 },
+              plain: 'ClientPool picks the least-busy healthy Telegram account (preferring Premium accounts with Bot fallback), uploads all parts and preview assets via MTProto, and respects persisted FloodWait cooldowns.',
+              tech: 'tgdrive/telegram/client_pool.py (Telethon + cryptg). Defaults: 1 upload slot/bot (1–4 allowed), 1/Premium, 3 combined ops/account, 8 RPCs, 48 req/s. Dispatched parts keep stable sender ID on retry.'
+            },
+            {
+              n: '7',
+              label: 'Atomic Catalog Commit',
+              nodes: ['jobs-splitter', 'catalog-session', 'mongodb'],
+              edges: ['e-jobs-catalog', 'e-catalog-mongo'],
+              badge: { x: 856, y: 880 },
+              plain: 'Once Telegram confirms all documents, TGDrive commits the file record (with ordered part IDs, nonces, SHA-256 checksums, and preview refs) to MongoDB in one atomic transaction and deletes temporary staging files.',
+              tech: 'Single idempotent operation_id in MongoDB operations + nodes under ownership lease fence (WriteConcern majority). Staging in CACHE_DIR is released only after MongoDB confirms the commit.'
+            }
+          ]
+        },
+        ingest: {
+          title: '2. URL, Torrent, Archive & Bot Ingestion',
+          color: 'var(--chart-2)',
+          summary: 'Server-owned background ingestion sharing one staging claim budget (browser can close immediately).',
+          steps: [
+            {
+              n: '1',
+              label: 'Remote URL / Torrent',
+              nodes: ['external-ingress', 'ingest-workers'],
+              edges: ['e-ext-ingest'],
+              badge: { x: 930, y: 100 },
+              plain: 'The server fetches remote files directly: URLs open up to 8 warm slow links (64 KiB/s) before promoting to fast parallel ranges (2→4→8 streams), while Torrents run an isolated aria2c engine.',
+              tech: 'tgdrive/transfers/remote_scheduler.py (strong ETag parallel ranges, 16-response cap, 120s stall timeout, 4 retries) & torrent_proxy.py (ADR 0004: HTTP/S trackers & web seeds routed through loopback SSRF proxy blocking private/CGNAT IPs; UDP/DHT direct; stops seeding on finish).'
+            },
+            {
+              n: '2',
+              label: 'Bot DM Intake',
+              nodes: ['client-pool', 'ingest-workers'],
+              edges: ['e-pool-ingest'],
+              badge: { x: 1630, y: 174 },
+              plain: 'Authorized Telegram admins can forward files to the Main Bot in private chat. With encryption ON (default), the server stages and re-uploads encrypted; with encryption OFF, Telegram copies the message natively with zero server disk/bandwidth.',
+              tech: 'tgdrive/telegram/bot_mode.py & shared_intake.py. Multi-account encrypted bot imports can use a tagged temporary channel copy with journaled cleanup. Replayed messages reuse transfer identity; forwards use keep-both naming.'
+            },
+            {
+              n: '3',
+              label: 'Staging Workspace',
+              nodes: ['ingest-workers', 'local-disk'],
+              edges: ['e-ingest-disk'],
+              badge: { x: 1626, y: 604 },
+              plain: 'Every URL download, torrent workspace, archive extraction (libarchive-c), or encrypted bot import reserves disk headroom before writing to CACHE_DIR so uploads never fill the server disk.',
+              tech: 'CACHE_DIR/{remote,torrents,archives,bot-imports}/. Workspace jobs count once for their whole tree (including child uploads). libarchive & PDF password workers run as isolated subprocesses with RAM/CPU caps.'
+            },
+            {
+              n: '4',
+              label: 'Workspace Child Jobs',
+              nodes: ['ingest-workers', 'jobs-splitter'],
+              edges: ['e-ingest-jobs'],
+              badge: { x: 1420, y: 354 },
+              plain: 'Multi-file torrents and extracted archives create idempotent folder trees and spawn standard child upload jobs, reusing the exact same encryption, preview generation, and retry pipeline.',
+              tech: 'tgdrive/transfers/workspace_runner.py (WorkspaceChildRunner). On server restart, unfinished URL/torrent/archive/bot jobs become Failed and startup reclaims their local workspaces without touching already-published files.'
+            },
+            {
+              n: '5',
+              label: 'Encrypt & Upload Parts',
+              nodes: ['jobs-splitter', 'client-pool', 'tg-primary'],
+              edges: ['e-jobs-pool', 'e-pool-primary'],
+              badge: { x: 1630, y: 432 },
+              plain: 'Each staged file generates its Thumbnail/Poster/Storyboard, encrypts parts (≤2000 MiB) with AES-256-CTR, and streams them through ClientPool to the Primary Telegram Channel.',
+              tech: 'Reuses tgdrive/transfers/multipart_transfer.py and tgdrive/telegram/client_pool.py. Upload concurrency bounded by ResizableSemaphore (max_concurrent_transfers, 1–8) + BackgroundAdmission pressure scaling.'
+            },
+            {
+              n: '6',
+              label: 'Publish & Release Disk',
+              nodes: ['jobs-splitter', 'catalog-session', 'mongodb'],
+              edges: ['e-jobs-catalog', 'e-catalog-mongo'],
+              badge: { x: 1625, y: 992 },
+              plain: 'Each completed file commits atomically to MongoDB nodes; once all children finish, the parent WorkspaceJob completes and frees the temporary workspace.',
+              tech: 'MongoDB nodes + jobs + transfer_tasks. Partial completions survive restarts because already-committed files keep their catalog entries.'
+            }
+          ]
+        },
+        media: {
+          title: '3. File Streaming, Downloads & Previews',
+          color: 'var(--chart-3)',
+          summary: 'Authenticated HTTP Range streaming with shared ciphertext cache, AES-CTR seeking & zero live browse rendering.',
+          steps: [
+            {
+              n: '1',
+              label: 'HTTP Range Request',
+              nodes: ['owner-web-app', 'share-visitors', 'delivery-guard'],
+              edges: ['e-app-delivery', 'e-vis-delivery'],
+              badge: { x: 410, y: 752 },
+              plain: 'The video player (Movi/WASM), PDF reader (sparse PDF.js), file downloader, or a public Share/Embed visitor requests an exact byte range or preview image.',
+              tech: 'PDF.js reads at most 1 MiB × 2 active ranges (64 MiB response buffer cap, sparse image substreams). Grid/List loads thumbnails in viewport order and pauses them while a file preview is open.'
+            },
+            {
+              n: '2',
+              label: 'Auth, Scope & Pacing',
+              nodes: ['delivery-guard', 'media-scheduler'],
+              edges: ['e-delivery-sched'],
+              badge: { x: 850, y: 752 },
+              plain: 'Every request is authorized BEFORE touching cache or Telegram. Share scope, password hash, and expiry are rechecked even on cache hits and before sending delayed blocks.',
+              tech: 'tgdrive/web/file_delivery.py + media_streaming.py + FileBandwidth directional speed caps (upload_limit / download_limit_bytes_per_second). Missing preview assets immediately return 204 No Content.'
+            },
+            {
+              n: '3',
+              label: 'Priority Scheduler',
+              nodes: ['media-scheduler', 'block-cache'],
+              edges: ['e-sched-cache'],
+              badge: { x: 1240, y: 752 },
+              plain: 'Interactive previews (video seeks, images, PDFs, thumbs) jump ahead of ordinary downloads (8:1 fair turns) and background preloads. A 5-second viewer bridge keeps sequential video ranges smooth.',
+              tech: 'tgdrive/media/media_scheduler.py rotates 1 MiB block turns per session/share+file group. Concurrent misses for the same block coalesce into a single Telegram fetch.'
+            },
+            {
+              n: '4',
+              label: 'Ciphertext & Preview Cache',
+              nodes: ['block-cache', 'local-disk'],
+              edges: ['e-cache-disk'],
+              badge: { x: 1630, y: 708 },
+              plain: 'Hot file blocks are served from RAM (256 MiB) or disk (10 GiB DATA_DIR/media-cache/) as raw ciphertext. Thumbnails, Posters, and Storyboards share a dedicated 512 MiB LRU cache with ZERO live rendering on browse.',
+              tech: 'DATA_DIR/media-cache/ stores ciphertext blocks with a 32-byte integrity digest prefix (24h idle TTL, probation→75% protected tier). CACHE_DIR/previews/ holds 512 MiB LRU. ZIP previews use a 384 MiB VAS subprocess (32 MiB read, 16-entry / 64 MiB 5m cache).'
+            },
+            {
+              n: '5',
+              label: 'Cold MTProto Fetch',
+              nodes: ['media-scheduler', 'client-pool', 'tg-primary'],
+              edges: ['e-sched-pool', 'e-pool-primary'],
+              badge: { x: 1270, y: 588 },
+              plain: 'On a cache miss, TelegramMediaPort fetches only the intersecting Telegram document parts using latency-ranked accounts. If one account stalls, another account takes over automatically.',
+              tech: 'tgdrive/media/port.py ranks accounts by recent 512 KiB service time. Progress deadline starts at 5s (backs off to 60s); 1s check hands off to a ≥5× faster idle account once per block; expired file_reference auto-refreshes.'
+            },
+            {
+              n: '6',
+              label: 'AES-CTR Decrypt & Warm',
+              nodes: ['media-scheduler', 'delivery-guard', 'owner-web-app'],
+              edges: ['e-delivery-sched', 'e-app-delivery'],
+              badge: { x: 402, y: 520 },
+              plain: 'Fetched blocks are decrypted on-the-fly using AES-256-CTR at the exact 16-byte offset, verified against full-part SHA-256 when complete, and streamed to the viewer (with optional 8–16s ahead warming for audio/video).',
+              tech: 'tgdrive/core/encryption.py: counter = (nonce + offset // 16) mod 2^128. AUTO_PRELOAD=true warms 8–16s ahead (1–128 MiB) after ~4s delivered playback; 32–256 MiB adaptive transient scratch memory.'
+            }
+          ]
+        },
+        catalog: {
+          title: '4. Catalog Queries, Shares & Permanent Deletion',
+          color: 'var(--chart-4)',
+          summary: 'Fenced majority transactions in MongoDB with immutable Telegram retention.',
+          steps: [
+            {
+              n: '1',
+              label: 'Guard & Demo Policy',
+              nodes: ['owner-web-app', 'web-gateway', 'delivery-guard'],
+              edges: ['e-app-gw', 'e-vis-delivery'],
+              badge: { x: 410, y: 196 },
+              plain: 'Browse, search, rename, move, share, and delete calls pass Origin/Fetch-Metadata checks, DriveMode admission, and Demo Mode protection (blocking edits to tgdrive-demo-files for visitors).',
+              tech: 'tgdrive/web/admission.py + tgdrive/storage/demo_files.py propagates request-scoped write policy into worker threads and durable jobs.'
+            },
+            {
+              n: '2',
+              label: 'Fenced CatalogSession',
+              nodes: ['web-gateway', 'delivery-guard', 'catalog-session'],
+              edges: ['e-gw-catalog', 'e-delivery-catalog'],
+              badge: { x: 828, y: 580 },
+              plain: 'Every catalog mutation checks that this process still holds MongoDB ownership, increments the drive revision counter, and executes atomically so partial writes never become visible.',
+              tech: 'tgdrive/storage/catalog_session.py wraps MongoDB multi-document transactions (ReadConcern + WriteConcern majority) and checks runtime._id="owner" before commit.'
+            },
+            {
+              n: '3',
+              label: 'Indexed MongoDB Queries',
+              nodes: ['catalog-session', 'mongodb'],
+              edges: ['e-catalog-mongo'],
+              badge: { x: 1625, y: 992 },
+              plain: 'Folder listings paginate directly via indexes (never loading the whole drive). Breadcrumbs, Trash, and share scope resolve in a single $graphLookup, and search ranks up to 1,000 word-start token matches.',
+              tech: 'Unique case-folded Unicode sibling index; partial indexes for Starred/Trash; share URLs reconstruct via HMAC-SHA256(owner_secret, share_id) verified against stored hash; owner video/PDF progress uses opaque-generation CAS.'
+            },
+            {
+              n: '4',
+              label: 'Backup Barrier Check',
+              nodes: ['catalog-session', 'channel-replica'],
+              edges: ['e-catalog-replica'],
+              badge: { x: 1240, y: 1344 },
+              plain: 'Before permanent deletion removes any catalog rows, TGDrive verifies a fresh independent backup checkpoint (when Channel Replica is active) so accidental loss is protected.',
+              tech: 'Hourly idle health checks do NOT satisfy the destructive barrier; a fresh checkpoint verification is required, re-checking pause/disable state after waiting.'
+            },
+            {
+              n: '5',
+              label: 'Batched Purge (Keep TG)',
+              nodes: ['catalog-session', 'mongodb'],
+              edges: ['e-catalog-mongo'],
+              badge: { x: 2074, y: 910 },
+              plain: 'Deletion intents (plus 512-ID companion rows for large folders) are journaled first, hiding the Trash root. Subtrees delete bottom-up in bounded transactions — original Telegram messages are NEVER deleted.',
+              tech: 'tgdrive/storage/catalog_deletions.py + deletion_batches.py. Unfinished accepted intents resume cleanly after restart and drop message refs once complete; Telegram originals remain untouched.'
+            }
+          ]
+        },
+        backup: {
+          title: '5. Primary Backup, Channel Replica & Recovery',
+          color: 'var(--chart-5)',
+          summary: 'Encrypted .tgdb snapshots in Telegram + optional 2nd channel + V2 SQLite-staged recovery.',
+          steps: [
+            {
+              n: '1',
+              label: 'Consistent DB Snapshot',
+              nodes: ['catalog-session', 'primary-backup'],
+              edges: ['e-catalog-backup'],
+              badge: { x: 1240, y: 1148 },
+              plain: 'Primary Backup streams one consistent snapshot of MongoDB (catalog, nodes, shares, settings, replica mappings) while excluding browser/Telegram sessions, unfinished staging, and telemetry.',
+              tech: 'tgdrive/recovery/snapshot_stream.py + mongo_backup.py. Scheduled every MONGODB_BACKUP_SECONDS (default 24h) even if unchanged (pauses standalone pin while Channel Replica manages checkpoints).'
+            },
+            {
+              n: '2',
+              label: 'AES-256-GCM .tgdb',
+              nodes: ['primary-backup', 'local-disk'],
+              edges: ['e-backup-disk'],
+              badge: { x: 1646, y: 1034 },
+              plain: 'The snapshot is compressed and authenticated-encrypted with AES-256-GCM using a key derived via HMAC from your ENCRYPTION_KEY, then saved locally to CACHE_DIR/mongo-backups/.',
+              tech: 'tgdrive/core/encryption.py: backup_key() = HMAC-SHA256(ENCRYPTION_KEY, b"tgdrive-backup-file"). No separate recovery secret needed; losing ENCRYPTION_KEY locks out both files and backups.'
+            },
+            {
+              n: '3',
+              label: 'Pin in Primary Channel',
+              nodes: ['primary-backup', 'tg-primary'],
+              edges: ['e-backup-primary'],
+              badge: { x: 1780, y: 1020 },
+              plain: 'TGDrive uploads tgdrive-backup.tgdb to the Primary Storage Channel, pins it, and confirms success only after reading the pinned message back from Telegram.',
+              tech: 'Records verified message ID before pinning so retries reuse the same message instead of spamming duplicates. Persisted FloodWait deadlines survive restarts.'
+            },
+            {
+              n: '4',
+              label: 'Channel Replica (V2)',
+              nodes: ['channel-replica', 'backup-bot-staging', 'tg-backup'],
+              edges: ['e-replica-bot', 'e-bot-backup'],
+              badge: { x: 2070, y: 1316 },
+              plain: 'Optional second channel run by an unrelated Backup Bot copies encrypted file parts, thumbnails, posters, storyboards, and verified .tgdb checkpoints so you survive losing BOTH MongoDB and the Primary Channel.',
+              tech: 'tgdrive/replication/replica.py: 60s change coalescing, 1s→4s FloodWait pacing, persists random_id pre-send (handles RANDOM_ID_DUPLICATE), verifies destination docs in 32-part batches, checks privacy/auto-delete fresh, 1h idle check.'
+            },
+            {
+              n: '5',
+              label: 'V2 SQLite Activation',
+              nodes: ['primary-backup', 'backup-bot-staging', 'mongodb'],
+              edges: ['e-backup-staging', 'e-staging-mongo'],
+              badge: { x: 2056, y: 1148 },
+              plain: 'If MongoDB is lost, startup discovers the pinned .tgdb (or accepts an uploaded archive), verifies the full ciphertext, validates every node & mapping in a private local SQLite index, and atomically replaces MongoDB.',
+              tech: 'tgdrive/recovery/staged_snapshot.py + replica_activation.py. V2-only (rejects obsolete V1 inline manifests; descriptor path ≤4,096 UTF-8 bytes). Revokes browser sessions and transitions DriveMode to restart_required.'
+            }
+          ]
+        },
+        lifecycle: {
+          title: '6. Startup Lifecycle, Governor & Live Settings',
+          color: 'var(--chart-6)',
+          summary: 'Fail-fast startup sequence, 5-second resource governor, live pool tuning & 31-day telemetry.',
+          steps: [
+            {
+              n: '1',
+              label: 'Lock, Lease & 4→5 Upgrade',
+              nodes: ['runtime-governor', 'catalog-session', 'mongodb', 'local-disk'],
+              edges: ['e-gov-catalog', 'e-catalog-mongo', 'e-gov-disk'],
+              badge: { x: 850, y: 1262 },
+              plain: 'Startup locks DATA_DIR, pings MongoDB, acquires the 60s ownership lease (renewed every 15s), upgrades Schema 4→5 in place if needed, checks empty-DB pin recovery, and verifies the ENCRYPTION_KEY fingerprint.',
+              tech: 'tgdrive/core/runtime.py: flock(DATA_DIR/.instance.lock) → MongoBackend.acquire() (waits up to 65s for handoff, 45s local deadline) → upgrade.py (gzip safety copy) → encryption.check_drive_key(settings._id="encryption").'
+            },
+            {
+              n: '2',
+              label: '5s Resource Governor',
+              nodes: ['runtime-governor', 'jobs-splitter', 'web-gateway'],
+              edges: ['e-gov-jobs', 'e-gov-gw'],
+              badge: { x: 884, y: 690 },
+              plain: 'Every 5 seconds, the Governor measures container cgroup v2 CPU/RAM and disk probes to adjust cache/staging budgets and background concurrency live — shrinking immediately under pressure without cancelling active jobs.',
+              tech: 'tgdrive/core/governor.py sizes RAM cache (25% avail, Auto 256 MiB), Disk cache (50% free, Auto 10 GiB), Staging (Auto 16 GiB), Free reserve (max 1 GiB / 5%). Live max_concurrent_transfers (1–8) updates ResizableSemaphore in place.'
+            },
+            {
+              n: '3',
+              label: 'Live Pool Reconfigure',
+              nodes: ['runtime-governor', 'client-pool'],
+              edges: ['e-gov-pool'],
+              badge: { x: 1020, y: 1520 },
+              plain: 'Connections → Refresh probes accounts via temporary sessions (≤2 concurrent). Saving Connections updates ClientPool in place without restarting — unchanged sockets keep their active leases!',
+              tech: 'tgdrive/settings/management.py (ConnectionVerifier + ClientPool.reconfigure). Premium user login uses owner-bound 5m in-memory challenges. If Telegram is unreachable at startup, a 30s reconnect loop retries while metadata stays usable.'
+            },
+            {
+              n: '4',
+              label: 'Owner Logs & Telemetry',
+              nodes: ['runtime-governor', 'local-disk', 'mongodb'],
+              edges: ['e-gov-disk', 'e-gov-catalog', 'e-catalog-mongo'],
+              badge: { x: 1586, y: 1486 },
+              plain: 'Transfer outcomes and owner actions write allowlisted operation codes to a private Owner Logs file, while MongoDB keeps 31 days of disposable performance telemetry.',
+              tech: 'tgdrive/observability/owner_logs.py (DATA_DIR) & telemetry_history.py (telemetry_minutes: 3 days of minute rows merged into hourly rows in fenced txns up to 31 days; excluded from .tgdb backups).'
+            }
+          ]
+        }
+      };
+
+      // Deep-Dive Technical Specs for every box in the diagram
+      const NODE_INFO = {
+        'owner-web-app': {
+          title: 'Owner Web App (Single-Page App)',
+          path: 'website/src/',
+          color: 'var(--chart-1)',
+          plain: 'The React + Mantine interface running in the drive owner’s browser. Because it navigates client-side without full page reloads, active chunked uploads, polling, and video/PDF players keep running uninterrupted.',
+          why: 'Why designed this way: Keeping an adaptive 1–4 file upload scheduler and Web Locks in the browser maximizes home uplink throughput while preventing duplicate uploads across multiple tabs.',
+          modules: [
+            'app/location.ts (URL & browser history sync)',
+            'features/transfers/transfers.ts & deviceUploadConcurrency.ts',
+            'features/previews/video/{MoviPlayerAdapter,PlaybackStatusEngine}.ts',
+            'features/previews/ReaderProgress.ts (IndexedDB cross-tab lock)'
+          ],
+          limits: [
+            'Adaptive uploader: starts at 2, adapts 1–4 files; 8 MiB chunks; 60s stall timeout',
+            'PDF.js: sparse image substreams, 1 MiB × 2 active ranges, 64 MiB response buffer cap',
+            'Polling: 1.5s active jobs / 30s idle / 60s hidden tab; 250ms UI progress coalescing',
+            'Finished browser history: ≤30 tasks / 2,000 rows'
+          ],
+          flows: ['upload', 'media', 'catalog', 'lifecycle']
+        },
+        'external-ingress': {
+          title: 'External Ingress Sources',
+          path: 'URL / BitTorrent / Bot DMs',
+          color: 'var(--chart-2)',
+          plain: 'Non-browser sources ingested directly by the TGDrive server: public HTTP/HTTPS download links, BitTorrent files/magnets, and attachments forwarded to your Telegram Bot in private chat.',
+          why: 'Why designed this way: Server-side ingestion lets you close your phone/laptop immediately after submitting a large URL, torrent, or Telegram forward.',
+          modules: [
+            'HTTP/HTTPS URLs (strong ETag enables parallel ranges)',
+            'BitTorrent / Magnet links (HTTP/S trackers, web seeds, UDP/DHT)',
+            'Telegram Bot private chat (restricted strictly to TELEGRAM_ADMIN_IDS)'
+          ],
+          limits: [
+            'Default SSRF policy blocks private, loopback, link-local & CGNAT (100.64.0.0/10)',
+            'No URL credentials allowed; max 5 validated redirects (configurable 0–20)',
+            'Bot commands: /set_folder and forwarded file ingestion'
+          ],
+          flows: ['ingest']
+        },
+        'share-visitors': {
+          title: 'Share & Demo Visitors',
+          path: 'tgdrive/web/demo_access.py · shares',
+          color: 'var(--chart-3)',
+          plain: 'Anyone opening a shared file/folder link, an /embed player iframe, or a public DEMO_MODE instance.',
+          why: 'Why designed this way: Share links use scoped HMAC capabilities and Argon2id password cookies so public viewers never see Telegram message IDs, owner watch history, or admin controls.',
+          modules: [
+            'Argon2id password-protected share unlock cookies',
+            'Domain-separated HMAC-SHA256 capability URLs (survive moves/renames)',
+            'Demo Visitor vs separate DEMO_ADMIN_PASSWORD signing key',
+            'Protected demo folder ID: tgdrive-demo-files'
+          ],
+          limits: [
+            'Only /embed permits cross-origin framing (frame-ancestors *); all other routes DENY',
+            'Anonymous/demo watch & PDF progress stays in browser-local IndexedDB/localStorage',
+            'Revoking a link or changing its password invalidates access immediately'
+          ],
+          flows: ['media', 'catalog']
+        },
+        'invariants': {
+          title: 'TGDrive v2.3.0 Golden Architectural Rules',
+          path: 'docs/architecture.md · GLOSSARY.md',
+          color: 'var(--primary)',
+          plain: 'The 6 foundational design invariants that make TGDrive reliable, seekable, and simple to self-host.',
+          why: 'Why designed this way: Running one FastAPI process with MongoDB as the sole catalog and Telegram as an immutable byte store eliminates distributed cache coherence bugs and Redis ops overhead.',
+          modules: [
+            'AES-256-CTR for stored Telegram documents (exact offsets → range seeking)',
+            'AES-256-GCM for compressed .tgdb database backups (authenticated archive)',
+            'MongoDB Replica Set = authoritative state; Telegram = immutable byte store'
+          ],
+          limits: [
+            'Single FastAPI worker (--workers 1); no Redis or external message broker',
+            'Original Telegram messages are NEVER deleted on Trash or permanent purge',
+            'Every new Telegram document ≤ 2000 MiB (even on Premium accounts)',
+            'Zero live FFmpeg/PDF rendering on browse/tile requests (512 MiB LRU cache)'
+          ],
+          flows: ['upload', 'ingest', 'media', 'catalog', 'backup', 'lifecycle']
+        },
+        'web-gateway': {
+          title: 'FastAPI Gateway & Auth',
+          path: 'tgdrive/web/',
+          color: 'var(--chart-1)',
+          plain: 'The HTTP front door enforcing security headers, CSRF/Origin checks, owner login sessions, DriveMode admission, and routing to catalog/transfer/archive handlers.',
+          why: 'Why designed this way: Every route authenticates and validates admission BEFORE reading request bodies or touching caches/Telegram.',
+          modules: [
+            'app.py & http_guard.py (SameOrigin, SecurityHeaders, ApiBodyGuard, UploadGuard)',
+            'api_v1.py · api_v1_catalog.py · api_v1_shares.py · api_v1_system.py',
+            'transfer_api.py · archive_api.py · admission.py'
+          ],
+          limits: [
+            'Owner login: Argon2id (min 12 chars), 5 failures / 5 min per IP, 1 concurrent check',
+            'Cookies: HttpOnly, SameSite=Strict, Secure (HTTPS), 24h absolute TTL (no idle timeout)',
+            'DriveMode: ready | recovery_required | channel_recovery_paused | restart_required'
+          ],
+          flows: ['upload', 'catalog', 'lifecycle']
+        },
+        'delivery-guard': {
+          title: 'Delivery, Range & Bandwidth Guard',
+          path: 'tgdrive/web/{file_delivery,media_streaming,thumbnail_api}.py',
+          color: 'var(--chart-3)',
+          plain: 'Serves file downloads, HTTP Range media streams, preview assets (Thumbnails/Posters/Storyboards), ZIP listings, and owner watch/PDF bookmarks.',
+          why: 'Why designed this way: Re-checking share scope & expiry even on cache hits and delayed blocks prevents revoked links from continuing to stream, while directional bandwidth limits protect VPS links.',
+          modules: [
+            'file_delivery.py · file_requests.py · file_bandwidth.py',
+            'media_streaming.py · thumbnail_api.py · reader_progress.py'
+          ],
+          limits: [
+            'Directional payload caps: upload_limit_bytes_per_second & download_limit_bytes_per_second',
+            'Preview assets revalidate via 304 ETag; missing assets return 204 No Content',
+            'HTML/code previews stay passive (never executed); PDF scripts/forms/XFA disabled'
+          ],
+          flows: ['media', 'catalog']
+        },
+        'runtime-governor': {
+          title: 'Runtime, Governor, Settings & Observability',
+          path: 'tgdrive/core/ · settings/ · observability/',
+          color: 'var(--chart-6)',
+          plain: 'The single-process control plane managing startup locks, MongoDB ownership leasing, automatic 5-second resource tuning, live connection changes, encryption keys, logs, and metrics.',
+          why: 'Why designed this way: Auto-tuning budgets from container cgroup v2 and filesystem capacity prevents OOM kills and disk exhaustion without manual tuning.',
+          modules: [
+            'core/runtime.py (startup/shutdown) & core/governor.py (5s tuning loop)',
+            'core/concurrency.py (ResizableSemaphore, SingleFlight, owned_worker)',
+            'core/encryption.py (AES-256-CTR + HMAC key fingerprint + backup_key)',
+            'settings/management.py (ConnectionVerifier, ClientPool.reconfigure, Premium login)',
+            'observability/{owner_logs,telemetry_history,performance_api}.py'
+          ],
+          limits: [
+            'MongoDB lease: 60s server-clock TTL, renewed every 15s, 45s conservative local deadline',
+            'Auto ceilings: 256 MiB RAM cache, 10 GiB disk cache, 16 GiB staging, 256 MiB stream scratch',
+            'Live max_concurrent_transfers: 1–8 (default 2) via ResizableSemaphore',
+            'Telemetry: 3d minute rows → hourly fenced merge (31d total; excluded from .tgdb backups)'
+          ],
+          flows: ['lifecycle', 'upload', 'ingest', 'backup']
+        },
+        'upload-receipts': {
+          title: 'Upload Receipts',
+          path: 'tgdrive/transfers/uploads.py',
+          color: 'var(--chart-1)',
+          plain: 'Receives 8 MiB browser upload chunks, flushes them to CACHE_DIR/receipts/, records confirmed offsets/checksums in MongoDB, and hands finished files to Durable Jobs.',
+          why: 'Why designed this way: Decoupling browser reception from Telegram upload lets your browser finish quickly and safely close once the server acknowledges the Durable Job.',
+          modules: [
+            'ResumableUploads (per-upload lock for PATCH, HEAD, completion & cancel)',
+            'Separate completion lane (≤2 concurrent verifications overlapping next file)',
+            'Folder preparation resolves root + destination in one catalog snapshot'
+          ],
+          limits: [
+            'Chunk size: 8 MiB (except final chunk); 24h idle receipt TTL',
+            '429 pauses browser admission globally; 507 defers only that file',
+            'Server restart settles unfinished browser uploads as Failed and reclaims staging'
+          ],
+          flows: ['upload']
+        },
+        'ingest-workers': {
+          title: 'Server Ingest Workers (URL / Torrent / Archive / Bot)',
+          path: 'tgdrive/transfers/{remote,torrent,archives} · telegram/bot_mode.py',
+          color: 'var(--chart-2)',
+          plain: 'Four specialized server-side intake workers that download or extract content into shared CACHE_DIR staging (or natively copy unencrypted bot messages).',
+          why: 'Why designed this way: Dangerous parsers (libarchive, aria2c) run in isolated subprocesses with SSRF and resource caps, while all outputs feed into the same unified upload pipeline.',
+          modules: [
+            'remote_scheduler.py & remote_pipeline.py (URL warm + parallel range intake)',
+            'torrent_worker.py & torrent_proxy.py (aria2c + ADR 0004 loopback validating proxy)',
+            'archive_worker.py (libarchive-c subprocess) & pdf_passwords.py',
+            'telegram/bot_mode.py & shared_intake.py (encrypted staging vs native plaintext copy)'
+          ],
+          limits: [
+            'URL warm links: up to 8 extra @ 64 KiB/s (32 MiB windows); parallel ranges 2→4→8 (16-resp cap)',
+            'URL retries: 4 attempts (2s, 4s, 8s backoff), 120s read stall timeout',
+            'aria2c: HTTP/S via loopback SSRF proxy, UDP/DHT direct, stops seeding on finish'
+          ],
+          flows: ['ingest']
+        },
+        'jobs-splitter': {
+          title: 'Durable Jobs, Preview Gen & AES-256-CTR Splitter',
+          path: 'tgdrive/transfers/{manager,multipart_transfer}.py · media/thumbnail_worker.py',
+          color: 'var(--chart-1)',
+          plain: 'The core server upload engine: tracks durable job state, renders video/PDF/image previews from local staging, splits large files into ≤2000 MiB parts, encrypts with AES-256-CTR, and publishes once to MongoDB.',
+          why: 'Why designed this way: Rendering Thumbnails, Posters, and Storyboards while bytes are already on local disk avoids ever re-downloading files from Telegram later, and AES-256-CTR keeps offsets 1:1 for streaming.',
+          modules: [
+            'manager.py · lifecycle.py · workspace_runner.py (WorkspaceChildRunner)',
+            'multipart_transfer.py & Client._upload_parts (AES-256-CTR + 512 KiB RPCs)',
+            'thumbnail_worker.py (FFmpeg + Poppler pdftoppm subprocesses)'
+          ],
+          limits: [
+            'Document part cap: 2000 MiB (split pref 1–2000; 0 = 2000 MiB); 512 KiB RPCs (4 pipeline)',
+            'Thumbnail: ≤320px, ≤64 KiB | Poster: ≤1920×1080, ≤1 MiB | Storyboard: ≥15s, ≤100 frames, ≤512 KiB (~60s cap)',
+            'FFmpeg limits: 1 thread, 64 MiB/alloc, 768 MiB VAS, 30s CPU, forced demuxers (no network)'
+          ],
+          flows: ['upload', 'ingest', 'lifecycle']
+        },
+        'media-scheduler': {
+          title: 'MediaScheduler & TelegramMediaPort',
+          path: 'tgdrive/media/{media_scheduler,port,logical_media,preloading}.py',
+          color: 'var(--chart-3)',
+          plain: 'Coordinates every read request: prioritizes interactive previews over downloads/preloads, stitches 1..N multipart Telegram documents into one logical byte stream, decrypts AES-256-CTR, and handles account stalls.',
+          why: 'Why designed this way: Video seeking stays instant even during bulk downloads or uploads because previews get 8:1 priority and slow Telegram accounts are automatically handed off after 1s checks.',
+          modules: [
+            'media_scheduler.py & preloading.py (priority queues & playback warming)',
+            'port.py · logical_media.py · media_reader.py · ranges.py',
+            'encryption.crypt() (16-byte aligned AES-256-CTR decryption)'
+          ],
+          limits: [
+            '8:1 preview-to-download fair turns in 1 MiB blocks; 5s finite viewer bridge',
+            'Cold read deadline: 5s→60s backoff; 1s stall handoff if peer is ≥5× faster',
+            'Complete-part reads verify plaintext SHA-256; AUTO_PRELOAD warms 8–16s (1–128 MiB)'
+          ],
+          flows: ['media']
+        },
+        'block-cache': {
+          title: 'BlockCache, Preview LRU & ZIP Worker',
+          path: 'tgdrive/media/{block_cache,generated_thumbnails,archive_preview_worker,thumbnail_rebuild}.py',
+          color: 'var(--chart-3)',
+          plain: 'Retains fetched ciphertext blocks in RAM and disk to serve repeat/shared viewers without hitting Telegram, serves Thumbnails/Posters/Storyboards from a 512 MiB LRU cache, and parses ZIP directories safely.',
+          why: 'Why designed this way: Caching ciphertext avoids storing plaintext media copies on disk, while the 512 MiB preview LRU guarantees zero live FFmpeg/PDF rendering when browsing folders.',
+          modules: [
+            'block_cache.py · block_index.py · media_cache.py (RAM + DATA_DIR/media-cache/)',
+            'generated_thumbnails.py (512 MiB LRU in CACHE_DIR/previews/)',
+            'archive_preview_worker.py (isolated ZIP central-directory parser)',
+            'thumbnail_rebuild.py (pausable background regeneration at 2 MiB/s)'
+          ],
+          limits: [
+            'RAM cache: Auto 256 MiB (10m idle TTL); Disk cache: Auto 10 GiB (24h TTL, 32B digest prefix)',
+            'Transient stream scratch: adaptive 32–256 MiB (2 MiB floor); 75% protected tier on reuse',
+            'ZIP parser: 384 MiB VAS, 10s CPU, 45s timeout, 32 MiB read cap, 16-entry / 64 MiB 5m cache',
+            'Manual rebuild caps: 64 MiB/video, 256 MiB/PDF, 960s/file, yields to active transfers'
+          ],
+          flows: ['media']
+        },
+        'catalog-session': {
+          title: 'Fenced CatalogSession',
+          path: 'tgdrive/storage/',
+          color: 'var(--chart-4)',
+          plain: 'The MongoDB catalog engine answering folder pages, search, share lookups, watch/PDF progress, and permanent deletion intents — all fenced by the drive ownership lease.',
+          why: 'Why designed this way: Every write runs in a majority-acknowledged MongoDB transaction checking ownership so two server instances can never corrupt the catalog.',
+          modules: [
+            'mongo_store.py · catalog_session.py · catalog_schema.py (Schema v5)',
+            'catalog_listings.py · catalog_tree.py · catalog_shares.py',
+            'catalog_deletions.py · deletion_batches.py · reader_progress.py',
+            'upgrade.py (in-place Schema 4→5 migration with gzip safety copy)'
+          ],
+          limits: [
+            'Folder/Starred/Trash pages use compound/partial indexes (never loads full drive)',
+            'Ancestry, breadcrumbs & share scope use single $graphLookup; search ranks ≤1,000 hits',
+            'Deletion intents split large trees into 512-ID companion rows; Telegram msgs kept',
+            'Transfer history index serves 20 tasks/page; owner progress uses generation CAS'
+          ],
+          flows: ['catalog', 'upload', 'ingest', 'lifecycle']
+        },
+        'primary-backup': {
+          title: 'Primary Backup & V2 Recovery',
+          path: 'tgdrive/recovery/',
+          color: 'var(--chart-5)',
+          plain: 'Periodically streams a consistent MongoDB snapshot into an encrypted AES-256-GCM tgdrive-backup.tgdb file and pins it in the Primary Storage Channel so you can recover if MongoDB is ever lost.',
+          why: 'Why designed this way: Deriving the backup key via HMAC from ENCRYPTION_KEY means you never have to manage a second secret, and pinning in Telegram makes database recovery one-click on empty DB startup.',
+          modules: [
+            'backup.py · mongo_backup.py · snapshot_stream.py',
+            'recovery_file.py · staged_snapshot.py · start_new.py'
+          ],
+          limits: [
+            'Format: compressed AES-256-GCM (.tgdb); excludes sessions, staging & telemetry',
+            'Interval: MONGODB_BACKUP_SECONDS (default 86400s / 24h; pauses while Replica active)',
+            'Confirms only after reading back pinned message ID from Telegram'
+          ],
+          flows: ['backup']
+        },
+        'channel-replica': {
+          title: 'Channel Replica (V2 Only)',
+          path: 'tgdrive/replication/',
+          color: 'var(--chart-5)',
+          plain: 'Optional disaster-recovery engine that mirrors every encrypted file part, preview asset, and .tgdb checkpoint to a second Telegram Backup Channel.',
+          why: 'Why designed this way: If Telegram bans/loses the primary channel AND your MongoDB fails, the independent Backup Channel holds both the media bytes and verified recovery checkpoints.',
+          modules: [
+            'replica.py · replica_state.py · replica_settings.py',
+            'replica_recovery.py · replica_activation.py · staged_snapshot_store.py'
+          ],
+          limits: [
+            'Changed checkpoints coalesce in 60s windows; 1s base pacing doubles per FloodWait to 4s',
+            'Verifies destination docs in 32-part batches; rechecks unchanged checkpoints every 1h',
+            'Persists send random_id before calls (safe RANDOM_ID_DUPLICATE recovery)'
+          ],
+          flows: ['backup', 'catalog']
+        },
+        'client-pool': {
+          title: 'Telegram ClientPool & Main Bot',
+          path: 'tgdrive/telegram/',
+          color: 'var(--chart-1)',
+          plain: 'Manages all Telethon + cryptg MTProto connections (storage bots, optional Premium user sessions, and the Main Bot chat interface) with fair scheduling and failover.',
+          why: 'Why designed this way: Pooling multiple bots and Premium accounts multiplies upload/read concurrency while respecting Telegram rate limits through persisted FloodWait deadlines instead of ban-risky retries.',
+          modules: [
+            'client_pool.py · clients.py · telethon_client.py · origin_admission.py',
+            'channel_state.py · client_identity.py · bot_mode.py · bot_commands.py'
+          ],
+          limits: [
+            'Defaults: 1 upload/bot (1–4), 1/Premium, 3 media ops/account, 8 RPCs, 48 req/s, 256 queue',
+            'Prefers ready Premium slots with bot fallback; quarantines broken credentials',
+            '30s reconnect loop on outage (existing catalog remains usable for metadata)'
+          ],
+          flows: ['upload', 'ingest', 'media', 'lifecycle']
+        },
+        'local-disk': {
+          title: 'Local Persistent Disk (DATA_DIR vs CACHE_DIR)',
+          path: 'DATA_DIR (/app/data) & CACHE_DIR (/app/cache)',
+          color: 'var(--warning)',
+          plain: 'Two separate persistent directories (must be distinct, non-nested paths): DATA_DIR holds identity, sessions, recovery state, and retained media read cache; CACHE_DIR holds active upload staging, the 512 MiB preview LRU, and temporary backups.',
+          why: 'Why designed this way: Separating identity/read-cache from transient upload staging allows independent filesystem probes and free-space reserves so heavy uploads never corrupt sessions or recovery files.',
+          modules: [
+            'DATA_DIR: .instance.lock, deployment-secrets.json (0600), sessions/, media-cache/, recovery-archive/, thumbnail-rebuild.json, Owner Logs',
+            'CACHE_DIR: receipts/, uploads/, remote/, torrents/, archives/, bot-imports/, previews/ (512 MiB LRU), mongo-backups/'
+          ],
+          limits: [
+            'Auto free-space reserve: larger of 1 GiB and 5% of each filesystem (or backing probe)',
+            'Auto media-cache: 10 GiB (24h TTL); Auto staging: 16 GiB; Previews LRU: 512 MiB',
+            'Unfinished staging and caches are excluded from .tgdb backups; restart cleans orphans'
+          ],
+          flows: ['upload', 'ingest', 'media', 'backup', 'lifecycle']
+        },
+        'backup-bot-staging': {
+          title: 'V2 SQLite Recovery Staging & Independent Backup Bot',
+          path: 'tgdrive/replication/{replica_transport,replica_activation}.py',
+          color: 'var(--chart-5)',
+          plain: 'Combines the isolated Backup Bot transport (with its own Telegram session) and the V2 SQLite-staged recovery validator that verifies backup snapshots on disk before activating them in MongoDB.',
+          why: 'Why designed this way: Validating a full catalog inside a local SQLite index avoids loading the entire drive into Python RAM and guarantees bad/corrupt archives never touch the live database.',
+          modules: [
+            'replica_transport.py (independent bot session in DATA_DIR/sessions/)',
+            'staged_snapshot.py & replica_activation.py (V2 SQLite index validator)'
+          ],
+          limits: [
+            'V2-only: rejects obsolete V1 inline manifests; descriptor path ≤4,096 UTF-8 bytes',
+            'Authenticates complete AES-256-GCM ciphertext before decompression or parsing',
+            'Activation batches rows into fenced MongoDB txns, revokes cookies & sets restart_required'
+          ],
+          flows: ['backup']
+        },
+        'tg-primary': {
+          title: 'Telegram Primary Storage Channel',
+          path: 'STORAGE_CHANNEL (Private Channel)',
+          color: 'var(--success)',
+          plain: 'Your private Telegram channel acting as an immutable object store for encrypted file parts, generated preview documents, and the pinned database recovery snapshot.',
+          why: 'Why designed this way: Storing raw bytes in Telegram gives massive durable storage while keeping file names, captions, and contents opaque via AES-256-CTR and random <hex>.bin filenames.',
+          modules: [
+            'Ordered encrypted file parts (≤2000 MiB each, AES-256-CTR w/ 128-bit nonce)',
+            'Separate encrypted documents for Thumbnails, Video Posters & Storyboards',
+            'Pinned tgdrive-backup.tgdb recovery file'
+          ],
+          limits: [
+            'Original messages are NEVER deleted on Trash or permanent catalog deletion',
+            'Legacy v2.2 & encryption-off bot parts without a nonce are read as plaintext',
+            'Catalog binds strictly to storage_channel_id (changing channel triggers recovery)'
+          ],
+          flows: ['upload', 'ingest', 'media', 'backup']
+        },
+        'mongodb': {
+          title: 'MongoDB Replica Set (Authoritative Catalog)',
+          path: 'MONGODB_URI (Replica Set Required)',
+          color: 'var(--chart-4)',
+          plain: 'The single source of truth for the entire drive: every file/folder node, ordered Telegram part mapping, share link, durable transfer job, ownership lease, and backup journal.',
+          why: 'Why designed this way: Requiring a replica set enables multi-document majority transactions and zstd/zlib wire compression, keeping folder trees, counters, and transfer state strictly consistent.',
+          modules: [
+            'Catalog & Shares: catalog, nodes, shares, share_open_events',
+            'Transfers & Purge: receipts, jobs, preparations, operations, transfer_tasks, deletions',
+            'Control & Security: runtime (_id:"owner"), settings, sessions, identities',
+            'Recovery & Telemetry: backups, replica_state, replica_copies, telemetry_minutes, telemetry_state'
+          ],
+          limits: [
+            'PyMongo: WriteConcern/ReadConcern majority, compressors="zstd,zlib", maxPoolSize=12',
+            'Schema version 5 (v2.0–2.2 Schema 4 upgraded automatically on startup)',
+            'TTL indexes expire old deletions, preparations & links after 7 or 30 days'
+          ],
+          flows: ['catalog', 'upload', 'ingest', 'backup', 'lifecycle']
+        },
+        'tg-backup': {
+          title: 'Telegram Backup Channel (Optional)',
+          path: 'Independent Replica Channel',
+          color: 'var(--chart-5)',
+          plain: 'An optional second private Telegram channel managed by an independent bot that holds verified copies of all media parts, previews, and .tgdb restore checkpoints.',
+          why: 'Why designed this way: Protects against losing BOTH your MongoDB database and your Primary Storage Channel at the same time.',
+          modules: [
+            'Copied encrypted file parts, Thumbnails, Posters & Storyboards',
+            'Verified AES-256-GCM .tgdb recovery checkpoints',
+            'Fresh channel privacy, permissions & auto-delete checks per batch'
+          ],
+          limits: [
+            'Rebases all catalog message IDs automatically during Channel Recovery Activation',
+            'Destructive operations require a fresh confirmed checkpoint before proceeding'
+          ],
+          flows: ['backup']
+        }
+      };
+
+      // State
+      const VB_W = 2480;
+      const VB_H = 1560;
+      let activeFlow = 'all';
+      let activeStepIdx = -1; // -1 = show all steps in flow; >=0 = spotlight single step
+      let scale = 1;
+      let tx = 0;
+      let ty = 0;
+      let isPanning = false;
+      let startX = 0;
+      let startY = 0;
+
+      const svg = document.getElementById('arch-svg');
+      const diagramCard = document.getElementById('diagram-card');
+      const panContainer = document.getElementById('pan-container');
+      const viewportGroup = document.getElementById('viewport-group');
+      const badgesLayer = document.getElementById('badges-layer');
+      const zoomReadout = document.getElementById('zoom-readout');
+
+      const wtBar = document.getElementById('walkthrough-bar');
+      const wtDot = document.getElementById('wt-dot');
+      const wtTitle = document.getElementById('wt-title');
+      const wtSummary = document.getElementById('wt-summary');
+      const wtChips = document.getElementById('wt-step-chips');
+      const wtDetailCard = document.getElementById('wt-detail-card');
+      const wtDetailHeading = document.getElementById('wt-detail-heading');
+      const wtDetailPlain = document.getElementById('wt-detail-plain');
+      const wtDetailTech = document.getElementById('wt-detail-tech');
+
+      const inspector = document.getElementById('inspector');
+
+      function applyTransform() {
+        viewportGroup.setAttribute('transform', `translate(${tx}, ${ty}) scale(${scale})`);
+        zoomReadout.textContent = `${Math.round(scale * 100)}%`;
+      }
+
+      function fitToContainer() {
+        scale = 1;
+        tx = 0;
+        ty = 0;
+        applyTransform();
+      }
+
+      function renderBadges(flowKey, stepIdx) {
+        badgesLayer.innerHTML = '';
+        if (flowKey === 'all' || !FLOWS[flowKey]) return;
+        const flow = FLOWS[flowKey];
+        const ns = 'http://www.w3.org/2000/svg';
+        flow.steps.forEach((step, idx) => {
+          const isFocus = stepIdx === -1 || stepIdx === idx;
+          const g = document.createElementNS(ns, 'g');
+          g.style.cursor = 'pointer';
+          g.setAttribute('opacity', isFocus ? '1' : '0.25');
+          const c = document.createElementNS(ns, 'circle');
+          c.setAttribute('cx', step.badge.x);
+          c.setAttribute('cy', step.badge.y);
+          c.setAttribute('r', stepIdx === idx ? '19' : '16');
+          c.setAttribute('fill', flow.color);
+          c.setAttribute('stroke', 'var(--card)');
+          c.setAttribute('stroke-width', stepIdx === idx ? '3' : '2.4');
+          const t = document.createElementNS(ns, 'text');
+          t.setAttribute('x', step.badge.x);
+          t.setAttribute('y', step.badge.y + 5);
+          t.setAttribute('text-anchor', 'middle');
+          t.setAttribute('font-size', '13');
+          t.setAttribute('font-weight', '700');
+          t.setAttribute('fill', 'var(--primary-foreground)');
+          t.textContent = step.n;
+          g.appendChild(c);
+          g.appendChild(t);
+          g.addEventListener('click', (e) => {
+            e.stopPropagation();
+            setStep(idx);
+          });
+          badgesLayer.appendChild(g);
+        });
+      }
+
+      function renderHighlight() {
+        const nodes = document.querySelectorAll('.arch-node');
+        const edges = document.querySelectorAll('.arch-edge');
+
+        if (activeFlow === 'all' || !FLOWS[activeFlow]) {
+          nodes.forEach((n) => n.classList.remove('dimmed', 'step-focus'));
+          edges.forEach((e) => e.classList.remove('dimmed', 'edge-active', 'edge-soft'));
+          renderBadges('all', -1);
+          return;
+        }
+
+        const flow = FLOWS[activeFlow];
+        const flowNodes = new Set();
+        const flowEdges = new Set();
+        flow.steps.forEach((s) => {
+          s.nodes.forEach((id) => flowNodes.add(id));
+          s.edges.forEach((id) => flowEdges.add(id));
+        });
+
+        if (activeStepIdx === -1) {
+          nodes.forEach((n) => {
+            const id = n.dataset.node;
+            const inFlow = flowNodes.has(id) || id === 'invariants';
+            n.classList.toggle('dimmed', !inFlow);
+            n.classList.remove('step-focus');
+          });
+          edges.forEach((e) => {
+            const inFlow = flowEdges.has(e.dataset.edge);
+            e.classList.toggle('dimmed', !inFlow);
+            e.classList.toggle('edge-active', inFlow);
+            e.classList.remove('edge-soft');
+          });
+          wtDetailCard.classList.add('hidden');
+        } else {
+          const step = flow.steps[activeStepIdx];
+          const stepNodes = new Set(step.nodes);
+          const stepEdges = new Set(step.edges);
+          nodes.forEach((n) => {
+            const id = n.dataset.node;
+            const isStepNode = stepNodes.has(id);
+            n.classList.toggle('dimmed', !isStepNode);
+            n.classList.toggle('step-focus', isStepNode);
+          });
+          edges.forEach((e) => {
+            const id = e.dataset.edge;
+            const isStepEdge = stepEdges.has(id);
+            const inFlow = flowEdges.has(id);
+            e.classList.toggle('edge-active', isStepEdge);
+            e.classList.toggle('edge-soft', !isStepEdge && inFlow);
+            e.classList.toggle('dimmed', !isStepEdge && !inFlow);
+          });
+          wtDetailHeading.textContent = `Step ${step.n} of ${flow.steps.length}: ${step.label}`;
+          wtDetailPlain.textContent = step.plain;
+          wtDetailTech.textContent = step.tech;
+          wtDetailCard.classList.remove('hidden');
+        }
+
+        // Update step chips active state
+        wtChips.querySelectorAll('.step-chip').forEach((chip) => {
+          const idx = Number(chip.dataset.stepIdx);
+          chip.setAttribute('data-active', idx === activeStepIdx ? 'true' : 'false');
+        });
+        renderBadges(activeFlow, activeStepIdx);
+      }
+
+      function setStep(idx) {
+        if (activeFlow === 'all' || !FLOWS[activeFlow]) return;
+        const max = FLOWS[activeFlow].steps.length - 1;
+        if (idx < -1) idx = max;
+        if (idx > max) idx = 0;
+        activeStepIdx = idx;
+        renderHighlight();
+      }
+
+      function setFlow(flowKey, initialStepIdx = -1) {
+        activeFlow = flowKey;
+        activeStepIdx = initialStepIdx;
+
+        document.querySelectorAll('.flow-pill').forEach((btn) => {
+          btn.setAttribute('data-active', btn.dataset.flow === flowKey ? 'true' : 'false');
+        });
+
+        if (flowKey === 'all' || !FLOWS[flowKey]) {
+          wtBar.classList.add('hidden');
+          renderHighlight();
+          return;
+        }
+
+        const flow = FLOWS[flowKey];
+        wtDot.style.background = flow.color;
+        wtTitle.textContent = flow.title;
+        wtSummary.textContent = '— ' + flow.summary;
+        wtChips.innerHTML = flow.steps
+          .map(
+            (s, i) =>
+              `<button class="step-chip px-2.5 py-1 rounded-md border border-[var(--border)] bg-[var(--content)] hover:border-[var(--primary)] text-xs text-[var(--foreground)]" data-step-idx="${i}" data-active="${i === activeStepIdx ? 'true' : 'false'}">
+                <strong class="mr-1">${s.n}.</strong>${s.label}
+              </button>`
+          )
+          .join('');
+        wtChips.querySelectorAll('.step-chip').forEach((btn) => {
+          btn.addEventListener('click', () => setStep(Number(btn.dataset.stepIdx)));
+        });
+        wtBar.classList.remove('hidden');
+        renderHighlight();
+      }
+
+      function selectNode(nodeId) {
+        document.querySelectorAll('.arch-node').forEach((n) => {
+          n.classList.toggle('selected', n.dataset.node === nodeId);
+        });
+        const data = NODE_INFO[nodeId];
+        if (!data) {
+          inspector.classList.add('hidden');
+          return;
+        }
+        document.getElementById('insp-badge').style.background = data.color;
+        document.getElementById('insp-title').textContent = data.title;
+        document.getElementById('insp-path').textContent = data.path;
+        document.getElementById('insp-plain').textContent = data.plain;
+        document.getElementById('insp-why').textContent = data.why;
+        document.getElementById('insp-modules').innerHTML = data.modules.map((m) => `<li>${m}</li>`).join('');
+        document.getElementById('insp-limits').innerHTML = data.limits.map((l) => `<li>${l}</li>`).join('');
+        const flowsEl = document.getElementById('insp-flows');
+        flowsEl.innerHTML = data.flows
+          .filter((f) => FLOWS[f])
+          .map(
+            (f) => `<button data-insp-flow="${f}" class="px-2.5 py-1 rounded-full border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] text-xs text-[var(--foreground)] flex items-center gap-1.5">
+              <span class="w-2 h-2 rounded-full" style="background:${FLOWS[f].color}"></span>${FLOWS[f].title}
+            </button>`
+          )
+          .join('');
+        flowsEl.querySelectorAll('[data-insp-flow]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            setFlow(btn.dataset.inspFlow, 0);
+            wtBar.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          });
+        });
+        inspector.classList.remove('hidden');
+      }
+
+      // Wire controls
+      document.querySelectorAll('.flow-pill').forEach((btn) => {
+        btn.addEventListener('click', () => setFlow(btn.dataset.flow, btn.dataset.flow === 'all' ? -1 : -1));
+      });
+      document.querySelectorAll('[data-jump-flow]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          setFlow(btn.dataset.jumpFlow, 0);
+          wtBar.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        });
+      });
+
+      document.getElementById('btn-step-prev').addEventListener('click', () => {
+        if (activeStepIdx <= 0) {
+          setStep(FLOWS[activeFlow].steps.length - 1);
+        } else {
+          setStep(activeStepIdx - 1);
+        }
+      });
+      document.getElementById('btn-step-next').addEventListener('click', () => {
+        if (activeStepIdx === -1) {
+          setStep(0);
+        } else {
+          setStep((activeStepIdx + 1) % FLOWS[activeFlow].steps.length);
+        }
+      });
+      document.getElementById('btn-step-all').addEventListener('click', () => setStep(-1));
+      document.getElementById('btn-clear-flow').addEventListener('click', () => setFlow('all'));
+
+      // Keyboard navigation for walkthrough steps
+      document.addEventListener('keydown', (e) => {
+        if (activeFlow === 'all' || !FLOWS[activeFlow]) return;
+        if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          setStep(activeStepIdx === -1 ? 0 : (activeStepIdx + 1) % FLOWS[activeFlow].steps.length);
+        } else if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          const len = FLOWS[activeFlow].steps.length;
+          setStep(activeStepIdx <= 0 ? len - 1 : activeStepIdx - 1);
+        } else if (e.key === 'Escape') {
+          setStep(-1);
+        }
+      });
+
+      document.querySelectorAll('.arch-node').forEach((n) => {
+        n.addEventListener('click', (e) => {
+          e.stopPropagation();
+          selectNode(n.dataset.node);
+        });
+      });
+      document.getElementById('btn-close-inspector').addEventListener('click', () => {
+        document.querySelectorAll('.arch-node').forEach((n) => n.classList.remove('selected'));
+        inspector.classList.add('hidden');
+      });
+
+      document.getElementById('btn-zoom-in').addEventListener('click', () => {
+        scale = Math.min(2.8, +(scale * 1.18).toFixed(2));
+        applyTransform();
+      });
+      document.getElementById('btn-zoom-out').addEventListener('click', () => {
+        scale = Math.max(0.45, +(scale / 1.18).toFixed(2));
+        applyTransform();
+      });
+      document.getElementById('btn-fit').addEventListener('click', fitToContainer);
+      document.getElementById('btn-reset').addEventListener('click', () => {
+        fitToContainer();
+        setFlow('all');
+        document.querySelectorAll('.arch-node').forEach((n) => n.classList.remove('selected'));
+        inspector.classList.add('hidden');
+      });
+
+      const fsBtn = document.getElementById('btn-fullscreen');
+      fsBtn.addEventListener('click', () => {
+        if (!document.fullscreenElement) {
+          diagramCard.requestFullscreen && diagramCard.requestFullscreen();
+        } else {
+          document.exitFullscreen && document.exitFullscreen();
+        }
+      });
+      document.addEventListener('fullscreenchange', () => {
+        fsBtn.textContent = document.fullscreenElement ? 'Exit Fullscreen' : 'Fullscreen';
+      });
+
+      // Drag pan
+      panContainer.addEventListener('pointerdown', (e) => {
+        if (e.target.closest('.arch-node') || e.target.closest('#badges-layer')) return;
+        isPanning = true;
+        panContainer.classList.add('panning');
+        startX = e.clientX - tx;
+        startY = e.clientY - ty;
+        panContainer.setPointerCapture(e.pointerId);
+      });
+      panContainer.addEventListener('pointermove', (e) => {
+        if (!isPanning) return;
+        tx = e.clientX - startX;
+        ty = e.clientY - startY;
+        applyTransform();
+      });
+      panContainer.addEventListener('pointerup', () => {
+        isPanning = false;
+        panContainer.classList.remove('panning');
+      });
+      panContainer.addEventListener('pointercancel', () => {
+        isPanning = false;
+        panContainer.classList.remove('panning');
+      });
+
+      // Wheel zoom
+      panContainer.addEventListener(
+        'wheel',
+        (e) => {
+          e.preventDefault();
+          const factor = e.deltaY < 0 ? 1.1 : 0.91;
+          const nextScale = Math.min(2.8, Math.max(0.45, scale * factor));
+          const rect = svg.getBoundingClientRect();
+          const px = ((e.clientX - rect.left) / rect.width) * VB_W;
+          const py = ((e.clientY - rect.top) / rect.height) * VB_H;
+          tx = px - ((px - tx) / scale) * nextScale;
+          ty = py - ((py - ty) / scale) * nextScale;
+          scale = nextScale;
+          applyTransform();
+        },
+        { passive: false }
+      );
+
+      // Export self-contained SVG
+      document.getElementById('btn-export-svg').addEventListener('click', () => {
+        const clone = svg.cloneNode(true);
+        const cs = getComputedStyle(document.documentElement);
+        const bgVal = cs.getPropertyValue('--content').trim() || cs.getPropertyValue('--background').trim() || '#0f1629';
+        clone.setAttribute('style', `background:${bgVal};`);
+        const tokens = [
+          '--background', '--content', '--card', '--border', '--card-border',
+          '--foreground', '--muted-foreground', '--primary', '--primary-foreground',
+          '--success', '--warning', '--error', '--link',
+          '--chart-1', '--chart-2', '--chart-3', '--chart-4', '--chart-5', '--chart-6'
+        ];
+        let raw = new XMLSerializer().serializeToString(clone);
+        tokens.forEach((tok) => {
+          const val = cs.getPropertyValue(tok).trim();
+          if (val) raw = raw.split(`var(${tok})`).join(val);
+        });
+        const blob = new Blob([raw], { type: 'image/svg+xml;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'tgdrive-v2.3.0-architecture.svg';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+      });
+
+      applyTransform();
+    })();
+  </script>
+</body>
+</html>
