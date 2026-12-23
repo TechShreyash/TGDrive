@@ -137,25 +137,28 @@ export class DeviceReceiptRunner {
         );
     }
 
-    private activeBatch(items: Transfer[]) {
+    private activeBatchId(items: Transfer[]) {
         const active = items.find((item) => this.receiving.has(item.key));
         return active ? transferTaskId(active) : undefined;
     }
 
-    private nextEligible(items: Transfer[], eligible: Transfer[]) {
-        const activeBatch = this.activeBatch(items);
-        if (activeBatch)
+    private focusedBatchId(items: Transfer[], eligible: Transfer[]) {
+        const active = this.activeBatchId(items);
+        if (active) {
             // Keep adaptive concurrency and later batches inside this batch.
-            return eligible.find(
-                (candidate) => transferTaskId(candidate) === activeBatch,
-            );
-        // Once the active batch has no payload in flight, start the oldest batch.
-        return [...eligible].sort(
+            return eligible.some(
+                (candidate) => transferTaskId(candidate) === active,
+            )
+                ? active
+                : undefined;
+        }
+        const next = [...eligible].sort(
             (a, b) =>
-                (a.batchCreatedAt ?? a.createdAt ?? 0) -
-                    (b.batchCreatedAt ?? b.createdAt ?? 0) ||
+                (a.batchCreatedAt || a.createdAt || 0) -
+                    (b.batchCreatedAt || b.createdAt || 0) ||
                 transferTaskId(a).localeCompare(transferTaskId(b)),
         )[0];
+        return next ? transferTaskId(next) : undefined;
     }
 
     startNext() {
@@ -171,12 +174,11 @@ export class DeviceReceiptRunner {
             }
             this.startCompletions();
             const items = this.host.getItems();
-            while (this.receiving.size < this.deviceConcurrency.limit) {
-                const item = this.nextEligible(
-                    items,
-                    this.eligible(items, Date.now()),
-                );
-                if (!item) break;
+            const eligible = this.eligible(items, Date.now());
+            const focusedBatch = this.focusedBatchId(items, eligible);
+            for (const item of eligible) {
+                if (this.receiving.size >= this.deviceConcurrency.limit) break;
+                if (transferTaskId(item) !== focusedBatch) continue;
                 this.stagingRetries.delete(item.key);
                 this.receiving.add(item.key);
                 this.processing.add(item.key);
@@ -214,12 +216,9 @@ export class DeviceReceiptRunner {
         }
         const previous = this.deviceConcurrency.limit;
         const items = this.host.getItems();
-        const activeBatch = this.activeBatch(items);
         const hasBacklog =
             now >= this.admissionRetryAt &&
-            this.eligible(items, now).some(
-                (item) => !activeBatch || transferTaskId(item) === activeBatch,
-            );
+            Boolean(this.focusedBatchId(items, this.eligible(items, now)));
         this.deviceConcurrency.sample(now, hasBacklog);
         if (previous !== this.deviceConcurrency.limit) this.startNext();
     }

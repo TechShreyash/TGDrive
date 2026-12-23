@@ -345,19 +345,16 @@ describe("independent browser receiving and Telegram backlog", () => {
             await manager.cancel(cancelled.key);
             expect(cancelled.state).toBe("cancelled");
             // Release each admitted handoff; queued cancellations must never enter it.
-            const released = new Set<string>();
-            for (let remaining = 6; remaining > 0; remaining--) {
-                await vi.waitFor(() =>
-                    expect(
-                        [...finishers.keys()].some((key) => !released.has(key)),
-                    ).toBe(true),
-                );
-                const [id, finish] = [...finishers].find(
-                    ([key]) => !released.has(key),
-                )!;
-                released.add(id);
-                expect(id).not.toBe("file-4");
-                finish(Response.json({ id }));
+            for (const id of [
+                "file-0",
+                "file-1",
+                "file-2",
+                "file-3",
+                "file-5",
+                "file-6",
+            ]) {
+                await vi.waitFor(() => expect(finishers.has(id)).toBe(true));
+                finishers.get(id)!(Response.json({ id }));
             }
             await vi.waitFor(() =>
                 expect(
@@ -439,6 +436,73 @@ describe("independent browser receiving and Telegram backlog", () => {
                 expect(admitted).toEqual(seen);
                 if (id !== "new1") acknowledge(id);
             }
+        } finally {
+            manager.setEnabled(false);
+        }
+    });
+
+    it("breaks equal batch creation timestamps by batch ID", async () => {
+        const completed: string[] = [];
+        harness.fetch = vi.fn(
+            async (input: string, options: RequestInit = {}) => {
+                if (input === "/api/v1/jobs")
+                    return Response.json({ jobs: [] });
+                if (input === "/api/v1/uploads") {
+                    const body = JSON.parse(String(options.body));
+                    return Response.json({
+                        id: body.name,
+                        offset: 0,
+                        total_size: body.total_size,
+                        chunk_size: 4,
+                        checksums: [],
+                    });
+                }
+                if (input.endsWith("/complete")) {
+                    const id = input.split("/")[4] ?? "";
+                    completed.push(id);
+                    return Response.json({ id });
+                }
+                throw new Error("Unexpected receipt check: " + input);
+            },
+        );
+        const manager = harness.manager(
+            async () =>
+                new Response(null, {
+                    status: 204,
+                    headers: { "Upload-Offset": "4" },
+                }),
+        );
+        const batch = (
+            name: string,
+            id: ReturnType<typeof crypto.randomUUID>,
+            files: string[],
+        ) => {
+            const meta = folderBatch(name, "/" + name);
+            meta.folderUpload.id = id;
+            meta.folderUpload.created_at = 1_000;
+            return {
+                meta,
+                entries: files.map((file) => ({
+                    file: new File(["data"], file),
+                    destination: "/" + name,
+                    relativePath: name + "/" + file,
+                })),
+            };
+        };
+        const later = batch("Later", "00000000-0000-0000-0000-000000000002", [
+            "later0",
+        ]);
+        const earlier = batch(
+            "Earlier",
+            "00000000-0000-0000-0000-000000000001",
+            ["earlier0", "earlier1"],
+        );
+        try {
+            manager.addEntries(later.entries, 10, true, later.meta);
+            manager.addEntries(earlier.entries, 10, true, earlier.meta);
+            manager.setEnabled(true);
+            await vi.waitFor(() => expect(completed).toHaveLength(3));
+            expect(completed).toEqual(["earlier0", "earlier1", "later0"]);
         } finally {
             manager.setEnabled(false);
         }

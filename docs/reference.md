@@ -378,8 +378,8 @@ Allow disk headroom for URL work, logs, metadata and backups beyond receipt
 reservations.
 
 Device receives start at one concurrent file and adapt between one and four,
-finishing the active/oldest batch's device uploads before starting
-another batch. Each accepted file queues immediately. Staging/account waits still apply. See the canonical
+finishing the active/oldest batch's device uploads before starting another batch.
+Each accepted file queues immediately. Staging/account waits still apply. See the canonical
 [transfer pipeline](architecture.md#transfer-pipeline) for adaptation, admission,
 retry and cancellation rules.
 
