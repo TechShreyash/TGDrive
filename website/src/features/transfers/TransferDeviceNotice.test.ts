@@ -157,7 +157,7 @@ describe("visible device receipt feedback", () => {
                     key: "sending",
                     relativePath: "Pictures/Sending.jpg",
                     state: "receiving",
-                    phase: "Uploading from your device",
+                    phase: "Uploading from device",
                     stage: "receiving",
                     current: 50,
                 }),
@@ -175,7 +175,7 @@ describe("visible device receipt feedback", () => {
             "shares",
         );
 
-        expect(html).toContain("Uploading from your device · Pictures");
+        expect(html).toContain("Uploading from device · Pictures");
         expect(html).toContain("1/2 received");
         expect(html).toContain('aria-valuenow="75"');
         expect(html).toContain("Uploading to Telegram · Pictures");
@@ -278,9 +278,11 @@ describe("visible device receipt feedback", () => {
         );
         expect(html).toContain("jee: 1 still need their original files.");
         expect(html).toContain('aria-label="Dismiss resume result for jee"');
-        expect(html.slice(html.indexOf('data-batch-id="solar"'))).not.toContain(
-            "transfer-notice",
-        );
+        const solar = html
+            .split('<article class="transfer-batch"')
+            .find((part) => part.includes('data-batch-id="solar"'));
+        expect(solar).toBeDefined();
+        expect(solar ?? "").not.toContain("transfer-notice");
     });
 
     it("uses the instance timezone for finished file and folder dates", () => {
@@ -336,7 +338,7 @@ describe("visible device receipt feedback", () => {
             key: "second",
             batchId: "sending-file",
             state: "receiving",
-            phase: "Uploading from your device",
+            phase: "Uploading from device",
             current: 40,
             meter: {
                 stage: "receipt",
@@ -372,7 +374,7 @@ describe("visible device receipt feedback", () => {
         expect(complete).toContain("50 / 100 B");
         expect(complete).toContain("10 B/s");
         expect(complete).toContain("30 B/s");
-        expect(complete).not.toContain("Uploading from your device");
+        expect(complete).not.toContain("Uploading from device");
         expect(complete).not.toContain('class="transfer-phase">Received');
     });
 
@@ -394,7 +396,7 @@ describe("visible device receipt feedback", () => {
             batchId: "sending-folder",
             relativePath: "Second/Photo.jpg",
             state: "receiving",
-            phase: "Uploading from your device",
+            phase: "Uploading from device",
             current: 40,
             meter: {
                 stage: "receipt",
@@ -471,7 +473,7 @@ describe("visible device receipt feedback", () => {
             batchId: "single-folder",
             relativePath: "Pictures/Photo.jpg",
             state: "receiving",
-            phase: "Uploading from your device",
+            phase: "Uploading from device",
         });
         const receiving = render([folder]);
         expect(receiving).toContain("Uploading from device");
@@ -495,7 +497,7 @@ describe("visible device receipt feedback", () => {
             { ...folder, relativePath: undefined, folderUpload: undefined },
         ]);
         expect(ordinary).not.toContain("0 of 1");
-        expect(ordinary).toContain("Uploading from your device");
+        expect(ordinary).toContain("Uploading from device");
         expect(ordinary).not.toContain("transfer-batch-status");
     });
 
@@ -675,7 +677,7 @@ describe("visible device receipt feedback", () => {
             key: "second",
             relativePath: "Pictures/Second.jpg",
             state: "receiving",
-            phase: "Uploading from your device",
+            phase: "Uploading from device",
             current: 20,
             sentCurrent: 40,
             meter: {
@@ -744,6 +746,77 @@ describe("visible device receipt feedback", () => {
         ]);
         expect(html).toMatch(/Running<span>1<\/span>/);
         expect(html).toContain("2 files");
+    });
+
+    it("keeps failed Durable Jobs out of Received while showing collapsed folder failures", () => {
+        const html = renderExpandedBatches([
+            local({
+                key: "failed",
+                name: "Failed.jpg",
+                batchId: "folder",
+                relativePath: "Pictures/Failed.jpg",
+                jobId: "job-failed",
+                state: "error",
+                error: "Telegram failed",
+            }),
+            local({
+                key: "sending",
+                name: "Sending.jpg",
+                batchId: "folder",
+                relativePath: "Pictures/Sending.jpg",
+                state: "receiving",
+                phase: "Uploading from device",
+                current: 20,
+            }),
+        ]);
+        expect(html).toContain("1 failed");
+        expect(html).toContain("Retry Failed");
+        expect(html).toContain('data-filter="attention"');
+        expect(html).not.toContain('data-filter="completed"');
+        expect(html).not.toContain('class="transfer-phase">Received');
+    });
+
+    it("renders running batches oldest-first", () => {
+        const html = render([
+            local({
+                key: "newer",
+                batchId: "newer",
+                name: "Newer.jpg",
+                relativePath: "Newer/Newer.jpg",
+                state: "receiving",
+                batchCreatedAt: 2000,
+            }),
+            local({
+                key: "older",
+                batchId: "older",
+                name: "Older.jpg",
+                relativePath: "Older/Older.jpg",
+                state: "receiving",
+                batchCreatedAt: 1000,
+            }),
+        ]);
+        expect(html.indexOf('data-batch-id="older"')).toBeGreaterThan(-1);
+        expect(html.indexOf('data-batch-id="older"')).toBeLessThan(
+            html.indexOf('data-batch-id="newer"'),
+        );
+    });
+
+    it("keeps started batches in progress in the floating heading while files are queued", () => {
+        const folder = local({
+            batchId: "folder",
+            relativePath: "Pictures/Photo.jpg",
+            jobId: "accepted",
+            state: "completed",
+        });
+        const queued = local({
+            key: "queued",
+            batchId: "folder",
+            relativePath: "Pictures/Queued.jpg",
+            state: "queued",
+        });
+        const html = render([folder, queued], false);
+        expect(html).toContain("1 upload in progress");
+        expect(html).not.toContain("waiting");
     });
 
     it("renders files from one ordinary selection as separate tasks", () => {

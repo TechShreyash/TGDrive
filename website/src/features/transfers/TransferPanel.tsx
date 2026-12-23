@@ -17,7 +17,7 @@ import { Modal } from "../../shared/components";
 import { BatchTransfer } from "./BatchTransfer";
 import { deviceUploadMessage, needsDeviceUpload } from "./deviceUploadStatus";
 import { isFolderPickerSupported } from "./folderPickerSupport";
-import { summarizeBatches } from "./transferBatches";
+import { batchCategory, summarizeBatches } from "./transferBatches";
 import {
     CollapsedTransferSummary,
     TransferPanelProgress,
@@ -179,8 +179,12 @@ export default function TransferPanel({
         : 0;
     const hasServerOperations = visibleItems.some(isNonUpload);
     const operation = hasServerOperations ? "transfer" : "upload";
-    const running = batches.filter((batch) => batch.active > 0).length;
-    const queued = batches.filter((batch) => batch.queued > 0).length;
+    const running = batches.filter(
+        (batch) => batchCategory(batch) === "running",
+    ).length;
+    const queued = batches.filter(
+        (batch) => batchCategory(batch) === "queued",
+    ).length;
     const heading = running
         ? running +
           (running === 1

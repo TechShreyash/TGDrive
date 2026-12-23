@@ -6,7 +6,10 @@ import {
     isSourceWaiting,
     isWaitingStage,
     normalizeStage,
+    projectBatch,
+    projectBatchStatus,
     projectCollapsedSummary,
+    projectPanelGroups,
     projectProgressStages,
     projectTransferMetrics,
     projectTransferRow,
@@ -31,6 +34,17 @@ function transfer(overrides: Partial<Transfer> = {}): Transfer {
 }
 
 describe("TransferProjection", () => {
+    it("labels device upload stages with unified Uploading from device wording", () => {
+        const receiving = transfer({
+            state: "receiving",
+            stage: "sending",
+            phase: "Arbitrary device phase",
+        });
+        expect(stageGroupDescriptor(receiving).label).toBe(
+            "Uploading from device",
+        );
+    });
+
     it("derives waiting solely from structural fields, never English phase prose", () => {
         const proseOnlyActive = transfer({
             stageKind: "upload",
@@ -236,5 +250,167 @@ describe("TransferProjection", () => {
         expect(summary.waiting).toBe(1);
         expect(summary.uploading).toBe(0);
         expect(summary.summary).toBe("1 waiting");
+    });
+
+    it("keeps device-stage folder filters mutually exclusive for failed Durable Jobs", () => {
+        const folderUpload = {
+            id: "folder",
+            name: "Pictures",
+            root_path: "/Pictures",
+            created_at: 1,
+        };
+        const items = [
+            transfer({
+                key: "received-done",
+                state: "completed",
+                jobId: "job-done",
+                batchId: "folder",
+                folderUpload,
+                relativePath: "Pictures/done.jpg",
+            }),
+            transfer({
+                key: "received-telegram",
+                state: "uploading",
+                jobId: "job-telegram",
+                stage: "uploading",
+                batchId: "folder",
+                folderUpload,
+                relativePath: "Pictures/telegram.jpg",
+            }),
+            transfer({
+                key: "sending",
+                state: "receiving",
+                current: 20,
+                batchId: "folder",
+                folderUpload,
+                relativePath: "Pictures/sending.jpg",
+            }),
+            transfer({
+                key: "failed",
+                state: "error",
+                jobId: "job-failed",
+                error: "Telegram failed",
+                batchId: "folder",
+                folderUpload,
+                relativePath: "Pictures/failed.jpg",
+            }),
+            transfer({
+                key: "cancelled",
+                state: "cancelled",
+                batchId: "folder",
+                folderUpload,
+                relativePath: "Pictures/cancelled.jpg",
+            }),
+        ].map((item) => ({ ...item, initiatedHere: true }));
+        const batch = summarizeBatches(items, 10000)[0];
+        if (!batch) throw new Error("Expected batch");
+        const view = projectBatch(batch, true, "all", false);
+        const counts = Object.fromEntries(
+            view.filters.map((entry) => [entry.key, entry.count]),
+        );
+        expect(counts).toEqual({
+            all: 5,
+            active: 1,
+            attention: 1,
+            completed: 2,
+            cancelled: 1,
+        });
+        expect(
+            projectBatch(batch, true, "attention", false).filtered.map(
+                (item) => item.key,
+            ),
+        ).toEqual(["failed"]);
+        const failed = batch.items.find((item) => item.key === "failed");
+        if (!failed) throw new Error("Expected failed file");
+        expect(
+            projectTransferRow(failed, 10000, {
+                deviceStage: true,
+                hasOnLocate: false,
+            }).received,
+        ).toBe(false);
+    });
+
+    it("shows failed Durable Jobs in collapsed folder summaries while device uploads run", () => {
+        const folderUpload = {
+            id: "folder",
+            name: "Pictures",
+            root_path: "/Pictures",
+            created_at: 1,
+        };
+        const items = [
+            transfer({
+                key: "failed",
+                state: "error",
+                jobId: "job-failed",
+                error: "Telegram failed",
+                batchId: "folder",
+                folderUpload,
+                relativePath: "Pictures/failed.jpg",
+            }),
+            transfer({
+                key: "sending",
+                state: "receiving",
+                current: 20,
+                batchId: "folder",
+                folderUpload,
+                relativePath: "Pictures/sending.jpg",
+            }),
+        ].map((item) => ({ ...item, initiatedHere: true }));
+        const batch = summarizeBatches(items, 10000)[0];
+        if (!batch) throw new Error("Expected batch");
+        expect(projectBatchStatus(batch, true)).toContain("1 failed");
+    });
+
+    it("orders running and queued panel groups oldest-first and finished newest-first", () => {
+        const batches = summarizeBatches(
+            [
+                transfer({
+                    key: "running-old",
+                    state: "receiving",
+                    current: 20,
+                    batchCreatedAt: 1000,
+                }),
+                transfer({
+                    key: "running-new",
+                    state: "receiving",
+                    current: 20,
+                    batchCreatedAt: 4000,
+                }),
+                transfer({
+                    key: "queued-tie-b",
+                    state: "queued",
+                    batchCreatedAt: 2000,
+                }),
+                transfer({
+                    key: "queued-tie-a",
+                    state: "queued",
+                    batchCreatedAt: 2000,
+                }),
+                transfer({
+                    key: "done-old",
+                    state: "completed",
+                    jobId: "old",
+                    batchCreatedAt: 3000,
+                }),
+                transfer({
+                    key: "done-new",
+                    state: "completed",
+                    jobId: "new",
+                    batchCreatedAt: 9000,
+                }),
+            ],
+            10000,
+        );
+        const groups = projectPanelGroups(batches, true, false);
+        expect(
+            groups.map((group) => [
+                group.key,
+                group.batches.map((batch) => batch.id),
+            ]),
+        ).toEqual([
+            ["running", ["running-old", "running-new"]],
+            ["queued", ["queued-tie-a", "queued-tie-b"]],
+            ["finished", ["done-new", "done-old"]],
+        ]);
     });
 });

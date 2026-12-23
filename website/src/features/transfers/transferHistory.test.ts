@@ -306,7 +306,8 @@ it("filters whole folders instead of extracting matching children into duplicate
     const waiting = items.map((item) =>
         item.key === "one" ? { ...item, state: "queued" as const } : item,
     );
-    expect(mergeHistory([], waiting, "queued")).toHaveLength(3);
+    expect(mergeHistory([], waiting, "running")).toHaveLength(3);
+    expect(mergeHistory([], waiting, "queued")).toEqual([]);
     expect(mergeHistory([], waiting, "completed")).toEqual([]);
     const finished = items.map((item) => ({
         ...item,

@@ -542,7 +542,7 @@ export class DeviceReceiptRunner {
             throw new Error("The server returned an invalid chunk size.");
         this.host.update(item.key, {
             state: "receiving",
-            phase: "Uploading from your device",
+            phase: "Uploading from device",
             stage: "sending",
             current: offset,
             sentCurrent: offset,

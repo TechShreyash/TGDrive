@@ -73,7 +73,7 @@ def test_device_upload_reports_bytes_before_first_chunk_receipt(
           return progress && progress.value>0.05 && progress.value<0.8;
         }"""
     )
-    expect(row.locator(".transfer-phase")).to_have_text("Uploading from your device")
+    expect(row.locator(".transfer-phase")).to_have_text("Uploading from device")
     records = page.evaluate("window.uploadObservations")
     assert len(records) >= 2, records
     saved = page.evaluate(UPLOAD_RECOVERY_RECORDS)

@@ -497,7 +497,7 @@ describe("batch identity, attention and elapsed time", () => {
             count: 1,
         });
     });
-    it("sorts attention, active and finished batches by newest within class", () => {
+    it("sorts running and queued batches oldest-first and finished newest-first", () => {
         const rows = [
             item({
                 key: "done",
@@ -529,11 +529,11 @@ describe("batch identity, attention and elapsed time", () => {
             }),
         ];
         expect(summarizeBatches(rows, 10000).map((batch) => batch.id)).toEqual([
+            "active-old",
+            "active-new",
+            "done",
             "await",
             "error",
-            "active-new",
-            "active-old",
-            "done",
         ]);
         expect(rows.map((row) => row.key)).toEqual([
             "done",
@@ -542,6 +542,61 @@ describe("batch identity, attention and elapsed time", () => {
             "await",
             "active-new",
         ]);
+    });
+    it("keeps active FIFO order stable across failures, retries, and device handoff", () => {
+        const folder = (
+            id: string,
+            batchCreatedAt: number,
+            rows: (Partial<Transfer> & { key: string })[],
+        ) =>
+            rows.map((row) =>
+                item({
+                    batchId: id,
+                    batchName: id,
+                    relativePath: id + "/" + row.key,
+                    batchCreatedAt,
+                    ...row,
+                }),
+            );
+        const early = (active: Partial<Transfer>) =>
+            folder("early", 1000, [
+                { key: "a", ...active },
+                { key: "b", state: "receiving", current: 10 },
+            ]);
+        const late = folder("late", 2000, [
+            { key: "c", state: "queued" },
+            { key: "d", state: "receiving", current: 10 },
+        ]);
+        const order = (rows: Transfer[]) =>
+            summarizeBatches(rows, 10000).map((batch) => batch.id);
+        expect(order([...late, ...early({ state: "queued" })])).toEqual([
+            "early",
+            "late",
+        ]);
+        expect(
+            order([...late, ...early({ state: "uploading", jobId: "job" })]),
+        ).toEqual(["early", "late"]);
+        expect(
+            order([
+                ...late,
+                ...early({ state: "queued" }),
+                item({
+                    key: "early-failed",
+                    batchId: "early",
+                    batchName: "early",
+                    relativePath: "early/failed",
+                    batchCreatedAt: 1000,
+                    state: "error",
+                    jobId: "failed",
+                }),
+            ]),
+        ).toEqual(["early", "late"]);
+        expect(
+            order([
+                ...folder("tie-b", 1000, [{ key: "e", state: "queued" }]),
+                ...folder("tie-a", 1000, [{ key: "f", state: "queued" }]),
+            ]),
+        ).toEqual(["tie-a", "tie-b"]);
     });
     it("sorts member attention before running, queued and terminal files", () => {
         const rows = [
@@ -796,7 +851,21 @@ it("keeps one folder category until every child completes", () => {
     expect(batchCategory(summary([running, queued, completed]))).toBe(
         "running",
     );
-    expect(batchCategory(summary([queued, completed]))).toBe("queued");
+    expect(batchCategory(summary([queued, completed]))).toBe("running");
+    expect(
+        batchCategory(
+            summary([
+                queued,
+                item({
+                    key: "received",
+                    jobId: "job",
+                    state: "uploading",
+                    stage: "queued",
+                    serverStatus: "queued",
+                }),
+            ]),
+        ),
+    ).toBe("running");
     expect(
         batchCategory(
             summary([queued, item({ key: "failed-sibling", state: "error" })]),

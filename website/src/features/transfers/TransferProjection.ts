@@ -12,7 +12,11 @@ import {
     transferDetails,
     transferStageProgress,
 } from "./progress";
-import { batchCategory, type TransferBatch } from "./transferBatches";
+import {
+    batchCategory,
+    compareBatchCreatedAt,
+    type TransferBatch,
+} from "./transferBatches";
 import {
     botCleanupPending,
     canChooseOriginal,
@@ -90,6 +94,7 @@ function isReceivedInDeviceStage(
     return (
         deviceStage &&
         !needsDeviceUpload(item) &&
+        item.state !== "error" &&
         item.state !== "cancelled" &&
         !uploadRestartFailed(item)
     );
@@ -239,7 +244,7 @@ function structuralStageLabel(item: Transfer, stage: NormalizedStage): string {
         if (stage.phase === "preparing") return "Preparing device upload";
         if (stage.phase === "confirming")
             return "Sent from device. Waiting for server confirmation";
-        return "Uploading from your device";
+        return "Uploading from device";
     }
     if (item.state === "verifying") return "Checking original file";
     if (stage.kind === "delete") return "Deleting from Telegram";
@@ -655,7 +660,7 @@ export function projectBatchStatus(batch: TransferBatch, deviceStage: boolean) {
     const attention = batch.device.pending
         ? batch.items.filter(needsDeviceUpload)
         : batch.items;
-    const failed = attention.filter((item) => item.state === "error").length;
+    const failed = batch.items.filter((item) => item.state === "error").length;
     const awaiting = attention.filter(
         (item) => item.state === "awaiting_file",
     ).length;
@@ -831,19 +836,11 @@ export function projectPanelGroups(
                     ? !["running", "queued"].includes(batchCategory(batch))
                     : batchCategory(batch) === category.key,
             );
-            if (category.key === "finished") {
-                const created = (batch: TransferBatch) =>
-                    Math.min(
-                        ...batch.items.map(
-                            (item) =>
-                                item.batchCreatedAt || item.createdAt || 0,
-                        ),
-                    );
-                groupedBatches.sort(
-                    (a, b) =>
-                        created(b) - created(a) || a.id.localeCompare(b.id),
-                );
-            }
+            const oldestFirst =
+                category.key === "running" || category.key === "queued";
+            groupedBatches.sort((a, b) =>
+                compareBatchCreatedAt(a, b, !oldestFirst),
+            );
             return {
                 ...category,
                 batches: groupedBatches,

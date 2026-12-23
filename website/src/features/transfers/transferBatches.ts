@@ -277,6 +277,26 @@ function summarize(
     };
 }
 
+function batchCreatedAt(batch: TransferBatch): number {
+    const starts = timestamps(batch.items);
+    return starts.length ? Math.min(...starts) : 0;
+}
+
+export function compareBatchCreatedAt(
+    a: TransferBatch,
+    b: TransferBatch,
+    newestFirst: boolean,
+): number {
+    const left = batchCreatedAt(a);
+    const right = batchCreatedAt(b);
+    if (!left || !right) {
+        if (left !== right) return left ? -1 : 1;
+    } else if (left !== right) {
+        return newestFirst ? right - left : left - right;
+    }
+    return a.id.localeCompare(b.id);
+}
+
 /** Pure aggregation: no browser storage, timers, mutations, or provider requests. */
 export function summarizeBatches(
     items: Transfer[],
@@ -290,28 +310,14 @@ export function summarizeBatches(
         group.push(item);
         groups.set(id, group);
     }
-    const order = (batch: TransferBatch) =>
-        batch.device.pending
-            ? batch.failed || batch.awaiting
-                ? 0
-                : 1
-            : batch.failed || batch.awaiting
-              ? 2
-              : batch.pending
-                ? 3
-                : 4;
-    const created = (batch: TransferBatch) => {
-        const starts = timestamps(batch.items);
-        return starts.length ? Math.min(...starts) : 0;
-    };
     return [...groups]
         .map(([id, group]) => summarize(id, group, now, meters))
-        .sort(
-            (a, b) =>
-                order(a) - order(b) ||
-                created(b) - created(a) ||
-                a.id.localeCompare(b.id),
-        );
+        .sort((a, b) => {
+            const aActive = ["running", "queued"].includes(batchCategory(a));
+            const bActive = ["running", "queued"].includes(batchCategory(b));
+            if (aActive !== bActive) return aActive ? -1 : 1;
+            return compareBatchCreatedAt(a, b, !aActive);
+        });
 }
 
 /** A batch belongs to one category; child file states never split its identity. */
@@ -319,7 +325,10 @@ export function batchCategory(
     batch: TransferBatch,
 ): "running" | "queued" | "error" | "completed" | "cancelled" {
     if (batch.active > 0) return "running";
-    if (batch.queued > 0) return "queued";
+    if (batch.queued > 0)
+        return batch.completed > 0 || batch.device.received > 0
+            ? "running"
+            : "queued";
     if (batch.failed + batch.awaiting > 0) return "error";
     return batch.completed === batch.count ? "completed" : "cancelled";
 }
