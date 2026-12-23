@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 from pymongo.errors import ConnectionFailure
 
+import tgdrive.transfers.tasks as tasks_module
 from tests.support.mongo_fixtures import reopen_store
 from tests.support.transfer_fixtures import Telegram, manager_for, registry_for
 from tests.support.transfer_fixtures import mongo_backend as mongo_backend
@@ -25,8 +26,6 @@ pytestmark = pytest.mark.usefixtures("mongo_backend")
 async def test_lost_send_response_retries_same_sender_and_random_id(
     tmp_path, monkeypatch
 ):
-    import tgdrive.transfers.tasks as tasks_module
-
     monkeypatch.setattr(tasks_module, "UPLOAD_RETRY_DELAYS", (0.0, 0.0, 0.0))
     telegram = Telegram()
     pool = ClientPool([telegram])
@@ -824,8 +823,6 @@ async def test_abandoned_registry_leaves_shared_mongo_connection_and_records_ava
 async def test_restart_does_not_replay_an_unanswered_telegram_send(
     tmp_path, monkeypatch
 ):
-    import tgdrive.transfers.tasks as tasks_module
-
     monkeypatch.setattr(tasks_module, "UPLOAD_RETRY_DELAYS", (0.0, 0.0, 0.0))
     telegram = Telegram()
     original_send = telegram.send_staged
@@ -905,8 +902,6 @@ async def test_restart_does_not_retry_nontransient_transfer_failure(tmp_path):
 async def test_recovery_retries_a_finished_task_without_process_restart(
     tmp_path, monkeypatch
 ):
-    import tgdrive.transfers.tasks as tasks_module
-
     monkeypatch.setattr(tasks_module, "UPLOAD_RETRY_DELAYS", (0.0, 0.0, 0.0))
     telegram = Telegram()
     original_send = telegram.send_staged

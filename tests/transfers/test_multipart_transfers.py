@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock
 import pytest
 from telethon.errors import FloodWaitError
 
+import tgdrive.transfers.tasks as tasks_module
 from tests.support.mongo_fixtures import new_store, register_test_backend, reopen_store
 from tgdrive.core.config import Settings
 from tgdrive.storage.mongo import for_directory
@@ -277,8 +278,6 @@ async def test_telegram_recovery_clears_waiting_error_before_completion(
 async def test_lost_response_replays_same_sender_random_id_and_completes(
     tmp_path, monkeypatch
 ):
-    import tgdrive.transfers.tasks as tasks_module
-
     monkeypatch.setattr(tasks_module, "UPLOAD_RETRY_DELAYS", (0.0, 0.0, 0.0))
     manager, ledger = await manager_for(tmp_path)
     ledger.lose_once = True
@@ -700,8 +699,6 @@ async def test_cancel_recovery_skips_deleted_unconfirmed_parts(
 async def test_restart_restores_flood_cooldown_from_terminal_error_job(
     tmp_path, monkeypatch
 ):
-    import tgdrive.transfers.tasks as tasks_module
-
     monkeypatch.setattr(tasks_module, "UPLOAD_RETRY_DELAYS", (0.0, 0.0, 0.0))
     manager, ledger = await manager_for(tmp_path)
     source = staged(manager, b"abcdefghij")

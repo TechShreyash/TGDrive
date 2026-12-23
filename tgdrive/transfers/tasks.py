@@ -54,15 +54,6 @@ _SHUTDOWN_DRAIN_SECONDS = 5.0
 _PROGRESS_JOURNAL_SECONDS = 0.5
 _PROGRESS_STALE_SECONDS = 15.0
 UPLOAD_RETRY_DELAYS = (5.0, 15.0, 45.0)
-_UPLOAD_RETRY_DELAYS = UPLOAD_RETRY_DELAYS
-_DEFAULT_UPLOAD_RETRY_DELAYS = UPLOAD_RETRY_DELAYS
-
-
-def _upload_retry_delays() -> tuple[float, ...]:
-    if UPLOAD_RETRY_DELAYS != _DEFAULT_UPLOAD_RETRY_DELAYS:
-        return UPLOAD_RETRY_DELAYS
-    return _UPLOAD_RETRY_DELAYS
-
 
 _BYTE_PHASES = frozenset(
     {
@@ -1667,9 +1658,12 @@ class TransferRegistry:
             started = True
             retries = 0
 
-            async def settle_interruption() -> None:
+            def clear_upload_retry() -> None:
                 record.context.pop("retry_at", None)
                 record.context.pop("retry_attempt", None)
+
+            async def settle_interruption() -> None:
+                clear_upload_retry()
                 if (
                     self._mongo is not None
                     and self._shutting_down
@@ -1711,45 +1705,44 @@ class TransferRegistry:
                         await settle_interruption()
                         raise
                     except Exception as exc:
-                        delays = _upload_retry_delays()
+                        delays = UPLOAD_RETRY_DELAYS
                         if (
                             record.ordinary_upload
+                            and not record.terminal
                             and retries < len(delays)
                             and _retry_after_restart(exc)
                             and not record.cancel_event.is_set()
                             and not record.context.get("cancel_requested")
                         ):
-                            delay = max(0.0, delays[retries])
-                            retries += 1
-                            record.context["retry_at"] = time.time() + delay
-                            record.context["retry_attempt"] = retries
-                            await self.update(
-                                record.id,
-                                status=TransferStatus.QUEUED,
-                                phase="retry_wait",
-                                error=None,
-                            )
-                            if delay > 0:
-                                try:
+                            try:
+                                delay = max(0.0, delays[retries])
+                                retries += 1
+                                record.context["retry_at"] = time.time() + delay
+                                record.context["retry_attempt"] = retries
+                                await self.update(
+                                    record.id,
+                                    status=TransferStatus.QUEUED,
+                                    phase="retry_wait",
+                                    error=None,
+                                )
+                                if delay > 0:
                                     with suppress(TimeoutError):
                                         await asyncio.wait_for(
                                             record.cancel_event.wait(), delay
                                         )
-                                except asyncio.CancelledError:
-                                    await settle_interruption()
-                                    raise
-                            if record.cancel_event.is_set():
-                                record.context.pop("retry_at", None)
-                                record.context.pop("retry_attempt", None)
-                                return
-                            record.context.pop("retry_at", None)
-                            record.context.pop("retry_attempt", None)
-                            await self.update(
-                                record.id,
-                                status=TransferStatus.RUNNING,
-                                phase="queued",
-                                error=None,
-                            )
+                                if record.cancel_event.is_set():
+                                    clear_upload_retry()
+                                    return
+                                clear_upload_retry()
+                                await self.update(
+                                    record.id,
+                                    status=TransferStatus.RUNNING,
+                                    phase="queued",
+                                    error=None,
+                                )
+                            except asyncio.CancelledError:
+                                await settle_interruption()
+                                raise
                             continue
                         retryable = _retry_after_restart(exc)
                         code, action = _failure_diagnostic(exc)

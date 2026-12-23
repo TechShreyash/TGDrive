@@ -8,6 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
+import tgdrive.transfers.tasks as tasks_module
 from tests.support.mongo_fixtures import FakeMongoBackend
 from tgdrive.transfers.tasks import (
     TransferNotFound,
@@ -338,8 +339,6 @@ async def test_cancelled_running_task_cannot_be_pruned_or_evicted() -> None:
 async def test_shutdown_retries_cancellation_of_stalled_finalizer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import tgdrive.transfers.tasks as tasks_module
-
     monkeypatch.setattr(tasks_module, "_SHUTDOWN_DRAIN_SECONDS", 0.01)
     registry = TransferRegistry()
     record = await registry.create("uploading")
@@ -400,8 +399,6 @@ def test_multipart_progress_distinguishes_sent_bytes_from_channel_publication():
 async def test_only_temporary_connection_errors_remain_retryable(
     tmp_path, error, retryable, monkeypatch
 ):
-    import tgdrive.transfers.tasks as tasks_module
-
     monkeypatch.setattr(tasks_module, "UPLOAD_RETRY_DELAYS", (0.0, 0.0, 0.0))
     backend = FakeMongoBackend()
     registry = TransferRegistry(mongo=backend.db.jobs, mongo_backend=backend)
@@ -424,9 +421,11 @@ async def test_only_temporary_connection_errors_remain_retryable(
         registry.close()
 
 
-async def test_ordinary_upload_retries_transient_failure_then_succeeds(monkeypatch):
-    import tgdrive.transfers.tasks as tasks_module
+def test_upload_retry_delays_default_sequence():
+    assert tasks_module.UPLOAD_RETRY_DELAYS == (5.0, 15.0, 45.0)
 
+
+async def test_ordinary_upload_retries_transient_failure_then_succeeds(monkeypatch):
     monkeypatch.setattr(tasks_module, "UPLOAD_RETRY_DELAYS", (0.0, 0.0, 0.0))
     registry = TransferRegistry()
     record = await registry.create(
@@ -441,6 +440,8 @@ async def test_ordinary_upload_retries_transient_failure_then_succeeds(monkeypat
         attempts += 1
         if attempts == 1:
             raise TimeoutError("transient transport drop")
+        assert "retry_at" not in item.context
+        assert "retry_attempt" not in item.context
         await registry.update(
             item.id,
             status=TransferStatus.COMPLETED,
@@ -460,8 +461,6 @@ async def test_ordinary_upload_retries_transient_failure_then_succeeds(monkeypat
 
 
 async def test_ordinary_upload_exposes_retry_wait_and_cancels_immediately(monkeypatch):
-    import tgdrive.transfers.tasks as tasks_module
-
     monkeypatch.setattr(tasks_module, "UPLOAD_RETRY_DELAYS", (30.0, 0.0, 0.0))
     backend = FakeMongoBackend()
     registry = TransferRegistry(mongo=backend.db.jobs, mongo_backend=backend)
@@ -511,8 +510,6 @@ async def test_ordinary_upload_exposes_retry_wait_and_cancels_immediately(monkey
 
 
 async def test_ordinary_upload_exhausts_three_retries_before_error(monkeypatch):
-    import tgdrive.transfers.tasks as tasks_module
-
     monkeypatch.setattr(tasks_module, "UPLOAD_RETRY_DELAYS", (0.0, 0.0, 0.0))
     registry = TransferRegistry()
     record = await registry.create(
@@ -541,8 +538,6 @@ async def test_ordinary_upload_exhausts_three_retries_before_error(monkeypatch):
 
 
 async def test_ordinary_upload_non_retryable_error_is_not_auto_retried(monkeypatch):
-    import tgdrive.transfers.tasks as tasks_module
-
     monkeypatch.setattr(tasks_module, "UPLOAD_RETRY_DELAYS", (0.0, 0.0, 0.0))
     registry = TransferRegistry()
     record = await registry.create(
@@ -579,8 +574,6 @@ async def test_ordinary_upload_non_retryable_error_is_not_auto_retried(monkeypat
 async def test_other_durable_jobs_are_not_auto_retried_by_upload_loop(
     monkeypatch, context
 ):
-    import tgdrive.transfers.tasks as tasks_module
-
     monkeypatch.setattr(tasks_module, "UPLOAD_RETRY_DELAYS", (0.0, 0.0, 0.0))
     registry = TransferRegistry()
     record = await registry.create("queued", total=5, context=context)

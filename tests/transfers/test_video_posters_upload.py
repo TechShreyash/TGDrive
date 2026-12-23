@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 import tests.transfers.test_multipart_transfers as multipart_tests
+import tgdrive.transfers.tasks as tasks_module
 from tests.support.mongo_fixtures import register_test_backend, reopen_store
 from tgdrive.media import generated_thumbnails as covers
 from tgdrive.telegram.client_pool import ClientPool
@@ -132,8 +133,6 @@ async def test_single_video_commits_two_documents_without_changing_original(
 async def test_lost_poster_reply_reuses_identity_and_does_not_regenerate(
     tmp_path, images, monkeypatch
 ):
-    import tgdrive.transfers.tasks as tasks_module
-
     monkeypatch.setattr(tasks_module, "UPLOAD_RETRY_DELAYS", (0.0, 0.0, 0.0))
     manager, ledger = await manager_for(tmp_path)
     ledger.lose_poster_reply = True
