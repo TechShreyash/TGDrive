@@ -448,6 +448,12 @@ See [deviceUploadConcurrency.ts](../website/src/features/transfers/deviceUploadC
   Confirmed byte progress or a manual retry resets the retry budget. Other
   conflicts, authentication failures and checksum mismatches need owner action.
   Creation without a returned receipt ID is not replayed automatically.
+- Ordinary upload Durable Jobs automatically retry transient transport failures
+  up to three times with 5, 15 and 45 second backoff (`retry_wait`). The job
+  persists `retry_at` and attempt count while waiting; cancellation interrupts
+  backoff immediately, and exhausted or non-retryable failures use normal
+  `ERROR` diagnostics. Remote URL imports, torrent imports, Workspace Jobs and
+  deletions keep their own retry state machines.
 - Chunk requests time out after 60 seconds without increasing sent bytes or a
   server response. Progress renews that interval, allowing slow transfers to
   continue beyond 60 seconds in total. Resume HEAD and receipt JSON requests

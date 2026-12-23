@@ -60,7 +60,6 @@ class _LifecycleBase:
     history_cleared: bool = False
     demo_read_only: bool = False
     retry_at: float | None = None
-    retry_attempt: int | None = None
     channel_retry_at: float | None = None
     backup_retry_at: float | None = None
     lineage_retry_at: float | None = None
@@ -73,6 +72,7 @@ class DeviceUpload(_LifecycleBase):
 
     lifecycle_type: ClassVar[str] = "device_upload"
     folder_upload: dict[str, Any] | None = None
+    retry_attempt: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

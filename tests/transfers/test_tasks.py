@@ -469,21 +469,26 @@ async def test_ordinary_upload_exposes_retry_wait_and_cancels_immediately(monkey
         total=5,
         context={"kind": "upload", "name": "file.bin", "size": 5},
     )
-    attempted = asyncio.Event()
+    retry_wait = asyncio.Event()
+    original_update = registry.update
+
+    async def update(transfer_id, **kwargs):
+        saved = await original_update(transfer_id, **kwargs)
+        if kwargs.get("phase") == "retry_wait":
+            retry_wait.set()
+        return saved
+
+    monkeypatch.setattr(registry, "update", update)
     attempts = 0
 
     async def work(_item):
         nonlocal attempts
         attempts += 1
-        attempted.set()
         raise ConnectionError("transient transport drop")
 
     try:
         task = registry.spawn(record.id, work)
-        await attempted.wait()
-        async with asyncio.timeout(1):
-            while record.phase != "retry_wait":  # noqa: ASYNC110 - observe committed state
-                await asyncio.sleep(0.001)
+        await asyncio.wait_for(retry_wait.wait(), 1)
         assert record.status is TransferStatus.QUEUED
         snapshot = record.as_dict()
         assert snapshot["wait_reason"] == "retry_backoff"
