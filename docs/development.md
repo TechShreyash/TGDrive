@@ -33,8 +33,8 @@ In VS Code connected to the Ubuntu WSL workspace, use the workspace
 if another interpreter is selected, choose the workspace environment explicitly.
 Keep diagnostics enabled and use the shared Pyright configuration in
 `pyproject.toml`. The all-groups sync also installs the development-only
-`assets` group used by standalone asset scripts. Node 24.22 or newer (below 25)
-is required (`.nvmrc` pins `24.22.0`, matching CI).
+`e2e` group used by browser tests and the brand asset script. Node 24.22 or
+newer (below 25) is required (`.nvmrc` pins `24.22.0`, matching CI).
 
 Native development needs `aria2c` on `PATH` for torrent imports and `qpdf` and
 `prlimit` for PDF password changes. Ubuntu packages are `aria2`, `qpdf`, and
@@ -208,8 +208,8 @@ establish runtime behavior or replace the relevant tests. Keep the 80% coverage 
 validation checks syntax, not placeholder credential validity.
 
 The CI `pip-audit` command checks the installed Python environment on Linux.
-It covers runtime packages and all dependency groups (`assets`, `dev` and
-`e2e`), including transitive packages. The container installs runtime
+It covers runtime packages and all dependency groups (`dev` and `e2e`),
+including transitive packages. The container installs runtime
 dependencies with `uv sync --frozen --no-dev --no-install-project`.
 
 To audit the container's locked Python dependencies separately, export that
@@ -531,8 +531,8 @@ sections. The [checked-in captures](showcase.md) illustrate the interface.
   separate from interface action colors. Use tabular numerals for measurements.
 - Use `BrandLogo`; preserve the SVG masters' proportions, openings
   and clear space. Generate raster assets with
-  `uv run --frozen --group assets scripts/brand-assets.py`, using the project's
-  locked asset dependencies.
+  `uv run --frozen --group e2e scripts/brand-assets.py`, using the Chromium
+  installed for the [browser tests](#validation-commands).
 - Retain native dialog and custom player behavior. Keep shared theme variables
   in bundled external CSS and preserve the content security policy.
 - Preserve keyboard focus and saved appearance. Target 4.5:1 text contrast, 3:1

@@ -22,10 +22,6 @@ dependencies = [
 ]
 
 [dependency-groups]
-assets = [
-    "cairosvg==2.9.1",
-    "pillow==13.0.0",
-]
 dev = [
     "bandit[toml]==1.9.4",
     "httpx2==2.13.1",
