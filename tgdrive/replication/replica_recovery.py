@@ -622,14 +622,14 @@ class ReplicaRecovery:
             not catalog_only
             and target_token.split(":")[0] == candidate["token"].split(":")[0]
         ):
-            raise SettingsProblem("Supply a new main bot distinct from the backup bot.")
+            raise SettingsProblem("Supply a new Storage Bot, not the backup bot.")
         saved_backup = candidate.get("backup_config")
         if (
             saved_backup
             and saved_backup["token"].split(":")[0] == target_token.split(":")[0]
         ):
             raise SettingsProblem(
-                "Enter a separate main bot token to keep "
+                "Enter a separate Storage Bot token to keep "
                 "the surviving backup independent."
             )
         registry = getattr(replica.runtime, "registry", None)

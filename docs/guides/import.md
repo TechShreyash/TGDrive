@@ -25,7 +25,7 @@ The default destination is **My Files / TGDriveBotModeFiles**. To change it, go 
 <details>
 <summary>Pooled bot imports and temporary copies</summary>
 
-With encryption on and two or more accounts connected, TGDrive can post a temporary copy of the file in the storage channel so those accounts can download it together. The copy is not encrypted, and TGDrive deletes it after the import. To avoid it, turn on **Settings → Bot imports → Keep unencrypted copies out of the storage channel**. Only the main bot then downloads each file, which can be slower for large files.
+With encryption on and two or more accounts connected, TGDrive can post a temporary copy of the file in the storage channel so those accounts can download it together. The copy is not encrypted, and TGDrive deletes it after the import. To avoid it, turn on **Settings → Bot imports → Keep unencrypted copies out of the storage channel**. Only the Main Bot then downloads each file, which can be slower for large files.
 
 Limit channel membership to people you trust. If **Transfers** shows **Review temporary copy**, identify the tagged message before removing it. Check **My Files** before resending a file whose upload could not be confirmed.
 

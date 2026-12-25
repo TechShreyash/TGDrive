@@ -118,7 +118,7 @@ does not remove this ownership fence.
 
 ## If someone changed the Telegram channel
 
-Keep storage bots as administrators, the channel private and auto-delete off. Repair tokens, membership or permissions in Telegram, then use **Connections → Refresh** and retry; replaced credentials apply when you save.
+Keep Storage Bots as administrators, the channel private and auto-delete off. Repair tokens, membership or permissions in Telegram, then use **Connections → Refresh** and retry; replaced credentials apply when you save.
 
 Missing/replaced documents are detected when checked or accessed; cached bytes can temporarily hide damage. Make changes through TGDrive rather than editing Telegram messages or captions. Restore a [confirmed independent copy](backup-recovery.md#main-channel-lost), or upload the original as a new file. **A database backup cannot recreate missing Telegram bytes.** Do not change channel/database bindings to bypass the error.
 
@@ -228,7 +228,7 @@ channel permissions. **Changing channel ID does not move files**; a different
 drive needs its own database.
 
 The Main Bot, which receives files in Telegram, has its own card there. When it is
-also a storage bot, one new token updates both. `MAIN_BOT_TOKEN` has no effect
+also a Storage Bot, one new token updates both. `MAIN_BOT_TOKEN` has no effect
 once a Main Bot token is saved, and changing it never replaces saved storage
 credentials.
 
@@ -415,7 +415,11 @@ for the detailed sequence.
 4. Check representative files, folders, shares, original downloads, and
    **Connections**. If v2.2 had an independent backup channel, set it up again
    in [Backups](backup-recovery.md#add-a-backup-channel).
-5. [Confirm a new backup](backup-recovery.md#how-backups-work) before retiring
+5. If you send files to your bot, open **Connections → Main Bot** and check that
+   it is connected. It now needs **Post Messages** and **Delete Messages** in the
+   storage channel, and stays off until it has them.
+   [What changed for the bot](release.md#telegram-bot-in-v23).
+6. [Confirm a new backup](backup-recovery.md#how-backups-work) before retiring
    old resources. Keep the v2.2 archive and matching key for rollback.
 
 | What happens | Detail |

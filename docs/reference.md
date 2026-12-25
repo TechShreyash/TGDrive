@@ -125,8 +125,8 @@ do not make a configuration file safe to publish.
 | --- | --- | --- |
 | `API_ID` | Required unless supplied by saved settings | Positive integer Telegram application ID; the web editor bounds it to 1–2147483647. |
 | `API_HASH` | Required unless supplied by saved settings, secret | Exactly 32 hexadecimal characters; surrounding whitespace is removed. |
-| `MAIN_BOT_TOKEN` | Required by the new-drive setup, secret | One bot token for the Main Bot, the Telegram chat interface. Used until a Main Bot token is first saved in **Connections**; then only the saved token applies. The bot needs the same channel permissions as a storage bot. On initial setup, it also supplies the first storage bot when no legacy BOT_TOKENS list is provided. Tokens must match the expected numeric-ID and secret format; Telegram verifies actual validity on connection. |
-| `BOT_TOKENS` | Legacy bootstrap, secret | Existing comma-separated storage bot lists remain supported; duplicates are rejected. An explicit list is preserved rather than replaced by MAIN_BOT_TOKEN. For new deployments, use MAIN_BOT_TOKEN and add further storage bots through Connections. |
+| `MAIN_BOT_TOKEN` | Required by the new-drive setup, secret | One bot token for the Main Bot, the Telegram chat interface. Used until a Main Bot token is first saved in **Connections**; then only the saved token applies. The bot needs the same channel permissions as a Storage Bot. On initial setup, it also supplies the first Storage Bot when no legacy BOT_TOKENS list is provided. Tokens must match the expected numeric-ID and secret format; Telegram verifies actual validity on connection. |
+| `BOT_TOKENS` | Legacy bootstrap, secret | Existing comma-separated Storage Bot lists remain supported; duplicates are rejected. An explicit list is preserved rather than replaced by MAIN_BOT_TOKEN. For new deployments, use MAIN_BOT_TOKEN and add further Storage Bots through Connections. |
 | `STORAGE_CHANNEL` | Required | Negative integer private channel ID. Confirmed catalogs bind to this channel; changing it is not relocation and can trigger RECOVERY_REQUIRED. Use the membership/permissions from [Telegram setup](setup.md#2-prepare-telegram). |
 | `STRING_SESSIONS` | Empty by default, secret | Comma-separated Telethon StringSession credentials for optional Premium users; duplicates are rejected. Sessions must already be authorized and identify Premium user accounts. |
 | `PUBLIC_URL` | Omitted/empty by default | Optional HTTP(S) website origin for the bot's `/set_folder` link and **Open in TGDrive** button. Otherwise the website address is remembered when saving the bot import folder or encryption. |
@@ -139,8 +139,8 @@ deployments can continue without a Main Bot.
 For legacy Compose setup, keep BOT_TOKENS in the private `.env` file; a shell
 export alone is not passed to the container.
 
-Storage bots are the required baseline. The running pool can remain ready with
-a healthy storage bot when additional bots or Premium sessions fail.
+Storage Bots are the required baseline. The running pool can remain ready with
+a healthy Storage Bot when additional bots or Premium sessions fail.
 Premium capability is checked from healthy, started clients with confirmed
 connectivity, not merely a nonempty STRING_SESSIONS value. See
 [Telegram behavior](setup.md#additional-bots-and-premium-accounts) for account selection and recovery limits.

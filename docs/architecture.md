@@ -533,7 +533,7 @@ deletion. Confirmed copies retry independently of the main queue. After
 restart only a previously successful import can retry deletion of its temporary
 copy. Unverified copies and leftover copies from unsuccessful imports stay in
 place for owner review. Unresolved copies cause later imports to read from the
-main bot's private source until cleanup succeeds or the owner acknowledges review.
+Main Bot's private source until cleanup succeeds or the owner acknowledges review.
 Legacy journaled copies use their saved channel.
 
 Preview intent applies to origin metadata and read admission and to configured

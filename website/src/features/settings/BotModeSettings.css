@@ -12,6 +12,11 @@
     flex: none;
     color: var(--icon);
 }
+.bot-imports-status a {
+    color: var(--action);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+}
 .bot-imports-status strong {
     color: var(--ink);
     font-weight: 500;

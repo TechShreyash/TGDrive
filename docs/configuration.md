@@ -81,7 +81,7 @@ Each starts **Unlimited**. To leave network headroom, select **Custom limit**,
 enter decimal **Mbps** and save. Measure speed where TGDrive runs and start
 around 80% of each measured direction, then adjust during normal work. This
 starting point does not guarantee lower latency. Saved speeds apply during
-transfers and load again after restart. Storage clients and the main bot share
+transfers and load again after restart. Storage clients and the Main Bot share
 the same file payload budgets, including after a client is replaced.
 [Coverage and tradeoffs](performance.md#file-transfer-speed-limits).
 
@@ -148,15 +148,22 @@ See [startup and recovery boundaries](architecture.md#lifecycle).
 ## Telegram bot access
 
 **Connections → Main Bot** shows the bot you chat with and whether it is
-connected. Choose **Change token** to replace its token or switch to another bot.
+connected.
+
+![The Main Bot card in Connections, showing a connected bot, the Receive files in Telegram switch and Change token](assets/guides/main-bot.jpg)
+
+Choose **Change token** to replace its token or switch to another bot.
 TGDrive checks the bot, then uses it without a restart. Turn off **Receive files
 in Telegram** to stop accepting files; files sent while it is off are not saved.
 Switching bots or turning the bot off cancels pending imports, and TGDrive tells
 you how many before it does.
-[What happens to pending imports](operations.md#switch-or-turn-off-the-main-bot). `MAIN_BOT_TOKEN` applies until you first save a token there. After that
-TGDrive uses only the saved token, and later edits to the variable have no effect.
+[What happens to pending imports](operations.md#switch-or-turn-off-the-main-bot).
 
-The Main Bot needs the same storage channel permissions as a storage bot: **Post
+`MAIN_BOT_TOKEN` applies until you first save a change to the bot there. After
+that TGDrive uses only the saved token, and later edits to the variable have no
+effect.
+
+The Main Bot needs the same storage channel permissions as a Storage Bot: **Post
 Messages** and **Delete Messages**. Without them it stays off, and Connections
 shows the reason. Once you fix them it starts by itself; choose **Refresh** to
 check right away. Your Channel Backup bot cannot also be the Main Bot.
@@ -174,11 +181,13 @@ this page. After that TGDrive uses only the saved list, and later edits to the
 variable have no effect. With no allowed users, the bot accepts no files. Public
 demo visitors cannot see the list.
 
+![The Bot imports page with two allowed users, the import folder and the encryption switches](assets/guides/bot-imports.jpg)
+
 The same page sets the folder and **Encrypt bot imports**. With encryption on and
 two or more accounts connected, TGDrive can post a
 [temporary unencrypted copy](guides/import.md#pooled-bot-imports-and-temporary-copies)
 in the storage channel. Turn on **Keep unencrypted copies out of the storage
-channel** to receive every file through the main bot only, which can be slower
+channel** to receive every file through the Main Bot only, which can be slower
 for large files. Each choice applies to files sent after you change it.
 
 The bot's **Open in TGDrive** button uses the website address once it has been

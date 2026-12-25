@@ -703,7 +703,7 @@ export default function SettingsManagement({
                                     </h2>
                                     <SettingHelp label="Storage clients">
                                         <p>
-                                            Add storage bots or a Premium user
+                                            Add Storage Bots or a Premium user
                                             account with access to this drive's
                                             storage channel. Refresh checks
                                             saved credentials and channel

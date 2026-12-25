@@ -279,8 +279,8 @@ for up to 60 seconds. Encrypted files stay encrypted in the copy.
 1. On **Storage recovery**, or in **Backups → Restore backup** if the catalog
    opens, expand **Main channel lost: restore from the backup channel**. Enter **Surviving backup channel ID** and **Surviving backup bot
    token**, then **Find backup**.
-2. Create an empty private main channel. Add the backup bot and a separate main
-   bot as administrators. Enter the new channel ID and main bot token, confirm,
+2. Create an empty private main channel. Add the backup bot and a separate
+   Storage Bot as administrators. Enter the new channel ID and Storage Bot token, confirm,
    then **Copy to new main channel**.
 3. Wait for **Recovered drive verified**, type the channel ID and choose
    **Activate recovered drive**. Restart when asked.

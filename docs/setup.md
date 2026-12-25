@@ -343,7 +343,7 @@ The encryption key cannot be changed when moving to another server.
 
 ## Additional bots and Premium accounts
 
-After setup, add bots through **Connections → Add storage bot**.
+After setup, add bots through **Connections → Add Storage Bot**.
 First add each bot as a channel administrator with **Post Messages** and
 **Delete Messages** and **Edit Messages** in the same channel, including pin
 permission for any account that publishes backups.

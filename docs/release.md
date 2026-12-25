@@ -216,6 +216,19 @@ Automated tests and synthetic browser checks cannot verify real Telegram through
 - [ ] **Server restart under mixed load:** restart the server while a browser **Upload Receipt**, a URL/torrent import, and an archive/PDF **Workspace Job** are in flight; verify unfinished work settles as `Failed`, staging space is reclaimed, already-published files remain intact, and a fresh retry succeeds cleanly.
 - [ ] **Transfer surfaces and history:** check the desktop floating panel, the phone compact progress bar, and **Transfers** numbered history pagination and **Clear history** behavior across pages and filters.
 
+## Owner-run bot import checklist
+
+Automated tests use a synthetic Telegram client. Check these with a disposable
+bot, private channel and drive, and record the results with the release:
+
+- [ ] **Many files at once:** forward 50 or more files in one go. The chat shows one progress message that stays at the bottom, then one summary, and every file appears in the drive once.
+- [ ] **Encrypted imports during playback:** import several files with encryption on while a video plays. Playback stays smooth, and the SHA-256 checksum of each downloaded file matches its original.
+- [ ] **Temporary copies:** with two or more accounts, confirm that each temporary copy leaves the storage channel after its import. Turn on **Keep unencrypted copies out of the storage channel**, import again, and confirm that no unencrypted copy appears.
+- [ ] **Restart during imports:** restart the server mid-import. The summary lists the files to send again, saved files stay, and sending one again saves it once.
+- [ ] **Live changes:** change the Main Bot token, turn the bot off with imports pending and back on, and add and remove an allowed user. Each applies without a restart, and turning the bot off shows the number of imports it cancels.
+- [ ] **Accounts and cooldowns:** with a Premium account connected, confirm that imports use it, and that an account Telegram has paused is skipped until its wait ends.
+- [ ] **Long outage:** disconnect several accounts from Telegram for at least 30 minutes. Connections shows them reconnecting, and imports continue afterwards without a restart.
+
 ## Upgrade notes
 
 ### Upgrading to v2.3
@@ -238,3 +251,22 @@ rendering on tile requests.
   forced regeneration only updates which document the catalog points to.
 - **Encrypted uploads:** encrypted uploads no longer fall back to Telegram's
   built-in message thumbnail.
+
+<a name="telegram-bot-in-v23"></a>
+
+#### Telegram bot in v2.3
+
+- **Saved settings replace the environment.** Manage the Main Bot in
+  **Connections** and its allowed users in **Settings → Bot imports**.
+  `MAIN_BOT_TOKEN` and `TELEGRAM_ADMIN_IDS` keep working until you first save
+  that setting on the website. After that, later edits to the variable have no
+  effect.
+- **The Main Bot needs channel permissions.** Without **Post Messages** and
+  **Delete Messages** in the storage channel it stays off, and **Connections**
+  shows why. It starts by itself once you fix them.
+- **The chat is quieter.** The bot shows one progress message for everything you
+  are importing, then one summary, instead of replying to each file. Use
+  **Cancel remaining** and **Retry failed** there, or reply to a file with
+  **/cancel**.
+- **Restored drives start with the bot off.** Turn it on in **Connections** when
+  that drive should receive files.
