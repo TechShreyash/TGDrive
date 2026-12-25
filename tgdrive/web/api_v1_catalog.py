@@ -60,6 +60,10 @@ class MoveItems(BaseModel):
     allow_public_exposure: bool = False
 
 
+class SelectedItems(BaseModel):
+    paths: list[str] = Field(min_length=1)
+
+
 class BulkItems(BaseModel):
     paths: list[str] = Field(min_length=1)
     action: Literal["trash", "restore", "delete"]
@@ -129,6 +133,24 @@ def _public_destination(store: MongoStore, path: str) -> bool:
         destination == share["path"].rstrip("/")
         or destination.startswith(share["path"].rstrip("/") + "/")
         for share in store.list_shares()
+    )
+
+
+def _links_covering(path: str, shared: set[str]) -> set[str]:
+    """Paths of shared items that are ``path`` itself or contain it."""
+    path = path.rstrip("/")
+    return {root for root in shared if path == root or path.startswith(root + "/")}
+
+
+def _move_adds_public_access(
+    store: MongoStore, paths: list[str], destination: str
+) -> bool:
+    """Whether an active link would cover a moved item it did not cover before."""
+    shared = {share["path"].rstrip("/") for share in store.list_shares()}
+    gained = _links_covering(store.upload_destination(destination)["path"], shared)
+    return bool(gained) and any(
+        gained - _links_covering(store.resolve_id(path.rsplit("/", 1)[-1]), shared)
+        for path in paths
     )
 
 
@@ -359,10 +381,10 @@ def build_catalog_router(context: WebContext) -> APIRouter:
         check_path(store, payload.destination)
         for path in payload.paths:
             check_path(store, path, descendants=True)
+        selected = _selection(payload.paths)
         with store.metadata_batch():
-            if (
-                _public_destination(store, payload.destination)
-                and not payload.allow_public_exposure
+            if not payload.allow_public_exposure and _move_adds_public_access(
+                store, selected, payload.destination
             ):
                 return JSONResponse(
                     {
@@ -372,7 +394,6 @@ def build_catalog_router(context: WebContext) -> APIRouter:
                     },
                     status_code=409,
                 )
-            selected = _selection(payload.paths)
             moved = store.move_many(
                 selected, payload.destination, conflict=payload.conflict
             )
@@ -385,6 +406,19 @@ def build_catalog_router(context: WebContext) -> APIRouter:
                 for path, result in zip(selected, moved, strict=True)
             ]
         return {"results": results}
+
+    @router.post("/api/v1/nodes/active-links", dependencies=admin)
+    def count_active_links(
+        payload: SelectedItems, request: Request
+    ) -> dict[str, object]:
+        """Active links to the items or anything inside them, which Trash revokes."""
+        selected = {path.rstrip("/").rsplit("/", 1)[-1] for path in payload.paths}
+        return {
+            "active_links": sum(
+                not selected.isdisjoint(share["path"].split("/"))
+                for share in context.store(request).list_shares()
+            )
+        }
 
     @router.post("/api/v1/nodes/bulk", dependencies=admin)
     async def bulk_items(payload: BulkItems, request: Request) -> Response:

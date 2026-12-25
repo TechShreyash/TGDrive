@@ -81,6 +81,7 @@ class ApiBodyGuardMiddleware:
         body_limit = self.body_limit
         if path in {
             "/api/v1/folders/tree",
+            "/api/v1/nodes/active-links",
             "/api/v1/nodes/bulk",
             "/api/v1/nodes/move",
             "/api/v1/archives",

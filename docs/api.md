@@ -262,10 +262,12 @@ sending and reuse it after an uncertain response.
 | --- | --- | --- | --- |
 | `POST /api/v1/nodes/move` | Owner | `paths`, `destination`, `conflict` (`keep_both` or `skip`), `allow_public_exposure` | Cycles rejected; no overwrite |
 | `POST /api/v1/nodes/bulk` | Owner | `paths`, `action` (`trash`, `restore`, `delete`), `allow_public_exposure` | Delete returns `202` with job IDs; poll them |
+| `POST /api/v1/nodes/active-links` | Owner | `paths` | `{"active_links": 2}`: active links to these items and everything inside them. Trash revokes them without asking |
 
-Move, trash and restore succeed or roll back together per request. Moving or
-restoring into a shared folder returns `409 PUBLIC_EXPOSURE_CONFIRMATION_REQUIRED`;
-repeat with `allow_public_exposure: true` after the owner confirms. Permanent
+Move, trash and restore succeed or roll back together per request. A move that
+puts an item under an active link that did not cover it before returns
+`409 PUBLIC_EXPOSURE_CONFIRMATION_REQUIRED`, as does any restore into a shared
+folder. Repeat with `allow_public_exposure: true` after the owner confirms. Permanent
 deletion checks the full selection before starting jobs. The `202` response lists
 accepted job IDs and returns `status: "error"` for every item whose job did not
 start. Permanent deletion removes catalog records only and can't be cancelled.
