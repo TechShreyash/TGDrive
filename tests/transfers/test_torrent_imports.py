@@ -668,6 +668,9 @@ async def test_restart_fails_active_torrent_and_child_and_keeps_saved_files(
         await asyncio.wait_for(finalizing.wait(), 3)
         complete = manager.registry.get(f"{job.id}_0")
         unfinished = manager.registry.get(f"{job.id}_1")
+        # The first file can still be settling when the second starts finalizing.
+        if complete.task is not None:
+            await asyncio.wait_for(asyncio.shield(complete.task), 3)
         saved_snapshot = complete.as_dict()
         assert complete.status is TransferStatus.COMPLETED
         assert unfinished.phase == "finalizing"

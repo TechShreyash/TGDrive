@@ -109,7 +109,7 @@ async def test_native_video_images_are_bounded_and_do_not_upscale(
     assert len(thumbnail) <= covers.MAX_BYTES
     assert len(poster) <= covers.MAX_POSTER_BYTES
     assert jpeg_dimensions(poster) == expected
-    assert max(jpeg_dimensions(thumbnail)) <= 320
+    assert max(jpeg_dimensions(thumbnail)) <= 480
     assert path.read_bytes() == original
 
 

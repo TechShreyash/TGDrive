@@ -80,6 +80,8 @@ def test_device_upload_reports_bytes_before_first_chunk_receipt(
     assert saved[0]["current"] == 0, "In-flight bytes must not become a resume offset"
     assert "sentCurrent" not in saved[0]
     value = float(row.get_by_role("progressbar").get_attribute("value"))
+    # Read the sent bytes after the bar, which keeps moving during the upload.
+    records = page.evaluate("window.uploadObservations")
     assert 0 < value <= records[-1]["bytes"] / size
     assert row.locator(".transfer-bytes").inner_text() != "0 B / 2 MB"
     expect(row.locator(".transfer-speed")).to_have_text(

@@ -39,7 +39,7 @@ def test_transfer_progress_and_safe_panel_controls(
             if job["status"] in {"queued", "running"}:
                 if job["name"] == "batch-second.bin":
                     job["total"] = 192 * 1024 if second_size_known else 0
-                    job["phase"] = second_phase
+                    job["phase"] = job["stage_phase"] = second_phase
                     if second_percentage is not None:
                         job["percentage"] = second_percentage
                 own_fraction = (
@@ -424,9 +424,12 @@ def test_transfer_sections_locate_highlight_and_normal_preview(
     upload(page, ["device-receiving.bin", "queued-device.bin"], add=True)
     page.get_by_role("link", name="Transfers", exact=False).click()
     history = page.get_by_role("region", name="Transfer History", exact=True)
-    for label in ("Running", "Finished"):
+    for label in ("Running", "Queued", "Finished"):
         expect(history.get_by_role("region", name=label, exact=True)).to_be_visible()
-    expect(history.get_by_role("region", name="Queued", exact=True)).to_have_count(0)
+    # Device uploads start one at a time, so the second file waits its turn.
+    queued = history.get_by_role("region", name="Queued", exact=True)
+    expect(queued.get_by_role("listitem")).to_have_count(1)
+    expect(queued).to_contain_text("queued-device.bin")
     completed = history.locator(".transfer-item[data-status=completed]")
     expect(completed.locator(".transfer-location")).to_have_text("My Files")
     expect(completed).not_to_contain_text("Elapsed")
@@ -474,8 +477,9 @@ def test_four_transfers_leave_history_controls_in_view(server, desktop):
     history = page.get_by_role("region", name="Transfer History", exact=True)
     running = history.get_by_role("region", name="Running", exact=True)
     queued = history.get_by_role("region", name="Queued", exact=True)
-    expect(running.get_by_role("listitem")).to_have_count(2)
-    expect(queued.get_by_role("listitem")).to_have_count(2)
+    # Files the server already received stay in Running while Telegram is busy.
+    expect(running.get_by_role("listitem")).to_have_count(4)
+    expect(queued).to_have_count(0)
     expect(running.get_by_text("48 / 64 KB", exact=True)).to_have_count(2)
 
     page.screenshot(path=ARTIFACTS / "transfer-density-1536.png")
@@ -487,7 +491,7 @@ def test_four_transfers_leave_history_controls_in_view(server, desktop):
     expect(history.get_by_role("button", name="Clear history")).to_have_count(0)
 
     queue_last_two = False
-    expect(running.get_by_role("listitem")).to_have_count(4)
+    expect(running.get_by_text("48 / 64 KB", exact=True)).to_have_count(4)
     expect(last_row).to_be_in_viewport(ratio=1)
     page.screenshot(path=ARTIFACTS / "transfer-density-four-running.png")
 

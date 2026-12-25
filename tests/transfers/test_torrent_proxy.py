@@ -372,8 +372,6 @@ async def test_proxy_shutdown_cancels_tunnels_and_closes_listener():
         writer.close()
         await writer.wait_closed()
 
-        with (
-            pytest.raises((ConnectionRefusedError, OSError)),
-            socket.create_connection(("127.0.0.1", port), timeout=1),
-        ):
-            pass
+        # Rebinding proves the listener closed; WSL can accept a connection to
+        # a closed loopback port.
+        socket.create_server(("127.0.0.1", port)).close()

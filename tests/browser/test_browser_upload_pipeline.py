@@ -410,13 +410,15 @@ def test_slow_listing_refresh_coalesces_upload_bursts_without_unmounting_rows(
             route.fulfill(response=response, json=payload)
 
 
-def test_new_folder_gets_device_slots_while_older_folder_and_telegram_are_pending(
+def test_newer_folder_waits_for_older_device_uploads_but_not_for_telegram(
     server: Server, desktop: tuple[Any, Any], tmp_path: Path
 ) -> None:
     _, page = desktop
     login(page, server.url)
     receipt_names: dict[str, str] = {}
+    sent: list[str] = []
     held: list[Any] = []
+    holding = "older-"
 
     def remember_receipt(route: Any) -> None:
         if route.request.method != "POST":
@@ -427,17 +429,33 @@ def test_new_folder_gets_device_slots_while_older_folder_and_telegram_are_pendin
         receipt_names[response.json()["id"]] = route.request.post_data_json["name"]
         route.fulfill(response=response)
 
-    def hold_old_payloads(route: Any) -> None:
-        receipt_id = route.request.url.rsplit("/", 1)[-1]
-        if route.request.method == "PATCH" and receipt_names[receipt_id].startswith(
-            "older-"
-        ):
+    def hold_payloads(route: Any) -> None:
+        if route.request.method != "PATCH":
+            route.continue_()
+            return
+        name = receipt_names[route.request.url.rsplit("/", 1)[-1]]
+        sent.append(name)
+        if holding and name.startswith(holding):
             held.append(route)
         else:
             route.continue_()
 
+    def wait_held() -> None:
+        deadline = time.monotonic() + 20
+        while not held and time.monotonic() < deadline:
+            page.wait_for_timeout(50)
+        assert held
+
+    def release_held() -> None:
+        for route in held[:]:
+            held.remove(route)
+            route.continue_()
+
     page.route("**/api/v1/uploads", remember_receipt)
-    page.route("**/api/v1/uploads/*", hold_old_payloads)
+    page.route("**/api/v1/uploads/*", hold_payloads)
+    new_batch = page.locator(".transfer-batch").filter(
+        has=page.locator(".transfer-batch-name", has_text="New folder")
+    )
     try:
         older = tmp_path / "Older folder"
         newer = tmp_path / "New folder"
@@ -450,46 +468,36 @@ def test_new_folder_gets_device_slots_while_older_folder_and_telegram_are_pendin
         dialog = select_folder(page, older)
         dialog.get_by_role("button", name="Upload", exact=True).click()
         expect(dialog).not_to_be_visible()
-        deadline = time.monotonic() + 10
-        while len(held) < 2 and time.monotonic() < deadline:
-            page.wait_for_timeout(50)
-        assert len(held) == 2
+        wait_held()
 
         dialog = select_folder(page, newer)
         dialog.get_by_role("button", name="Upload", exact=True).click()
         expect(dialog).not_to_be_visible()
-        # Existing requests continue; released slots must be shared with the new batch.
-        initial = held[:]
-        held.clear()
-        for route in initial:
-            route.continue_()
-        deadline = time.monotonic() + 10
-        started = []
-        while time.monotonic() < deadline:
-            started = server.control()["started"]
-            if sum(item["name"].startswith("newer-") for item in started) == 2:
-                break
-            page.wait_for_timeout(50)
-        assert sum(item["name"].startswith("newer-") for item in started) == 2
-        assert sum(item["name"].startswith("older-") for item in started) < 8
+        expect(new_batch).to_be_visible()
+        page.wait_for_timeout(500)
+        assert not any(name.startswith("newer-") for name in sent)
+
+        # The older folder sends every file before the newer folder starts.
+        holding = "newer-"
+        release_held()
+        wait_held()
+        first_newer = next(i for i, name in enumerate(sent) if name.startswith("newer"))
+        assert set(sent[:first_newer]) == {f"older-{index}.txt" for index in range(8)}
         assert all(
             record["status"] != "completed"
             for record in server.control()["records"].values()
         ), "The new folder must not wait for older Telegram jobs"
-        new_batch = page.locator(".transfer-batch").filter(
-            has=page.locator(".transfer-batch-name", has_text="New folder")
-        )
         expect(new_batch).to_have_attribute("data-stage", "device")
-        expect(new_batch).to_contain_text("Received")
         expect(new_batch).not_to_contain_text("Uploading to Telegram")
-        expect(new_batch.locator(".transfer-batch-throughput")).to_have_text("")
         expect(page.locator("#transfer-summary .transfer-device-status")).to_have_text(
             "Keep this tab open"
         )
         assert _device_close_blocked(page)
-        page.screenshot(path=ARTIFACTS / "pipeline-new-folder-fair-slots.png")
+        page.screenshot(path=ARTIFACTS / "pipeline-new-folder-after-older.png")
     finally:
-        page.unroute("**/api/v1/uploads/*", hold_old_payloads)
+        holding = ""
+        release_held()
+        page.unroute("**/api/v1/uploads/*", hold_payloads)
         page.unroute("**/api/v1/uploads", remember_receipt)
     _wait_started(page, server, 10)
     expect(new_batch).to_have_attribute("data-stage", "telegram")

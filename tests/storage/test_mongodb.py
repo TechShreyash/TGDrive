@@ -142,7 +142,7 @@ def test_discovery_retries_after_owner_signs_in_to_empty_drive(
 
     from tests.support.app_fixtures import login, make_settings
     from tgdrive.core.runtime import Runtime
-    from tgdrive.replication.replica import ChannelReplica
+    from tgdrive.replication.replica_recovery import ReplicaRecovery
     from tgdrive.replication.replica_transport import ReplicaTransportError
     from tgdrive.web.app import create_app
 
@@ -160,7 +160,9 @@ def test_discovery_retries_after_owner_signs_in_to_empty_drive(
         close=AsyncMock(),
     )
     monkeypatch.setattr(
-        ChannelReplica, "_recovery_transport", lambda self, token: transport
+        ReplicaRecovery,
+        "recovery_transport",
+        lambda self, token, credentials=None: transport,
     )
     for first_start in (True, False):
         runtime = Runtime(settings)
