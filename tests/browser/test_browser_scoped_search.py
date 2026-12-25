@@ -430,9 +430,17 @@ def test_visitor_searches_the_whole_shared_folder(
         )
         link = f"{server.url}/?path=/share_{shared.strip('/')}&auth={share['auth']}"
         page.goto(link)
-        page.get_by_label("Share password", exact=True).fill("secret")
+        password = page.get_by_label("Share password", exact=True)
+        expect(password).to_be_visible()
+        page.get_by_role("heading").first.click()
+        page.keyboard.press("Control+k")
+        password.fill("secret")
         page.keyboard.press("Enter")
-        page.get_by_role("button", name="Holiday", exact=True).press("Enter")
+        holiday = page.get_by_role("button", name="Holiday", exact=True)
+        expect(holiday).to_be_visible()
+        # The search shortcut waits for the password.
+        expect(page.locator("#file-search:focus")).to_have_count(0)
+        holiday.press("Enter")
         expect(page.get_by_role("heading", name="Holiday", exact=True)).to_be_visible()
         folder_url = page.url
 

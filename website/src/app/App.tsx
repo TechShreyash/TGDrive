@@ -508,6 +508,7 @@ export default function App() {
         const shortcut = (event: KeyboardEvent) => {
             if (
                 !searchLabel ||
+                publicShareLocked ||
                 (!isPublic && authenticated !== true) ||
                 document.querySelector("dialog[open]")
             )
@@ -538,7 +539,7 @@ export default function App() {
             clearTimeout(searchTimer.current);
             window.removeEventListener("keydown", shortcut);
         };
-    }, [authenticated, isPublic, searchLabel, revealSearch]);
+    }, [authenticated, isPublic, publicShareLocked, searchLabel, revealSearch]);
 
     useEffect(() => {
         if (!isFiles || isSearch || view === "trash" || view === "starred")

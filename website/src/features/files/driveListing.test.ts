@@ -283,7 +283,9 @@ describe("DriveListing controller", () => {
             );
             await vi.advanceTimersByTimeAsync(10_000);
             expect(sharedSearch).toHaveBeenCalledTimes(4);
-            expect(listing.getSnapshot().loadFailure).not.toBeNull();
+            expect(listing.getSnapshot().loadFailure?.message).toContain(
+                "busy",
+            );
             sharedSearch.mockClear();
             listing.syncQuery(
                 baseQuery({ path: "/search_music", auth: "share-token" }),

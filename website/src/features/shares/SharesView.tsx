@@ -281,7 +281,9 @@ export default function SharesView({
             else
                 setManualLink({
                     url: await address,
-                    name: embed ? "Embed Link" : kindName(kind),
+                    name: embed
+                        ? "Embed Link"
+                        : kindName(share.kind ?? "share"),
                 });
         } catch (cause) {
             onError(errorMessage(cause));

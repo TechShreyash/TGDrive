@@ -14,6 +14,11 @@ export function publicShareFailure(error: unknown) {
                     "This link has expired, was revoked, or is not valid. Ask the owner for a new link.",
             } as const;
     }
+    if (error instanceof ApiError && error.status === 429)
+        return {
+            kind: "retry",
+            message: "This page is busy right now. Try again in a moment.",
+        } as const;
     return {
         kind: "retry",
         message:
