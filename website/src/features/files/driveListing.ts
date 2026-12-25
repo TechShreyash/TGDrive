@@ -201,6 +201,26 @@ export function folderDirectory(pages: FolderPages): Directory {
     };
 }
 
+/**
+ * Only a few visitor searches run at a time, and one that the visitor typed
+ * past still holds its place until it ends. Wait for a free place.
+ */
+async function searchWhenFree(
+    search: () => Promise<SearchResults>,
+    signal: AbortSignal,
+) {
+    for (let retries = 3; ; retries--) {
+        try {
+            return await search();
+        } catch (error) {
+            const busy = error instanceof ApiError && error.status === 429;
+            if (!busy || !retries) throw error;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        signal.throwIfAborted();
+    }
+}
+
 export function computeListingKeys(query: DriveListingQuery): DriveListingKeys {
     const isPublic = isSharedPage(query.path, query.auth);
     const isSearch = query.path.startsWith("/search_");
@@ -685,13 +705,17 @@ export function createDriveListing(
                 const term = query.path.slice(8);
                 const sort = apiSort(query.searchSort);
                 const result = await (isPublic
-                    ? transport.sharedSearch(
-                          term,
-                          query.searchOffset,
-                          sort,
-                          query.auth,
+                    ? searchWhenFree(
+                          () =>
+                              transport.sharedSearch(
+                                  term,
+                                  query.searchOffset,
+                                  sort,
+                                  query.auth,
+                                  localController.signal,
+                                  query.searchOrder,
+                              ),
                           localController.signal,
-                          query.searchOrder,
                       )
                     : transport.search(
                           term,

@@ -15,6 +15,7 @@ import {
     expiryTime,
     laterExpiries,
     passwordLinkCovers,
+    suggestedExpiry,
     timeLeft,
 } from "./downloadLinks";
 import LinkExpiryField, {
@@ -223,7 +224,7 @@ export default function DownloadLinkDialog({
                                 onClick={() =>
                                     choose(
                                         "extend",
-                                        laterExpiries(link.expires_at!)[0]!,
+                                        suggestedExpiry(link.expires_at!),
                                     )
                                 }
                             >

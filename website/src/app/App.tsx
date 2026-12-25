@@ -758,12 +758,25 @@ export default function App() {
         }
     };
 
-    // Opening a copied results link leaves no folder to go back to.
-    const defaultSearchOrigin = isPublic
-        ? "/share_" + (directory.share_home?.split("/").at(-1) || "root")
-        : lastFolder.current;
+    // A copied results link leaves no folder to go back to, so the results
+    // name the shared one.
+    const shareHome = directory.share_home;
+    const defaultSearchOrigin = !isPublic
+        ? lastFolder.current
+        : shareHome
+          ? "/share_" + (shareHome.split("/").at(-1) || "root")
+          : "";
     const clearSearch = () => {
         clearTimeout(searchTimer.current);
+        if (
+            isPublic &&
+            isSearch &&
+            !searchOrigin.current &&
+            !defaultSearchOrigin
+        ) {
+            setQuery(currentPath.slice(8));
+            return;
+        }
         setQuery("");
         setScopedSearch({ view, query: "" });
         setSearchOffset(0);

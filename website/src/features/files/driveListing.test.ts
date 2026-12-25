@@ -251,6 +251,52 @@ describe("DriveListing controller", () => {
         listing.dispose();
     });
 
+    it("waits for a free place when visitor searches are busy", async () => {
+        vi.useFakeTimers();
+        try {
+            const sharedSearch = vi
+                .fn<DriveListingTransport["sharedSearch"]>()
+                .mockRejectedValueOnce(new ApiError("Search is busy.", 429))
+                .mockResolvedValue({
+                    query: "photo",
+                    items: [makeItem("s-1", "photo.jpg")],
+                    has_more: false,
+                    next_offset: null,
+                });
+            const listing = createDriveListing(fakeTransport({ sharedSearch }));
+            listing.syncQuery(
+                baseQuery({ path: "/search_photo", auth: "share-token" }),
+            );
+            await vi.advanceTimersByTimeAsync(0);
+            expect(listing.getSnapshot().loading).toBe(true);
+            expect(listing.getSnapshot().loadFailure).toBeNull();
+            await vi.advanceTimersByTimeAsync(1000);
+            expect(listing.getSnapshot().search.items).toHaveLength(1);
+
+            // It gives up after a few tries, and stops when the visitor moves on.
+            sharedSearch.mockReset();
+            sharedSearch.mockRejectedValue(
+                new ApiError("Search is busy.", 429),
+            );
+            listing.syncQuery(
+                baseQuery({ path: "/search_video", auth: "share-token" }),
+            );
+            await vi.advanceTimersByTimeAsync(10_000);
+            expect(sharedSearch).toHaveBeenCalledTimes(4);
+            expect(listing.getSnapshot().loadFailure).not.toBeNull();
+            sharedSearch.mockClear();
+            listing.syncQuery(
+                baseQuery({ path: "/search_music", auth: "share-token" }),
+            );
+            await vi.advanceTimersByTimeAsync(0);
+            listing.dispose();
+            await vi.advanceTimersByTimeAsync(10_000);
+            expect(sharedSearch).toHaveBeenCalledTimes(1);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it("reports a locked or dead link from a shared search like the folder does", async () => {
         for (const [code, kind] of [
             ["SHARE_PASSWORD_REQUIRED", "password"],

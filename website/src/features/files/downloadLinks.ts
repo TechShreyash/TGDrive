@@ -65,3 +65,9 @@ export function laterExpiries(expires: string | number): ExpiryChoice[] {
             Date.now() + Number(choice) * DAY > expiryTime(expires),
     );
 }
+
+/** The choice an owner starts from; a link never becomes permanent by default. */
+export function suggestedExpiry(expires: string | number): ExpiryChoice {
+    const [next] = laterExpiries(expires);
+    return !next || next === "never" ? "custom" : next;
+}

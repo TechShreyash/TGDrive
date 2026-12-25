@@ -479,7 +479,16 @@ def test_visitor_searches_the_whole_shared_folder(
 
         # Reloaded or copied results still know which folder to return to.
         copied = visitor.new_page()
-        copied.goto(page.url)
+        held = []
+        copied.route("**/api/v1/shared/search?*", lambda route: held.append(route))
+        with copied.expect_request("**/api/v1/shared/search?*"):
+            copied.goto(page.url)
+        # Before that is known, Escape stays here and does not blame the link.
+        box = copied.get_by_role("searchbox", name="Search Shared Folder", exact=True)
+        box.press("Escape")
+        expect(box).to_have_value("résumé")
+        for route in held:
+            route.continue_()
         expect(copied.locator(".file-row").first).to_be_visible()
         copied.get_by_role("button", name="Clear Search", exact=True).click()
         expect(copied.get_by_role("heading", name="資料", exact=True)).to_be_visible()

@@ -4,6 +4,7 @@ import { downloadUrl } from "../shares/SharesView";
 import {
     activeDownloadLink,
     laterExpiries,
+    suggestedExpiry,
     passwordLinkCovers,
     timeLeft,
 } from "./downloadLinks";
@@ -103,4 +104,7 @@ it("extends only to a later time", () => {
     ]);
     expect(laterExpiries(after(24 * 8))).toEqual(["30", "never", "custom"]);
     expect(laterExpiries(after(24 * 90))).toEqual(["never", "custom"]);
+    // Never is a choice the owner makes, not one the dialog suggests.
+    expect(suggestedExpiry(after(5))).toBe("1");
+    expect(suggestedExpiry(after(24 * 90))).toBe("custom");
 });
