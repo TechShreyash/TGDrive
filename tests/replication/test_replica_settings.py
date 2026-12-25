@@ -176,6 +176,23 @@ def test_settings_snapshot_keeps_labels_and_preferences_without_account_sessions
         credentials["preferences"]["performance-preferences.json"]["timezone"] == "UTC"
     )
     assert credentials["preferences"]["bot-preferences.json"]["encrypt"] is False
+    # A list that was never saved must not become a saved empty list on restore.
+    assert credentials["preferences"]["bot-preferences.json"]["allowed_users"] is None
+    earlier = copy.deepcopy(credentials)
+    earlier["preferences"]["bot-preferences.json"] = {
+        "folder_path": None,
+        "site_url": None,
+        "encrypt": True,
+    }
+    validate_recovery_settings(earlier)
+    users = [{"id": 7, "name": "Asha"}]
+    mongo_backend.db.settings.replace_one(
+        {"_id": "bot-preferences"},
+        {"_id": "bot-preferences", "document": {"allowed_users": users}},
+    )
+    credentials = collect_credentials(configured, SimpleNamespace(mongo=mongo_backend))
+    validate_recovery_settings(json.loads(json.dumps(credentials)))
+    assert credentials["preferences"]["bot-preferences.json"]["allowed_users"] == users
     assert "mongodb_backup_key" not in credentials
     assert "mongodb_uri" not in credentials and "DATA_DIR" not in credentials
 

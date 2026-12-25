@@ -16,6 +16,7 @@ import {
     ArrowDownUp,
     ArrowLeft,
     BookOpen,
+    Bot,
     ChartNoAxesCombined,
     ChevronRight,
     Clock,
@@ -50,7 +51,8 @@ import SidebarLogout from "./SidebarLogout";
 import NewItemMenu from "./NewItemMenu";
 import type { TelegramWarning } from "./useDriveSession";
 
-export type SettingsSection = "cache" | "transfers" | "regional";
+export type SettingsSection =
+    "cache" | "transfers" | "bot-imports" | "regional";
 
 const TOOLS_NAVIGATION = {
     label: "Tools and settings",
@@ -95,6 +97,7 @@ const DRIVE_NAVIGATION = [
 export const SETTINGS_SECTIONS = [
     { section: "cache", label: "Cache", icon: Database },
     { section: "transfers", label: "Transfer limits", icon: Gauge },
+    { section: "bot-imports", label: "Bot imports", icon: Bot },
     { section: "regional", label: "Timezone", icon: Globe },
 ] as const;
 

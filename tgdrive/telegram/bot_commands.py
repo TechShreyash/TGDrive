@@ -76,7 +76,7 @@ class BotCommandRouter:
         value = await self.folder_settings.snapshot()
         text = (
             f"<b>Upload folder</b>\n<code>{escape(value['folder_label'])}</code>\n\n"
-            "Change it in TGDrive: Configuration → Transfer limits → Bot uploads.\n"
+            "Change it in TGDrive under Settings → Bot imports.\n"
             "New files use the updated folder."
         )
         await message.reply_text(
@@ -151,6 +151,7 @@ class BotCommandRouter:
         await message.reply_text(
             "<b>Private TGDrive bot</b>\n"
             f"Your Telegram ID: <code>{escape(str(message.from_user.id))}</code>\n"
-            "Ask the owner to add it to <code>TELEGRAM_ADMIN_IDS</code>.",
+            "Only Allowed Users can send files. "
+            "The owner can add this ID in TGDrive under Settings → Bot imports.",
             parse_mode="html",
         )

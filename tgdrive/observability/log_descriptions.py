@@ -80,13 +80,10 @@ SYSTEM_OPERATIONS: dict[str, OperationDetails] = {
     ),
     SystemOperation.BOT_SETTINGS: OperationDetails(
         "Settings",
-        "Bot Mode settings were saved.",
-        "Review the current preferences under Settings → Transfer limits.",
-        "Bot Mode settings could not be saved.",
-        (
-            "Check the selected upload folder under Settings → Transfer limits "
-            "and try again."
-        ),
+        "Bot import settings were saved.",
+        "Review the current preferences under Settings → Bot imports.",
+        "Bot import settings could not be saved.",
+        "Check the selected folder under Settings → Bot imports and try again.",
     ),
     SystemOperation.PERFORMANCE_SETTINGS: OperationDetails(
         "Settings",

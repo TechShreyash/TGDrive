@@ -199,7 +199,7 @@ physical devices:
   **Poster** and **Storyboard**, open a PDF, and verify scrolling, safe-area
   insets, modals, and the mobile navigation drawer.
 - [ ] **Software keyboards:** open search, **Rename**, inline **New Folder** in
-  **Move** / **Bot Mode**, and password prompts; confirm the on-screen keyboard
+  **Move** / **Bot imports**, and password prompts; confirm the on-screen keyboard
   does not obscure the active input or submit button and dismisses cleanly.
 - [ ] **Screen-reader speech:** verify spoken labels and announcements with
   VoiceOver (iOS/macOS) or TalkBack (Android) for file rows/tiles, selection

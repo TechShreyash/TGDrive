@@ -125,7 +125,7 @@ def test_owner_tools_load_only_when_opened(server, desktop, route, chunk, headin
     expect(page.get_by_role("heading", name=heading, exact=True)).to_be_visible()
 
 
-def test_first_settings_open_loads_bot_uploads(server, desktop):
+def test_first_settings_open_loads_bot_imports(server, desktop):
     _, page = desktop
     login(page, server.url)
     tools = page.locator(".sidebar").get_by_role(
@@ -141,7 +141,10 @@ def test_first_settings_open_loads_bot_uploads(server, desktop):
     expect(
         page.get_by_role("heading", name="Uploads and Telegram", exact=True)
     ).to_be_visible()
-    expect(page.get_by_role("heading", name="Bot uploads", exact=True)).to_be_visible()
+    settings.get_by_role("link", name="Bot imports", exact=True).click()
+    expect(
+        page.get_by_role("heading", name="Folder and encryption", exact=True)
+    ).to_be_visible()
 
 
 @pytest.mark.parametrize(

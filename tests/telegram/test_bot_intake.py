@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from telethon import types
+from telethon.errors import ChatForwardsRestrictedError
 
 from tests.media.test_pooled_media import account
 from tests.media.test_telegram_cache import message
@@ -20,7 +21,12 @@ from tests.telegram.test_bot_mode import (
     settings,
 )
 from tests.transfers.test_multipart_transfers import dispose, manager_for, registry_for
-from tgdrive.settings.bot_settings import BotUploadPreferences
+from tgdrive.settings.bot_settings import (
+    AllowedUser,
+    BotUploadChange,
+    BotUploadPreferences,
+)
+from tgdrive.settings.managed_settings import SettingsProblem
 from tgdrive.telegram.bot_intake import BotIntake
 from tgdrive.transfers.background import BackgroundAdmission
 from tgdrive.transfers.staging import staging_usage
@@ -783,6 +789,131 @@ async def test_explicit_provider_wait_is_durable_and_blocks_new_requests(tmp_pat
         await settled(mode.intake)
         assert record.status is TransferStatus.COMPLETED
         assert calls == 2
+    finally:
+        await manager.close()
+        await mode.stop()
+        await dispose(manager)
+
+
+async def test_removed_sender_stops_queued_imports_while_running_ones_finish(tmp_path):
+    mode, manager, client = await configured_intake(tmp_path)
+    started, release = asyncio.Event(), asyncio.Event()
+    download = client.download_media
+
+    async def held(message, *, file_name, progress):
+        started.set()
+        await release.wait()
+        await download(message, file_name=file_name, progress=progress)
+
+    client.download_media = held
+    await mode.start()
+    try:
+        await mode._file(mode.client, client.source(1))
+        await asyncio.wait_for(started.wait(), 5)
+        await mode._file(mode.client, client.source(2))
+        await mode._file(mode.client, client.source(3, chat=2))
+        running, queued, other = sorted(
+            manager.registry.list(), key=lambda row: row.created_at
+        )
+        await mode.folder_settings.remove_allowed_user(1)
+        async with asyncio.timeout(5):
+            while not queued.terminal:  # noqa: ASYNC110 - bounded observation.
+                await asyncio.sleep(0.01)
+        # The running import still holds the only slot at this point.
+        assert not running.terminal and not other.terminal
+        assert queued.status is TransferStatus.ERROR
+        assert queued.error is not None
+        assert "no longer an Allowed User" in queued.error
+        assert "Settings → Bot imports" in queued.error
+
+        late = client.source(4)
+        await mode._file(mode.client, late)
+        assert "Your Telegram ID" in late.replies[-1][0]
+        release.set()
+        await settled(mode.intake)
+        assert running.status is TransferStatus.COMPLETED
+        assert other.status is TransferStatus.COMPLETED
+        assert client.downloads == [1, 3]
+
+        # Adding the sender back makes the stopped import retryable.
+        await mode.folder_settings.set_allowed_user(AllowedUser(id=1))
+        await manager.retry_job(queued.id)
+        assert mode.intake is not None
+        mode.intake.wake()
+        await settled(mode.intake)
+        assert queued.status is TransferStatus.COMPLETED
+    finally:
+        release.set()
+        await manager.close()
+        await mode.stop()
+        await dispose(manager)
+
+
+async def test_bot_without_allowed_users_accepts_nothing_and_shows_the_id(tmp_path):
+    mode, manager, client = await configured_intake(tmp_path)
+    mode.settings.telegram_admin_ids_csv = ""
+    await mode.start()
+    try:
+        message = client.source(1)
+        await mode._file(mode.client, message)
+        reply = message.replies[-1][0]
+        assert "<code>1</code>" in reply and "Settings → Bot imports" in reply
+        assert manager.registry.list() == [] and client.downloads == []
+    finally:
+        await manager.close()
+        await mode.stop()
+        await dispose(manager)
+
+
+async def test_bot_does_not_listen_until_its_allowed_users_can_be_read(
+    tmp_path, monkeypatch
+):
+    mode, manager, client = await configured_intake(tmp_path)
+    mode.folder_settings._loaded = False
+
+    def unavailable():
+        raise OSError("synthetic outage")
+
+    monkeypatch.setattr(mode.folder_settings, "_read", unavailable)
+    try:
+        with pytest.raises(SettingsProblem):
+            await mode.start()
+        assert client.starts == 0 and client.handlers == []
+    finally:
+        await manager.close()
+        await mode.stop()
+        await dispose(manager)
+
+
+@pytest.mark.parametrize("avoid", [False, True])
+async def test_owner_can_keep_unencrypted_copies_out_of_the_channel(
+    tmp_path, monkeypatch, avoid
+):
+    monkeypatch.setattr("tgdrive.telegram.shared_intake._channel_guard", AsyncMock())
+    mode, manager, client = await configured_intake(tmp_path)
+    monkeypatch.setattr(
+        manager.pool,
+        "health",
+        AsyncMock(return_value=SimpleNamespace(healthy_clients=3)),
+        raising=False,
+    )
+    # A refused copy falls back to the Main Bot, so both cases can finish.
+    copy_media = AsyncMock(side_effect=ChatForwardsRestrictedError(None))
+    monkeypatch.setattr(client, "copy_media", copy_media, raising=False)
+    await mode.folder_settings.save(BotUploadChange(avoid_temporary_copies=avoid))
+    try:
+        await mode._file(mode.client, client.source(1))
+        # The choice was recorded with the file, so this affects only later ones.
+        await mode.folder_settings.save(
+            BotUploadChange(avoid_temporary_copies=not avoid)
+        )
+        await mode.start()
+        await settled(mode.intake)
+        [record] = manager.registry.list()
+        assert record.status is TransferStatus.COMPLETED
+        assert copy_media.await_count == (0 if avoid else 1)
+        assert client.downloads == [1] and client.copies == []
+        assert ("bot_intake" in record.context) is not avoid
     finally:
         await manager.close()
         await mode.stop()

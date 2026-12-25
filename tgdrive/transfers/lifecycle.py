@@ -135,6 +135,7 @@ class BotIntake(_LifecycleBase):
     bot_source: dict[str, Any] | None = None
     bot_operation_id: str | None = None
     bot_encrypt: bool | None = None
+    bot_avoid_copy: bool | None = None
     bot_folder_label: str | None = None
     bot_retry_at: float | None = None
     bot_copy_message_id: int | None = None

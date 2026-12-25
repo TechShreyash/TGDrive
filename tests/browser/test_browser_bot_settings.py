@@ -3,6 +3,7 @@
 
 import json
 import os
+import re
 
 import pytest
 
@@ -163,10 +164,10 @@ def test_bot_folder_deep_link_select_save_reload_and_default(
 ):
     _, page = desktop
     page.set_viewport_size({"width": width, "height": height})
-    login(page, server.url + "/?view=settings&section=transfers#bot-mode")
+    login(page, server.url + "/?view=settings&section=bot-imports#bot-mode")
     section = page.locator("#bot-mode")
     expect(
-        section.get_by_role("heading", name="Bot uploads", exact=True)
+        section.get_by_role("heading", name="Folder and encryption", exact=True)
     ).to_be_visible()
     expect(section.locator(".bot-upload-destination")).to_contain_text(
         "TGDriveBotModeFiles"
@@ -175,17 +176,17 @@ def test_bot_folder_deep_link_select_save_reload_and_default(
         server.url + "/api/createNewFolder", data={"path": "/", "name": "Bot inbox"}
     ).ok
     page.get_by_role("button", name="Change folder", exact=True).click()
-    dialog = page.get_by_role("dialog", name="Choose bot upload folder")
+    dialog = page.get_by_role("dialog", name="Choose bot import folder")
     dialog.get_by_role("button", name="Bot inbox", exact=True).click()
     expect(dialog.get_by_role("navigation")).to_contain_text("Bot inbox")
     dialog.get_by_role("button", name="Use this folder", exact=True).click()
     expect(dialog).not_to_be_visible()
-    expect(section.get_by_role("status")).to_contain_text("Bot upload folder saved")
+    expect(section.get_by_role("status")).to_contain_text("Folder saved")
     snapshot = page.request.get(server.url + "/api/v1/settings/bot-mode").json()
     assert snapshot["folder_label"] == "My Files / Bot inbox"
     assert (
         snapshot["settings_url"]
-        == server.url + "/?view=settings&section=transfers#bot-mode"
+        == server.url + "/?view=settings&section=bot-imports#bot-mode"
     )
     page.reload()
     expect(section.locator(".bot-upload-destination")).to_contain_text(
@@ -209,7 +210,7 @@ def test_folder_picker_read_failure_does_not_save_an_accidental_destination(
     server, desktop
 ):
     _, page = desktop
-    login(page, server.url + "/?view=settings&section=transfers#bot-mode")
+    login(page, server.url + "/?view=settings&section=bot-imports#bot-mode")
     page.route(
         NODES,
         lambda route: route.fulfill(
@@ -217,7 +218,7 @@ def test_folder_picker_read_failure_does_not_save_an_accidental_destination(
         ),
     )
     page.get_by_role("button", name="Change folder", exact=True).click()
-    dialog = page.get_by_role("dialog", name="Choose bot upload folder")
+    dialog = page.get_by_role("dialog", name="Choose bot import folder")
     expect(dialog.get_by_role("alert")).to_contain_text("Folder list unavailable")
     expect(
         dialog.get_by_role("button", name="Use this folder", exact=True)
@@ -241,10 +242,10 @@ def test_bot_encryption_switch_saves_truthfully_and_help_returns_focus(
     _, page = desktop
     page.set_viewport_size({"width": width, "height": 900})
     theme = "dark" if width == 1440 else "light"
-    login(page, server.url + "/?view=settings&section=transfers#bot-mode")
+    login(page, server.url + "/?view=settings&section=bot-imports#bot-mode")
     set_appearance(page, theme)
     section = page.locator("#bot-mode")
-    toggle = section.get_by_role("switch", name="Encrypt bot uploads", exact=True)
+    toggle = section.get_by_role("switch", name="Encrypt bot imports", exact=True)
     expect(toggle).to_be_checked()
     geometry = toggle.evaluate("""n=>{
         const box=x=>{
@@ -263,9 +264,9 @@ def test_bot_encryption_switch_saves_truthfully_and_help_returns_focus(
         json.dumps(geometry, indent=2)
     )
     help_button = section.get_by_role(
-        "button", name="About Encrypt bot uploads", exact=True
+        "button", name="About Encrypt bot imports", exact=True
     )
-    track = section.locator(".mantine-Switch-track").bounding_box()
+    track = section.locator(".mantine-Switch-track").first.bounding_box()
     help_bounds = help_button.bounding_box()
     assert track and help_bounds
     assert track["y"] + track["height"] / 2 == pytest.approx(
@@ -274,9 +275,10 @@ def test_bot_encryption_switch_saves_truthfully_and_help_returns_focus(
     help_button.focus()
     page.keyboard.press("Enter")
     help_content = page.get_by_role(
-        "dialog", name="About Encrypt bot uploads", exact=True
+        "dialog", name="About Encrypt bot imports", exact=True
     )
     expect(help_content).to_contain_text("channel access")
+    expect(help_content).to_contain_text("temporary unencrypted copy")
     palette = help_content.evaluate("""popup => {
         const probe = document.createElement('span');
         popup.append(probe);
@@ -300,7 +302,7 @@ def test_bot_encryption_switch_saves_truthfully_and_help_returns_focus(
             status=503, json={"detail": "Bot settings temporarily unavailable"}
         ),
     )
-    section.locator(".mantine-Switch-track").click()
+    section.locator(".mantine-Switch-track").first.click()
     expect(section.get_by_role("alert")).to_contain_text("temporarily unavailable")
     expect(toggle).to_be_checked()
     page.unroute("**/api/v1/settings/bot-mode")
@@ -346,12 +348,12 @@ def test_bot_encryption_help_fits_short_touch_viewport(server, browser):
     )
     try:
         page = context.new_page()
-        login(page, server.url + "/?view=settings&section=transfers#bot-mode")
+        login(page, server.url + "/?view=settings&section=bot-imports#bot-mode")
         help_button = page.get_by_role(
-            "button", name="About Encrypt bot uploads", exact=True
+            "button", name="About Encrypt bot imports", exact=True
         )
         help_button.tap()
-        popup = page.get_by_role("dialog", name="About Encrypt bot uploads", exact=True)
+        popup = page.get_by_role("dialog", name="About Encrypt bot imports", exact=True)
         expect(popup).to_be_in_viewport(ratio=1)
         text = popup.locator("[data-autofocus]")
         assert text.evaluate("""node => {
@@ -362,3 +364,152 @@ def test_bot_encryption_help_fits_short_touch_viewport(server, browser):
         expect(help_button).to_be_focused()
     finally:
         context.close()
+
+
+def bot_settings(page, server):
+    return page.request.get(server.url + "/api/v1/settings/bot-mode").json()
+
+
+@pytest.mark.parametrize(
+    "width,height,theme", [(1536, 695, "dark"), (390, 844, "light")]
+)
+def test_owner_manages_allowed_users_with_the_keyboard(
+    server, desktop, width, height, theme
+):
+    _, page = desktop
+    page.set_viewport_size({"width": width, "height": height})
+    login(page, server.url + "/?view=settings&section=bot-imports")
+    set_appearance(page, theme)
+    section = page.get_by_role("region", name="Allowed users", exact=True)
+    expect(section).to_contain_text("No one can send files yet.")
+    page.screenshot(
+        path=ARTIFACTS / f"bot-imports-empty-{width}.png", animations="disabled"
+    )
+    identity = section.get_by_label("Telegram user ID", exact=True)
+    nickname = section.get_by_label("Nickname (optional)", exact=True)
+
+    identity.fill("@asha")
+    page.keyboard.press("Enter")
+    expect(section.get_by_role("alert")).to_contain_text("numeric ID")
+    expect(identity).to_be_focused()
+    assert bot_settings(page, server)["allowed_users_saved"] is False
+
+    identity.fill("7012345678")
+    page.keyboard.press("Tab")
+    expect(nickname).to_be_focused()
+    page.keyboard.type("Asha")
+    page.keyboard.press("Enter")
+    expect(section.get_by_role("status")).to_contain_text("Asha can now send files")
+    expect(identity).to_be_focused()
+    expect(identity).to_have_value("")
+    long_name = "A very long nickname that has to wrap on a phone screen " + "x" * 8
+    identity.fill("42")
+    nickname.fill(long_name)
+    page.keyboard.press("Enter")
+    rows = section.get_by_role("listitem")
+    expect(rows).to_have_count(2)
+    expect(rows.nth(0)).to_contain_text("7012345678")
+
+    identity.fill("42")
+    page.keyboard.press("Enter")
+    expect(section.get_by_role("alert")).to_contain_text("can already send files")
+
+    section.get_by_role("button", name="Edit nickname for Asha").press("Enter")
+    expect(nickname).to_be_focused()
+    expect(nickname).to_have_value("Asha")
+    expect(identity).not_to_be_editable()
+    nickname.fill("Asha (work)")
+    page.keyboard.press("Enter")
+    expect(section.get_by_role("status")).to_have_text("Nickname saved.")
+    expect(rows.nth(0)).to_contain_text("Asha (work)")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.screenshot(
+        path=ARTIFACTS / f"bot-imports-users-{width}.png",
+        animations="disabled",
+        full_page=True,
+    )
+
+    remove = section.get_by_role("button", name="Remove Asha (work)", exact=True)
+    remove.press("Enter")
+    dialog = page.get_by_role("dialog", name="Remove Asha (work)?", exact=True)
+    expect(dialog).to_contain_text("queued imports stop")
+    expect(dialog.get_by_role("button", name="Cancel", exact=True)).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(remove).to_be_focused()
+    remove.press("Enter")
+    page.screenshot(
+        path=ARTIFACTS / f"bot-imports-remove-{width}.png", animations="disabled"
+    )
+    dialog.get_by_role("button", name="Remove", exact=True).press("Enter")
+    expect(dialog).to_have_count(0)
+    expect(rows).to_have_count(1)
+    expect(identity).to_be_focused()
+    page.reload()
+    expect(rows).to_have_count(1)
+    assert [row["id"] for row in bot_settings(page, server)["allowed_users"]] == [42]
+
+
+def test_failed_user_change_keeps_the_list_and_the_typed_values(server, desktop):
+    _, page = desktop
+    login(page, server.url + "/?view=settings&section=bot-imports")
+    section = page.get_by_role("region", name="Allowed users", exact=True)
+    page.route(
+        "**/bot-mode/allowed-users/*",
+        lambda route: route.fulfill(
+            status=503, json={"detail": "Could not save the bot settings. Try again."}
+        ),
+    )
+    identity = section.get_by_label("Telegram user ID", exact=True)
+    identity.fill("55")
+    section.get_by_role("button", name="Add user", exact=True).click()
+    expect(section.get_by_role("alert")).to_contain_text("Could not save")
+    expect(identity).to_have_value("55")
+    expect(section.get_by_role("listitem")).to_have_count(0)
+
+
+def test_old_bot_links_open_bot_imports(server, desktop):
+    _, page = desktop
+    login(page, server.url + "/?view=settings&section=transfers#bot-mode")
+    sections = page.get_by_role("navigation", name="Settings sections")
+    expect(
+        sections.get_by_role("link", name="Bot imports", exact=True)
+    ).to_have_attribute("aria-current", "page")
+    expect(page.locator("#bot-mode")).to_be_visible()
+    sections.get_by_role("link", name="Transfer limits", exact=True).click()
+    expect(page.get_by_label("File split size (MiB)", exact=True)).to_be_visible()
+    expect(page.locator("#bot-mode")).to_have_count(0)
+
+
+@pytest.mark.parametrize("width", [1536, 390])
+def test_temporary_copy_switch_needs_encryption(server, desktop, width):
+    _, page = desktop
+    page.set_viewport_size({"width": width, "height": 844})
+    login(page, server.url + "/?view=settings&section=bot-imports")
+    section = page.locator("#bot-mode")
+    encrypt = section.get_by_role("switch", name="Encrypt bot imports", exact=True)
+    copies = section.get_by_role(
+        "switch", name="Keep unencrypted copies out of the storage channel", exact=True
+    )
+    expect(copies).to_be_enabled()
+    expect(copies).not_to_be_checked()
+    copies.focus()
+    page.keyboard.press("Space")
+    expect(copies).to_be_checked()
+    expect(section.get_by_role("status")).to_contain_text("Temporary copy setting")
+    assert bot_settings(page, server)["avoid_temporary_copies"] is True
+
+    encrypt.focus()
+    page.keyboard.press("Space")
+    expect(encrypt).not_to_be_checked()
+    expect(copies).to_be_disabled()
+    expect(copies).not_to_be_checked()
+    expect(copies).to_have_accessible_description(re.compile("Turn on encryption"))
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.screenshot(
+        path=ARTIFACTS / f"bot-imports-copies-{width}.png",
+        animations="disabled",
+        full_page=True,
+    )
+    encrypt.focus()
+    page.keyboard.press("Space")
+    expect(copies).to_be_checked()

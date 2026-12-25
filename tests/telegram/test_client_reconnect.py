@@ -250,9 +250,7 @@ async def test_bot_actions_wait_for_verification_without_registering_twice(
     client, _waits = client_for(tmp_path, monkeypatch, updates=True)
     register = Mock()
     monkeypatch.setattr(client.native, "add_event_handler", register, raising=False)
-    mode = SimpleNamespace(
-        settings=SimpleNamespace(telegram_admin_ids=(1,)), _help=AsyncMock()
-    )
+    mode = SimpleNamespace(allows=lambda user_id: user_id == 1, _help=AsyncMock())
     client.register_bot(cast(Any, mode))
     dispatch = register.call_args.args[0]
     message = SimpleNamespace(

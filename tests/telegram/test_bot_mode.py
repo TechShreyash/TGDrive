@@ -205,7 +205,7 @@ async def run_bot_import(
         mode.transfers.registry.update = update
         mode.transfers.settings = mode.settings
 
-    encrypted = await mode.folder_settings.encrypt()
+    encrypted = (await mode.folder_settings.current()).encrypt
     explicit_path = mode.folder_settings.value.folder_path
     if explicit_path is not None:
         try:

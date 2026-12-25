@@ -488,8 +488,13 @@ See [deviceUploadConcurrency.ts](../website/src/features/transfers/deviceUploadC
 | URL retrieval interrupted | May fetch again from byte zero; live byte progress is advisory, while reservations and lifecycle changes are journaled |
 | Bot-mode ingestion | Journaled source metadata, adaptive stage admission and independently tracked copy cleanup |
 
-Bot intake persists source account/chat/message identity, destination ID and
-encryption mode before acknowledging the queue. The resource governor adjusts
+Bot intake persists source account/chat/message identity, destination ID,
+encryption mode and the temporary-copy choice before acknowledging the queue.
+Allowed Users live in the `bot-preferences` settings record, which backups carry.
+The bot reads that record before it listens, then checks every message and every
+import that has not started against the current list. A never-saved list falls
+back to `TELEGRAM_ADMIN_IDS`; see
+[ADR 0006](adr/0006-saved-main-bot-settings-override-environment.md). The resource governor adjusts
 shared background admission from measured CPU use and capacity, memory
 headroom, disk reserve, Telegram lanes and preview contention. One slot starts
 available. A sustained queue with headroom increases capacity incrementally.
@@ -509,7 +514,8 @@ restart, the settled records and that state produce the summary of files to send
 again.
 
 With multiple healthy storage accounts, an encrypted import can use a tagged
-temporary plaintext copy in the existing private storage channel. TGDrive
+temporary plaintext copy in the existing private storage channel, unless the
+owner turned those copies off before the file was sent. TGDrive
 journals dispatch, exact channel/message identity and the cleanup obligation.
 Pooled data uses the ordinary adaptive block window at background priority
 and skips both memory and disk media caches. The normal upload path publishes

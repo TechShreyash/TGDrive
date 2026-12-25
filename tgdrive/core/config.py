@@ -466,10 +466,6 @@ class Settings(BaseSettings):
         if token:
             if not _BOT_TOKEN_RE.fullmatch(token):
                 raise ValueError("MAIN_BOT_TOKEN is not a valid Telegram bot token")
-            if not self.telegram_admin_ids:
-                raise ValueError(
-                    "TELEGRAM_ADMIN_IDS is required when MAIN_BOT_TOKEN is set"
-                )
             # Seed new installations without reviving a saved, removed connection.
             if not self.bot_tokens and not self.managed_revision:
                 self.bot_tokens_csv = SecretStr(token)

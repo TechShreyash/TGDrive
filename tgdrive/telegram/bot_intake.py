@@ -49,6 +49,7 @@ class BotIntake:
         self._unsubscribe: Callable[[], None] | None = None
         self._cleaning: str | None = None
         self.listener: Callable[[], None] = lambda: None
+        self.refused: Callable[[TransferRecord], bool] = lambda _record: False
 
     def pending(self) -> list[TransferRecord]:
         return sorted(
@@ -119,6 +120,11 @@ class BotIntake:
                         cooldowns.get(account, 0),
                         _deadline(row.context.get("bot_retry_at")),
                     )
+            for row in self.pending():
+                if _idle(row) and self._cleaning != row.id and self.refused(row):
+                    # Ending it needs no import slot, cooldown or staging space.
+                    task = self.manager.registry.spawn(row.id, self.process)
+                    task.add_done_callback(lambda _task: self.wake())
             pending = self.pending()
             if self.background is not None or all(_idle(row) for row in pending):
                 for row in pending:

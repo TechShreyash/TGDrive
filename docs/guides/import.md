@@ -12,7 +12,7 @@
 
 **Open Transfers** and **Open in TGDrive** appear when TGDrive knows your website address.
 
-The default destination is **My Files / TGDriveBotModeFiles**. To change it, go to **Settings → Transfer limits → Bot uploads → Change folder**. [Choose who can send files to your bot](../configuration.md#telegram-bot-access)
+The default destination is **My Files / TGDriveBotModeFiles**. To change it, go to **Settings → Bot imports → Change folder**. [Choose who can send files to your bot](../configuration.md#telegram-bot-access)
 
 - **Stop an import.** Reply to the message with **/cancel**, or choose **Cancel** in **Transfers**.
 - **Try again.** Use **Retry** in **Transfers** while TGDrive is running if offered.
@@ -24,9 +24,11 @@ The default destination is **My Files / TGDriveBotModeFiles**. To change it, go 
 <details>
 <summary>Pooled bot imports and temporary copies</summary>
 
-If the storage channel is used for pooled imports, temporary Telegram copies are plaintext. Limit channel membership to people you trust. If **Transfers** shows **Review temporary copy**, identify the tagged message before removing it. Check **My Files** before resending a file whose upload could not be confirmed.
+With encryption on and two or more accounts connected, TGDrive can post a temporary copy of the file in the storage channel so those accounts can download it together. The copy is not encrypted, and TGDrive deletes it after the import. To avoid it, turn on **Settings → Bot imports → Keep unencrypted copies out of the storage channel**. Only the main bot then downloads each file, which can be slower for large files.
 
-[Bot upload encryption](../reference.md#stored-file-encryption)
+Limit channel membership to people you trust. If **Transfers** shows **Review temporary copy**, identify the tagged message before removing it. Check **My Files** before resending a file whose upload could not be confirmed.
+
+[Bot import encryption](../reference.md#stored-file-encryption)
 
 </details>
 

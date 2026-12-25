@@ -27,6 +27,8 @@ MANAGEMENT_REQUESTS = [
     ("PATCH", "/api/v1/settings", {"expected_revision": 0, "api_id": 99999}),
     ("PATCH", "/api/v1/settings/performance", {"timezone": "UTC"}),
     ("PATCH", "/api/v1/settings/bot-mode", {"folder_path": "/"}),
+    ("PUT", "/api/v1/settings/bot-mode/allowed-users/7", {"name": "Asha"}),
+    ("DELETE", "/api/v1/settings/bot-mode/allowed-users/7", None),
     ("POST", "/api/v1/settings/refresh", {}),
     (
         "POST",

@@ -50,6 +50,10 @@ logger = logging.getLogger(__name__)
 _TELEGRAM_TIMEOUTS = (TimeoutError, TimedOutError)
 _TELEGRAM_TIMEOUT_MESSAGE = "Telegram timed out. Try again."
 _REPLY_SECONDS = 60
+_SENDER_REMOVED = (
+    "This sender is no longer an Allowed User. "
+    "The owner can add them in Settings → Bot imports."
+)
 
 
 class _ImportFailed(Exception):
@@ -112,10 +116,15 @@ class BotMode:
             operation_id=self._operation_id,
         )
         self._answered_strangers = self.commands._answered_strangers
+        if self.intake is not None:
+            self.intake.refused = self._refused
+        self.folder_settings.changed = self._settings_changed
 
     async def start(self) -> None:
         if self._started:
             return
+        # Messages are checked against this list, so read it before listening.
+        await self.folder_settings.load()
         if not self._registered:
             self.client.register_bot(self)
             self._registered = True
@@ -139,6 +148,24 @@ class BotMode:
 
     def close(self) -> None:
         """Folder preferences have no open local handles."""
+
+    def allows(self, user_id: int | None) -> bool:
+        return self.folder_settings.allows(user_id)
+
+    def _refused(self, record) -> bool:
+        """Whether this queued import's sender lost access before it started."""
+        source = record.context.get("bot_source")
+        return (
+            record.context.get("kind") == "receiving"
+            and isinstance(source, dict)
+            and not self.allows(source.get("sender_id"))
+        )
+
+    def _settings_changed(self) -> None:
+        # Someone removed again should be told their ID, not ignored.
+        self._answered_strangers.clear()
+        if self.intake is not None:
+            self.intake.wake()
 
     @staticmethod
     def _menu() -> list[list[Any]]:
@@ -212,7 +239,7 @@ class BotMode:
                 message, "<b>Upload paused</b>\nOpen TGDrive before resending."
             )
             return
-        if message.from_user.id not in self.settings.telegram_admin_ids:
+        if not self.allows(message.from_user.id):
             await self._unauthorized(_client, message)
             return
         if self.before_write is not None:
@@ -235,7 +262,8 @@ class BotMode:
             or document_id <= 0
         ):
             raise _ImportFailed("Telegram did not confirm a private file identity.")
-        encrypted = await self.folder_settings.encrypt()
+        choices = await self.folder_settings.current()
+        encrypted = choices.encrypt
         size = getattr(media, "file_size", 0) or 0
         if (
             type(size) is not int
@@ -261,6 +289,7 @@ class BotMode:
             staging_size=0,
             staging_written=0,
             bot_encrypt=encrypted,
+            bot_avoid_copy=encrypted and choices.avoid_temporary_copies,
             bot_operation_id=operation,
             bot_folder_label=label,
             bot_source=dict(
@@ -411,7 +440,11 @@ class BotMode:
                 record.context["size"],
             )
             return
-        while getattr(self.client, "is_connected", None) is False:
+        while True:
+            if not self.allows(source["sender_id"]):
+                raise _ImportFailed(_SENDER_REMOVED)
+            if getattr(self.client, "is_connected", None) is not False:
+                break
             issue = getattr(self.client, "connection_error", None)
             if getattr(issue, "code", None) in {
                 "TELEGRAM_CREDENTIALS_REVOKED",
@@ -426,10 +459,6 @@ class BotMode:
         if source["account"] != self.client.name:
             raise _ImportFailed(
                 "The original bot account is required to read this file."
-            )
-        if source["sender_id"] not in self.settings.telegram_admin_ids:
-            raise _ImportFailed(
-                "The original sender is no longer allowed to import files."
             )
         try:
             async with asyncio.timeout(45):
@@ -676,6 +705,7 @@ class BotMode:
             previous = record.context.get("bot_intake") or {}
             if (
                 self.intake is not None
+                and not record.context.get("bot_avoid_copy")
                 and health is not None
                 and callable(getattr(self.client, "copy_media", None))
                 and (await health()).healthy_clients > 1

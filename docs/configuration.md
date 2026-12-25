@@ -73,7 +73,7 @@ reserve their declared size when their turn starts and share this budget with
 browser uploads and other imports. Queued bot files hold source metadata rather
 than reserving disk for the whole batch. An active bot import waits for staging
 space before downloading; cancelling it releases its place. Startup values set uploads per bot
-and Telegram request ceilings. **Bot uploads** (folder and encryption) also live on this page. [Staging policy](performance.md#automatic-tuning).
+and Telegram request ceilings. [Staging policy](performance.md#automatic-tuning).
 
 **File transfer speeds** has two independent controls: **Upload from server**
 for outgoing file payloads and **Download to server** for incoming file payloads.
@@ -147,13 +147,30 @@ See [startup and recovery boundaries](architecture.md#lifecycle).
 
 ## Telegram bot access
 
-The main bot accepts [bot uploads](guides/import.md#upload-through-your-telegram-bot)
-only from the Telegram user IDs in `TELEGRAM_ADMIN_IDS`. Anyone else gets one
-reply with their user ID, so you can add it. The bot's **Open in TGDrive** button
-uses the website address once it has been saved; set `PUBLIC_URL` to supply it
-earlier. Installations that only set `BOT_TOKENS` need `MAIN_BOT_TOKEN` and
-`TELEGRAM_ADMIN_IDS`, then a container recreation, to enable bot uploads.
-Exact names: [Telegram accounts](reference.md#telegram-accounts).
+Your bot accepts [files sent in Telegram](guides/import.md#upload-through-your-telegram-bot)
+only from **Allowed users**. Manage them in **Settings → Bot imports**:
+
+- **Add someone.** Ask them to send the bot a message. It replies with their
+  Telegram user ID. Enter that ID and an optional nickname, then choose
+  **Add user**. It works from their next message, without a restart.
+- **Remove someone.** Their queued imports stop. Imports already running finish.
+
+`TELEGRAM_ADMIN_IDS` is optional. It supplies the list until your first change on
+this page. After that TGDrive uses only the saved list, and later edits to the
+variable have no effect. With no allowed users, the bot accepts no files. Public
+demo visitors cannot see the list.
+
+The same page sets the folder and **Encrypt bot imports**. With encryption on and
+two or more accounts connected, TGDrive can post a
+[temporary unencrypted copy](guides/import.md#pooled-bot-imports-and-temporary-copies)
+in the storage channel. Turn on **Keep unencrypted copies out of the storage
+channel** to receive every file through the main bot only, which can be slower
+for large files. Each choice applies to files sent after you change it.
+
+The bot's **Open in TGDrive** button uses the website address once it has been
+saved; set `PUBLIC_URL` to supply it earlier. Installations that only set
+`BOT_TOKENS` need `MAIN_BOT_TOKEN`, then a container recreation, to enable bot
+imports. Exact names: [Telegram accounts](reference.md#telegram-accounts).
 
 ## Public demo mode
 

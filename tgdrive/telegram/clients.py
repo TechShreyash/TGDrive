@@ -1359,7 +1359,7 @@ class Client:
             if not event.is_private:
                 return
             message = TelegramMessage(self, event.message)
-            if event.sender_id not in mode.settings.telegram_admin_ids:
+            if not mode.allows(event.sender_id):
                 await mode._unauthorized(self, message)
                 return
             words = message.text.split()

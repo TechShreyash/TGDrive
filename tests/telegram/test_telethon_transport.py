@@ -61,9 +61,7 @@ async def test_bot_transport_routes_menu_commands_and_media_captions(
             "_unauthorized",
         )
     }
-    mode = SimpleNamespace(
-        settings=SimpleNamespace(telegram_admin_ids=(1,)), **handlers
-    )
+    mode = SimpleNamespace(allows=lambda user_id: user_id == 1, **handlers)
     client.register_bot(cast(Any, mode))
     dispatch = native.add_event_handler.call_args_list[0].args[0]
     message = native_message()

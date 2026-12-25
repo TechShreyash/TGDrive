@@ -182,7 +182,7 @@ metrics, not deployment performance.
 
 ## Configure your drive
 
-Choose playback preloading, file split size, bot uploads and timezone in
+Choose playback preloading, file split size, bot imports and timezone in
 **Configuration**. Resource budgets are automatic and appear under
 **Performance → Tuning → Automatic tuning**. [Settings and defaults](configuration.md)
 
@@ -204,7 +204,7 @@ Configuration guide and Performance tuning cards. The rebuild was not started.
 ## Workflows beyond these recordings
 
 Use the written guides for [sharing](guides/share.md#share-and-revoke),
-[Telegram bot uploads](guides/import.md#upload-through-your-telegram-bot), Premium sign-in,
+[Telegram bot imports](guides/import.md#upload-through-your-telegram-bot), Premium sign-in,
 [multiple devices](guides/share.md#use-several-devices) and [recovery](backup-recovery.md).
 [Setup](setup.md) and [Operations](operations.md) cover installation and moving hosts.
 The media illustrates the interface; it does not certify provider throughput,

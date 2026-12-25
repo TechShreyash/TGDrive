@@ -159,7 +159,15 @@ export interface BotUploadSettings {
     available: boolean;
     enabled: boolean;
     encrypt: boolean;
+    avoid_temporary_copies: boolean;
+    /** Hidden from public demo visitors. */
+    allowed_users: AllowedUser[] | null;
+    allowed_users_saved: boolean;
     settings_url: string | null;
+}
+export interface AllowedUser {
+    id: number;
+    name: string | null;
 }
 function nodeParams(query: Partial<NodeQuery> & { auth?: string; q?: string }) {
     return new URLSearchParams(
@@ -347,15 +355,30 @@ export const api = {
         request<BotUploadSettings>("/api/v1/settings/bot-mode", undefined, {
             signal,
         }),
-    saveBotUploadSettings: (folder_path: string | null, encrypt?: boolean) =>
+    saveBotUploadSettings: (
+        change: Partial<
+            Pick<
+                BotUploadSettings,
+                "folder_path" | "encrypt" | "avoid_temporary_copies"
+            >
+        >,
+    ) =>
         request<BotUploadSettings>(
             "/api/v1/settings/bot-mode",
-            {
-                folder_path,
-                site_url: window.location.origin,
-                ...(encrypt === undefined ? {} : { encrypt }),
-            },
+            { ...change, site_url: window.location.origin },
             { method: "PATCH" },
+        ),
+    saveAllowedUser: ({ id, name }: AllowedUser) =>
+        request<BotUploadSettings>(
+            `/api/v1/settings/bot-mode/allowed-users/${id}`,
+            { name },
+            { method: "PUT" },
+        ),
+    removeAllowedUser: (id: number) =>
+        request<BotUploadSettings>(
+            `/api/v1/settings/bot-mode/allowed-users/${id}`,
+            undefined,
+            { method: "DELETE" },
         ),
     markedPage: (
         view: MarkedView,
