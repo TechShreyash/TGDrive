@@ -133,6 +133,16 @@ def test_portable_catalog_rejects_bad_schema_and_corrupt_records():
 
     with pytest.raises(ValidationError):
         PortableCatalog.validate_share_record({"id": "s1"})
+    share = _sample_payload()["shares"][0]
+    for kind in ("share", "download"):
+        assert (
+            PortableCatalog.validate_share_record({**share, "kind": kind})["kind"]
+            == kind
+        )
+    assert "kind" not in PortableCatalog.validate_share_record(share)
+    for kind in ("upload", None, 1):
+        with pytest.raises(ValidationError):
+            PortableCatalog.validate_share_record({**share, "kind": kind})
     with pytest.raises(ValidationError):
         PortableCatalog.validate_deletion_record({"id": "d1"})
     with pytest.raises(ValidationError):

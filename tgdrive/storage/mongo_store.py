@@ -531,6 +531,7 @@ class MongoStore:
         label="",
         replace_existing=False,
         password_hash=None,
+        kind="share",
     ):
         return self._shares.create_share(
             path,
@@ -539,6 +540,7 @@ class MongoStore:
             label=label,
             replace_existing=replace_existing,
             password_hash=password_hash,
+            kind=kind,
         )
 
     def list_shares(self, path=None, *, include_expired=False, token_factory=None):

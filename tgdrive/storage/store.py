@@ -7,7 +7,7 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from tgdrive.core.errors import (
     DuplicateNameError,
@@ -50,6 +50,17 @@ def _validate_timestamp(value: object) -> str:
     if parsed.tzinfo is None:
         raise ValidationError("upload_date must include a timezone")
     return parsed.astimezone(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+ShareKind = Literal["share", "download"]
+
+
+def _share_kind(value: object) -> ShareKind:
+    if value == "share":
+        return "share"
+    if value == "download":
+        return "download"
+    raise ValidationError("Invalid link kind")
 
 
 def _share_label(value: object) -> str:

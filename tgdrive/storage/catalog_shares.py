@@ -27,10 +27,36 @@ from tgdrive.storage.catalog_common import (
 )
 from tgdrive.storage.catalog_session import CatalogSession
 from tgdrive.storage.portable_catalog import validate_share_password_hash
-from tgdrive.storage.store import _SHARE_UNSET, _share_label, _validate_timestamp
+from tgdrive.storage.store import (
+    _SHARE_UNSET,
+    ShareKind,
+    _share_kind,
+    _share_label,
+    _validate_timestamp,
+)
 
 EXPIRED_SHARE_RETENTION = timedelta(days=30)
 SHARE_OPEN_RETRY_WINDOW = timedelta(days=1)
+DOWNLOAD_LINK_IS_OPEN = (
+    "Download Links cannot have a password. Create a Share Link instead."
+)
+
+
+def share_kind(row: dict[str, Any], node: dict[str, Any]) -> ShareKind:
+    """Whether a link is a Share Link or a Download Link.
+
+    Links saved before the kind was recorded are told apart by the label, item
+    and password they had then. ``update_share`` records the answer before any
+    of those can change.
+    """
+    if "kind" in row:
+        return _share_kind(row["kind"])
+    older_download_link = (
+        row.get("label") == "Download link"
+        and node["kind"] == "file"
+        and not row.get("password_hash")
+    )
+    return "download" if older_download_link else "share"
 
 
 class ShareDenied(PermissionError):
@@ -126,6 +152,7 @@ class CatalogShareDomain:
         label: str = "",
         replace_existing: bool = False,
         password_hash: str | None = None,
+        kind: ShareKind = "share",
     ) -> str:
         expiry = (
             self.default_share_expiry()
@@ -135,14 +162,19 @@ class CatalogShareDomain:
             else None
         )
         label = _share_label(label)
+        kind = _share_kind(kind)
         if password_hash is not None:
             validate_share_password_hash(password_hash)
+            if kind == "download":
+                raise ValidationError(DOWNLOAD_LINK_IS_OPEN)
         created = _store_mod._utc_now()
         if expiry is not None and expiry <= created:
             raise ValidationError("Share expiry must be in the future")
         with self._session.transaction(write=True):
             node, _, chain = self._graph.resolve(path)
             ensure_visible(chain)
+            if kind == "download" and node["kind"] != "file":
+                raise ValidationError("Download Links are for files only.")
             self._graph.ensure_demo_mutable(chain, descendants=True)
             self._graph.ensure_mutable(chain)
             if replace_existing:
@@ -156,6 +188,7 @@ class CatalogShareDomain:
             row: dict[str, Any] = {
                 "_id": identity,
                 "id": identity,
+                "kind": kind,
                 "node_id": node["_id"],
                 "token_hash": hashlib.sha256(token.encode()).hexdigest(),
                 "created_at": created,
@@ -243,6 +276,7 @@ class CatalogShareDomain:
         node, path = chain[-1], chain_path(chain)
         return {
             "name": node["name"],
+            "kind": share_kind(row, node),
             "type": node["kind"],
             "size": node.get("size"),
             "folder_path": path.rsplit("/", 1)[0] or "/",
@@ -286,7 +320,10 @@ class CatalogShareDomain:
             self._graph.ensure_mutable(chain)
             if label is expiry is password_hash is _SHARE_UNSET:
                 return
-            change: dict[str, Any] = {}
+            kind = share_kind(row, chain[-1])
+            if kind == "download" and password_hash not in (_SHARE_UNSET, None):
+                raise ValidationError(DOWNLOAD_LINK_IS_OPEN)
+            change: dict[str, Any] = {"kind": kind}
             unset: dict[str, Any] = {}
             if expiry is not _SHARE_UNSET:
                 change["expires_at"] = expiry
@@ -304,7 +341,7 @@ class CatalogShareDomain:
                     unset["password_hash"] = ""  # nosec B105 - MongoDB unset placeholder
                 else:
                     change["password_hash"] = password_hash
-            update: dict[str, Any] = {"$set": change} if change else {}
+            update: dict[str, Any] = {"$set": change}
             if unset:
                 update["$unset"] = unset
             self._session.db.shares.update_one(

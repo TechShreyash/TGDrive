@@ -5,12 +5,12 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field, SecretStr, StrictBool
 
 from tgdrive.core.errors import NotDirectoryError, NotFoundError, TrashedItemError
 from tgdrive.core.errors import ValidationError as DriveValidationError
@@ -47,6 +47,14 @@ class ShareCreate(BaseModel):
     password: ArchivePassword | None = None
 
 
+class DownloadLinkCreate(BaseModel):
+    path: str = Field(min_length=1)
+    # Used only when a link is created. An omitted expiry means one day.
+    expires_in_days: int | None = Field(default=1, ge=1, le=3650)
+    expires_at: datetime | None = None
+    new: StrictBool = False
+
+
 class RevokeShare(BaseModel):
     path: str | None = Field(default=None, min_length=1)
     share_id: str | None = Field(
@@ -71,6 +79,14 @@ class ShareUnlock(BaseModel):
     auth: str = Field(min_length=1, max_length=512)
     password: ArchivePassword
     embedded: bool = False
+
+
+def chosen_expiry(payload: ShareCreate | DownloadLinkCreate) -> str | None:
+    if payload.expires_at:
+        return payload.expires_at.isoformat()
+    if payload.expires_in_days:
+        return (datetime.now(UTC) + timedelta(days=payload.expires_in_days)).isoformat()
+    return None
 
 
 def build_shares_router(context: WebContext) -> APIRouter:
@@ -249,6 +265,7 @@ def build_shares_router(context: WebContext) -> APIRouter:
             return {
                 "auth": token_factory(settings)(str(row["id"])),
                 "id": row["id"],
+                "kind": row["kind"],
                 "path": row["path"],
                 "type": row["type"],
                 "node_id": row["node_id"],
@@ -275,15 +292,7 @@ def build_shares_router(context: WebContext) -> APIRouter:
             if payload.password is not None
             else None
         )
-        expires = (
-            payload.expires_at.isoformat()
-            if payload.expires_at
-            else (
-                datetime.now(UTC) + timedelta(days=payload.expires_in_days)
-            ).isoformat()
-            if payload.expires_in_days
-            else None
-        )
+        expires = chosen_expiry(payload)
 
         def create() -> dict[str, object]:
             store = context.store(request)
@@ -356,42 +365,52 @@ def build_shares_router(context: WebContext) -> APIRouter:
             Depends(log_operation(SystemOperation.SHARE_CREATE), scope="function"),
         ],
     )
-    async def download_link(payload: RevokeShare, request: Request) -> Response:
+    async def download_link(payload: DownloadLinkCreate, request: Request) -> Response:
         def create_or_reuse() -> dict[str, object]:
             store = context.store(request)
+            factory = token_factory(settings)
             with store.metadata_batch():
-                if not payload.path:
-                    raise HTTPException(422, "An item path is required.")
                 path = store.resolve_id(payload.path.rstrip("/").rsplit("/", 1)[-1])
                 store.get_file(path)
-                rows = [
-                    row
-                    for row in store.list_shares(
-                        path, token_factory=token_factory(settings)
-                    )
-                    if row.get("label") == "Download link" and row["copyable"]
-                ]
+
+                def usable() -> list[dict[str, Any]]:
+                    return [
+                        row
+                        for row in store.list_shares(path, token_factory=factory)
+                        if row["kind"] == "download" and row["copyable"]
+                    ]
+
+                rows = [] if payload.new else usable()
                 if rows:
                     skip_operation_log(request)
-                    row = rows[0]
-                    token, expires = (
-                        token_factory(settings)(row["id"]),
-                        row["expires_at"],
+                    # Reuse the link that lasts longest; no expiry outlasts all.
+                    row = max(
+                        rows,
+                        key=lambda row: (
+                            row["expires_at"] is None,
+                            row["expires_at"] or "",
+                        ),
                     )
+                    token = factory(row["id"])
                 else:
-                    expires = (datetime.now(UTC) + timedelta(days=1)).isoformat()
                     token = store.create_share(
                         path,
-                        expires_at=expires,
-                        token_factory=token_factory(settings),
-                        label="Download link",
+                        expires_at=chosen_expiry(payload),
+                        token_factory=factory,
+                        kind="download",
                     )
+                    row = next(row for row in usable() if factory(row["id"]) == token)
             url = (
                 str(request.base_url).rstrip("/")
                 + "/file?"
                 + urlencode({"path": path, "auth": token, "download": "1"})
             )
-            return {"url": url, "expires_at": expires, "path": path}
+            return {
+                "id": row["id"],
+                "url": url,
+                "expires_at": row["expires_at"],
+                "path": path,
+            }
 
         return JSONResponse(
             await asyncio.to_thread(create_or_reuse),

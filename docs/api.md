@@ -558,13 +558,13 @@ types. Both use the same visibility rules as the listing. Pass the page's
 
 | Method and route | Access | Purpose | Notes and errors |
 | --- | --- | --- | --- |
-| `GET /api/v1/shares` | Owner | All links, active and expired | Reports `password_required`, `open_count`, and `opens_since`. Omits tokens and password hashes |
+| `GET /api/v1/shares` | Owner | All links, active and expired | Reports `kind` (`share` or `download`), `password_required`, `open_count`, and `opens_since`. Omits tokens and password hashes |
 | `POST /api/v1/shares` | Owner | `path`, optional `label`, `password`, `expires_in_days` (1–3650, default 7; `null` = never) or explicit `expires_at` | `201` with `auth` |
 | `POST /api/v1/shares/link` | Owner | Copy an existing link by `share_id` or `path` | `409` unrecoverable or ambiguous; `410` expired |
-| `PATCH /api/v1/shares` | Owner | `share_id` and any of `label`, `expires_at` (`null` = never), or `password` (`null` removes protection) | Update one link |
+| `PATCH /api/v1/shares` | Owner | `share_id` and any of `label`, `expires_at` (`null` = never), or `password` (`null` removes protection) | Update one link. A Download Link cannot have a password (`400`) |
 | `DELETE /api/v1/shares` | Owner | Revoke one link by `share_id`, or all direct links by `path` | |
-| `POST /api/v1/download-links` | Owner | `path`: attachment URL plus `expires_at` for a download manager | Reuses a copyable "Download link" share with its current expiry; only a new share defaults to one day |
-| `POST /api/getFileShareAuth`, `/api/getFolderShareAuth` | Owner | Older link-creation routes | |
+| `POST /api/v1/download-links` | Owner | Get a Download Link. `path`, optional `expires_in_days` (1–3650, default 1; `null` = never) or explicit `expires_at`, and `new` (default `false`) | `{id, url, expires_at, path}`. Files only. Reuses the active Download Link that lasts longest and ignores the expiry you sent, unless `new` is `true` |
+| `POST /api/getFileShareAuth`, `/api/getFolderShareAuth` | Owner | Older Share Link creation routes | |
 | `GET /api/v1/embed` | Share | File metadata for the embed viewer | Token required even with an owner cookie |
 | `POST /api/v1/shared/unlock` | Share | `auth`, `password`, optional `embedded` (defaults to false) | Sets an HTTP-only unlock cookie for up to eight hours. `403` invalid link or `SHARE_PASSWORD_INCORRECT`, `429` retry later |
 | `POST /api/v1/shared/opens` | Share | Records a displayed visit using `auth`, the displayed item `path` and a random 32-character lowercase hex `event_id` | `204` for a counted or previously seen event. Standard share scope and password checks apply. Retry IDs are retained for up to one day and excluded from backups |
