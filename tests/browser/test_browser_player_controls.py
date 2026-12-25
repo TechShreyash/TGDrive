@@ -1086,7 +1086,12 @@ def test_retry_tracks_delivery_stalls_and_bounds_decode_waits(server, desktop, n
     player = page.locator("movi-player")
     page.wait_for_function("()=>document.querySelector('movi-player')?.duration>4")
     player.evaluate("el=>el.pause()")
-    page.wait_for_function("()=>document.querySelector('movi-player').paused")
+    # Opening seeks to a preview picture; on a slow CPU it can finish later and
+    # end the synthetic wait below.
+    page.wait_for_function(
+        "()=>{const el=document.querySelector('movi-player');"
+        "return el.paused&&!el.seeking&&el.player.getState()==='paused'}"
+    )
     expect(page.locator(".advanced-player-host")).to_have_attribute(
         "aria-busy", "false"
     )

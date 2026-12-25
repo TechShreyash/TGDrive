@@ -134,7 +134,9 @@ def desktop(browser: Any, request: pytest.FixtureRequest):
     yield context, page
     if not page.is_closed():
         page.unroute_all(behavior="ignoreErrors")
-    context.tracing.stop(path=ARTIFACTS / f"{request.node.name}.zip")
+    # GitHub rejects the whole evidence upload if one name has a character like ":".
+    trace = re.sub(r"[^\w.\[\]-]+", "-", request.node.name)
+    context.tracing.stop(path=ARTIFACTS / f"{trace}.zip")
     context.close()
     assert errors == [], f"Uncaught browser errors: {errors}"
 
