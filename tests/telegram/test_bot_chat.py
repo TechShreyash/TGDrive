@@ -2,6 +2,8 @@
 
 import asyncio
 import re
+import time
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -54,13 +56,16 @@ async def running(tmp_path, *, encrypted=True):
         await dispose(manager)
 
 
-async def until(condition, message="chat did not reach the expected state"):
+async def until(
+    condition, message: str | Callable[[], str] = "chat did not reach the state"
+):
     try:
         async with asyncio.timeout(5):
             while not condition():  # noqa: ASYNC110 - bounded chat observation.
                 await asyncio.sleep(0.005)
     except TimeoutError:
-        raise AssertionError(message) from None
+        detail = message() if callable(message) else message
+        raise AssertionError(detail) from None
 
 
 def summaries(client, chat=1):
@@ -73,7 +78,7 @@ async def summary(client, chat=1, count=1):
             len(summaries(client, chat)) == count
             and len(client.chats.visible(chat)) == count
         ),
-        f"expected {count} summaries, got {client.chats.visible(chat)}",
+        lambda: f"expected {count} summaries, got {client.chats.visible(chat)}",
     )
     return summaries(client, chat)[-1]
 
@@ -613,3 +618,61 @@ async def test_chat_still_works_while_its_state_cannot_be_saved(tmp_path, monkey
         await until(lambda: client.chats.visible())
         release.set()
         assert "Saved ✓" in (await summary(client)).text
+
+
+async def test_stopping_right_after_a_progress_message_still_replaces_it(
+    tmp_path, monkeypatch
+):
+    mode, manager, client = await configured_intake(tmp_path)
+    backend = mode.folder_settings.runtime.mongo
+    write = backend.write
+
+    def slow(collection, *args, **kwargs):
+        if collection is backend.db.bot_chats:
+            time.sleep(0.1)
+        return write(collection, *args, **kwargs)
+
+    monkeypatch.setattr(backend, "write", slow)
+    replacement = None
+    try:
+        await mode.start()
+        hold_uploads(manager)
+        await mode._file(mode.client, client.source(1))
+        await until(lambda: client.chats.visible())
+        [progress] = client.chats.visible()
+        await mode.stop()
+        await manager.close()
+        manager.registry.close()
+        manager.registry = registry_for(tmp_path)
+        replacement = root_mode(
+            client=client,
+            settings=manager.settings,
+            store=manager.store,
+            transfers=manager,
+        )
+        await manager.recover()
+        await replacement.start()
+        assert (await summary(client)).id != progress.id
+    finally:
+        await manager.close()
+        if replacement is not None:
+            await replacement.stop()
+        await dispose(manager)
+
+
+async def test_stuck_chat_message_does_not_hold_up_shutdown(tmp_path, monkeypatch):
+    monkeypatch.setattr(bot_chat, "STOP_SECONDS", 0.05, raising=False)
+    async with running(tmp_path) as (mode, manager, client):
+        sending = asyncio.Event()
+
+        async def stuck(*_args, **_kwargs):
+            sending.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(client, "send_chat", stuck)
+        hold_uploads(manager)
+        await mode._file(mode.client, client.source(1))
+        await asyncio.wait_for(sending.wait(), 5)
+        async with asyncio.timeout(2):
+            assert mode.chats is not None
+            await mode.chats.stop()

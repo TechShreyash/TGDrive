@@ -48,6 +48,7 @@ SLOW_AFTER_SECONDS = 60.0
 RATE_WINDOW_SECONDS = 30.0
 RATE_MIN_SECONDS = 8.0
 SEND_TIMEOUT_SECONDS = 60.0
+STOP_SECONDS = 5
 RETRY_SECONDS = 30.0
 MAX_FAILURES = 5
 # Telegram allows 4,096 UTF-16 units after parsing; markup only shortens that.
@@ -186,12 +187,18 @@ class ImportChats:
             self._worker = asyncio.create_task(self._run(), name="bot-chat")
 
     async def stop(self) -> None:
-        tasks = [chat.task for chat in self._chats.values()] + [self._worker]
+        if self._worker is not None:
+            self._worker.cancel()
+            await asyncio.gather(self._worker, return_exceptions=True)
+            self._worker = None
+        tasks = [chat.task for chat in self._chats.values()]
         running = [task for task in tasks if task is not None and not task.done()]
+        if running:
+            # A message Telegram accepted must be saved, or no restart can remove it.
+            _, running = await asyncio.wait(running, timeout=STOP_SECONDS)
         for task in running:
             task.cancel()
         await asyncio.gather(*running, return_exceptions=True)
-        self._worker = None
 
     def wake(self) -> None:
         """Note new, retried or finished imports without waiting for Telegram."""
