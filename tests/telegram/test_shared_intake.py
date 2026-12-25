@@ -188,8 +188,6 @@ async def test_known_copy_timeout_exposes_retry_after_cleanup(tmp_path, monkeypa
         assert row.as_dict()["phase"] == "bot_intake_timeout"
         assert row.as_dict()["error"] == "Telegram timed out. Try again."
         assert not row.bot_intake_review_required
-        text = source.status.edit_text.await_args_list[-1].args[0]
-        assert "Retry" in text
         release_cleanup.set()
         await asyncio.wait_for(cleaned.wait(), timeout=3)
         assert row.as_dict()["phase"] == "bot_intake_timeout"

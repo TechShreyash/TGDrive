@@ -89,9 +89,9 @@ async def test_website_change_applies_to_next_import_without_restart(bot_setup):
         BotUploadPreferences(folder_path=path, site_url="https://drive.example")
     )
     message = file_message()
-    await run_bot_import(bot, message)
+    record = await run_bot_import(bot, message)
     assert len(store.list_directory(path)) == 1
-    assert "Incoming" in message.status.edit_text.calls[-1][0][0]
+    assert record.context["bot_folder_label"] == "My Files / Incoming"
     link_message = FakeMessage(2, text="/set_folder")
     await bot._set_folder(bot.client, link_message)
     text, buttons = link_message.replies[-1]

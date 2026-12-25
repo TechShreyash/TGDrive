@@ -7,12 +7,17 @@
 ## Upload through your Telegram bot
 
 1. Send or forward a file in a private chat with your bot. Send photos **as files** to keep the original quality.
-2. Wait for **Saved ✓**. The reply shows the destination. Use **Open in TGDrive** when available.
+2. Follow the progress message. It covers everything you are importing, stays at the bottom of the chat, and adjusts when you send more files. Use **Open Transfers** for details of each file.
+3. Wait for the summary. It shows what was saved, the folder, and why any file failed. Use **Open in TGDrive** to open the folder.
+
+**Open Transfers** and **Open in TGDrive** appear when TGDrive knows your website address.
 
 The default destination is **My Files / TGDriveBotModeFiles**. To change it, go to **Settings → Transfer limits → Bot uploads → Change folder**. [Choose who can send files to your bot](../configuration.md#telegram-bot-access)
 
 - **Stop an import.** Reply to the message with **/cancel**, or choose **Cancel** in **Transfers**.
-- **Try again.** Use **Retry** while TGDrive is running if offered. After a restart, check **My Files** and send any missing attachments again.
+- **Try again.** Use **Retry** in **Transfers** while TGDrive is running if offered.
+- **After a restart.** The summary lists the files to send again. Check **My Files** first if it asks you to.
+- **While TGDrive is offline or reconnecting.** Files you send are not picked up later. Send them again when the bot responds.
 
 <a name="pooled-bot-imports-and-temporary-copies"></a>
 

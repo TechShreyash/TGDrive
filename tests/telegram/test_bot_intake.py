@@ -11,6 +11,7 @@ from telethon import types
 
 from tests.media.test_pooled_media import account
 from tests.media.test_telegram_cache import message
+from tests.support.bot_chats import ChatLog
 from tests.support.mongo_fixtures import register_test_backend
 from tests.telegram.test_bot_mode import (
     FakeLifecycleClient,
@@ -97,7 +98,19 @@ class IntakeClient(FakeLifecycleClient):
         self.downloads = []
         self.copies = []
         self.get_messages = AsyncMock(side_effect=self.lookup)
-        self.reply_to = AsyncMock()
+        self.chats = ChatLog()
+
+    async def send_chat(self, chat_id, text, *, buttons=None, silent=False):
+        return await self.chats.send(chat_id, text, buttons, silent)
+
+    async def edit_chat(self, chat_id, message_id, text, *, buttons=None):
+        await self.chats.edit(chat_id, message_id, text, buttons)
+
+    async def delete_messages(self, channel, message_id):
+        if channel > 0:
+            await self.chats.delete(channel, message_id)
+        else:
+            await super().delete_messages(channel, message_id)
 
     async def lookup(self, channel, *, message_ids):
         return self.sources.get((channel, message_ids))
@@ -108,16 +121,17 @@ class IntakeClient(FakeLifecycleClient):
         await asyncio.to_thread(Path(file_name).write_bytes, data)
         await progress(len(data), len(data))
 
-    def source(self, identity, size=80):
-        message = FakeMessage(1)
+    def source(self, identity, size=80, *, chat=1, name=None):
+        name = name or f"{identity}.bin"
+        message = FakeMessage(chat)
         message.id = identity
-        message.document = SimpleNamespace(file_name=f"{identity}.bin", file_size=size)
+        message.document = SimpleNamespace(file_name=name, file_size=size)
         message.native = SimpleNamespace(
-            chat_id=1, document=SimpleNamespace(id=100 + identity)
+            chat_id=chat, document=SimpleNamespace(id=100 + identity)
         )
         copied = SimpleNamespace(
             id=1000 + identity,
-            document=SimpleNamespace(file_name=f"{identity}.bin", file_size=size),
+            document=SimpleNamespace(file_name=name, file_size=size),
         )
 
         async def copy(*args, **kwargs):
@@ -126,7 +140,7 @@ class IntakeClient(FakeLifecycleClient):
             return copied
 
         message.copy = copy
-        self.sources[(1, identity)] = message
+        self.sources[(chat, identity)] = message
         return message
 
 
@@ -237,11 +251,6 @@ async def test_live_entry_serializes_full_pipeline_and_keeps_only_active_claim(
         assert staging_usage(manager)[0] <= 80
         assert client.downloads == ([1] if encrypted else [])
         assert client.copies == []
-        if encrypted:
-            assert any(
-                "Receiving" in call.args[0]
-                for call in first.status.edit_text.await_args_list
-            )
         release.set()
         await settled(mode.intake)
         assert client.downloads == ([1, 2] if encrypted else [])
@@ -472,22 +481,7 @@ async def test_bot_timeout_fails_with_manual_retry_message(tmp_path, during):
         assert not record.context.get("restart_retryable")
         assert not Path(record.context["local_path"]).exists()
         assert record.phase == "bot_intake_timeout"
-        feedback = (
-            "<b>Upload failed</b>\nTelegram timed out. Try again.\n"
-            "Open Transfers in TGDrive and choose Retry on this import."
-        )
-        # The import settles just before the bot sends its feedback.
-        sent = client.reply_to if during == "source lookup" else source.status.edit_text
-        async with asyncio.timeout(5):
-            while not sent.await_args_list:  # noqa: ASYNC110 - bounded observation.
-                await asyncio.sleep(0.01)
-        if during == "source lookup":
-            client.reply_to.assert_awaited_once_with(
-                1, source.id, feedback, parse_mode="html"
-            )
-        else:
-            assert source.status.edit_text.await_args_list[-1].args[0] == feedback
-            client.reply_to.assert_not_awaited()
+        assert source.replies == []
 
         await manager.close()
         await mode.stop()
@@ -514,11 +508,11 @@ async def test_bot_timeout_fails_with_manual_retry_message(tmp_path, during):
         await dispose(manager)
 
 
-async def test_bot_lookup_timeout_is_saved_even_if_telegram_reply_fails(tmp_path):
+async def test_bot_lookup_timeout_is_saved_even_if_the_chat_is_unavailable(tmp_path):
     mode, manager, client = await configured_intake(tmp_path)
     source = client.source(1)
     client.get_messages = AsyncMock(side_effect=TimeoutError("lookup timed out"))
-    client.reply_to.side_effect = TimeoutError("reply timed out")
+    client.send_chat = AsyncMock(side_effect=TimeoutError("chat timed out"))
     try:
         await mode._file(mode.client, source)
         await mode.start()
@@ -528,7 +522,6 @@ async def test_bot_lookup_timeout_is_saved_even_if_telegram_reply_fails(tmp_path
         assert row.error == "Telegram timed out. Try again."
         assert row.task is not None
         await row.task
-        client.reply_to.assert_awaited_once()
     finally:
         await manager.close()
         await mode.stop()
@@ -666,8 +659,6 @@ async def test_storage_wait_resumes_or_cancels_without_leaking_claim(tmp_path, c
     try:
         await mode._file(mode.client, source)
         record = manager.registry.list()[0]
-        assert "Folder · <code>My Files</code>" in source.replies[0][0]
-        assert "Encryption · On" in source.replies[0][0]
         manager.settings.staging_budget_bytes = 40
         await mode.start()
         async with asyncio.timeout(2):
@@ -676,10 +667,6 @@ async def test_storage_wait_resumes_or_cancels_without_leaking_claim(tmp_path, c
         assert record.status is TransferStatus.QUEUED
         assert client.downloads == []
         assert staging_usage(manager) == (0, 0)
-        assert any(
-            "Waiting for temporary storage" in call.args[0]
-            for call in source.status.edit_text.await_args_list
-        )
         if cancel:
             await manager.cancel_job(record.id)
         else:

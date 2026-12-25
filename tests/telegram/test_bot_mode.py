@@ -211,12 +211,7 @@ async def run_bot_import(
         try:
             path, label = await mode.folder_settings.destination()
         except SettingsProblem as error:
-            await mode._feedback(
-                message,
-                None,
-                f"<b>Upload paused</b>\n{error}\n"
-                "Open TGDrive to resolve this before resending.",
-            )
+            await mode._reply(message, f"<b>Import not queued</b>\n{error}")
             if getattr(mode.transfers, "_stub_users", None) is not None:
                 mode.transfers._stub_users -= 1
                 if mode.transfers._stub_users == 0:
@@ -268,7 +263,8 @@ async def run_bot_import(
     )
     try:
         await mode._execute_file(mode.client, message, record)
-    except _ImportFailed:
+    except _ImportFailed as error:
+        record.error = str(error)  # The transfer registry saves this reason.
         if expect_failure:
             raise
     finally:
@@ -298,13 +294,14 @@ async def test_photo_upload_gets_fallback_name_and_metadata(tmp_path: Path) -> N
     )
     message = FakeMessage(1, copied=copied)
 
-    await run_bot_import(mode, message)
+    record = await run_bot_import(mode, message)
 
     item = next(iter(store.list_directory("/").values()))
     assert item["name"].startswith("photo-")
     assert item["name"].endswith("-55.jpg")
-    assert message.replies[0][0].startswith("<b>Saving")
-    assert message.status.edit_text.calls[-1][0][0].startswith("<b>Saved ✓</b>")
+    assert record.status.value == "completed"
+    assert record.context["name"] == item["name"]
+    assert message.replies == []
     assert client.deleted == []
 
 
@@ -326,11 +323,11 @@ async def test_bot_upload_preserves_copy_when_metadata_fails(
         raise RuntimeError("disk full")
 
     monkeypatch.setattr(store, "add_file", fail)
-    await run_bot_import(mode, message)
+    record = await run_bot_import(mode, message)
 
     assert client.deleted == []
     assert not store.list_directory("/")
-    assert "could not be confirmed" in message.status.edit_text.calls[-1][0][0]
+    assert "could not be confirmed" in record.error
 
 
 @pytest.mark.asyncio
@@ -458,32 +455,17 @@ def bot(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_success_feedback_names_actual_file_when_a_duplicate_is_renamed(bot):
+async def test_import_record_names_actual_file_when_a_duplicate_is_renamed(bot):
     bot.store.add_file("/", "report.txt", 12, 3)
     copied = SimpleNamespace(
         id=59, document=SimpleNamespace(file_name="report.txt", file_size=3)
     )
     message = FakeMessage(1, copied=copied)
-    await run_bot_import(bot, message)
+    record = await run_bot_import(bot, message)
     names = {item["name"] for item in bot.store.list_directory("/").values()}
     actual = next(name for name in names if name != "report.txt")
-    assert actual in message.status.edit_text.calls[-1][0][0]
+    assert record.context["name"] == actual
     assert bot.active_imports == 0
-
-
-@pytest.mark.asyncio
-async def test_failed_success_message_edit_does_not_roll_back_committed_upload(bot):
-    copied = SimpleNamespace(id=60, photo=SimpleNamespace(file_size=3))
-    message = FakeMessage(1, copied=copied)
-
-    async def fail(*args, **kwargs):
-        raise RuntimeError("message cannot be edited")
-
-    message.status.edit_text = fail
-    await run_bot_import(bot, message)
-    assert len(bot.store.list_directory("/")) == 1
-    assert not bot.client.deleted
-    assert message.replies[-1][0].startswith("<b>Saved ✓</b>")
 
 
 @pytest.mark.asyncio
@@ -494,10 +476,9 @@ async def test_paused_upload_explains_how_to_resume_without_copying(bot):
         raise SettingsProblem("Connection restart required")
 
     bot.before_write = guard
-    message = FakeMessage(1)
-    await run_bot_import(bot, message)
-    assert "Connection restart required" in message.replies[-1][0]
-    assert "Open TGDrive" in message.replies[-1][0]
+    record = await run_bot_import(bot, FakeMessage(1))
+    assert "Connection restart required" in record.error
+    assert "Open TGDrive" in record.error
     assert not bot.store.list_directory("/")
 
 
@@ -509,7 +490,7 @@ async def test_copy_failures_give_specific_recovery_instructions(bot, failure):
     from tgdrive.recovery.backup import BackupError
 
     errors = {
-        "flood": (FloodWaitError(request=None, capture=15), "Waiting for Telegram"),
+        "flood": (FloodWaitError(request=None, capture=15), "requested a pause"),
         "protected": (ChatForwardsRestrictedError(request=None), "new attachment"),
         "backup": (BackupError("synthetic backup failure"), "Storage and Backups"),
     }
@@ -523,13 +504,9 @@ async def test_copy_failures_give_specific_recovery_instructions(bot, failure):
         bot.before_write = fail
     else:
         message.copy = fail
-    await run_bot_import(bot, message)
-    feedback = (
-        message.replies[-1][0]
-        if failure == "backup"
-        else message.status.edit_text.calls[-1][0][0]
-    )
-    assert expected in feedback
+    record = await run_bot_import(bot, message)
+    assert expected in record.error
+    assert message.replies == []
     assert not bot.store.list_directory("/")
     assert bot.active_imports == 0
 
@@ -543,10 +520,9 @@ async def test_uncertain_rollback_asks_user_to_check_drive_before_resending(bot)
 
     bot.before_delete = block_delete
     message = FakeMessage(1, copied=SimpleNamespace(id=61))  # No usable media.
-    await run_bot_import(bot, message)
-    feedback = message.status.edit_text.calls[-1][0][0]
-    assert "could not be confirmed" in feedback
-    assert "before resending" in feedback
+    record = await run_bot_import(bot, message)
+    assert "could not be confirmed" in record.error
+    assert "before sending the file again" in record.error
     assert not bot.client.deleted
 
 
@@ -580,10 +556,10 @@ async def test_bot_preserves_saved_media_after_lost_commit_acknowledgement(
         ),
     )
     try:
-        await run_bot_import(mode, message)
+        record = await run_bot_import(mode, message)
         assert mongo_backend.db.nodes.find_one({"message_id": 62}) is not None
         assert client.deleted == []
-        assert "could not be confirmed" in message.status.edit_text.calls[-1][0][0]
+        assert "could not be confirmed" in record.error
         assert mode.active_imports == 0
     finally:
         mode.close()
@@ -602,8 +578,8 @@ async def test_bot_repeated_file_forwards_and_same_message_replay(bot, same_mess
             ),
         )
         message.id = incoming_id
-        await run_bot_import(bot, message)
-        assert message.status.edit_text.calls[-1][0][0].startswith("<b>Saved ✓</b>")
+        record = await run_bot_import(bot, message)
+        assert record.status.value == "completed"
 
     names = {item["name"] for item in bot.store.list_directory("/").values()}
     assert names == (
@@ -639,9 +615,9 @@ async def test_bot_operation_identity_survives_token_rotation_and_bot_replacemen
     )
     try:
         replay = FakeMessage(1, copied=copied)
-        await run_bot_import(replacement, replay)
+        record = await run_bot_import(replacement, replay)
         assert len(bot.store.list_directory("/")) == (1 if same_account else 2)
-        assert replay.status.edit_text.calls[-1][0][0].startswith("<b>Saved ✓</b>")
+        assert record.status.value == "completed"
         assert cast(FakeBotClient, replacement.client).deleted == []
     finally:
         replacement.close()
@@ -667,72 +643,12 @@ async def test_bot_replay_preserves_saved_media_when_write_guard_pauses(bot):
             raise SettingsProblem("Connection restart required")
 
     bot.before_write = pause
-    await run_bot_import(bot, message)
+    record = await run_bot_import(bot, message)
 
     assert checks == 2
     assert len(bot.store.list_directory("/")) == 1
     assert bot.client.deleted == []
-    assert "could not be confirmed" in message.status.edit_text.calls[-1][0][0]
-
-
-class ProgressStatus:
-    def __init__(self, *, flood_once=False) -> None:
-        self.edits: list[tuple[str, Any]] = []
-        self.flood_once = flood_once
-        self.modes: list[str | None] = []
-
-    async def edit_text(
-        self,
-        text: str,
-        reply_markup: Any | None = None,
-        *,
-        parse_mode: str | None = None,
-    ) -> None:
-        if self.flood_once:
-            from telethon.errors import FloodWaitError
-
-            self.flood_once = False
-            raise FloodWaitError(request=None, capture=30)
-        self.edits.append((text, reply_markup))
-        self.modes.append(parse_mode)
-
-
-@pytest.mark.asyncio
-async def test_progress_edits_are_throttled_by_time_percent_and_flood_wait(bot):
-    now = 0.0
-    bot.clock = lambda: now
-    status = ProgressStatus(flood_once=True)
-    report = bot._reporter(status)
-    record = SimpleNamespace(
-        phase="downloading", current=0, total=100 * 1024**2, context={"name": "a.mkv"}
-    )
-
-    async def at(seconds, current, phase="downloading"):
-        nonlocal now
-        now = seconds
-        record.current, record.phase = current, phase
-        await report(record)
-
-    mib = 1024**2
-    await at(0, 0)  # FloodWait: wait 30 s before the next edit.
-    await at(10, 20 * mib)
-    assert status.edits == []
-    await at(31, 42 * mib)
-    assert status.edits[-1][0] == "<b>Receiving</b> · 42%\n42.0 MB / 100.0 MB"
-    await at(33, 60 * mib)  # Under the edit interval.
-    await at(40, 44 * mib)  # Under 5 percentage points.
-    assert len(status.edits) == 1
-    await at(41, 60 * mib)
-    await at(43, 10 * mib, "uploading")  # Under the edit interval.
-    await at(46, 10 * mib, "uploading")  # A new stage shows despite a lower %.
-    assert [
-        telegram_html.parse(text)[0].split(" ", 1)[0] for text, _ in status.edits
-    ] == [
-        "Receiving",
-        "Receiving",
-        "Saving",
-    ]
-    assert status.modes == ["html"] * 3
+    assert "could not be confirmed" in record.error
 
 
 class FakeTransfers:
@@ -788,43 +704,13 @@ def encrypted_bot(tmp_path, transfers, site_url=None):
 
 
 @pytest.mark.asyncio
-async def test_encrypted_import_reports_saved_file_with_open_button(tmp_path):
-    transfers = FakeTransfers()
-    mode, folder = encrypted_bot(tmp_path, transfers, "https://drive.example")
-    message = FakeMessage(1)
-    message.document = SimpleNamespace(file_name="movie.mkv", file_size=3 * 1024**2)
-    try:
-        await run_bot_import(mode, message)
-        assert message.replies[0] == (
-            "<b>Saving…</b>\nFolder · <code>My Files / Inbox</code>",
-            None,
-        )
-        assert message.reply_modes == ["html"]
-        text = message.status.edit_text.calls[-1][0][0]
-        buttons = message.status.edit_text.calls[-1][1]["reply_markup"]
-        assert text == (
-            "<b>Saved ✓</b>\n<code>movie.mkv</code>\n"
-            "3.0 MB · <code>My Files / Inbox</code>"
-        )
-        assert message.status.edit_text.calls[-1][1]["parse_mode"] == "html"
-        assert buttons[0][0].text == "Open in TGDrive"
-        assert (
-            buttons[0][0].type.url == f"https://drive.example/?path=%2F{folder['id']}"
-        )
-        assert transfers.calls == 1 and mode.active_imports == 0
-    finally:
-        mode.store.close()
-
-
-@pytest.mark.asyncio
-async def test_encrypted_import_failure_explains_where_to_retry(tmp_path):
+async def test_encrypted_import_failure_keeps_its_reason(tmp_path):
     mode, _ = encrypted_bot(tmp_path, FakeTransfers(fail="Telegram rejected it"))
     message = FakeMessage(1)
     message.document = SimpleNamespace(file_name="movie.mkv", file_size=3)
     try:
-        await run_bot_import(mode, message)
-        text = message.status.edit_text.calls[-1][0][0]
-        assert "Telegram rejected it" in text and "Transfers in TGDrive" in text
+        record = await run_bot_import(mode, message)
+        assert record.error == "Telegram rejected it"
     finally:
         mode.store.close()
 
@@ -903,31 +789,6 @@ async def test_bot_help_explains_mode_and_reply_cancellation(bot, encrypted):
     text = message.replies[-1][0]
     assert f"<b>Encryption</b> · {'On' if encrypted else 'Off'}" in text
     assert "/cancel" in text and "reply" in text.lower()
-
-
-@pytest.mark.asyncio
-async def test_bot_unknown_size_and_wait_changes_keep_progress_truthful(bot):
-    now = 0.0
-    bot.clock = lambda: now
-    status = ProgressStatus()
-    report = bot._reporter(status)
-    record = SimpleNamespace(
-        phase="downloading", current=512, total=0, context={"name": "unknown.bin"}
-    )
-    await report(record)
-    assert "512 B" in status.edits[-1][0] and "of 0" not in status.edits[-1][0]
-    now = 5
-    record.current = 1024
-    await report(record)
-    assert "1.0 KB" in status.edits[-1][0]
-    now = 10
-    record.phase = "queued"
-    await report(record)
-    now = 15
-    record.phase = "waiting_for_telegram"
-    await report(record)
-    assert "retrying automatically" in status.edits[-1][0].lower()
-    assert len(status.edits) == 4
 
 
 @pytest.mark.asyncio
@@ -1014,23 +875,7 @@ async def test_folder_copy_escapes_markup_in_all_folder_messages(
 
 
 @pytest.mark.asyncio
-async def test_saved_copy_escapes_actual_filename_and_folder(bot):
-    name = '<b>A & "notes"</b>.txt'
-    folder = "My Files / <i>Inbox & reports</i>"
-    message = FakeMessage(1)
-    await bot._saved(message, message.status, {"name": name, "size": 123}, "/", folder)
-    text = message.status.edit_text.calls[-1][0][0]
-    plain, entities = telegram_html.parse(text)
-    assert name in plain and folder in plain and "123 B" in plain
-    assert "<b>A" not in text and "<i>Inbox" not in text
-    assert not any(
-        type(entity).__name__ == "MessageEntityItalic" for entity in entities
-    )
-    assert message.status.edit_text.calls[-1][1]["parse_mode"] == "html"
-
-
-@pytest.mark.asyncio
-async def test_paused_copy_escapes_error_details_without_copying(bot):
+async def test_refused_file_escapes_error_details_without_copying(bot):
     detail = '<a href="https://unexpected.example">repair & retry</a>'
 
     def pause():
@@ -1039,34 +884,13 @@ async def test_paused_copy_escapes_error_details_without_copying(bot):
     bot.before_write = pause
     message = FakeMessage(1)
     message.copy = AsyncMock()
-    await run_bot_import(bot, message)
+    bot.intake = object()  # Refused before the queue is used.
+    await bot._file(bot.client, message)
     text = message.replies[-1][0]
     plain, entities = telegram_html.parse(text)
-    assert detail in plain and "Upload paused" in plain
+    assert detail in plain and "Import not queued" in plain
     assert not any(
         type(entity).__name__ == "MessageEntityTextUrl" for entity in entities
     )
     assert message.reply_modes == ["html"]
     message.copy.assert_not_awaited()
-
-
-@pytest.mark.parametrize(
-    "phase,label",
-    [
-        ("downloading", "Receiving"),
-        ("uploading", "Saving"),
-        ("finalizing", "Finalizing"),
-        ("verifying", "Verifying"),
-    ],
-)
-def test_progress_has_distinct_stage_bytes_and_no_repeated_filename(phase, label):
-    from tgdrive.telegram.bot_mode import _progress
-
-    record = SimpleNamespace(
-        phase=phase, current=42, total=100, context={"name": "private-file-name.txt"}
-    )
-    result = _progress(record)
-    assert result is not None
-    text, percent = result
-    assert telegram_html.parse(text)[0] == f"{label} · 42%\n42 B / 100 B"
-    assert percent == 42 and "private-file-name" not in text

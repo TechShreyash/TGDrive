@@ -76,7 +76,7 @@ modules from their owning package; package initializers do not load services.
 | `core/` | Configuration, lifecycle (`DriveAdmission`), concurrency (`SingleFlight`, `ResizableSemaphore`, `owned_worker`), security, errors and deployment policy |
 | `web/` | Application factory, route admission (`admission.py`), HTTP routes (`api_v1.py`, `reader_progress.py`, `transfer_api.py`, `media_streaming.py`, `thumbnail_api.py`, `file_requests.py`), schemas, guards and share links |
 | `storage/` | Catalog facade (`mongo_store.py`), fenced `CatalogSession`, `PortableCatalog`, schema/domain collaborators (`catalog_*.py`), `reader_progress.py` and file-part records |
-| `telegram/` | Client pools, origin admission (`origin_admission.py`), channel state, account identity and bot commands/mode |
+| `telegram/` | Client pools, origin admission (`origin_admission.py`), channel state, account identity, bot commands/mode and best-effort chat progress (`bot_chat.py`) |
 | `transfers/` | Typed lifecycles (`lifecycle.py`), `TransferHistoryStore`, concurrent `WorkspaceChildRunner`, durable jobs, upload receipts, staging, split uploads and URL/torrent/archive imports |
 | `media/` | `TelegramMediaPort` (`port.py`), `BlockCache`, 1..N range delivery, shared cache, scheduling, previews, readers and thumbnails |
 | `settings/` | Managed preferences, `ConnectionVerifier` connection management and Premium login |
@@ -497,6 +497,16 @@ Pressure shrinks new admission immediately without cancelling running work.
 Upload receipt and publication, URL and torrent downloads, preloads and
 bot pipelines share this admission. Per-operation limits and staging
 reservations still apply. Waiting bot jobs reserve staging only at admission.
+
+Chat feedback never runs inside an import. `ImportChats` reads the saved import
+records and gives each chat one progress message, then one summary. Its Telegram
+calls, rate limits and retries are separate for each chat, so a refused or slow
+message cannot change an import's state, timing or account cooldown. Receiving
+and uploading each count for half of an encrypted import; the shown size is
+derived from the same value. The current message ID, batch start and archived
+counts are kept in the `bot_chats` collection, which backups leave out. After a
+restart, the settled records and that state produce the summary of files to send
+again.
 
 With multiple healthy storage accounts, an encrypted import can use a tagged
 temporary plaintext copy in the existing private storage channel. TGDrive

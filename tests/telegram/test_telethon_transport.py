@@ -468,3 +468,25 @@ async def test_large_download_offset_is_not_truncated_to_32_bits() -> None:
     assert chunks == [b"tail"]
     assert native.iter_download.call_args.kwargs["offset"] == 4 * 1024**3
     assert stream.closed
+
+
+@pytest.mark.asyncio
+async def test_bot_chat_messages_are_html_without_previews_and_control_sound():
+    native = SimpleNamespace(
+        send_message=AsyncMock(return_value=SimpleNamespace(id=41)),
+        edit_message=AsyncMock(),
+    )
+    client = transport_client(native)
+    assert await client.send_chat(7, "<b>Hi</b>", buttons="open", silent=True) == 41
+    native.send_message.assert_awaited_once_with(
+        7,
+        "<b>Hi</b>",
+        buttons="open",
+        parse_mode="html",
+        silent=True,
+        link_preview=False,
+    )
+    await client.edit_chat(7, 41, "<b>Bye</b>")
+    native.edit_message.assert_awaited_once_with(
+        7, 41, "<b>Bye</b>", buttons=None, parse_mode="html", link_preview=False
+    )

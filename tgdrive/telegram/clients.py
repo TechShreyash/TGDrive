@@ -562,11 +562,29 @@ class Client:
             with suppress(Exception):
                 await asyncio.to_thread(cache.defer, self.name, deadline)
 
-    async def reply_to(
-        self, chat_id: int, message_id: int, text: str, *, parse_mode: str
+    async def send_chat(
+        self, chat_id: int, text: str, *, buttons: Any = None, silent: bool = False
+    ) -> int:
+        message: Any = await self.native.send_message(
+            chat_id,
+            text,
+            buttons=buttons,
+            parse_mode="html",
+            silent=silent,
+            link_preview=False,
+        )
+        return message.id
+
+    async def edit_chat(
+        self, chat_id: int, message_id: int, text: str, *, buttons: Any = None
     ) -> None:
-        await self.native.send_message(
-            chat_id, text, reply_to=message_id, parse_mode=parse_mode
+        await self.native.edit_message(
+            chat_id,
+            message_id,
+            text,
+            buttons=buttons,
+            parse_mode="html",
+            link_preview=False,
         )
 
     @overload

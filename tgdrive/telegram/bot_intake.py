@@ -48,6 +48,7 @@ class BotIntake:
         self._cleaner: asyncio.Task | None = None
         self._unsubscribe: Callable[[], None] | None = None
         self._cleaning: str | None = None
+        self.listener: Callable[[], None] = lambda: None
 
     def pending(self) -> list[TransferRecord]:
         return sorted(
@@ -76,6 +77,7 @@ class BotIntake:
     def wake(self) -> None:
         self._changed.set()
         self._cleanup_changed.set()
+        self.listener()
 
     def start(self) -> None:
         if self._worker is None or self._worker.done():
