@@ -614,6 +614,7 @@ async def test_one_flooding_part_does_not_hide_other_active_part_progress(tmp_pa
 
 async def test_fully_waiting_logical_upload_exposes_provider_retry_deadline(tmp_path):
     manager, ledger = await manager_for(tmp_path, flood=True)
+    ledger.flood_seconds = 1
     second = next(slot.client for slot in manager.pool._slots if slot.name == "bot-two")
     assert second is not None
     await manager.pool.mark_unhealthy(second)
@@ -622,7 +623,9 @@ async def test_fully_waiting_logical_upload_exposes_provider_retry_deadline(tmp_
     try:
         await asyncio.wait_for(ledger.flooded.wait(), 2)
         async with asyncio.timeout(2):
-            while record.phase != "retry_wait":  # noqa: ASYNC110 - observe committed state
+            while (  # noqa: ASYNC110 - observe committed state
+                record.phase != "retry_wait" or record.as_dict()["retry_at"] is None
+            ):
                 await asyncio.sleep(0.001)
         assert record.phase == "retry_wait"
         assert record.as_dict()["retry_at"] > time.time()
