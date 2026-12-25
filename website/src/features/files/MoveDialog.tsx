@@ -51,6 +51,7 @@ export default function MoveDialog({
     const [conflict, setConflict] = useState("keep_both");
     const [exposure, setExposure] = useState(false);
     const [allow, setAllow] = useState(false);
+    const [folderPending, setFolderPending] = useState(false);
     const parent = trail.at(-2);
     const atSource = sameParent && initialPath === path;
     const destinationCrumb = useRef<HTMLButtonElement>(null);
@@ -320,6 +321,7 @@ export default function MoveDialog({
                 <InlineNewFolder
                     parentPath={path}
                     disabled={busy || loading}
+                    onPendingChange={setFolderPending}
                     onCreated={(created) =>
                         selectDestination([
                             ...trail,
@@ -345,6 +347,11 @@ export default function MoveDialog({
                     }
                     onChange={(event) => setConflict(event.currentTarget.value)}
                 />
+            )}
+            {folderPending && (
+                <p className="move-folder-status muted" role="status">
+                    Create or cancel the new folder before moving.
+                </p>
             )}
             {!listingFailed && <ErrorNotice message={error} />}
             {exposure && (
@@ -382,7 +389,11 @@ export default function MoveDialog({
                     <button
                         className="primary-button"
                         disabled={
-                            busy || loading || atSource || (exposure && !allow)
+                            busy ||
+                            loading ||
+                            atSource ||
+                            folderPending ||
+                            (exposure && !allow)
                         }
                         onClick={() => void move()}
                     >

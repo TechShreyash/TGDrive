@@ -21,6 +21,34 @@ def test_move_starts_in_source_folder_and_can_navigate_to_root(server, desktop):
     expect(dialog.get_by_role("button", name="Move Here")).to_be_enabled()
 
 
+def test_move_waits_for_a_typed_folder_name_to_be_created_or_cancelled(server, desktop):
+    _, page = desktop
+    login(page, server.url)
+    page.get_by_role("button", name="資料", exact=True).dblclick()
+    page.get_by_label("Actions for résumé #1.txt", exact=True).click()
+    page.get_by_role("button", name="Move", exact=True).click()
+    dialog = page.get_by_role("dialog")
+    dialog.get_by_role("button", name="Up to My Files").click()
+    move = dialog.get_by_role("button", name="Move Here", exact=True)
+    hint = dialog.get_by_text("Create or cancel the new folder before moving.")
+    expect(move).to_be_enabled()
+    dialog.get_by_role("button", name="New Folder", exact=True).click()
+    expect(move).to_be_enabled()
+    dialog.get_by_label("New folder name", exact=True).fill("Invoices")
+    expect(move).to_be_disabled()
+    expect(hint).to_be_visible()
+    dialog.get_by_label("New folder name", exact=True).press("Escape")
+    expect(hint).to_have_count(0)
+    expect(move).to_be_enabled()
+    dialog.get_by_role("button", name="New Folder", exact=True).click()
+    dialog.get_by_label("New folder name", exact=True).fill("Invoices")
+    dialog.get_by_role("button", name="Create", exact=True).click()
+    crumbs = dialog.get_by_role("navigation", name="Destination breadcrumb")
+    expect(crumbs.get_by_role("button")).to_have_text(["My Files", "Invoices"])
+    expect(hint).to_have_count(0)
+    expect(move).to_be_enabled()
+
+
 def test_move_shows_canonical_path_from_all_views(server, desktop):
     _, page = desktop
     login(page, server.url)

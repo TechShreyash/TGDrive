@@ -45,10 +45,13 @@ export default function InlineNewFolder({
     parentPath,
     disabled = false,
     onCreated,
+    onPendingChange,
 }: {
     parentPath: string;
     disabled?: boolean;
     onCreated: (folder: CreatedFolder) => void;
+    /** Reports a typed name that has not been created yet. */
+    onPendingChange?: (pending: boolean) => void;
 }) {
     const [open, setOpen] = useState(false);
     const [name, setName] = useState("");
@@ -78,6 +81,13 @@ export default function InlineNewFolder({
             trigger.current?.focus();
         }
     }, [open]);
+
+    const pending = open && name.trim() !== "";
+    useEffect(() => {
+        if (!pending) return;
+        onPendingChange?.(true);
+        return () => onPendingChange?.(false);
+    }, [pending, onPendingChange]);
 
     const cancel = () => {
         if (creating) return;
