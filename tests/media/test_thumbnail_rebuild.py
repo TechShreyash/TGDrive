@@ -904,6 +904,34 @@ async def test_set_file_previews_updates_pointers_without_touching_original(rebu
     assert updated["size"] == 1000
 
 
+async def test_updating_one_preview_keeps_the_others(rebuild):
+    _, store, _ = rebuild
+    item = store.add_file("/", "movie.mp4", 30, 1000)
+    path = "/" + item["id"]
+
+    def pointer(message_id):
+        return {
+            "message_id": message_id,
+            "size": 200,
+            "sha256": f"{message_id:064x}",
+            "document_id": message_id * 10,
+            "nonce": f"{message_id:032x}",
+        }
+
+    thumbnail, poster = pointer(31), pointer(32)
+    store.set_file_previews(path, thumbnail=thumbnail)
+    store.set_file_previews(path, poster=poster)
+    store.set_file_previews(path, preview_failures={"storyboard": "source_limit"})
+    updated = store.get_file(path)
+    assert updated["thumbnail"] == thumbnail
+    assert updated["poster"] == poster
+    assert updated["preview_failures"] == {"storyboard": "source_limit"}
+    store.set_file_previews(path, preview_failures=None)
+    updated = store.get_file(path)
+    assert updated["thumbnail"] == thumbnail and updated["poster"] == poster
+    assert "preview_failures" not in updated
+
+
 async def test_pdf_256_mib_cap_and_video_64_mib_storyboard_cap(rebuild, monkeypatch):
     manager, store, _ = rebuild
     big_pdf = store.add_file("/", "huge.pdf", 40, module.PDF_BUDGET + 1)

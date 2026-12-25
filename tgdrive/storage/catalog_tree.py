@@ -358,7 +358,8 @@ class CatalogTreeDomain:
     ) -> dict[str, Any]:
         """Update sidecar preview pointers on a file without deleting old messages."""
         with self._session.transaction(write=True):
-            node, resolved_path, chain_nodes = self._graph.resolve(path)
+            # Light nodes omit preview pointers, which would read here as removed.
+            node, resolved_path, chain_nodes = self._graph.resolve(path, full=True)
             if node["kind"] != "file":
                 raise NotFileError("Preview pointers apply only to files")
             self._graph.ensure_mutable(chain_nodes)
