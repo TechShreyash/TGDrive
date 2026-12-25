@@ -16,7 +16,11 @@ from tgdrive.transfers.remote import (
     RemoteCancelled,
     RemoteTooLarge,
 )
-from tgdrive.transfers.staging import StorageUnavailable, reserve_staging
+from tgdrive.transfers.staging import (
+    StorageUnavailable,
+    check_staging,
+    reserve_staging,
+)
 from tgdrive.transfers.tasks import TransferRecord, TransferStatus
 
 if TYPE_CHECKING:
@@ -97,6 +101,11 @@ async def run_remote_pipeline(
         source_size = None
         mode = "full"
         background = getattr(getattr(manager, "pool", None), "background", None)
+        background_line = (
+            manager.remote.scheduler.background_line(background)
+            if background is not None
+            else None
+        )
         background_held = False
 
         def release_background() -> bool:
@@ -163,27 +172,31 @@ async def run_remote_pipeline(
                 written=written,
             )
 
-        def can_promote():
+        def can_promote() -> bool | None:
             nonlocal background_held
             if source_size is None:
                 return False
-            if (
-                background is not None
-                and not background_held
-                and not background.can_start()
-            ):
+            written = record.context.get("staging_written", 0)
+            unclaimed = record.context.get("staging_size", 0) < source_size
+            try:
+                if background_line is not None and not background_held:
+                    if unclaimed:
+                        # Only check: a job still waiting for a slot must not
+                        # hold storage that active imports could use.
+                        check_staging(
+                            manager.settings,
+                            manager,
+                            source_size,
+                            exclude=record.id,
+                            written=written,
+                        )
+                    if not background_line.take():
+                        return None
+                    background_held = True
+                if unclaimed:
+                    reserve_source(source_size, written)
+            except StorageUnavailable:
                 return False
-            if record.context.get("staging_size", 0) < source_size:
-                try:
-                    reserve_source(
-                        source_size, record.context.get("staging_written", 0)
-                    )
-                except StorageUnavailable:
-                    return False
-            if background is not None and not background_held:
-                if not background.try_acquire():
-                    return False
-                background_held = True
             return True
 
         async def progress(current: int, total: int | None) -> None:

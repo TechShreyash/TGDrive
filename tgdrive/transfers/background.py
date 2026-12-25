@@ -100,12 +100,8 @@ class BackgroundAdmission:
         self.active -= 1
         self._notify()
 
-    @asynccontextmanager
-    async def slot(self):
-        owner = (self, asyncio.current_task())
-        if _active_slot.get() == owner:
-            yield
-            return
+    async def acquire(self):
+        """Wait in arrival order for a slot. The caller releases it."""
         ticket = object()
         self._waiters.append(ticket)
         try:
@@ -116,6 +112,14 @@ class BackgroundAdmission:
         finally:
             self._waiters.remove(ticket)
             self._notify()
+
+    @asynccontextmanager
+    async def slot(self):
+        owner = (self, asyncio.current_task())
+        if _active_slot.get() == owner:
+            yield
+            return
+        await self.acquire()
         try:
             with _active_slot.set(owner):
                 yield
@@ -135,3 +139,41 @@ class BackgroundAdmission:
             "waiting": len(self._waiters),
             "pending_previews": self.pending_previews,
         }
+
+
+class BackgroundLine:
+    """Places in the background line for jobs that choose among themselves."""
+
+    def __init__(self, background: BackgroundAdmission, offer):
+        self.background = background
+        self._offer = offer
+        self._free = 0
+        self._places: list[asyncio.Task[None]] = []
+
+    def take(self):
+        """Use a slot this line was given, or any that is free right now."""
+        if self._free:
+            self._free -= 1
+            return True
+        return self.background.try_acquire()
+
+    def resize(self, places):
+        """Hold one place per waiting job, giving up the newest places first."""
+        while len(self._places) > places:
+            self._places.pop().cancel()
+        while len(self._places) < places:
+            self._places.append(asyncio.create_task(self._wait()))
+
+    async def _wait(self):
+        place = asyncio.current_task()
+        await self.background.acquire()
+        assert place is not None
+        self._places.remove(place)
+        self._free += 1
+        try:
+            await self._offer()
+        finally:
+            # Nobody could use it, for example because storage is full.
+            if self._free:
+                self._free -= 1
+                self.background.release()

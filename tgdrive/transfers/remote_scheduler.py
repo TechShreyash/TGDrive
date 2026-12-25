@@ -9,6 +9,8 @@ from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 
+from tgdrive.transfers.background import BackgroundAdmission, BackgroundLine
+
 WARM_BYTES_PER_SECOND = 64 * 1024
 WARM_READ_SIZE = 16 * 1024
 WARM_STAGING_WINDOW = 32 * 1024 * 1024
@@ -17,7 +19,8 @@ EXTRA_SOURCE_CONNECTIONS = 8
 
 @dataclass(eq=False, slots=True)
 class DownloadTicket:
-    can_promote: Callable[[], bool]
+    # None means the job is ready but needs a background slot.
+    can_promote: Callable[[], bool | None]
     changed: Callable[[str], Awaitable[None] | None]
     full_speed: bool = False
     next_read: float = 0
@@ -51,6 +54,12 @@ class URLDownloadScheduler:
         if type(full_speed_limit) is not int or full_speed_limit < 1:
             raise ValueError("URL download concurrency must be at least 1")
         self.full_speed_limit = full_speed_limit
+        self._line: BackgroundLine | None = None
+
+    def background_line(self, background: BackgroundAdmission) -> BackgroundLine:
+        if self._line is None or self._line.background is not background:
+            self._line = BackgroundLine(background, self.refresh)
+        return self._line
 
     async def configure(self, limit: int) -> None:
         if type(limit) is not int or limit < 1:
@@ -62,8 +71,9 @@ class URLDownloadScheduler:
     async def refresh(self) -> None:
         async with self._refresh_lock:
             running = sum(ticket.full_speed for ticket in self._tickets)
+            waiting = 0
             for ticket in self._tickets:
-                if running >= self.full_speed_limit:
+                if running + waiting >= self.full_speed_limit:
                     break
                 if ticket.full_speed or ticket.error is not None:
                     continue
@@ -73,11 +83,15 @@ class URLDownloadScheduler:
                     ticket.error = error
                     ticket.promoted.set()
                     continue
-                if ready:
+                if ready is None:
+                    waiting += 1
+                elif ready:
                     ticket.full_speed = True
                     ticket.promoted.set()
                     await ticket.notify("full")
                     running += 1
+            if self._line is not None:
+                self._line.resize(waiting)
 
     def _notify(self) -> None:
         previous, self._changed = self._changed, asyncio.Event()

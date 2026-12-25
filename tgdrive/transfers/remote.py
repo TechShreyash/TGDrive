@@ -418,7 +418,7 @@ class RemoteClient:
         progress: ProgressCallback | None = None,
         max_bytes: int | None = None,
         single_threaded: bool = False,
-        can_promote: Callable[[], bool] | None = None,
+        can_promote: Callable[[], bool | None] | None = None,
         mode_changed: Callable[[str], Awaitable[None] | None] | None = None,
         retry: RetryCallback | None = None,
         retry_not_before: float = 0,

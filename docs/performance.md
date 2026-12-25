@@ -369,10 +369,11 @@ Neither mode can exceed the source, route or server capacity.
 
 Full-speed URL downloads use the live **Concurrent transfers** limit
 (`max_concurrent_transfers`, `1–8`, default **2**, seeded from
-`MAX_CONCURRENT_TRANSFERS`) in **Settings → Performance**; it updates without
+`MAX_CONCURRENT_TRANSFERS`) in **Settings → Transfer limits**; it updates without
 restarting while `BackgroundAdmission` pressure scaling stays active.
 This limit covers source retrieval; Telegram upload has its own
-scheduling. Eligible waiting jobs are promoted in arrival order. A job that cannot
+scheduling. Eligible waiting jobs are promoted in arrival order and take turns with
+uploads and torrents for background slots. A job that cannot
 reserve its full staging requirement stays slow while another eligible job can run.
 
 Waiting sources use one stream paced at **64 KiB/s** each, shown as **Queued ·

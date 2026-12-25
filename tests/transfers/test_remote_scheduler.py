@@ -1,7 +1,7 @@
 """Offline admission and pacing checks; no network timing benchmarks."""
 
 import asyncio
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, asynccontextmanager
 
 import pytest
 
@@ -201,10 +201,9 @@ async def test_warm_url_connections_open_while_background_admission_is_full(
                 destination="/",
                 filename=name,
             )
+            # Each warm connection must open immediately even though limit == 1.
+            await asyncio.wait_for(got_request[name].wait(), 3)
 
-        # Both warm connections must open immediately even though limit == 1.
-        await asyncio.wait_for(got_request["two.bin"].wait(), 3)
-        await asyncio.wait_for(got_request["three.bin"].wait(), 3)
         await wait_until(
             lambda: (
                 records["two.bin"].current >= chunk
@@ -254,3 +253,118 @@ async def test_warm_url_connections_open_while_background_admission_is_full(
         await pool.stop()
         store.close()
         await runner.cleanup()
+
+
+async def test_job_in_line_for_a_background_slot_keeps_its_full_speed_turn():
+    scheduler = URLDownloadScheduler(1)
+    asked = []
+
+    async with (
+        scheduler.admit(wait, lambda: asked.append("first")) as first,
+        scheduler.admit(wait, lambda: asked.append("second") or True) as second,
+    ):
+        await scheduler.refresh()
+        assert set(asked) == {"first"}
+        assert not first.full_speed and not second.full_speed
+
+
+@asynccontextmanager
+async def held_url_imports(tmp_path, names):
+    """Start URL imports that stay open, with one background slot already taken."""
+    from aiohttp import web
+
+    from tests.transfers.test_transfers import make_manager
+    from tgdrive.transfers.background import BackgroundAdmission
+    from tgdrive.transfers.remote import RemoteClient
+
+    finish = asyncio.Event()
+
+    async def handle(request):
+        response = web.StreamResponse(headers={"Content-Length": "2"})
+        await response.prepare(request)
+        await response.write(b"a")
+        await finish.wait()
+        await response.write(b"b")
+        return response
+
+    app = web.Application()
+    app.router.add_get("/{name}", handle)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    await web.TCPSite(runner, "127.0.0.1", 0).start()
+    port = runner.addresses[0][1]
+    manager, store, _transport, pool = await make_manager(tmp_path, max_size=1024)
+    admission = pool.background = BackgroundAdmission()
+    manager.remote = RemoteClient(allow_private=True, download_concurrency=len(names))
+    await admission.acquire()
+    records = []
+    try:
+        for name in names:
+            record = await manager.start_remote(
+                url=f"http://127.0.0.1:{port}/{name}", destination="/", filename=name
+            )
+            records.append(record)
+            waiting = len(records)
+            await until(
+                lambda waiting=waiting: admission.snapshot()["waiting"] == waiting
+            )
+        yield manager, admission, records
+        finish.set()
+        async with asyncio.timeout(5):
+            await asyncio.gather(*(record.task for record in records))
+        assert admission.active == 0
+        assert admission.snapshot()["waiting"] == 0
+    finally:
+        finish.set()
+        for record in records:
+            record.cancel_event.set()
+        await manager.close()
+        await pool.stop()
+        store.close()
+        await runner.cleanup()
+
+
+async def until(ready):
+    async with asyncio.timeout(5):
+        while not ready():  # noqa: ASYNC110 - observe committed state
+            await asyncio.sleep(0.001)
+
+
+async def test_url_import_takes_its_turn_between_other_background_jobs(tmp_path):
+    async with held_url_imports(tmp_path, ["one.bin"]) as (_manager, admission, [url]):
+        later = asyncio.create_task(admission.acquire())
+        await asyncio.sleep(0)
+        assert url.context["download_mode"] == "warm"
+
+        admission.release()
+        await until(lambda: url.context["download_mode"] == "full")
+        assert not later.done()
+        assert admission.active == 1
+
+        admission.target = 2
+        admission._notify()
+        await asyncio.wait_for(later, 1)
+        admission.release()
+
+
+async def test_lowered_limit_returns_a_slot_the_url_import_cannot_use(tmp_path):
+    async with held_url_imports(tmp_path, ["one.bin", "two.bin"]) as (
+        manager,
+        admission,
+        [one, two],
+    ):
+        await manager.remote.scheduler.configure(1)
+        admission.target = 2
+        admission.release()
+        await until(lambda: one.context["download_mode"] == "full")
+        await until(lambda: admission.active == 1)
+        assert two.context["download_mode"] == "warm"
+
+
+async def test_cancelled_url_import_leaves_the_background_line(tmp_path):
+    async with held_url_imports(tmp_path, ["one.bin"]) as (_manager, admission, [url]):
+        url.cancel_event.set()
+        await asyncio.wait_for(url.task, 5)
+        assert admission.snapshot()["waiting"] == 0
+        assert admission.active == 1
+        admission.release()

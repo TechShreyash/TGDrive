@@ -537,10 +537,11 @@ URL starts return a job before source I/O. Source retrieval has its own schedule
 staging file and storage claims, and releases its slot before Telegram upload.
 Warm connections (up to 8 extra links paced at 64 KiB/s) open immediately even
 when background admission is at 1 or a preview is active. Full-speed URL
-promotion acquires `BackgroundAdmission` (`can_start()` / `try_acquire()` /
-`release()`) rather than wrapping `remote.download()` in `background_slot()`,
-and releases it on retry backoff; `background_slot()` continues to gate uploads
-and torrents.
+promotion acquires a `BackgroundAdmission` slot rather than wrapping
+`remote.download()` in `background_slot()`. When none is free, the URL scheduler
+waits in the same arrival-order line as uploads and torrents (`BackgroundLine`)
+while warm connections keep receiving, then gives each slot to its oldest eligible
+job. Slots are released on retry backoff or when no job can use them.
 [URL intake](performance.md#url-import-intake) defines promotion, range checks,
 fallback/retry cleanup and expiry limits.
 
