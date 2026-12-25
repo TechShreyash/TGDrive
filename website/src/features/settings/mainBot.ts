@@ -8,11 +8,12 @@ const LABELS: Record<MainBotState, string> = {
     credentials_revoked: "Token no longer works",
     missing_permissions: "Missing permissions",
     unavailable: "Needs attention",
+    off: "Off",
     not_configured: "Not set up",
 };
 
 export function mainBotLabel(bot: { state: MainBotState; checking?: boolean }) {
-    return bot.checking && bot.state !== "not_configured"
+    return bot.checking && !["off", "not_configured"].includes(bot.state)
         ? "Checking connection…"
         : LABELS[bot.state];
 }
@@ -25,6 +26,17 @@ export function mainBotName(bot: {
         bot.display_name?.trim() ||
         (bot.username ? "@" + bot.username : "Main Bot")
     );
+}
+
+/** One line for pages which only link to the card. */
+export function mainBotSummary(bot: {
+    state: MainBotState;
+    display_name: string | null;
+    username: string | null;
+}): string {
+    return bot.display_name?.trim() || bot.username
+        ? `${mainBotName(bot)} · ${mainBotLabel(bot)}`
+        : mainBotLabel(bot);
 }
 
 /** Returns what to fix, or an empty string when the token looks complete. */

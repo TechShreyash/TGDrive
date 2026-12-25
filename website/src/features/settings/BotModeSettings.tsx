@@ -13,7 +13,7 @@ import {
     type RefreshNotice,
 } from "../../shared/useManualRefresh";
 import AllowedUsers from "./AllowedUsers";
-import { CONNECTIONS_URL, mainBotLabel, mainBotName } from "./mainBot";
+import { CONNECTIONS_URL, mainBotSummary } from "./mainBot";
 import "./BotModeSettings.css";
 
 export default function BotModeSettings({
@@ -85,11 +85,7 @@ export default function BotModeSettings({
                     <Bot size={16} aria-hidden="true" />
                     <span>
                         Main Bot:{" "}
-                        <strong>
-                            {saved.main_bot.state === "not_configured"
-                                ? mainBotLabel(saved.main_bot)
-                                : `${mainBotName(saved.main_bot)} · ${mainBotLabel(saved.main_bot)}`}
-                        </strong>
+                        <strong>{mainBotSummary(saved.main_bot)}</strong>
                     </span>
                     <a className="inline-link" href={CONNECTIONS_URL}>
                         {saved.main_bot.state === "not_configured"

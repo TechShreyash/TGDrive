@@ -148,9 +148,12 @@ See [startup and recovery boundaries](architecture.md#lifecycle).
 ## Telegram bot access
 
 **Connections → Main Bot** shows the bot you chat with and whether it is
-connected. Choose **Change token** to replace its token, or to switch to another
-bot when no imports are pending. TGDrive checks the bot, then uses it without a
-restart. `MAIN_BOT_TOKEN` applies until you first save a token there. After that
+connected. Choose **Change token** to replace its token or switch to another bot.
+TGDrive checks the bot, then uses it without a restart. Turn off **Receive files
+in Telegram** to stop accepting files; files sent while it is off are not saved.
+Switching bots or turning the bot off cancels pending imports, and TGDrive tells
+you how many before it does.
+[What happens to pending imports](operations.md#switch-or-turn-off-the-main-bot). `MAIN_BOT_TOKEN` applies until you first save a token there. After that
 TGDrive uses only the saved token, and later edits to the variable have no effect.
 
 The Main Bot needs the same storage channel permissions as a storage bot: **Post

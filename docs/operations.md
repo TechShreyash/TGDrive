@@ -230,9 +230,26 @@ drive needs its own database.
 The Main Bot, which receives files in Telegram, has its own card there. When it is
 also a storage bot, one new token updates both. `MAIN_BOT_TOKEN` has no effect
 once a Main Bot token is saved, and changing it never replaces saved storage
-credentials. A new token for the same bot is accepted while imports are pending,
-and they continue. Finish or cancel pending bot imports before switching to a
-different bot.
+credentials.
+
+### Switch or turn off the Main Bot
+
+Only the bot that received a file can read it. So when you switch to a different
+bot, or turn off **Receive files in Telegram**, TGDrive first shows how many
+pending imports it will cancel. After you confirm, it:
+
+1. Checks a new bot before anything changes. If the check fails, the current bot
+   and its imports continue.
+2. Cancels the pending imports and frees their temporary disk space. Files
+   already saved stay in your drive.
+3. Removes temporary copies from the storage channel while the old bot is still
+   connected. If it cannot confirm one, such as after the old token was revoked,
+   **Transfers** shows **Review temporary copy**.
+4. Connects the new bot. If that fails later, **Connections** shows the reason
+   and TGDrive keeps trying.
+
+Send unsaved files again, to the new bot or after turning the bot back on. A new
+token for the *same* bot cancels nothing. The on/off choice survives a restart.
 
 Finish or cancel unfinished/failed transfers before changing accounts, enabled
 states or API credentials. With work pending, repair only the token/session for

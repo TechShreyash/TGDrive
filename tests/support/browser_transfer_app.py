@@ -720,6 +720,9 @@ class FixtureBotMode:
     async def stop(self) -> None:
         self.started = False
 
+    async def retire(self) -> None:
+        self.active_imports = 0
+
     async def verify_access(self) -> None:
         pass
 
@@ -1230,7 +1233,11 @@ runtime.connection_manager = ConnectionManager(
 runtime.settings = settings
 runtime.main_bot = MainBot(
     runtime,
-    lambda: cast(BotMode, FixtureBotMode()) if settings.main_bot_token_value else None,
+    lambda: (
+        cast(BotMode, FixtureBotMode())
+        if settings.main_bot_token_value and settings.managed_main_bot_enabled
+        else None
+    ),
 )
 app = create_app(settings, runtime=runtime)
 if os.environ.get("TGDRIVE_UI_SHOWCASE") == "1":

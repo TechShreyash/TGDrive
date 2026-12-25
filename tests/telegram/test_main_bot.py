@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import asynccontextmanager
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
@@ -14,8 +15,10 @@ from tests.support.mongo_fixtures import register_test_backend
 from tests.telegram.test_bot_intake import configured_intake, settled
 from tests.telegram.test_bot_mode import FakeMessage
 from tests.transfers.test_multipart_transfers import dispose
+from tgdrive.telegram.clients import build_bot_mode_client
 from tgdrive.telegram.connection_errors import TelegramConnectionError
 from tgdrive.telegram.main_bot import MainBot, main_bot_status
+from tgdrive.transfers.staging import staging_usage
 from tgdrive.transfers.tasks import TransferStatus
 
 RENEWED = "123456:" + "n" * 30
@@ -39,7 +42,9 @@ async def supervised(tmp_path, monkeypatch):
     )
 
     def create():
-        return created.pop(0) if runtime.settings.main_bot_token_value else None
+        settings = runtime.settings
+        wanted = settings.main_bot_token_value and settings.managed_main_bot_enabled
+        return created.pop(0) if wanted else None
 
     runtime.main_bot = MainBot(runtime, create)
     try:
@@ -266,3 +271,71 @@ async def test_unknown_senders_never_reach_the_permission_check(tmp_path, monkey
         run.client.storage_channel_problem.assert_not_awaited()
         assert "999" in stranger.replies[-1][0]
         await asyncio.sleep(0)
+
+
+def turn(run, *, on):
+    run.runtime.settings.managed_main_bot_enabled = on
+
+
+async def test_turning_off_cancels_pending_imports_and_keeps_saved_files(
+    tmp_path, monkeypatch
+):
+    async with supervised(tmp_path, monkeypatch) as run:
+        await run.bot.start()
+        await run.mode._file(run.client, run.client.source(1))
+        await settled(run.mode.intake)
+        receiving = asyncio.Event()
+
+        async def download(message, *, file_name, progress):
+            Path(file_name).write_bytes(b"part")
+            receiving.set()
+            await asyncio.Event().wait()
+
+        run.client.download_media = download
+        run.manager.registry._cancel_grace = 0.05
+        await run.mode._file(run.client, run.client.source(2))
+        await asyncio.wait_for(receiving.wait(), 3)
+        await run.mode._file(run.client, run.client.source(3))
+        assert run.bot.pending_imports == 2
+
+        await run.bot.retire()
+        assert run.client.is_connected  # Its settings still name this bot.
+        late = run.client.source(4)
+        await run.mode._file(run.client, late)
+        assert "turned off or replaced" in late.replies[-1][0]
+        turn(run, on=False)
+        await run.bot.apply()
+
+        states = {
+            row.context["name"]: row.status.value for row in run.manager.registry.list()
+        }
+        assert states == {
+            "1.bin": "completed",
+            "2.bin": "cancelled",
+            "3.bin": "cancelled",
+        }
+        staged = run.mode.settings.resolved_cache_dir / "bot-imports"
+        assert list(staged.iterdir()) == []
+        assert staging_usage(run.manager) == (0, 0)
+        assert run.manager.store.statistics()["files"] == 1
+        assert run.bot.pending_imports == 0
+        assert run.runtime.bot_mode is None and not run.client.is_connected
+        assert run.bot.status()["state"] == "off"
+        assert "2 cancelled" in run.client.chats.texts()[-1]
+
+
+async def test_an_off_bot_starts_only_after_it_is_turned_on(tmp_path, monkeypatch):
+    async with supervised(tmp_path, monkeypatch) as run:
+        turn(run, on=False)
+        await run.bot.apply()
+        assert build_bot_mode_client(run.runtime.settings) is None
+        run.bot.detach()
+        record = await run.manager.registry.create(
+            "queued", total=1, context={"source_kind": "telegram"}
+        )
+        await run.manager.registry.update(record.id, status=TransferStatus.ERROR)
+        assert "Turn on the Main Bot" in record.as_dict()["retry_help"]
+        await run.bot.retire()  # Nothing is running, so nothing has to settle.
+        turn(run, on=True)
+        await run.bot.apply()
+        assert run.bot.status()["state"] == "connected"

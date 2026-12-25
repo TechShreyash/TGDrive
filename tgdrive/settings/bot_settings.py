@@ -94,6 +94,14 @@ class BotUploadPreferences(BotUploadChange):
         return value
 
 
+def environment_users(settings) -> list[AllowedUser]:
+    return [
+        AllowedUser(id=identity)
+        for identity in dict.fromkeys(settings.telegram_admin_ids)
+        if identity < USER_ID_LIMIT
+    ]
+
+
 def folder_label(store, path):
     store.get_directory(path)
     names = ["My Files"]
@@ -150,11 +158,7 @@ class BotSettings:
         """The saved list, or the environment's until one is saved."""
         if self.value.allowed_users is not None:
             return self.value.allowed_users
-        return [
-            AllowedUser(id=identity)
-            for identity in dict.fromkeys(self.settings.telegram_admin_ids)
-            if identity < USER_ID_LIMIT
-        ]
+        return environment_users(self.settings)
 
     def allows(self, user_id: object) -> bool:
         return any(row.id == user_id for row in self.allowed_users)

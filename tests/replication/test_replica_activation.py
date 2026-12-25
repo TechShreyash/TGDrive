@@ -341,7 +341,9 @@ def test_only_a_main_bot_saved_after_activation_applies(settings):
     settings.main_bot_token = SecretStr("33333:" + "m" * 24)  # The original drive's.
     prepare_activation(settings, candidate(settings, catalog(settings)))
     _apply(settings)
-    assert effective_settings(settings).main_bot_token_value is None
+    restored = effective_settings(settings)
+    assert restored.main_bot_token_value == "33333:" + "m" * 24
+    assert restored.managed_main_bot_enabled is False  # Until the owner turns it on.
     current = read_document(settings.resolved_data_dir)
     assert current is not None and current.main_bot is None
     token = "44444:" + "n" * 24
@@ -355,7 +357,33 @@ def test_only_a_main_bot_saved_after_activation_applies(settings):
         ),
         current.revision,
     )
-    assert effective_settings(settings).main_bot_token_value == token
+    restored = effective_settings(settings)
+    assert restored.main_bot_token_value == token
+    assert restored.managed_main_bot_enabled is True
+
+
+def test_a_restored_main_bot_stays_off_until_the_owner_turns_it_on(settings):
+    token = "55555:" + "r" * 24
+    settings.main_bot_token = SecretStr("33333:" + "m" * 24)
+    value = candidate(settings, catalog(settings))
+    value["credentials"]["managed_document"]["main_bot"] = {
+        "credential": token,
+        "enabled": True,
+    }
+    value["credentials"]["preferences"]["bot-preferences.json"]["allowed_users"] = [
+        {"id": 42, "name": "Ann"}
+    ]
+    header = value["credentials"]
+    value = candidate(settings, catalog(settings), credentials=header)
+    prepare_activation(settings, value)
+    _apply(settings)
+    restored = effective_settings(settings)
+    assert restored.main_bot_token_value == token
+    assert restored.managed_main_bot_enabled is False
+    backend = for_settings(settings)
+    saved = backend.db.settings.find_one({"_id": "bot-preferences"})
+    assert saved is not None
+    assert saved["document"]["allowed_users"] == [{"id": 42, "name": "Ann"}]
 
 
 def test_applied_settings_keep_newer_connections_and_never_reinstall_catalog(settings):

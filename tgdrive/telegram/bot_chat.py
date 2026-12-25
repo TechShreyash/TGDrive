@@ -211,6 +211,21 @@ class ImportChats:
             task.cancel()
         await asyncio.gather(*running, return_exceptions=True)
 
+    async def settle(self) -> None:
+        """Send the last summaries before this bot disconnects, if Telegram lets it."""
+        if self._worker is None or self._worker.done():
+            return
+        self.wake()
+        for chat in self._chats.values():
+            chat.last_newer = self.clock() - SETTLE_SECONDS
+        with suppress(TimeoutError):
+            async with asyncio.timeout(STOP_SECONDS):
+                while any(chat.finished for chat in self._chats.values()):
+                    if getattr(self.client, "is_connected", None) is False:
+                        return
+                    self._changed.set()
+                    await asyncio.sleep(TICK_SECONDS / 10)
+
     def wake(self) -> None:
         """Note new, retried or finished imports without waiting for Telegram."""
         try:

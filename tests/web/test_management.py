@@ -1673,6 +1673,8 @@ def main_bot_runtime(runtime, settings, *, imports=0, backup_token=None):
 
     runtime.main_bot = SimpleNamespace(
         apply=apply,
+        retire=AsyncMock(),
+        pending_imports=imports,
         check=AsyncMock(),
         status=lambda: {
             "state": "connected",
@@ -1768,7 +1770,7 @@ async def test_editing_an_unrelated_storage_bot_leaves_the_main_bot_alone(manage
     assert settings.main_bot_token_value == RENEWED_TOKEN
 
 
-async def test_main_bot_changes_wait_only_for_its_own_imports(managed):
+async def test_switching_bots_asks_before_cancelling_its_pending_imports(managed):
     manager, runtime, settings, _ = managed
     settings.main_bot_token = SecretStr(TOKEN)
     main_bot_runtime(runtime, settings)
@@ -1776,10 +1778,55 @@ async def test_main_bot_changes_wait_only_for_its_own_imports(managed):
     await manager.save(change_main_bot(SECOND_TOKEN))
     main_bot_runtime(runtime, settings, imports=2)
     third = "777777:" + "t" * 30
-    with pytest.raises(SettingsProblem, match="pending bot imports") as busy:
+    with pytest.raises(SettingsProblem, match="cancel 2 pending") as asked:
         await manager.save(change_main_bot(third, revision=1))
-    assert (busy.value.code, busy.value.status) == ("SETTINGS_BUSY", 409)
+    assert (asked.value.code, asked.value.status) == ("MAIN_BOT_IMPORTS_PENDING", 409)
     assert saved_tokens(settings)[0] == SECOND_TOKEN
+    runtime.main_bot.retire.assert_not_awaited()
+    agreed = {"credential": third, "cancel_imports": 2}
+    await manager.save(change_main_bot(third, revision=1, main_bot=agreed))
+    runtime.main_bot.retire.assert_awaited_once()
+    assert saved_tokens(settings)[0] == third
+
+
+async def test_turning_the_main_bot_off_and_on_survives_a_restart(managed):
+    manager, runtime, settings, _ = managed
+    settings.main_bot_token = SecretStr(TOKEN)  # From MAIN_BOT_TOKEN.
+    main_bot_runtime(runtime, settings)
+    off = SettingsChange.model_validate(
+        {"expected_revision": 0, "main_bot": {"enabled": False}}
+    )
+    manager.verifier = AsyncMock(side_effect=AssertionError)  # Needs no Telegram.
+    await manager.save(off)
+    runtime.main_bot.retire.assert_awaited_once()
+    assert saved_tokens(settings)[0] == TOKEN
+    assert settings.managed_main_bot_enabled is False
+    saved = read_document(settings.resolved_data_dir)
+    assert saved is not None and saved.main_bot is not None
+    assert saved.main_bot.enabled is False
+
+    # A new token does not turn it on; that needs the owner's switch.
+    manager.verifier = AsyncMock(return_value="storage-bot-123456")
+    await manager.save(change_main_bot(SECOND_TOKEN, revision=1))
+    assert settings.managed_main_bot_enabled is False
+    on = SettingsChange.model_validate(
+        {"expected_revision": 2, "main_bot": {"enabled": True}}
+    )
+    await manager.save(on)
+    assert manager.verifier.await_count == 2  # Permissions are checked both times.
+    assert settings.managed_main_bot_enabled is True
+    assert saved_tokens(settings)[0] == SECOND_TOKEN
+    runtime.main_bot.retire.assert_awaited_once()
+
+
+async def test_turning_on_needs_a_token(managed):
+    manager, _, _, _ = managed
+    with pytest.raises(SettingsProblem, match="Add a token"):
+        await manager.save(
+            SettingsChange.model_validate(
+                {"expected_revision": 0, "main_bot": {"enabled": True}}
+            )
+        )
 
 
 async def test_a_main_bot_needs_permissions_and_a_role_of_its_own(managed):

@@ -64,6 +64,7 @@ class ManagedClient(PrivateModel):
 
 class ManagedMainBot(PrivateModel):
     credential: SecretStr
+    enabled: bool = True
 
     @field_validator("credential")
     @classmethod
@@ -115,7 +116,8 @@ class ManagedDocument(PrivateModel):
         ]
         if self.main_bot is not None:  # Older documents must stay byte-identical.
             result["main_bot"] = {
-                "credential": self.main_bot.credential.get_secret_value()
+                "credential": self.main_bot.credential.get_secret_value(),
+                "enabled": self.main_bot.enabled,
             }
         return json.dumps(result, ensure_ascii=False, allow_nan=False).encode()
 
@@ -213,6 +215,7 @@ def apply_document(settings, document: ManagedDocument) -> None:
         )
     if document.main_bot is not None:
         settings.main_bot_token = document.main_bot.credential
+        settings.managed_main_bot_enabled = document.main_bot.enabled
     settings.managed_revision = document.revision
     settings.managed_client_ids = tuple(row.id for row in rows)
     settings.managed_client_labels = tuple(row.label for row in rows)

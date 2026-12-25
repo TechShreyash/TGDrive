@@ -428,6 +428,45 @@ async def test_successful_import_keeps_unverifiable_copy_for_owner_review(tmp_pa
         await dispose(manager)
 
 
+@pytest.mark.parametrize("state", ["removed", "refused", "revoked", "unconfirmed"])
+async def test_retiring_a_bot_removes_its_copies_or_leaves_them_for_review(
+    tmp_path, state
+):
+    mode, manager, client, _, source, row, _ = await shared(tmp_path)
+    client.is_connected = True
+    try:
+        await _copy(mode, row, source)
+        plan = row.context["bot_intake"]
+        if state == "refused":
+            client.delete_messages.side_effect = TimeoutError
+        elif state == "revoked":
+            client.is_connected = False
+            client.get_messages = AsyncMock(side_effect=ConnectionError)
+        elif state == "unconfirmed":
+            plan.pop("message_id")
+        await manager.registry.persist(row)
+        if state == "removed":
+            # A copy whose import finished is removed as well.
+            await manager.registry.update(
+                row.id, status=TransferStatus.COMPLETED, phase="completed"
+            )
+        await mode.retire()
+        assert client.stops == 0
+        assert row.status is (
+            TransferStatus.COMPLETED if state == "removed" else TransferStatus.CANCELLED
+        )
+        if state == "removed":
+            client.delete_messages.assert_awaited_once_with(CHANNEL, 77)
+            assert row.committed.context["bot_intake"]["cleaned"]
+        else:
+            assert row.committed.bot_intake_review_required
+        if state in {"revoked", "unconfirmed"}:
+            client.delete_messages.assert_not_awaited()
+    finally:
+        await mode.stop()
+        await dispose(manager)
+
+
 @pytest.mark.parametrize(
     "unsafe", ["wrong-channel", "backup", "public", "changed", "marker"]
 )

@@ -689,7 +689,7 @@ export default function SettingsManagement({
                             announceSaved();
                             setNotice("");
                         }}
-                        onConflict={() => load()}
+                        onReload={() => load()}
                     />
                     <section
                         className="settings-section"

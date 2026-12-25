@@ -8,6 +8,7 @@ import inspect
 import logging
 import time
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from datetime import UTC, datetime
 from html import escape
 from types import SimpleNamespace
@@ -42,7 +43,11 @@ from tgdrive.telegram.shared_intake import (
     stage_media,
 )
 from tgdrive.transfers.lifecycle import bot_cleanup_pending_for
-from tgdrive.transfers.manager import TransferCancelled, TransferError
+from tgdrive.transfers.manager import (
+    BackupPending,
+    TransferCancelled,
+    TransferError,
+)
 from tgdrive.transfers.staging import StorageUnavailable, reserve_staging
 from tgdrive.transfers.tasks import TransferStatus
 
@@ -55,6 +60,7 @@ logger = logging.getLogger(__name__)
 _TELEGRAM_TIMEOUTS = (TimeoutError, TimedOutError)
 _TELEGRAM_TIMEOUT_MESSAGE = "Telegram timed out. Try again."
 _REPLY_SECONDS = 60
+_RETIRE_SECONDS = 30
 _SENDER_REMOVED = (
     "This sender is no longer an Allowed User. "
     "The owner can add them in Settings → Bot imports. Then send the file again."
@@ -119,6 +125,8 @@ class BotMode:
             self.intake.listener = self.chats.wake
         self._registered = False
         self._started = False
+        self._accepting = asyncio.Lock()
+        self._retired = False
         self.access_problem: TelegramConnectionError | None = None
         self.commands = BotCommandRouter(
             folder_settings=self.folder_settings,
@@ -299,6 +307,63 @@ class BotMode:
         except Exception as error:
             logger.warning("Could not send a bot reply (%s)", type(error).__name__)
 
+    async def retire(self) -> None:
+        """Take no more files and settle everything only this bot can settle."""
+        async with self._accepting:  # A file being queued right now is included.
+            self._retired = True
+        if self.intake is None or self.chats is None:
+            return
+        # A cancelled import whose copy was already sent still needs one more turn.
+        self.intake.start()
+        with suppress(TimeoutError):
+            async with asyncio.timeout(_RETIRE_SECONDS):
+                await self._cancel_pending()
+        await self.intake.stop()
+        for record in self.intake.pending():
+            if record.task is None or record.task.done():
+                await self.transfers.registry.update(
+                    record.id,
+                    status=TransferStatus.ERROR,
+                    error="Cancelling could not be confirmed. "
+                    "Check your drive before sending the file again.",
+                )
+        await asyncio.gather(
+            self.chats.settle(),
+            *(
+                self._release_copy(record)
+                for record in self.transfers.registry.list()
+                if bot_cleanup_pending_for(record.committed.lifecycle)
+                and record.context["bot_intake"].get("account") == self.client.name
+            ),
+        )
+
+    async def _cancel_pending(self) -> None:
+        assert self.intake is not None
+        while rows := self.intake.pending():
+            # Waiting imports go first, so cancelling one never starts the next.
+            for record in sorted(
+                rows, key=lambda row: row.task is not None and not row.task.done()
+            ):
+                running = record.task is not None and not record.task.done()
+                if record.cancel_event.is_set() and (
+                    running or record.context.get("send_started")
+                ):
+                    continue
+                with suppress(BackupPending):  # Already saved; it only finishes.
+                    await self.transfers.cancel_job(record.id)
+            await asyncio.sleep(0.1)
+
+    async def _release_copy(self, record) -> None:
+        """Remove one Temporary Copy, or leave it for the owner to review."""
+        plan = record.context["bot_intake"]
+        if (
+            getattr(self.client, "is_connected", None) is not False
+            and await self._cleanup_intake(record)
+        ) or record.bot_intake_copy_uncertain:
+            return
+        plan["cleaned" if plan.get("deleted") else "review_required"] = True
+        await self.transfers.registry.persist(record)
+
     @property
     def active_imports(self):
         pending = len(self.intake.pending()) if self.intake is not None else 0
@@ -398,7 +463,12 @@ class BotMode:
                 account=self.client.name,
             ),
         )
-        record = await self.intake.submit(operation[:32], size, context)
+        async with self._accepting:
+            if self._retired:
+                raise _ImportFailed(
+                    "This bot is being turned off or replaced in TGDrive."
+                )
+            record = await self.intake.submit(operation[:32], size, context)
         # The chat's progress message reports new imports; answer only a repeat.
         if record.requires_new_upload:
             await self._reply(

@@ -171,6 +171,10 @@ def _document(credentials, revision):
         api_id=credentials["api_id"],
         api_hash=SecretStr(credentials["api_hash"]),
         clients=clients,
+        # The original drive may still be running with this bot. Only one of them
+        # can receive its files, so the owner decides when to turn it on here.
+        main_bot=original.main_bot
+        and original.main_bot.model_copy(update={"enabled": False}),
     )
 
 
@@ -197,11 +201,13 @@ def _checked_settings(settings, catalog, credentials, document=None):
                 row.credential.get_secret_value() for row in rows if row.kind == "user"
             ),
             "SESSION_SECRET": credentials["session_secret"],
-            # The environment's bot also serves the original drive, so only a token
-            # saved after the restore applies here.
+            # The environment's bot may also serve the original drive, so it stays
+            # off until the owner turns it on after the restore.
             "MAIN_BOT_TOKEN": document.main_bot.credential
             if document.main_bot is not None
-            else None,
+            else settings.main_bot_token,
+            "managed_main_bot_enabled": document.main_bot is not None
+            and document.main_bot.enabled,
             "managed_revision": document.revision if document is not None else 0,
             "managed_client_ids": tuple(row.id for row in rows),
             "managed_client_labels": tuple(row.label for row in rows),

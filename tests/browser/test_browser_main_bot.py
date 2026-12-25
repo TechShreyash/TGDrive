@@ -111,9 +111,6 @@ def test_one_new_token_repairs_a_bot_with_two_roles(server, desktop):
     expect(card).to_contain_text("A new token for the same bot updates both.")
     expect(card).to_contain_text("MAIN_BOT_TOKEN")
     token = card.get_by_label("New bot token")
-    token.fill(OTHER)
-    card.get_by_role("button", name="Verify and Save").click()
-    expect(card.get_by_role("alert")).to_contain_text("pending bot imports")
     token.fill("123456:" + "r" * 30)
     card.get_by_role("button", name="Verify and Save").click()
     expect(card.locator(".is-connected")).to_have_text("Connected")
@@ -144,3 +141,84 @@ def test_a_change_from_another_tab_is_loaded_before_saving_again(server, desktop
     page.keyboard.press("Enter")
     expect(card).to_contain_text("Fixture Inbox Bot")
     assert connections(page, server)["api_id"] == 54321
+
+
+@pytest.mark.parametrize("width,height,theme", SIZES)
+def test_turning_off_warns_first_and_turning_on_needs_no_token(
+    server, desktop, width, height, theme
+):
+    _, page = desktop
+    page.set_viewport_size({"width": width, "height": height})
+    server.control(f"/main-bot?token={SHARED}&imports=2", method="POST")
+    login(page, server.url + "/?view=connections")
+    set_appearance(page, theme)
+    card = page.get_by_role("region", name="Main Bot")
+    toggle = card.get_by_role("switch", name="Receive files in Telegram")
+    expect(toggle).to_be_checked()
+    toggle.focus()
+    page.keyboard.press("Space")
+    dialog = page.get_by_role("dialog", name="Turn off the Main Bot?")
+    expect(dialog).to_contain_text("This cancels 2 pending imports")
+    expect(dialog).to_contain_text("already saved stay in your drive")
+    expect(dialog.get_by_role("button", name="Keep Current Bot")).to_be_focused()
+    shot(page, f"main-bot-turn-off-{width}")
+    page.keyboard.press("Enter")
+    expect(dialog).not_to_be_visible()
+    expect(toggle).to_be_focused()
+    expect(toggle).to_be_checked()
+    assert connections(page, server)["main_bot"]["pending_imports"] == 2
+    assert connections(page, server)["revision"] == 0
+
+    page.keyboard.press("Space")
+    dialog.get_by_role("button", name="Turn Off").click()
+    expect(dialog).not_to_be_visible()
+    expect(card).to_contain_text("Main Bot turned off.")
+    expect(card.locator(".client-health")).to_have_text("Off")
+    expect(card).to_contain_text("not saved")
+    expect(toggle).not_to_be_checked()
+    shot(page, f"main-bot-off-{width}")
+    page.reload()
+    expect(toggle).not_to_be_checked()
+    page.goto(server.url + "/?view=settings&section=bot-imports")
+    expect(page.locator(".bot-imports-status")).to_contain_text("Off")
+
+    page.goto(server.url + "/?view=connections")
+    toggle.focus()
+    page.keyboard.press("Space")
+    expect(card.locator(".is-connected")).to_have_text("Connected")
+    expect(toggle).to_be_checked()
+
+
+def test_switching_to_a_different_bot_confirms_cancelled_imports(server, desktop):
+    _, page = desktop
+    server.control(f"/main-bot?token={SHARED}&imports=1", method="POST")
+    login(page, server.url + "/?view=connections")
+    card = page.get_by_role("region", name="Main Bot")
+    card.get_by_role("button", name="Change token").click()
+    token = card.get_by_label("New bot token")
+    token.fill(OTHER)
+    page.keyboard.press("Enter")
+    dialog = page.get_by_role("dialog", name="Switch to a different bot?")
+    expect(dialog).to_contain_text("This cancels 1 pending import,")
+    page.keyboard.press("Escape")
+    expect(token).to_have_value(OTHER)
+    page.keyboard.press("Enter")
+    dialog.get_by_role("button", name="Switch Bot").click()
+    expect(card).to_contain_text("Main Bot verified and saved.")
+    expect(card).not_to_contain_text("Also a Storage Bot")
+    assert connections(page, server)["main_bot"]["pending_imports"] == 0
+
+
+def test_a_bot_without_permissions_cannot_be_turned_on(server, desktop):
+    _, page = desktop
+    server.control(f"/main-bot?token=777777:{'n' * 30}", method="POST")
+    login(page, server.url + "/?view=connections")
+    card = page.get_by_role("region", name="Main Bot")
+    toggle = card.get_by_role("switch", name="Receive files in Telegram")
+    toggle.focus()
+    page.keyboard.press("Space")  # A bot can always be turned off.
+    expect(card.locator(".client-health")).to_have_text("Off")
+    expect(toggle).to_be_focused()
+    page.keyboard.press("Space")
+    expect(card.get_by_role("alert")).to_contain_text("Post Messages and Delete")
+    expect(toggle).not_to_be_checked()

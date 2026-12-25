@@ -176,12 +176,14 @@ The ownership lease is a renewable lock that permits one installation to write. 
 renews in the background and is checked inside writes.
 Recovery of unfinished uploads still requires their local staged bytes.
 The reconnect loop retries Telegram startup when the storage connection or main
-bot is unavailable. A main bot lifecycle failure leaves the drive ready when
+bot is unavailable. A Main Bot lifecycle failure leaves the drive ready when
 storage is already available. `MainBot` (`telegram/main_bot.py`) owns that
 lifecycle. It starts the bot, checks its storage channel permissions before it
 listens, follows a token saved in Connections, and reports the status shown there.
-A new token for the same bot keeps the instance and its pending imports; a
-different bot replaces it. Retries reuse the bot instance and registered handlers.
+A new token for the same bot keeps the instance and its pending imports. Before a
+different bot replaces it, or it is turned off, `BotMode.retire()` stops intake,
+cancels its imports and removes its temporary copies while it is still connected.
+The change is saved first, so a failed save cancels nothing. Retries reuse the bot instance and registered handlers.
 A failed attempt waits 30 seconds, or longer when Telegram asks for it.
 Automatic initialization runs only under the ownership lock and refuses saved
 drive records or recovery state. The catalog, channel binding and initial

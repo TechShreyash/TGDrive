@@ -39,6 +39,7 @@ const snapshot = (): ManagementSettings => ({
         saved: true,
         storage_client_id: null,
         checking: false,
+        pending_imports: 0,
     },
     stats: {
         files: 1,

@@ -1,10 +1,10 @@
 import { useRef, useState, type FormEvent } from "react";
-import { Button, PasswordInput } from "@mantine/core";
+import { Button, PasswordInput, Switch } from "@mantine/core";
 import { Bot, Check, Pencil } from "lucide-react";
 import { api, ApiError, errorMessage } from "../../shared/api";
-import { ErrorNotice, Spinner } from "../../shared/components";
+import { ErrorNotice, Modal, Spinner } from "../../shared/components";
 import SettingHelp from "../../shared/SettingHelp";
-import type { ManagementSettings } from "../../shared/types";
+import type { MainBotUpdate, ManagementSettings } from "../../shared/types";
 import { botTokenError, mainBotLabel, mainBotName } from "./mainBot";
 
 export default function MainBotCard({
@@ -13,7 +13,7 @@ export default function MainBotCard({
     demoMode,
     onEditing,
     onSaved,
-    onConflict,
+    onReload,
 }: {
     settings: ManagementSettings;
     /** Another connection is being edited. */
@@ -21,16 +21,19 @@ export default function MainBotCard({
     demoMode: boolean;
     onEditing: (editing: boolean) => void;
     onSaved: (value: ManagementSettings) => void;
-    onConflict: () => Promise<unknown>;
+    onReload: () => Promise<unknown>;
 }) {
     const [editing, setEditing] = useState(false);
     const [token, setToken] = useState("");
     const [tokenError, setTokenError] = useState("");
     const [error, setError] = useState("");
     const [notice, setNotice] = useState("");
-    const [saving, setSaving] = useState(false);
+    const [saving, setSaving] = useState<MainBotUpdate | null>(null);
+    /** A change waiting for the owner to agree that imports are cancelled. */
+    const [confirming, setConfirming] = useState<MainBotUpdate | null>(null);
     const field = useRef<HTMLInputElement>(null);
     const opener = useRef<HTMLButtonElement>(null);
+    const toggle = useRef<HTMLInputElement>(null);
     const bot = settings.main_bot;
     const configured = bot.state !== "not_configured";
 
@@ -43,7 +46,46 @@ export default function MainBotCard({
         if (open) setNotice("");
         else opener.current?.focus();
     };
-    const save = async (event: FormEvent) => {
+    const apply = async (change: MainBotUpdate, cancelImports = 0) => {
+        setSaving(change);
+        setError("");
+        setNotice("");
+        try {
+            const value = await api.saveSettings({
+                expected_revision: settings.revision,
+                main_bot: { ...change, cancel_imports: cancelImports },
+            });
+            onSaved(value);
+            setConfirming(null);
+            if (change.credential) {
+                edit(false);
+                setNotice(
+                    value.main_bot.state === "off"
+                        ? "Main Bot verified and saved. It is still off."
+                        : "Main Bot verified and saved.",
+                );
+            } else
+                setNotice(`Main Bot turned ${change.enabled ? "on" : "off"}.`);
+        } catch (cause) {
+            const code = cause instanceof ApiError ? cause.code : "";
+            if (code === "MAIN_BOT_IMPORTS_PENDING") {
+                await onReload();
+                setConfirming(change);
+            } else if (code === "SETTINGS_CONFLICT") {
+                await onReload();
+                setConfirming(null);
+                setError(
+                    "Connection settings changed elsewhere. They are up to date now, so you can try again.",
+                );
+            } else {
+                setConfirming(null);
+                setError(errorMessage(cause));
+            }
+        } finally {
+            setSaving(null);
+        }
+    };
+    const save = (event: FormEvent) => {
         event.preventDefault();
         if (demoMode || saving) return;
         const problem = botTokenError(token);
@@ -52,30 +94,11 @@ export default function MainBotCard({
             field.current?.focus();
             return;
         }
-        setSaving(true);
-        setError("");
-        try {
-            const value = await api.saveSettings({
-                expected_revision: settings.revision,
-                main_bot: { credential: token.trim() },
-            });
-            onSaved(value);
-            edit(false);
-            setNotice("Main Bot verified and saved.");
-        } catch (cause) {
-            if (
-                cause instanceof ApiError &&
-                cause.code === "SETTINGS_CONFLICT"
-            ) {
-                await onConflict();
-                setError(
-                    "Connection settings changed elsewhere. They are up to date now, so you can save again.",
-                );
-            } else setError(errorMessage(cause));
-        } finally {
-            setSaving(false);
-        }
+        void apply({ credential: token.trim() });
     };
+    const switching = saving?.enabled;
+    const pending = bot.pending_imports;
+    const imports = `${pending} pending ${pending === 1 ? "import" : "imports"}`;
     return (
         <section
             id="main-bot"
@@ -149,7 +172,11 @@ export default function MainBotCard({
                                 }
                             >
                                 <span aria-hidden="true" />
-                                {mainBotLabel(bot)}
+                                {switching === undefined
+                                    ? mainBotLabel(bot)
+                                    : switching
+                                      ? "Turning on…"
+                                      : "Turning off…"}
                             </span>
                         </div>
                         <button
@@ -169,12 +196,37 @@ export default function MainBotCard({
                             </span>
                         </button>
                     </div>
+                    {configured && (
+                        <div className="main-bot-switch">
+                            <Switch
+                                ref={toggle}
+                                label="Receive files in Telegram"
+                                onLabel="ON"
+                                offLabel="OFF"
+                                checked={switching ?? bot.state !== "off"}
+                                disabled={demoMode || disabled || editing}
+                                onChange={(event) => {
+                                    if (!saving)
+                                        void apply({
+                                            enabled:
+                                                event.currentTarget.checked,
+                                        });
+                                }}
+                            />
+                            {bot.state === "off" && (
+                                <p className="management-caption">
+                                    Files sent to the bot while it is off are
+                                    not saved.
+                                </p>
+                            )}
+                        </div>
+                    )}
                     {editing && (
                         <form
                             className="connection-editor"
                             aria-label="Main Bot token"
                             noValidate
-                            onSubmit={(event) => void save(event)}
+                            onSubmit={save}
                         >
                             <PasswordInput
                                 ref={field}
@@ -188,7 +240,7 @@ export default function MainBotCard({
                                 autoFocus
                                 maxLength={256}
                                 value={token}
-                                readOnly={saving}
+                                readOnly={Boolean(saving)}
                                 error={
                                     tokenError && (
                                         <span role="alert">{tokenError}</span>
@@ -218,7 +270,7 @@ export default function MainBotCard({
                                 <Button
                                     type="submit"
                                     className="primary-button"
-                                    disabled={saving}
+                                    disabled={Boolean(saving)}
                                     leftSection={
                                         saving ? (
                                             <Spinner />
@@ -232,7 +284,7 @@ export default function MainBotCard({
                                 <Button
                                     variant="default"
                                     className="secondary-button"
-                                    disabled={saving}
+                                    disabled={Boolean(saving)}
                                     onClick={() => edit(false)}
                                 >
                                     Cancel
@@ -242,6 +294,52 @@ export default function MainBotCard({
                     )}
                 </li>
             </ul>
+            {!editing && <ErrorNotice message={error} />}
+            {confirming && (
+                <Modal
+                    title={
+                        confirming.credential
+                            ? "Switch to a different bot?"
+                            : "Turn off the Main Bot?"
+                    }
+                    onClose={() => {
+                        if (!saving) setConfirming(null);
+                    }}
+                    getFallbackFocus={() =>
+                        confirming.credential ? field.current : toggle.current
+                    }
+                    initialFocus="[data-cancel]"
+                >
+                    <p className="muted">
+                        {pending
+                            ? `This cancels ${imports}, because only the current bot can read the files it received. Files already saved stay in your drive.`
+                            : "The pending imports have finished, so nothing will be cancelled."}
+                    </p>
+                    <div className="dialog-actions">
+                        <button
+                            type="button"
+                            className="secondary-button"
+                            data-cancel
+                            disabled={Boolean(saving)}
+                            onClick={() => setConfirming(null)}
+                        >
+                            Keep Current Bot
+                        </button>
+                        <button
+                            type="button"
+                            className="danger-button"
+                            disabled={Boolean(saving)}
+                            onClick={() => void apply(confirming, pending)}
+                        >
+                            {saving
+                                ? "Cancelling imports…"
+                                : confirming.credential
+                                  ? "Switch Bot"
+                                  : "Turn Off"}
+                        </button>
+                    </div>
+                </Modal>
+            )}
             {notice && (
                 <p role="status" className="management-caption">
                     {notice}

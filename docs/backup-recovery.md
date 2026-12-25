@@ -242,10 +242,15 @@ the record to force startup or assume that it can replace the missing archive.
 1. Sign in and confirm the expected channel, restore point, and representative
    files and folders. Check **Connections** and sign in again to Telegram user
    accounts if requested.
-2. Download a representative original. Include a split file if the drive has
+2. In **Connections → Main Bot**, turn on **Receive files in Telegram** when this
+   drive should accept files from your bot. A backup restores the bot's token and
+   your allowed users, but the bot stays off, even if `MAIN_BOT_TOKEN` is set.
+   Turn it off on the original drive first if that still runs, so that both do
+   not import the same files.
+3. Download a representative original. Include a split file if the drive has
    one. Compare the download with a known copy using the
    [first download check](setup.md#5-open-your-drive).
-3. Open a share you expect to survive from a signed-out browser. Check
+4. Open a share you expect to survive from a signed-out browser. Check
    **Backups** and [confirm a fresh restore point](#how-backups-work) before
    retiring old resources.
 

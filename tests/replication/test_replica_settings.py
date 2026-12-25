@@ -18,6 +18,7 @@ from tgdrive.replication.replica_settings import (
 )
 from tgdrive.settings.managed_settings import (
     ManagedDocument,
+    ManagedMainBot,
     apply_document,
     initial_clients,
     save_document,
@@ -112,6 +113,40 @@ def test_saved_authentication_changes_credentials_and_old_capsules_remain_valid(
     assert current["bot_tokens"] == ["765432:" + "z" * 24]
     row = {"_id": "telegram", "document": json.loads(document.private_bytes())}
     assert credentials_from_snapshot(configured, {"settings": [row]}) == current
+
+
+def test_backups_carry_the_environment_main_bot_and_allowed_users(
+    tmp_path, mongo_backend
+):
+    configured = settings(tmp_path)
+    token = "765432:" + "m" * 30
+    configured.main_bot_token = SecretStr(token)
+    configured.telegram_admin_ids_csv = "42,43"
+    current = collect_credentials(configured, SimpleNamespace(mongo=mongo_backend))
+    assert credentials_from_snapshot(configured, {"settings": []}) == current
+    assert current["managed_document"]["main_bot"] == {
+        "credential": token,
+        "enabled": True,
+    }
+    users = current["preferences"]["bot-preferences.json"]["allowed_users"]
+    assert [user["id"] for user in users] == [42, 43]
+    validate_recovery_settings(current)
+
+    # Saved values win, also when the owner removed everyone.
+    saved = ManagedDocument.model_validate(current["managed_document"])
+    saved.main_bot = ManagedMainBot(
+        credential=SecretStr("876543:" + "s" * 30), enabled=False
+    )
+    rows = [
+        {"_id": "telegram", "document": json.loads(saved.private_bytes())},
+        {"_id": "bot-preferences", "document": {"allowed_users": []}},
+    ]
+    newer = credentials_from_snapshot(configured, {"settings": rows})
+    assert newer["managed_document"]["main_bot"] == {
+        "credential": "876543:" + "s" * 30,
+        "enabled": False,
+    }
+    assert newer["preferences"]["bot-preferences.json"]["allowed_users"] == []
 
 
 def test_captured_recovery_policies_ignore_later_live_policy_changes(
@@ -230,6 +265,7 @@ def test_credentials_collector_validates_private_policy_files(
         "invalid-value",
         "coerced-api",
         "coerced-enabled",
+        "coerced-main-bot",
     ],
 )
 def test_imported_settings_are_complete_allowlisted_and_strongly_typed(
@@ -249,6 +285,11 @@ def test_imported_settings_are_complete_allowlisted_and_strongly_typed(
         value["preferences"]["bot-preferences.json"] = {"encrypt": "yes"}
     elif damage == "coerced-api":
         value["managed_document"]["api_id"] = True
+    elif damage == "coerced-main-bot":
+        value["managed_document"]["main_bot"] = {
+            "credential": "765432:" + "m" * 30,
+            "enabled": 1,
+        }
     else:
         value["managed_document"]["clients"][0]["enabled"] = "yes"
     with pytest.raises(ValueError):

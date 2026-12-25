@@ -487,6 +487,7 @@ export type MainBotState =
     | "credentials_revoked"
     | "missing_permissions"
     | "unavailable"
+    | "off"
     | "not_configured";
 export interface MainBotStatus {
     state: MainBotState;
@@ -500,6 +501,14 @@ export interface ManagedMainBot extends MainBotStatus {
     /** The Storage Bot row which is the same Telegram bot. */
     storage_client_id: string | null;
     checking: boolean;
+    /** Turning the bot off or switching to another one cancels these. */
+    pending_imports: number;
+}
+export interface MainBotUpdate {
+    credential?: string;
+    enabled?: boolean;
+    /** How many pending imports the owner agreed to cancel. */
+    cancel_imports?: number;
 }
 export interface ManagementSettings {
     revision: number;
@@ -526,7 +535,7 @@ export interface ManagementUpdate {
     api_id?: number;
     api_hash?: string;
     clients?: ManagedClientUpdate[];
-    main_bot?: { credential: string };
+    main_bot?: MainBotUpdate;
 }
 
 export interface PremiumChallenge {

@@ -22,6 +22,7 @@ PERMISSIONS_HELP = (
     "and Delete Messages enabled."
 )
 _NO_BOT = "Set up the Main Bot in Connections, then retry."
+_OFF = "Turn on the Main Bot in Connections, then retry."
 _EMPTY: dict[str, str | None] = {
     "state": "not_configured",
     "error": None,
@@ -52,8 +53,14 @@ def main_bot_status(runtime: Any, settings: Any) -> dict[str, str | None]:
     main_bot = getattr(runtime, "main_bot", None)
     if main_bot is not None:
         return main_bot.status()
-    configured = bool(settings.main_bot_token_value)
-    return _EMPTY | {"state": "unavailable" if configured else "not_configured"}
+    return _EMPTY | {"state": _idle_state(settings) or "unavailable"}
+
+
+def _idle_state(settings: Any) -> str | None:
+    """Why no Main Bot should be running, or None when one should."""
+    if not settings.main_bot_token_value:
+        return "not_configured"
+    return None if settings.managed_main_bot_enabled else "off"
 
 
 def _problem(error: Exception) -> TelegramConnectionError:
@@ -77,15 +84,34 @@ class MainBot:
         return (
             settings.api_id,
             settings.api_hash.get_secret_value(),
-            settings.main_bot_token_value,
+            None if _idle_state(settings) else settings.main_bot_token_value,
         )
 
     def detach(self) -> None:
         """Without a bot, imports wait for one instead of a retry nobody runs."""
         transfers = self.runtime.transfers
         if transfers is not None:
+            settings = self.runtime.settings
             transfers._bot_intake = None
-            transfers.registry.bot_access.refusal = lambda _record: _NO_BOT
+            transfers.registry.bot_access.refusal = lambda _record: (
+                _OFF if _idle_state(settings) == "off" else _NO_BOT
+            )
+
+    @property
+    def pending_imports(self) -> int:
+        """Imports that only the running bot can finish."""
+        return getattr(self.runtime.bot_mode, "active_imports", 0)
+
+    async def retire(self) -> None:
+        """Cancel this bot's imports and remove its copies while it is connected."""
+        async with self._lock:
+            mode = self.runtime.bot_mode
+            if mode is None:
+                return
+            try:
+                await mode.retire()
+            except Exception:
+                logger.exception("Could not settle every import of the previous bot")
 
     async def start(self) -> None:
         """Connect the configured bot. Connections shows why when this raises."""
@@ -160,8 +186,9 @@ class MainBot:
 
     def status(self) -> dict[str, str | None]:
         result = dict(_EMPTY)
-        if not self.runtime.settings.main_bot_token_value:
-            return result
+        idle = _idle_state(self.runtime.settings)
+        if idle is not None:
+            return result | {"state": idle}
         mode = self.runtime.bot_mode
         client = mode.client if mode is not None else None
         problem = self._problem
