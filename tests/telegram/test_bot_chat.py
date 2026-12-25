@@ -676,3 +676,33 @@ async def test_stuck_chat_message_does_not_hold_up_shutdown(tmp_path, monkeypatc
         async with asyncio.timeout(2):
             assert mode.chats is not None
             await mode.chats.stop()
+
+
+async def test_lost_connection_does_not_abandon_an_old_progress_message(
+    tmp_path, monkeypatch
+):
+    async with running(tmp_path) as (mode, manager, client):
+        _, release = hold_uploads(manager)
+        await mode._file(mode.client, client.source(1))
+        await until(lambda: client.chats.visible())
+        [progress] = client.chats.visible()
+        delete, edit = client.delete_messages, client.edit_chat
+        attempts = 0
+
+        async def disconnected(*args, **kwargs):
+            nonlocal attempts
+            attempts += 1
+            if attempts <= 2:
+                raise ConnectionError("synthetic disconnect")
+            await delete(*args, **kwargs)
+
+        async def edit_chat(*args, **kwargs):
+            if attempts:
+                raise ConnectionError("synthetic disconnect")
+            await edit(*args, **kwargs)
+
+        monkeypatch.setattr(client, "delete_messages", disconnected)
+        monkeypatch.setattr(client, "edit_chat", edit_chat)
+        release.set()
+        assert (await summary(client)).id != progress.id
+        assert attempts == 3

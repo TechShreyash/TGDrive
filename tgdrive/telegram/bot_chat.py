@@ -610,8 +610,8 @@ class ImportChats:
             identity = chat.stale[0]
             try:
                 await self._call(self.client.delete_messages(chat.id, identity))
-            except FloodWaitError, FloodPremiumWaitError:
-                raise
+            except FloodWaitError, FloodPremiumWaitError, OSError:
+                raise  # Includes timeouts and lost connections: try again later.
             except Exception:
                 # Telegram can refuse to delete old messages, but not to edit them.
                 with suppress(Exception):
