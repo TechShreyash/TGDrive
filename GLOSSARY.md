@@ -61,3 +61,25 @@ _Avoid_: Task, background worker, transfer item
 **Workspace Job**:
 A **Durable Job** (such as archive extraction, torrent download, or PDF password update) that owns a staged local working directory and zero or more child upload jobs.
 _Avoid_: Parent task, staging job
+
+## Telegram bots
+
+**Main Bot**:
+The Telegram bot that **Allowed Users** chat with and send files to. The same Telegram bot can also be a **Storage Bot**.
+_Avoid_: Bot mode, chat bot, intake bot
+
+**Allowed User**:
+A Telegram user the owner permits to send files to the **Main Bot**.
+_Avoid_: Telegram admin, bot admin, admin ID
+
+**Storage Bot**:
+A Telegram bot that reads and writes file bytes in the storage channel.
+_Avoid_: Pool bot, worker bot, helper bot
+
+**Bot Import**:
+A **Durable Job** that saves one file sent to the **Main Bot** into the drive.
+_Avoid_: Bot upload, bot intake, bot-mode upload
+
+**Temporary Copy**:
+A short-lived unencrypted copy of a **Bot Import**'s source file, posted in the storage channel so several Telegram accounts can read it.
+_Avoid_: Intake copy, relay copy, staged copy
