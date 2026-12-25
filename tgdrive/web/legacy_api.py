@@ -16,6 +16,8 @@ from tgdrive.core.errors import (
 )
 from tgdrive.core.errors import ValidationError as DriveValidationError
 from tgdrive.core.runtime import drive_admission
+from tgdrive.observability.log_descriptions import SystemOperation
+from tgdrive.observability.owner_logs_api import log_operation
 from tgdrive.recovery.backup import RecoveryConflict
 from tgdrive.storage.catalog_shares import ShareDenied
 from tgdrive.storage.demo_files import annotate, check_path
@@ -166,6 +168,10 @@ def build_legacy_router(
         record = await manager.start_deletion(payload.path)
         return JSONResponse({"status": "ok", "id": record.id}, status_code=202)
 
+    log_new_share = Depends(
+        log_operation(SystemOperation.SHARE_CREATE), scope="function"
+    )
+
     async def create_share(
         payload: ItemPathRequest,
         request: Request,
@@ -184,14 +190,14 @@ def build_legacy_router(
         )
         return {"status": "ok", "auth": token}
 
-    @router.post("/api/getFolderShareAuth", dependencies=admin)
+    @router.post("/api/getFolderShareAuth", dependencies=[*admin, log_new_share])
     async def folder_share(
         payload: ItemPathRequest,
         request: Request,
     ) -> dict[str, str]:
         return await create_share(payload, request, "folder")
 
-    @router.post("/api/getFileShareAuth", dependencies=admin)
+    @router.post("/api/getFileShareAuth", dependencies=[*admin, log_new_share])
     async def file_share(
         payload: ItemPathRequest,
         request: Request,

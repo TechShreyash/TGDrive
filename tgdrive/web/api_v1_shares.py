@@ -17,7 +17,7 @@ from tgdrive.core.errors import ValidationError as DriveValidationError
 from tgdrive.core.runtime import drive_admission
 from tgdrive.core.security import LoginLimiter, verify_password
 from tgdrive.observability.log_descriptions import SystemOperation
-from tgdrive.observability.owner_logs_api import log_operation
+from tgdrive.observability.owner_logs_api import log_operation, skip_operation_log
 from tgdrive.storage.catalog_common import MAX_CURSOR_LENGTH
 from tgdrive.storage.catalog_shares import ShareDenied
 from tgdrive.storage.demo_files import annotate, check_path
@@ -349,7 +349,13 @@ def build_shares_router(context: WebContext) -> APIRouter:
         )
         return {"status": "ok"}
 
-    @router.post("/api/v1/download-links", dependencies=admin)
+    @router.post(
+        "/api/v1/download-links",
+        dependencies=[
+            *admin,
+            Depends(log_operation(SystemOperation.SHARE_CREATE), scope="function"),
+        ],
+    )
     async def download_link(payload: RevokeShare, request: Request) -> Response:
         def create_or_reuse() -> dict[str, object]:
             store = context.store(request)
@@ -366,6 +372,7 @@ def build_shares_router(context: WebContext) -> APIRouter:
                     if row.get("label") == "Download link" and row["copyable"]
                 ]
                 if rows:
+                    skip_operation_log(request)
                     row = rows[0]
                     token, expires = (
                         token_factory(settings)(row["id"]),

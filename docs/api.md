@@ -557,7 +557,7 @@ types. Both use the same visibility rules as the listing. Pass the page's
 | Method and route | Access | Purpose | Notes and errors |
 | --- | --- | --- | --- |
 | `GET /api/v1/shares` | Owner | All links, active and expired | Reports `password_required`, `open_count`, and `opens_since`. Omits tokens and password hashes |
-| `POST /api/v1/shares` | Owner | `path`, optional `label`, `password`, `expires_in_days` (1–3650, default 7; `null` = never) or explicit `expires_at` | `201` with `auth`; up to 100 links per item |
+| `POST /api/v1/shares` | Owner | `path`, optional `label`, `password`, `expires_in_days` (1–3650, default 7; `null` = never) or explicit `expires_at` | `201` with `auth` |
 | `POST /api/v1/shares/link` | Owner | Copy an existing link by `share_id` or `path` | `409` unrecoverable or ambiguous; `410` expired |
 | `PATCH /api/v1/shares` | Owner | `share_id` and any of `label`, `expires_at` (`null` = never), or `password` (`null` removes protection) | Update one link |
 | `DELETE /api/v1/shares` | Owner | Revoke one link by `share_id`, or all direct links by `path` | |

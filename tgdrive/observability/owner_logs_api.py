@@ -22,7 +22,10 @@ class LogResponse(TypedDict):
 
 
 def log_operation(operation: SystemOperation):
-    """Record the outcome of an explicitly selected owner action."""
+    """Record the outcome of an explicitly selected owner action.
+
+    A route that finds nothing to change calls ``skip_operation_log``.
+    """
 
     async def record(request: Request) -> AsyncIterator[None]:
         access = session_access(request)
@@ -36,9 +39,14 @@ def log_operation(operation: SystemOperation):
             logs.record_system(operation, "Failed")
             raise
         else:
-            logs.record_system(operation, "Completed")
+            if not getattr(request.state, "skip_operation_log", False):
+                logs.record_system(operation, "Completed")
 
     return record
+
+
+def skip_operation_log(request: Request) -> None:
+    request.state.skip_operation_log = True
 
 
 def register_owner_logs(app: FastAPI, logs: OwnerLogs) -> None:
