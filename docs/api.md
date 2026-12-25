@@ -447,7 +447,7 @@ All routes are **Owner**.
 | `GET /api/v1/jobs` | All retained jobs, including finished ones and `history_cleared` markers | |
 | `GET /api/v1/jobs/{job_id}` | One job | `404` |
 | `POST /api/v1/jobs/{job_id}/cancel` | Cancel | May stay `cancelling` while Telegram work settles |
-| `POST /api/v1/jobs/{job_id}/retry` | Retry with the same operation identity | `409` for invalid transitions or browser uploads, URL or torrent imports, and archive or PDF password jobs interrupted by restart |
+| `POST /api/v1/jobs/{job_id}/retry` | Retry with the same operation identity | `409` for invalid transitions or browser uploads, URL or torrent imports, archive or PDF password jobs interrupted by restart, and bot imports that must be sent again |
 | `POST /api/v1/jobs/{job_id}/review-bot-intake` | Owner confirms review of an uncertain temporary copy | Offered as `bot_intake_review_required` on the job. Jobs awaiting cleanup expose `bot_intake_cleanup_pending`. A saved import keeps its completed status and phase. Repeating confirmation is safe. `409` if the copy is known or dispatch is still active |
 | `POST /api/v1/jobs/{job_id}/torrent-files` | `{"files": [indexes]}`: choose torrent files | `422` for empty, duplicate or out-of-range indexes |
 
@@ -463,6 +463,7 @@ structural stage fields so clients do not need to match display prose:
 - `wait_reason`: nullable reason when waiting (`telegram_reconnect`, `staging_space`, `source_queue`, `retry_backoff`, `file_selection`, `backup_check`, `active_uploads`, `password_required`, `intake_review`, or `intake_cleanup`)
 - `workspace_kind`: nullable workspace type (`archive`, `extract`, `pdf_password`, or `torrent`)
 - `is_waiting`, `is_byte_transfer`, `is_terminal`, `is_retryable`: booleans derived from lifecycle state
+- `retry_help`: what to do when a failed bot import cannot be retried and `error` does not already say so
 
 Treat unknown phases as normal; rates
 and ETAs cover only the current phase. A browser upload or remote import ended

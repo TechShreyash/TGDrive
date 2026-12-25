@@ -72,6 +72,10 @@ def test_owner_can_confirm_uncertain_bot_intake_review(
             == 1
         )
 
+        gone = page.get_by_role("listitem").filter(has_text="gone.bin")
+        expect(gone).to_contain_text("Send the file again in Telegram.")
+        expect(gone.get_by_role("button", name="Retry gone.bin")).to_have_count(0)
+
         review = page.get_by_role("button", name="Review temporary copy")
         expect(review).to_be_visible()
         uncertain = page.get_by_role("listitem").filter(has=review)

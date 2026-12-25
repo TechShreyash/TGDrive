@@ -834,6 +834,8 @@ class TransferManager:
             return record
         if record.requires_new_upload:
             raise ValueError(record.error or "Start a new transfer.")
+        if refusal := record.retry_refusal:
+            raise ValueError(refusal)
         guidance = await self._refresh_interrupted_upload_recovery(record)
         if guidance == "original_required":
             raise ValueError(

@@ -101,7 +101,7 @@ SYSTEM_OPERATIONS: dict[str, OperationDetails] = {
     ),
 }
 
-BOT_CHECK_MY_FILES = "Check My Files before sending the attachment again in Telegram."
+BOT_CHECK_MY_FILES = "Check My Files before sending the file again in Telegram."
 
 
 TRANSFER_DIAGNOSTICS = {

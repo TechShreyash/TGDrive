@@ -51,6 +51,7 @@ SEND_TIMEOUT_SECONDS = 60.0
 STOP_SECONDS = 5
 RETRY_SECONDS = 30.0
 MAX_FAILURES = 5
+CONFIRM_SECONDS = 60.0
 # Telegram allows 4,096 UTF-16 units after parsing; markup only shortens that.
 MESSAGE_UNITS = 3800
 
@@ -69,6 +70,14 @@ _WAITING_PHASES = frozenset().union(*(phases for phases, _ in _WAITS))
 _RESEND = "Send these files again. TGDrive restarted before they were saved."
 _RESEND_ONE = "Send this file again. TGDrive restarted before it was saved."
 _REVIEW = "Open Transfers in TGDrive and choose Review temporary copy."
+
+# Callback data for the buttons below; the router acts on it.
+CANCEL, CANCEL_ALL, KEEP, RETRY = (
+    b"cancel",
+    b"cancel-all",
+    b"keep-importing",
+    b"retry-failed",
+)
 
 
 def size_label(value: float) -> str:
@@ -135,6 +144,8 @@ class _Chat:
     samples: deque[tuple[float, float]] = field(default_factory=deque)
     received: float = 0.0
     shown: str | None = None
+    confirm_until: float = 0.0
+    urgent: bool = False  # A tapped button should not wait for the next edit.
     edited_at: float = 0.0
     retry_at: float = 0.0
     failures: int = 0
@@ -216,6 +227,45 @@ class ImportChats:
             chat.last_newer = now
             if chat.first_newer is None:
                 chat.first_newer = now
+            self._changed.set()
+
+    # Controls
+
+    def is_progress(self, chat_id: int, message_id: int) -> bool:
+        chat = self._chats.get(chat_id)
+        return chat is not None and message_id in {chat.message_id, *chat.stale}
+
+    def unfinished(self, chat_id: int) -> list[TransferRecord]:
+        """Imports from this chat which can still be cancelled."""
+        return [
+            row
+            for row in self._records()
+            if row.context["bot_source"]["chat_id"] == chat_id
+            and not row.terminal
+            and row.status is not TransferStatus.CANCELLING
+            and not row.context.get("metadata_committed")
+        ]
+
+    def retryable(self, chat_id: int) -> list[TransferRecord]:
+        return [
+            row
+            for row in self._records()
+            if row.context["bot_source"]["chat_id"] == chat_id
+            and row.committed.status is TransferStatus.ERROR
+            and row.committed.retryable
+            and not row.history_hidden
+        ]
+
+    def confirming(self, chat_id: int) -> bool:
+        chat = self._chats.get(chat_id)
+        return chat is not None and self.clock() < chat.confirm_until
+
+    def ask(self, chat_id: int, *, confirm: bool) -> None:
+        """Show or withdraw the question before several imports are cancelled."""
+        chat = self._chats.get(chat_id)
+        if chat is not None:
+            chat.confirm_until = self.clock() + CONFIRM_SECONDS if confirm else 0.0
+            chat.urgent = True
             self._changed.set()
 
     async def _run(self) -> None:
@@ -380,7 +430,7 @@ class ImportChats:
             if counts[state] or state == "saved"
         )
 
-    def _progress_text(self, chat: _Chat) -> str:
+    def _progress_text(self, chat: _Chat, confirming: bool = False) -> str:
         rows = list(chat.members.values())
         counts = chat.counts()
         # Failed and cancelled files leave the total; nothing more will be saved.
@@ -409,6 +459,11 @@ class ImportChats:
         lines.append(
             (f"Folder · {folder}\n" if folder else "") + f"Encryption · {encryption}"
         )
+        if confirming:
+            lines.append(
+                f"\n<b>Cancel {_files(counts['active'])}?</b> "
+                "Files already saved stay in your drive."
+            )
         return "\n".join([title, *lines])
 
     @staticmethod
@@ -480,21 +535,35 @@ class ImportChats:
 
     async def _summary_buttons(self, chat: _Chat) -> list[list[Any]] | None:
         site = await self._site()
+        rows = []
+        if any(row.id in chat.members for row in self.retryable(chat.id)):
+            rows.append([Button.inline("Retry failed", RETRY)])
         if site is None:
-            return None
+            return rows or None
         saved = {row.path for row in chat.members.values() if row.state == "saved"}
         folder = saved.pop().rstrip("/").rsplit("/", 1)[-1] if len(saved) == 1 else ""
         query = "?" + urlencode({"path": "/" + folder}) if folder else ""
         buttons = [Button.url("Open in TGDrive", f"{site}/{query}")]
         if chat.counts()["failed"]:
             buttons.append(Button.url("Open Transfers", site + "/?view=activity"))
-        return [buttons]
+        return [buttons, *rows]
 
-    async def _progress_buttons(self) -> list[list[Any]] | None:
-        site = await self._site()
-        if site is None:
-            return None
-        return [[Button.url("Open Transfers", site + "/?view=activity")]]
+    async def _progress_buttons(
+        self, chat: _Chat, confirming: bool
+    ) -> list[list[Any]] | None:
+        if confirming:
+            return [
+                [
+                    Button.inline(
+                        f"Cancel {_files(chat.counts()['active'])}", CANCEL_ALL
+                    ),
+                    Button.inline("Keep importing", KEEP),
+                ]
+            ]
+        buttons: list[Any] = [Button.inline("Cancel remaining", CANCEL)]
+        if site := await self._site():
+            buttons.insert(0, Button.url("Open Transfers", site + "/?view=activity"))
+        return [buttons]
 
     # Telegram
 
@@ -537,11 +606,15 @@ class ImportChats:
                 chat.first_newer is None or now - chat.first_newer < MAX_SETTLE_SECONDS
             ):
                 return
-            text = self._progress_text(chat)
+            chat.urgent, confirming = False, self.confirming(chat.id)
+            text = self._progress_text(chat, confirming)
             newer = chat.last_newer
             sent = await self._call(
                 self.client.send_chat(
-                    chat.id, text, buttons=await self._progress_buttons(), silent=True
+                    chat.id,
+                    text,
+                    buttons=await self._progress_buttons(chat, confirming),
+                    silent=True,
                 )
             )
             if chat.message_id is not None:
@@ -557,9 +630,10 @@ class ImportChats:
             if now - chat.opened < SLOW_AFTER_SECONDS
             else SLOW_EDIT_SECONDS
         )
-        if now - chat.edited_at < interval:
+        if now - chat.edited_at < interval and not chat.urgent:
             return
-        text = self._progress_text(chat)
+        chat.urgent, confirming = False, self.confirming(chat.id)
+        text = self._progress_text(chat, confirming)
         if text == chat.shown:
             return
         try:
@@ -568,7 +642,7 @@ class ImportChats:
                     chat.id,
                     chat.message_id,
                     text,
-                    buttons=await self._progress_buttons(),
+                    buttons=await self._progress_buttons(chat, confirming),
                 )
             )
         except MessageNotModifiedError:
@@ -597,6 +671,7 @@ class ImportChats:
         if chat.message_id is not None:
             chat.stale.append(chat.message_id)
         chat.message_id = chat.shown = None
+        chat.confirm_until = 0.0
         chat.members, chat.earlier = members, Counter()
         chat.samples.clear()
         chat.started_at, chat.opened = finished_at, self.clock()

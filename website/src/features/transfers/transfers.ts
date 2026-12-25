@@ -18,7 +18,7 @@ import {
 } from "./transferPorts";
 import {
     botCleanupPending,
-    botIntakeBlocksRetry,
+    botIntakeBlocksCancel,
     canChooseOriginal,
     canRetryTransfer,
     isServerImport,
@@ -107,6 +107,8 @@ export interface Transfer {
     isByteTransfer?: boolean;
     isTerminal?: boolean;
     isRetryable?: boolean;
+    /** Why the server will not retry this job, when its error does not say. */
+    retryHelp?: string;
     serverStatus?: string;
     jobUpdatedAt?: number;
     speedBytesPerSecond?: number | null;
@@ -159,7 +161,7 @@ export function canCancelTransfer(item: Transfer): boolean {
         item.kind !== "delete" &&
         item.stage !== "backup_pending" &&
         !uploadRestartFailed(item) &&
-        !botIntakeBlocksRetry(item) &&
+        !botIntakeBlocksCancel(item) &&
         !["completed", "cancelled"].includes(item.state)
     );
 }
@@ -660,6 +662,7 @@ export class TransferManager {
             item.isByteTransfer = false;
             item.isTerminal = false;
             item.isRetryable = undefined;
+            item.retryHelp = undefined;
             item.error = undefined;
         }
         this.publish();

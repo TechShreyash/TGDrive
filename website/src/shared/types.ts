@@ -130,6 +130,7 @@ export interface Job {
     is_byte_transfer?: boolean;
     is_terminal?: boolean;
     is_retryable?: boolean;
+    retry_help?: string;
     current: number;
     total: number;
     percentage?: number;

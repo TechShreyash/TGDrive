@@ -14,7 +14,7 @@ export function botCleanupPending(item: BotIntakeState): boolean {
     );
 }
 
-export function botIntakeBlocksRetry(item: BotIntakeState): boolean {
+export function botIntakeBlocksCancel(item: BotIntakeState): boolean {
     return botCleanupPending(item) || item.stage === "bot_intake_reviewed";
 }
 
@@ -25,12 +25,11 @@ export function uploadRestartFailed(
 }
 
 export function transferBlocksRetry(
-    item: BotIntakeState &
-        Pick<Transfer, "interruptedUploadRecovery" | "isRetryable">,
+    item: Pick<Transfer, "interruptedUploadRecovery" | "isRetryable">,
 ): boolean {
     return (
+        // The server decides for its own jobs, including every bot import.
         item.isRetryable === false ||
-        botIntakeBlocksRetry(item) ||
         item.interruptedUploadRecovery === "original_required" ||
         item.interruptedUploadRecovery === "restore_staging" ||
         uploadRestartFailed(item)
@@ -38,6 +37,7 @@ export function transferBlocksRetry(
 }
 
 export function transferInterruptionHelp(item: Transfer): string | undefined {
+    if (item.retryHelp) return item.retryHelp;
     switch (item.interruptedUploadRecovery) {
         case "staged":
             return "Retry uses the file already staged on the server.";
@@ -55,7 +55,7 @@ export function transferInterruptionHelp(item: Transfer): string | undefined {
                 case "torrent":
                     return "Start a new torrent import.";
                 case "telegram":
-                    return "Send the original attachment to your bot again.";
+                    return "Send the file to your bot again.";
                 case "archive":
                     return "Create the ZIP again from My Files.";
                 case "extract":

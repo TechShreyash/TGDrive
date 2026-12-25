@@ -319,13 +319,13 @@ async def test_restarted_bot_intake_fails_and_a_new_message_imports(tmp_path, st
             assert old.status is TransferStatus.ERROR
             assert old.as_dict()["phase"] == "interrupted"
             assert old.as_dict()["interrupted_upload_recovery"] == "start_again"
-            assert old.error and "Send the attachment again" in old.error
+            assert old.error and "Send the file again" in old.error
             assert old.task is None
             assert client.downloads == []
             assert not path.exists() and not poster.exists()
             assert unowned.read_bytes() == b"keep"
             assert staging_usage(manager) == (0, 0)
-            with pytest.raises(ValueError, match="Send the attachment again"):
+            with pytest.raises(ValueError, match="Send the file again"):
                 await manager.retry_job(old.id)
             await replacement._file(replacement.client, source)
             assert len(manager.registry.list()) == 1

@@ -17,7 +17,7 @@ from tests.support.mongo_fixtures import register_test_backend
 from tests.telegram.test_bot_intake import configured_intake, settled
 from tests.telegram.test_bot_mode import FakeMessage, root_mode
 from tests.transfers.test_multipart_transfers import dispose, registry_for
-from tgdrive.settings.bot_settings import BotUploadPreferences
+from tgdrive.settings.bot_settings import AllowedUser, BotUploadPreferences
 from tgdrive.storage.mongo import DatabaseUnavailable
 from tgdrive.telegram import bot_chat
 from tgdrive.transfers.manager import TransferError
@@ -46,6 +46,8 @@ async def running(tmp_path, *, encrypted=True):
     mode.folder_settings.value = BotUploadPreferences(
         folder_path="/", encrypt=encrypted, site_url="https://drive.example"
     )
+    # The uploads these tests hold never notice a cancellation themselves.
+    manager.registry._cancel_grace = 0.05
     await mode.start()
     try:
         yield mode, manager, client
@@ -81,6 +83,57 @@ async def summary(client, chat=1, count=1):
         lambda: f"expected {count} summaries, got {client.chats.visible(chat)}",
     )
     return summaries(client, chat)[-1]
+
+
+def labels(message):
+    return [button.text for row in message.buttons or () for button in row]
+
+
+async def tap(mode, message, label, *, chat=1, sender=None):
+    """Press a chat button, by label or raw data, and return the shown answer."""
+    data = label
+    if isinstance(label, str):
+        assert label in labels(message)
+        data = next(
+            button.type.data
+            for row in message.buttons
+            for button in row
+            if button.text == label
+        )
+    answers = []
+
+    async def answer(text):
+        assert len(text) <= 200  # Telegram's limit for button answers.
+        answers.append(text)
+
+    await mode._button(
+        mode.client,
+        SimpleNamespace(
+            chat_id=chat,
+            sender_id=chat if sender is None else sender,
+            message_id=message.id,
+            data=data,
+            answer=answer,
+        ),
+    )
+    [text] = answers
+    return text
+
+
+def statuses(manager, chat=1):
+    return sorted(
+        row.status.value
+        for row in manager.registry.list()
+        if row.context["bot_source"]["chat_id"] == chat
+    )
+
+
+async def progress_with(client, label, chat=1):
+    await until(
+        lambda: any(label in labels(row) for row in client.chats.visible(chat)),
+        lambda: f"no {label!r} button in {client.chats.visible(chat)}",
+    )
+    return next(row for row in client.chats.visible(chat) if label in labels(row))
 
 
 def plain(text):
@@ -176,7 +229,7 @@ async def test_many_files_share_one_progress_message_then_one_summary(tmp_path):
         assert "Importing 3 files" in plain(client.chats.visible()[0].text)
         progress = client.chats.visible()[0]
         assert progress.silent
-        assert progress.buttons[0][0].text == "Open Transfers"
+        assert labels(progress) == ["Open Transfers", "Cancel remaining"]
         assert progress.buttons[0][0].type.url == "https://drive.example/?view=activity"
         assert "Folder · My Files" in plain(progress.text)
         assert "Encryption · On" in plain(progress.text)
@@ -387,7 +440,7 @@ async def test_missing_original_and_cancelled_files_reach_the_summary(tmp_path):
         release.set()
         text = plain((await summary(client)).text)
         assert "1 saved · 1 failed · 1 cancelled" in text
-        assert "original file is missing or changed. Send it again." in text
+        assert "original file is missing or changed. Send the file again." in text
         assert "• gone.bin" in text
         assert "stopped.bin" not in text and "kept.bin" not in text
 
@@ -706,3 +759,197 @@ async def test_lost_connection_does_not_abandon_an_old_progress_message(
         release.set()
         assert (await summary(client)).id != progress.id
         assert attempts == 3
+
+
+async def test_cancel_remaining_asks_first_and_keeps_saved_files(tmp_path):
+    async with running(tmp_path) as (mode, manager, client):
+        entered, _ = hold_uploads(manager, except_name="saved.bin")
+        await mode._file(mode.client, client.source(1, name="saved.bin"))
+        await summary(client)
+        await mode._file(mode.client, client.source(9, chat=2))
+        for identity in (2, 3, 4):
+            await mode._file(mode.client, client.source(identity))
+        await asyncio.wait_for(entered.wait(), 5)
+        progress = await progress_with(client, "Cancel remaining")
+        assert await tap(mode, progress, "Cancel remaining") == (
+            "Confirm to cancel 3 imports."
+        )
+        question = await progress_with(client, "Cancel 3 files")
+        assert "Cancel 3 files? Files already saved stay in your drive." in plain(
+            question.text
+        )
+        assert "cancelled" not in statuses(manager)
+
+        # Changing your mind restores the ordinary progress message.
+        assert await tap(mode, question, "Keep importing") == "Your imports continue."
+        progress = await progress_with(client, "Cancel remaining")
+        assert "Cancel 3 files?" not in plain(progress.text)
+
+        await tap(mode, progress, "Cancel remaining")
+        question = await progress_with(client, "Cancel 3 files")
+        assert (await tap(mode, question, "Cancel 3 files")).startswith(
+            "Cancelling 3 imports."
+        )
+        assert "3 cancelled" in plain((await summary(client, count=2)).text)
+        assert statuses(manager) == ["cancelled"] * 3 + ["completed"]
+        assert statuses(manager, chat=2) != ["cancelled"]
+        # The finished message's buttons stay harmless.
+        for data in (bot_chat.CANCEL, bot_chat.CANCEL_ALL, bot_chat.KEEP):
+            assert await tap(mode, question, data) == "Nothing is left to cancel."
+
+
+async def test_one_import_is_cancelled_without_a_question(tmp_path):
+    async with running(tmp_path) as (mode, manager, client):
+        hold_uploads(manager)
+        await mode._file(mode.client, client.source(1))
+        progress = await progress_with(client, "Cancel remaining")
+        assert (await tap(mode, progress, "Cancel remaining")).startswith(
+            "Cancelling 1 import."
+        )
+        assert plain((await summary(client)).text).startswith("Import cancelled")
+
+
+@pytest.mark.parametrize("files", [1, 2])
+async def test_cancel_reply_to_the_progress_message_works_like_its_button(
+    tmp_path, files
+):
+    async with running(tmp_path) as (mode, manager, client):
+        hold_uploads(manager)
+        for identity in range(1, files + 1):
+            await mode._file(mode.client, client.source(identity))
+        await until(
+            lambda: any(
+                f"Importing {files} file" in row.text for row in client.chats.visible()
+            )
+        )
+        [progress] = client.chats.visible()
+        command = FakeMessage(1, text="/cancel")
+        command.native = SimpleNamespace(chat_id=1, reply_to_msg_id=progress.id)
+        await mode._cancel(mode.client, command)
+        if files == 1:
+            assert command.replies[0][0].startswith("Cancelling 1 import.")
+        else:
+            question = await progress_with(client, "Cancel 2 files")
+            assert question.id != progress.id  # Below the command, in view.
+            assert command.replies == []
+            await tap(mode, question, "Cancel 2 files")
+        await summary(client)
+        assert statuses(manager) == ["cancelled"] * files
+
+
+async def test_an_expired_question_is_asked_again(tmp_path, monkeypatch):
+    async with running(tmp_path) as (mode, manager, client):
+        hold_uploads(manager)
+        for identity in (1, 2):
+            await mode._file(mode.client, client.source(identity))
+        await until(
+            lambda: any("Importing 2" in row.text for row in client.chats.visible())
+        )
+        await tap(mode, client.chats.visible()[-1], "Cancel remaining")
+        question = await progress_with(client, "Cancel 2 files")
+        # A press which arrives after the question lapsed only asks again.
+        assert mode.chats is not None
+        mode.chats._chats[1].confirm_until = 0
+        assert (await tap(mode, question, "Cancel 2 files")).startswith("Confirm")
+        assert "cancelled" not in statuses(manager)
+
+
+async def test_buttons_refuse_other_chats_and_removed_users(tmp_path):
+    async with running(tmp_path) as (mode, manager, client):
+        hold_uploads(manager)
+        await mode._file(mode.client, client.source(1))
+        progress = await progress_with(client, "Cancel remaining")
+        refused = "Only Allowed Users can use these buttons."
+        assert await tap(mode, progress, "Cancel remaining", sender=2) == refused
+        assert await tap(mode, progress, "Cancel remaining", chat=2) == (
+            "Nothing is left to cancel."
+        )
+        await mode.folder_settings.remove_allowed_user(1)
+        assert await tap(mode, progress, "Cancel remaining") == refused
+        assert "cancelled" not in statuses(manager)
+        await mode.folder_settings.set_allowed_user(AllowedUser(id=1))
+        assert await tap(mode, progress, b"unknown") == "This button no longer works."
+        assert "cancelled" not in statuses(manager)
+
+
+async def test_retry_failed_retries_only_what_can_work(tmp_path):
+    async with running(tmp_path) as (mode, manager, client):
+        manager.settings.min_free_bytes = 2**60  # Hold the queue while filling it.
+        for identity, name in enumerate(("slow.bin", "gone.bin", "late.bin"), 1):
+            await mode._file(mode.client, client.source(identity, name=name))
+        del client.sources[(1, 2)]
+        download = client.download_media
+        client.download_media = AsyncMock(side_effect=TimeoutError("deadline"))
+        manager.settings.min_free_bytes = 0
+        result = await summary(client)
+        assert labels(result) == ["Open in TGDrive", "Open Transfers", "Retry failed"]
+
+        client.download_media = download
+        _, release = hold_uploads(manager)
+        assert await tap(mode, result, "Retry failed") == "Retrying 2 imports."
+        progress = await progress_with(client, "Cancel remaining")
+        assert "Importing 2 files" in plain(progress.text)
+        assert (await tap(mode, result, "Retry failed")).startswith(
+            "No failed import can be retried now."
+        )
+        release.set()
+        final = await summary(client, count=2)
+        assert "2 saved" in plain(final.text)
+        assert "Retry failed" not in labels(final)
+        gone = next(
+            row for row in manager.registry.list() if row.context["name"] == "gone.bin"
+        )
+        assert gone.as_dict()["is_retryable"] is False
+        with pytest.raises(ValueError, match="Send the file again"):
+            await manager.retry_job(gone.id)
+
+
+async def test_a_summary_without_a_possible_retry_has_no_button(tmp_path):
+    async with running(tmp_path) as (mode, _manager, client):
+        source = client.source(1)
+        client.sources.clear()
+        await mode._file(mode.client, source)
+        assert labels(await summary(client)) == ["Open in TGDrive", "Open Transfers"]
+
+
+async def test_removed_sender_cannot_retry_until_added_again(tmp_path):
+    async with running(tmp_path) as (mode, manager, client):
+        client.download_media = AsyncMock(side_effect=TimeoutError("deadline"))
+        await mode._file(mode.client, client.source(1))
+        await summary(client)
+        [record] = manager.registry.list()
+        assert record.as_dict()["is_retryable"] is True
+        assert "retry_help" not in record.as_dict()
+        await mode.folder_settings.remove_allowed_user(1)
+        view = record.as_dict()
+        assert view["is_retryable"] is False
+        assert "Then send the file again." in view["retry_help"]
+        with pytest.raises(ValueError, match="no longer an Allowed User"):
+            await manager.retry_job(record.id)
+        await mode.folder_settings.set_allowed_user(AllowedUser(id=1))
+        assert record.as_dict()["is_retryable"] is True
+
+
+@pytest.mark.parametrize("failure", [None, OSError("synthetic")])
+async def test_the_command_menu_is_published_without_affecting_startup(
+    tmp_path, failure
+):
+    mode, manager, client = await configured_intake(tmp_path)
+    publish = AsyncMock(side_effect=failure)
+    client.set_commands = publish
+    try:
+        await mode.start()
+        await until(lambda: publish.await_count)
+        [commands] = publish.await_args_list[0].args
+        assert [name for name, _ in commands] == [
+            "current_folder",
+            "set_folder",
+            "cancel",
+            "help",
+        ]
+        await mode._file(mode.client, client.source(1))
+        assert plain((await summary(client)).text).startswith("Saved")
+    finally:
+        await manager.close()
+        await mode.stop()
+        await dispose(manager)

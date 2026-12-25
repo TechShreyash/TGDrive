@@ -250,9 +250,11 @@ async def test_bot_actions_wait_for_verification_without_registering_twice(
     client, _waits = client_for(tmp_path, monkeypatch, updates=True)
     register = Mock()
     monkeypatch.setattr(client.native, "add_event_handler", register, raising=False)
-    mode = SimpleNamespace(allows=lambda user_id: user_id == 1, _help=AsyncMock())
+    mode = SimpleNamespace(
+        allows=lambda user_id: user_id == 1, _help=AsyncMock(), _button=AsyncMock()
+    )
     client.register_bot(cast(Any, mode))
-    dispatch = register.call_args.args[0]
+    dispatch, press = (call.args[0] for call in register.call_args_list)
     message = SimpleNamespace(
         id=1, sender_id=1, raw_text="/help", file=None, photo=None
     )
@@ -271,12 +273,16 @@ async def test_bot_actions_wait_for_verification_without_registering_twice(
         await client.native.disconnect()
         await asyncio.wait_for(entered.wait(), 2)
         await dispatch(event)
+        await press(event)
         mode._help.assert_not_awaited()
+        mode._button.assert_not_awaited()
         release.set()
         await eventually(lambda: client.is_connected)
         await dispatch(event)
         mode._help.assert_awaited_once()
-        assert register.call_count == 1
+        await press(event)
+        mode._button.assert_awaited_once()
+        assert register.call_count == 2
     finally:
         release.set()
         await client.stop()

@@ -24,7 +24,7 @@ from tgdrive.settings.bot_settings import BotSettings
 from tgdrive.settings.managed_settings import SettingsProblem
 from tgdrive.storage.mongo_store import MongoStore
 from tgdrive.telegram.bot_chat import ImportChats
-from tgdrive.telegram.bot_commands import BotCommandRouter
+from tgdrive.telegram.bot_commands import COMMANDS, BotCommandRouter
 from tgdrive.telegram.bot_intake import BotIntake
 from tgdrive.telegram.clients import Client, _block_identity
 from tgdrive.telegram.shared_intake import (
@@ -52,7 +52,7 @@ _TELEGRAM_TIMEOUT_MESSAGE = "Telegram timed out. Try again."
 _REPLY_SECONDS = 60
 _SENDER_REMOVED = (
     "This sender is no longer an Allowed User. "
-    "The owner can add them in Settings → Bot imports."
+    "The owner can add them in Settings → Bot imports. Then send the file again."
 )
 
 
@@ -62,6 +62,10 @@ class _ImportFailed(Exception):
 
 class _TelegramTimeout(_ImportFailed):
     pass
+
+
+class _SendAgain(_ImportFailed):
+    """The original can no longer be read, so retrying cannot work."""
 
 
 class BotMode:
@@ -114,10 +118,13 @@ class BotMode:
             folder_settings=self.folder_settings,
             get_transfers=lambda: self.transfers,
             operation_id=self._operation_id,
+            chats=self.chats,
         )
+        self._menu_task: asyncio.Task[None] | None = None
         self._answered_strangers = self.commands._answered_strangers
-        if self.intake is not None:
+        if self.intake is not None and transfers is not None:
             self.intake.refused = self._refused
+            transfers.registry.bot_access.refusal = self._retry_refusal
         self.folder_settings.changed = self._settings_changed
 
     async def start(self) -> None:
@@ -134,9 +141,25 @@ class BotMode:
             self.intake.start()
         if self.chats is not None:
             self.chats.start()
+        self._menu_task = asyncio.create_task(
+            self._publish_commands(), name="bot-command-menu"
+        )
         logger.info("Telegram bot mode started")
 
+    async def _publish_commands(self) -> None:
+        try:
+            async with asyncio.timeout(_REPLY_SECONDS):
+                await self.client.set_commands(COMMANDS)
+        except Exception as error:
+            logger.warning(
+                "Could not update the bot command menu (%s)", type(error).__name__
+            )
+
     async def stop(self) -> None:
+        if self._menu_task is not None:
+            self._menu_task.cancel()
+            await asyncio.gather(self._menu_task, return_exceptions=True)
+            self._menu_task = None
         if self.chats is not None:
             await self.chats.stop()
         if self.intake is not None:
@@ -160,6 +183,12 @@ class BotMode:
             and isinstance(source, dict)
             and not self.allows(source.get("sender_id"))
         )
+
+    def _retry_refusal(self, record) -> str | None:
+        source = record.context.get("bot_source")
+        if isinstance(source, dict) and not self.allows(source.get("sender_id")):
+            return _SENDER_REMOVED
+        return None
 
     def _settings_changed(self) -> None:
         # Someone removed again should be told their ID, not ignored.
@@ -196,6 +225,19 @@ class BotMode:
 
     async def _current_folder(self, client: Client, message: Message) -> None:
         await self._command(self.commands.current_folder, client, message)
+
+    async def _button(self, _client: Client, event: Any) -> None:
+        async def answer(text: str) -> None:
+            try:
+                async with asyncio.timeout(_REPLY_SECONDS):
+                    await event.answer(text)
+            except Exception as error:
+                logger.info("Could not answer a bot button (%s)", type(error).__name__)
+
+        if event.chat_id != event.sender_id or not self.allows(event.sender_id):
+            await answer("Only Allowed Users can use these buttons.")
+            return
+        await self.commands.button(event.chat_id, event.message_id, event.data, answer)
 
     async def _unauthorized(self, _client: Client, message: Message) -> None:
         await self.commands.unauthorized(_client, message)
@@ -357,6 +399,9 @@ class BotMode:
             await self._run_queued(record)
         except (_TelegramTimeout, *_TELEGRAM_TIMEOUTS):
             await self._fail_timed_out_import(record)
+        except _SendAgain:
+            record.context["bot_resend"] = True
+            raise
         except TransferCancelled:
             if record.context.get("send_started"):
                 await self.transfers.registry.update(
@@ -479,8 +524,8 @@ class BotMode:
             or getattr(media, "id", None) != source["document_id"]
             or getattr(message, "id", None) != source["message_id"]
         ):
-            raise _ImportFailed(
-                "The original file is missing or changed. Send it again."
+            raise _SendAgain(
+                "The original file is missing or changed. Send the file again."
             )
         try:
             await self._execute_file(self.client, message, record)
@@ -544,7 +589,7 @@ class BotMode:
                 return
             if record.context.get("bot_copy_deleted"):
                 raise _ImportFailed(
-                    "The earlier copy was removed. Send the source again."
+                    "The earlier copy was removed. Send the file again."
                 )
             copy_id = record.context.get("bot_copy_message_id")
             if copy_id:
@@ -623,7 +668,8 @@ class BotMode:
             if rolled_back and isinstance(error, _TELEGRAM_TIMEOUTS):
                 await self._fail_timed_out_import(record)
                 raise _TelegramTimeout(_TELEGRAM_TIMEOUT_MESSAGE) from error
-            raise _ImportFailed(
+            protected = isinstance(error, ChatForwardsRestrictedError) and rolled_back
+            raise (_SendAgain if protected else _ImportFailed)(
                 self._failure_reason(record, error, rolled_back=rolled_back)
             ) from None
         record.context["name"] = item.get("name", record.context.get("name"))

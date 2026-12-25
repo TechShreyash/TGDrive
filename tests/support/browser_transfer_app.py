@@ -1290,6 +1290,20 @@ async def seed_bot_intake_review(request: Request) -> dict[str, str]:
         phase="bot_intake_timeout",
         error="Telegram timed out. Try again.",
     )
+    gone = await registry.create(
+        "downloading",
+        total=16,
+        context={
+            "kind": "upload",
+            "source_kind": "telegram",
+            "destination": "/",
+            "name": "gone.bin",
+            "bot_resend": True,
+        },
+    )
+    await registry.update(
+        gone.id, status=TransferStatus.ERROR, phase="error", error="Import failed."
+    )
     return {"id": record.id, "timeout_id": timed_out.id}
 
 

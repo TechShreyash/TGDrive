@@ -20,6 +20,7 @@ from tgdrive.storage.mongo import DatabaseUnavailable
 from tgdrive.storage.mongo_store import MongoStore
 from tgdrive.telegram.bot_mode import BotMode
 from tgdrive.telegram.clients import Client
+from tgdrive.transfers.tasks import BotAccess
 
 
 @pytest.fixture(autouse=True)
@@ -63,6 +64,9 @@ class FakeLifecycleClient(FakeBotClient):
 
     def register_bot(self, mode: object) -> None:
         self.handlers.append((mode, 0))
+
+    async def set_commands(self, commands: object) -> None:
+        self.commands = commands
 
     async def start(self) -> None:
         self.starts += 1
@@ -653,7 +657,7 @@ async def test_bot_replay_preserves_saved_media_when_write_guard_pauses(bot):
 
 class FakeTransfers:
     def __init__(self, *, fail: str | None = None) -> None:
-        self.registry = SimpleNamespace(list=lambda: [])
+        self.registry = SimpleNamespace(list=lambda: [], bot_access=BotAccess())
         self.fail = fail
         self.calls = 0
 
@@ -840,8 +844,8 @@ async def test_start_is_short_and_help_keeps_commands_and_safety_guidance(
         command in help_text
         for command in ("/current_folder", "/set_folder", "/cancel")
     )
-    assert "reply to the original file" in help_text
-    assert "Cancel imports in Transfers" in help_text and "full quality" in help_text
+    assert "reply to a file" in help_text and "progress message" in help_text
+    assert "Retry failed" in help_text and "full quality" in help_text
     assert welcome.reply_modes == help_message.reply_modes == ["html"]
 
 

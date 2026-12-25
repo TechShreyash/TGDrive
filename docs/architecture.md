@@ -506,7 +506,10 @@ reservations still apply. Waiting bot jobs reserve staging only at admission.
 Chat feedback never runs inside an import. `ImportChats` reads the saved import
 records and gives each chat one progress message, then one summary. Its Telegram
 calls, rate limits and retries are separate for each chat, so a refused or slow
-message cannot change an import's state, timing or account cooldown. Receiving
+message cannot change an import's state, timing or account cooldown. Its buttons
+act only on that chat's imports. `TransferRecord.retry_refusal` decides whether a
+bot import can be retried, for the chat, the retry route and `is_retryable`; the
+Main Bot supplies the part a record cannot know, such as a removed sender. Receiving
 and uploading each count for half of an encrypted import; the shown size is
 derived from the same value. The current message ID, batch start and archived
 counts are kept in the `bot_chats` collection, which backups leave out. After a

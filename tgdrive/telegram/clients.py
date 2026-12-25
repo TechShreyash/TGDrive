@@ -562,6 +562,16 @@ class Client:
             with suppress(Exception):
                 await asyncio.to_thread(cache.defer, self.name, deadline)
 
+    async def set_commands(self, commands: Sequence[tuple[str, str]]) -> None:
+        """Fill Telegram's own command menu for private chats with this bot."""
+        await self.native(
+            functions.bots.SetBotCommandsRequest(
+                scope=types.BotCommandScopeUsers(),
+                lang_code="",
+                commands=[types.BotCommand(name, text) for name, text in commands],
+            )
+        )
+
     async def send_chat(
         self, chat_id: int, text: str, *, buttons: Any = None, silent: bool = False
     ) -> int:
@@ -1378,7 +1388,12 @@ class Client:
             else:
                 await mode._folder_query(self, message)
 
+        async def press(event: Any) -> None:
+            if getattr(self, "connection_error", None) is None and event.is_private:
+                await mode._button(self, event)
+
         self.native.add_event_handler(dispatch, events.NewMessage(incoming=True))
+        self.native.add_event_handler(press, events.CallbackQuery())
 
 
 def client_entries(settings: Settings):

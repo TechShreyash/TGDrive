@@ -14,8 +14,9 @@
 
 The default destination is **My Files / TGDriveBotModeFiles**. To change it, go to **Settings → Bot imports → Change folder**. [Choose who can send files to your bot](../configuration.md#telegram-bot-access)
 
-- **Stop an import.** Reply to the message with **/cancel**, or choose **Cancel** in **Transfers**.
-- **Try again.** Use **Retry** in **Transfers** while TGDrive is running if offered.
+- **Cancel everything left.** Choose **Cancel remaining** on the progress message, or reply to it with **/cancel**. TGDrive asks you to confirm when more than one import is left. Files already saved stay in your drive.
+- **Cancel one file.** Reply to that file with **/cancel**, or choose **Cancel** in **Transfers**.
+- **Try again.** Choose **Retry failed** on the summary, or **Retry** in **Transfers**. TGDrive offers a retry only when it can work. Otherwise it tells you to send the file again, for example when the original message was deleted.
 - **After a restart.** The summary lists the files to send again. Check **My Files** first if it asks you to.
 - **While TGDrive is offline or reconnecting.** Files you send are not picked up later. Send them again when the bot responds.
 

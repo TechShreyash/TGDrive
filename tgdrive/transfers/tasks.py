@@ -77,7 +77,8 @@ _WORKSPACE_RESTART_GUIDANCE = {
     "extract": "Start a new extraction.",
     "pdf_password": _RESTART_PDF_HINT,
 }
-BOT_RESTART_GUIDANCE = "Send the attachment again in Telegram."
+BOT_RESTART_GUIDANCE = "Send the file again in Telegram."
+_BOT_REVIEW_FIRST = "Choose Review temporary copy first."
 BOT_INTAKE_CLEANUP_PENDING = "Temporary plaintext cleanup is pending; review Transfers."
 
 
@@ -212,6 +213,16 @@ _LOG_OUTCOMES: dict[TransferStatus, Outcome] = {
 }
 
 
+class BotAccess:
+    """What records cannot know about retrying, such as a removed sender.
+
+    Records share this rather than their registry, which they must not keep alive.
+    """
+
+    def __init__(self) -> None:
+        self.refusal: Callable[[TransferRecord], str | None] = lambda _record: None
+
+
 @dataclass(slots=True)
 class TransferRecord:
     id: str
@@ -239,6 +250,7 @@ class TransferRecord:
     )
     _accepted: bool = field(default=True, repr=False)
     _committed: TransferRecord | None = field(default=None, repr=False)
+    _bot_access: BotAccess | None = field(default=None, repr=False, compare=False)
 
     def _seed_lifecycle(self, value: TransferLifecycle) -> None:
         self._lifecycle = value
@@ -306,6 +318,45 @@ class TransferRecord:
         ):
             return BOT_CHECK_MY_FILES
         return BOT_RESTART_GUIDANCE
+
+    @property
+    def retry_refusal(self) -> str | None:
+        """Why retrying this Bot Import cannot work, or None when it can.
+
+        The bot chat, the website and the retry route all follow this answer.
+        """
+        lc = self.lifecycle
+        if not isinstance(lc, BotIntake):
+            return None
+        if self.requires_new_upload:
+            return self.bot_restart_guidance
+        if self._bot_intake_copy_uncertain(lc):
+            plan = lc.bot_intake
+            reviewed = isinstance(plan, dict) and plan.get("reviewed_at")
+            return BOT_RESTART_GUIDANCE if reviewed else _BOT_REVIEW_FIRST
+        if lc.bot_resend or self.phase == "bot_intake_reviewed":
+            return BOT_RESTART_GUIDANCE
+        if lc.bot_encrypt is False and not lc.metadata_committed:
+            if lc.bot_copy_deleted:
+                return BOT_RESTART_GUIDANCE
+            if lc.send_started and not lc.bot_copy_message_id:
+                return BOT_CHECK_MY_FILES
+        return self._bot_access.refusal(self) if self._bot_access else None
+
+    @property
+    def retryable(self) -> bool:
+        lc = self.lifecycle
+        if isinstance(lc, DeletionIntent) and self.status is TransferStatus.CANCELLED:
+            return True
+        return (
+            self.status in {TransferStatus.ERROR, TransferStatus.QUEUED}
+            and lc.interrupted_upload_recovery
+            not in {"start_again", "original_required", "restore_staging"}
+            and not (
+                self.status is TransferStatus.QUEUED and self.phase == "torrent_select"
+            )
+            and self.retry_refusal is None
+        )
 
     @property
     def workspace_job_kind(self) -> str | None:
@@ -488,26 +539,6 @@ class TransferRecord:
         ):
             wait_reason = "password_required"
 
-        recovery = lc.interrupted_upload_recovery
-        unretryable_upload = recovery in {
-            "start_again",
-            "original_required",
-            "restore_staging",
-        }
-        uncertain_bot = (
-            self._bot_intake_copy_uncertain(lc)
-            and isinstance(lc, BotIntake)
-            and not (isinstance(lc.bot_intake, dict) and "marker" in lc.bot_intake)
-        )
-        is_retryable = (
-            self.status in {TransferStatus.ERROR, TransferStatus.QUEUED}
-            and not unretryable_upload
-            and not uncertain_bot
-            and not (self.status is TransferStatus.QUEUED and phase == "torrent_select")
-        ) or (
-            isinstance(lc, DeletionIntent) and self.status is TransferStatus.CANCELLED
-        )
-
         return {
             "stage_kind": stage_kind,
             "stage_state": stage_state,
@@ -517,7 +548,7 @@ class TransferRecord:
             "is_waiting": stage_state in {"queued", "waiting", "cleanup_pending"},
             "is_byte_transfer": is_byte_transfer,
             "is_terminal": self.status in _TERMINAL,
-            "is_retryable": is_retryable,
+            "is_retryable": self.retryable,
         }
 
     def as_dict(self) -> dict[str, Any]:
@@ -627,6 +658,14 @@ class TransferRecord:
         )
         if is_terminal and cleanup_pending:
             result["bot_intake_cleanup_pending"] = True
+        if (
+            self.status is TransferStatus.ERROR
+            and not self.requires_new_upload
+            and not review_required
+            and (help_text := self.retry_refusal)
+            and help_text not in (error or "")
+        ):
+            result["retry_help"] = help_text
         recovery = lc.interrupted_upload_recovery
         workspace_kind = (
             lc.workspace_kind
@@ -718,6 +757,7 @@ class TransferRegistry:
         self.demo_mode = demo_mode
         self.owner_logs = owner_logs
         self._records: dict[str, TransferRecord] = {}
+        self.bot_access = BotAccess()
         self._interrupted_on_open: set[str] = set()
         self._uploads_on_open: set[str] = set()
         self._workspace_jobs_on_open: set[str] = set()
@@ -865,6 +905,7 @@ class TransferRegistry:
             )
         ):
             self._bot_imports_on_open.add(record.id)
+        record._bot_access = self.bot_access
         self._records[item_copy["id"]] = record
         durable_item = dict(item_copy)
         durable_item["lifecycle"] = lifecycle_to_dict(lifecycle)
@@ -989,6 +1030,7 @@ class TransferRegistry:
                 context=lifecycle_to_context_dict(previous_lc),
                 task=record.task,
                 cancel_event=record.cancel_event,
+                _bot_access=record._bot_access,
             )
         try:
             document = {"_id": record.id, "data": item}
@@ -1453,6 +1495,7 @@ class TransferRegistry:
 
     async def _insert(self, record: TransferRecord) -> None:
         record._accepted = False
+        record._bot_access = self.bot_access
         self._records[record.id] = record
         try:
             await self._persist(record)

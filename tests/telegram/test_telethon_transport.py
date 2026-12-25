@@ -10,7 +10,7 @@ from typing import Any, cast
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from telethon import functions, types
+from telethon import events, functions, types
 from telethon.errors import (
     FileReferenceExpiredError,
     FileReferenceInvalidError,
@@ -80,6 +80,34 @@ async def test_bot_transport_routes_menu_commands_and_media_captions(
     await dispatch(event)
     handlers["_unauthorized"].assert_awaited_once()
     assert sum(item.await_count for item in handlers.values()) == 2
+
+
+@pytest.mark.asyncio
+async def test_bot_transport_routes_buttons_from_private_chats_only():
+    native = SimpleNamespace(add_event_handler=Mock())
+    client = transport_client(native)
+    mode = SimpleNamespace(_button=AsyncMock())
+    client.register_bot(cast(Any, mode))
+    press, trigger = native.add_event_handler.call_args_list[1].args
+    assert isinstance(trigger, events.CallbackQuery)
+    await press(SimpleNamespace(is_private=False))
+    mode._button.assert_not_awaited()
+    event = SimpleNamespace(is_private=True)
+    await press(event)
+    mode._button.assert_awaited_once_with(client, event)
+
+
+@pytest.mark.asyncio
+async def test_command_menu_is_set_for_private_chats():
+    native = AsyncMock()
+    client = transport_client(native)
+    await client.set_commands([("help", "Show how to use this bot")])
+    [request] = native.await_args_list[0].args
+    assert isinstance(request, functions.bots.SetBotCommandsRequest)
+    assert isinstance(request.scope, types.BotCommandScopeUsers)
+    assert [(row.command, row.description) for row in request.commands] == [
+        ("help", "Show how to use this bot")
+    ]
 
 
 @pytest.mark.asyncio

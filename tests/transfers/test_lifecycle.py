@@ -386,3 +386,60 @@ def test_structural_stage_covers_bot_cleanup_password_and_retryability() -> None
     assert torrent_select["stage_state"] == "waiting"
     assert torrent_select["wait_reason"] == "file_selection"
     assert torrent_select["is_retryable"] is False
+
+
+SENT = {"dispatched": True, "marker": "tag"}
+RESEND = "Send the file again in Telegram."
+
+
+@pytest.mark.parametrize(
+    "context, phase, refusal",
+    [
+        ({"bot_encrypt": True}, "error", None),
+        # A known copy is removed in the background and does not block a retry.
+        ({"bot_intake": SENT | {"message_id": 10}}, "error", None),
+        ({"bot_encrypt": False, "bot_copy_message_id": 9}, "error", None),
+        ({"bot_resend": True}, "error", RESEND),
+        ({"bot_encrypt": False, "bot_copy_deleted": True}, "error", RESEND),
+        (
+            {"bot_encrypt": False, "send_started": True},
+            "error",
+            "Check My Files before sending the file again in Telegram.",
+        ),
+        ({"bot_intake": SENT}, "error", "Choose Review temporary copy first."),
+        (
+            {"bot_intake": SENT | {"reviewed_at": 5.0}},
+            "bot_intake_reviewed",
+            RESEND,
+        ),
+        ({"interrupted_upload_recovery": "start_again"}, "interrupted", RESEND),
+    ],
+)
+def test_one_rule_decides_whether_a_bot_import_can_be_retried(
+    context, phase, refusal
+) -> None:
+    record = TransferRecord(
+        id="b",
+        phase=phase,
+        status=TransferStatus.ERROR,
+        error="The import stopped.",
+        context={"kind": "receiving", "source_kind": "telegram"} | context,
+    )
+    view = record.as_dict()
+    assert record.retry_refusal == refusal
+    assert view["is_retryable"] is record.retryable is (refusal is None)
+    # The review action and restart errors already say what to do.
+    explained = (
+        refusal is None or view["wait_reason"] == "intake_review"
+    ) or record.requires_new_upload
+    assert view.get("retry_help") == (None if explained else refusal)
+    record.error = f"Stopped. {refusal}"
+    assert "retry_help" not in record.as_dict()
+
+
+def test_retry_guidance_survives_a_restart() -> None:
+    saved = lifecycle_to_dict(
+        lifecycle_from_dict({"source_kind": "telegram", "bot_resend": True})
+    )
+    restored = lifecycle_from_persisted({"lifecycle": saved})
+    assert isinstance(restored, BotIntake) and restored.bot_resend is True
