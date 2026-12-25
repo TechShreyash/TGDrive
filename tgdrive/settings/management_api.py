@@ -65,6 +65,17 @@ def register_management_routes(app, settings, *, require_admin, get_runtime):
             AllowedUser(id=user_id, name=value.name)
         )
 
+    @app.patch(
+        "/api/v1/settings/bot-mode/allowed-users/{user_id}", dependencies=bot_change
+    )
+    async def rename_allowed_user(
+        user_id: UserId, value: AllowedUserName, request: Request, response: Response
+    ):
+        response.headers["Cache-Control"] = "no-store"
+        return await get_bot_settings(
+            settings, get_runtime(request)
+        ).rename_allowed_user(AllowedUser(id=user_id, name=value.name))
+
     @app.delete(
         "/api/v1/settings/bot-mode/allowed-users/{user_id}", dependencies=bot_change
     )

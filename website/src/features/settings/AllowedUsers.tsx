@@ -69,7 +69,10 @@ export default function AllowedUsers({
         }
         const user = { id: parsed.id, name: name.trim() || null };
         const done = await change(
-            () => api.saveAllowedUser(user),
+            () =>
+                editing
+                    ? api.renameAllowedUser(user)
+                    : api.saveAllowedUser(user),
             editing
                 ? "Nickname saved."
                 : `${userLabel(user)} can now send files to the bot.`,

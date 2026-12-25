@@ -192,7 +192,8 @@ covered in [connection management](architecture.md#connection-management).
 | `PATCH /api/v1/settings` | `expected_revision`, optional `api_id`, `api_hash`, `clients` (the full desired list) | `409 SETTINGS_CONFLICT`, `409 SETTINGS_BUSY`, `422 SETTINGS_INVALID`, `503 SETTINGS_PREFLIGHT_FAILED` |
 | `POST /api/v1/settings/refresh` | Re-check saved accounts and channel access in the background | `202` |
 | `GET`, `PATCH /api/v1/settings/bot-mode` | Bot import `folder_path`, `site_url`, `encrypt` and `avoid_temporary_copies` | `no-store`. `PATCH` changes only the fields sent. `allowed_users` is `null` for public demo visitors |
-| `PUT /api/v1/settings/bot-mode/allowed-users/{user_id}` | Add an Allowed User or change their nickname: optional `name`, up to 64 characters | Returns the settings. The first change saves the list, which then replaces `TELEGRAM_ADMIN_IDS` |
+| `PUT /api/v1/settings/bot-mode/allowed-users/{user_id}` | Add an Allowed User: optional `name`, up to 64 characters | Returns the settings. The first change saves the list, which then replaces `TELEGRAM_ADMIN_IDS` |
+| `PATCH /api/v1/settings/bot-mode/allowed-users/{user_id}` | Change an Allowed User's nickname: optional `name` | Returns the settings. `404` if they are no longer allowed; it never adds anyone |
 | `DELETE /api/v1/settings/bot-mode/allowed-users/{user_id}` | Remove an Allowed User and stop their queued imports | Returns the settings; repeating it is harmless |
 | `POST /api/v1/settings/premium-login/start` | `expected_revision`, `phone`, `label` | Returns `challenge_id`; FloodWait sets `Retry-After` |
 | `POST /api/v1/settings/premium-login/verify` | `challenge_id` plus `code` or `password` | `410 TELEGRAM_LOGIN_EXPIRED` |

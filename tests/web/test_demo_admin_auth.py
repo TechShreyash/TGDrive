@@ -102,7 +102,7 @@ def test_only_the_demo_administrator_sees_and_manages_allowed_users(tmp_path):
         assert response.json()["allowed_users"] is None
         for private in ("123123123", "987654321", "Asha"):
             assert private not in response.text
-        for method in ("PUT", "DELETE"):
+        for method in ("PUT", "PATCH", "DELETE"):
             refused = client.request(method, user, json={}, headers=ORIGIN)
             assert refused.status_code == 403
             assert "Asha" not in refused.text

@@ -474,6 +474,17 @@ async def test_user_list_stays_unchanged_when_it_cannot_be_saved(
     assert bot.allows(1) and not bot.allows(3)
 
 
+async def test_long_environment_list_stays_readable_after_a_removal(bot_setup):
+    service, _, _ = bot_setup
+    service.settings.telegram_admin_ids_csv = ",".join(map(str, range(1, 503)))
+    await service.remove_allowed_user(1)
+    restarted = BotSettings(service.settings, service.runtime)
+    await restarted.load()
+    assert len(restarted.allowed_users) == 501 and not restarted.allows(1)
+    with pytest.raises(SettingsProblem, match="up to 500"):
+        await restarted.set_allowed_user(AllowedUser(id=1))
+
+
 async def test_changing_one_setting_keeps_the_others(bot_setup):
     service, _, store = bot_setup
     folder = store.create_folder("/", "Inbox")
@@ -541,6 +552,14 @@ def test_allowed_user_api_validates_and_applies_each_change(tmp_path, monkeypatc
                 response = client.delete(f"{root}/allowed-users/7")
                 assert response.status_code == 200
                 assert [row["id"] for row in response.json()["allowed_users"]] == [8]
+            # Renaming from an outdated tab must not restore someone removed.
+            response = client.patch(f"{root}/allowed-users/7", json={"name": "Asha"})
+            assert response.status_code == 404
+            assert [row["id"] for row in client.get(root).json()["allowed_users"]] == [
+                8
+            ]
+            response = client.patch(f"{root}/allowed-users/8", json={"name": "Mira"})
+            assert response.json()["allowed_users"] == [{"name": "Mira", "id": 8}]
     finally:
         runtime.transfers.registry.close()
         store.close()

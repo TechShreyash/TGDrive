@@ -374,6 +374,13 @@ export const api = {
             { name },
             { method: "PUT" },
         ),
+    /** Unlike saving, this never adds someone who was removed elsewhere. */
+    renameAllowedUser: ({ id, name }: AllowedUser) =>
+        request<BotUploadSettings>(
+            `/api/v1/settings/bot-mode/allowed-users/${id}`,
+            { name },
+            { method: "PATCH" },
+        ),
     removeAllowedUser: (id: number) =>
         request<BotUploadSettings>(
             `/api/v1/settings/bot-mode/allowed-users/${id}`,

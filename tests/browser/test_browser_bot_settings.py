@@ -467,6 +467,29 @@ def test_failed_user_change_keeps_the_list_and_the_typed_values(server, desktop)
     expect(section.get_by_role("listitem")).to_have_count(0)
 
 
+def test_nickname_edit_in_an_outdated_tab_does_not_restore_access(server, desktop):
+    _, page = desktop
+    login(page, server.url + "/?view=settings&section=bot-imports")
+    section = page.get_by_role("region", name="Allowed users", exact=True)
+    section.get_by_label("Telegram user ID", exact=True).fill("42")
+    section.get_by_role("button", name="Add user", exact=True).click()
+    section.get_by_role("button", name="Edit nickname for 42", exact=True).click()
+    # The same person is removed from another tab.
+    assert (
+        page.evaluate(
+            """async () => (await fetch(
+            "/api/v1/settings/bot-mode/allowed-users/42",
+            { method: "DELETE" },
+        )).status"""
+        )
+        == 200
+    )
+    section.get_by_label("Nickname (optional)", exact=True).fill("Asha")
+    section.get_by_role("button", name="Save nickname", exact=True).click()
+    expect(section.get_by_role("alert")).to_contain_text("no longer an Allowed User")
+    assert bot_settings(page, server)["allowed_users"] == []
+
+
 def test_old_bot_links_open_bot_imports(server, desktop):
     _, page = desktop
     login(page, server.url + "/?view=settings&section=transfers#bot-mode")

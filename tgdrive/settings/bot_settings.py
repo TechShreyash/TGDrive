@@ -82,9 +82,8 @@ class BotUploadPreferences(BotUploadChange):
     """The saved record, also carried inside encrypted backups."""
 
     # None means never saved, so TELEGRAM_ADMIN_IDS still applies (ADR 0006).
-    allowed_users: list[AllowedUser] | None = Field(
-        default=None, max_length=MAX_ALLOWED_USERS
-    )
+    # The limit applies when adding: a longer environment list must stay readable.
+    allowed_users: list[AllowedUser] | None = None
 
     @field_validator("allowed_users")
     @classmethod
@@ -242,15 +241,31 @@ class BotSettings:
             users = self.allowed_users
             if self.allows(user.id):
                 users = [user if row.id == user.id else row for row in users]
-            else:
-                users = [*users, user]
-            if len(users) > MAX_ALLOWED_USERS:
+            elif len(users) >= MAX_ALLOWED_USERS:
                 raise SettingsProblem(
                     f"TGDrive supports up to {MAX_ALLOWED_USERS} Allowed Users. "
                     "Remove one first.",
                     status=409,
                 )
+            else:
+                users = [*users, user]
             await self._commit(allowed_users=users)
+        return await self.snapshot()
+
+    async def rename_allowed_user(self, user: AllowedUser):
+        """Change a nickname without ever granting access to someone removed."""
+        async with self._lock:
+            await self._load()
+            if not self.allows(user.id):
+                raise SettingsProblem(
+                    "This person is no longer an Allowed User. Reload the page.",
+                    status=404,
+                )
+            await self._commit(
+                allowed_users=[
+                    user if row.id == user.id else row for row in self.allowed_users
+                ]
+            )
         return await self.snapshot()
 
     async def remove_allowed_user(self, user_id: int):
