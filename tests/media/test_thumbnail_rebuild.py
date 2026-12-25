@@ -242,6 +242,35 @@ async def test_native_rebuild_uses_selected_bytes_and_preserves_originals(
     assert not list(manager.directory.glob(".repair-*.source"))
 
 
+async def test_heic_rebuild_reads_each_source_byte_once_from_local_staging(
+    rebuild, monkeypatch
+):
+    manager, store, _ = rebuild
+    _install_fake_uploader(manager, monkeypatch)
+    original = bytes(range(256)) * 6000
+    store.add_file("/", "photo.heic", 12, len(original))
+    reads = []
+
+    async def fetch(pool, channel, data, start, count, authorize, *, background):
+        reads.append((start, count))
+        return original[start : start + count]
+
+    async def generate(path, name, *, background, remote_url=None, **_):
+        assert remote_url is None and name.endswith(".heic")
+        assert path.read_bytes() == original
+        return b"\xff\xd8\xffnew\xff\xd9"
+
+    monkeypatch.setattr(source_module, "read_range", fetch)
+    monkeypatch.setattr(source_module, "RATE", 10**12)
+    monkeypatch.setattr(module.covers, "generate", generate)
+    await manager.start()
+    assert manager.task is not None
+    await manager.task
+    assert manager.state["thumbnails_generated"] == 1, manager.snapshot()
+    assert sum(count for _, count in reads) == len(original)
+    assert not list(manager.directory.glob(".repair-*.source"))
+
+
 async def test_failed_optional_render_retains_existing_thumbnail(rebuild, monkeypatch):
     manager, store, _ = rebuild
     store.add_file("/", "broken.jpg", 3, 1)

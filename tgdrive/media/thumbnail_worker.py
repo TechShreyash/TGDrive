@@ -31,6 +31,8 @@ IMAGE_FORMATS = {
     ".heif": "mov",
     ".avif": "mov",
 }
+# JPEG has no transparency, so these are drawn on white before encoding.
+ALPHA_SUFFIXES = {".png", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".svg"}
 VIDEO_FORMATS = {
     ".mp4": "mov",
     ".m4v": "mov",
@@ -55,6 +57,7 @@ AUDIO_FORMATS = {
 MAX_BYTES = 64 * 1024
 MAX_POSTER_BYTES = 1024 * 1024
 MAX_STORYBOARD_BYTES = 512 * 1024
+MAX_HEIF_META = 4 * 1024**2
 STORYBOARD_MIN_DURATION = 15.0
 STORYBOARD_TILE_W = 160
 STORYBOARD_TILE_H = 90
@@ -113,6 +116,188 @@ def video_seek_time(path: Path | str, suffix: str, *, remote=False) -> str:
     if duration is not None:
         return f"{duration * (40 + secrets.randbelow(21)) / 100:.3f}"
     return "10"
+
+
+def _heif_boxes(data: bytes, start: int = 0):
+    """Yield (type, payload) for the ISO media boxes in data[start:]."""
+    while start + 8 <= len(data):
+        size, kind = struct.unpack_from(">I4s", data, start)
+        if size < 8 or start + size > len(data):
+            return
+        yield kind, data[start + 8 : start + size]
+        start += size
+
+
+def heif_quarter_turns(path: Path) -> int:
+    """Anticlockwise quarter turns of the primary picture; ffprobe 7 omits them."""
+    with path.open("rb") as source:
+        while True:
+            size, kind = struct.unpack(">I4s", source.read(8))
+            if kind == b"meta":
+                meta = dict(_heif_boxes(source.read(min(size, MAX_HEIF_META)), 4))
+                break
+            if size == 1:
+                size = struct.unpack(">Q", source.read(8))[0] - 8
+            if size < 8:
+                return 0
+            source.seek(size - 8, os.SEEK_CUR)
+    wide_id = meta[b"pitm"][0] > 0
+    primary = struct.unpack_from(">I" if wide_id else ">H", meta[b"pitm"], 4)[0]
+    properties = dict(_heif_boxes(meta[b"iprp"]))
+    transforms = list(_heif_boxes(properties[b"ipco"]))
+    links = properties[b"ipma"]
+    item_format = ">IB" if links[0] else ">HB"
+    link_format = ">H" if links[3] & 1 else ">B"
+    index_mask = 0x7FFF if links[3] & 1 else 0x7F
+    at = 8
+    for _ in range(struct.unpack_from(">I", links, 4)[0]):
+        item, count = struct.unpack_from(item_format, links, at)
+        at += struct.calcsize(item_format)
+        for _ in range(count):
+            index = struct.unpack_from(link_format, links, at)[0] & index_mask
+            at += struct.calcsize(link_format)
+            if item == primary and index and transforms[index - 1][0] == b"irot":
+                return transforms[index - 1][1][0] & 3
+    return 0
+
+
+def tile_grid(path: Path, suffix: str) -> dict | None:
+    """Describe a photo stored as separate tiles, as phone cameras do, or None."""
+    command = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-max_alloc",
+        "67108864",
+        "-protocol_whitelist",
+        "file,pipe",
+        "-f",
+        IMAGE_FORMATS[suffix],
+        "-show_stream_groups",
+        "-of",
+        "json",
+        "-i",
+        str(path),
+    ]
+    try:
+        result = subprocess.run(  # noqa: S603  # nosec B603
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+            check=False,
+        )
+        group = next(
+            group
+            for group in json.loads(result.stdout)["stream_groups"]
+            if group["type"] == "Tile Grid" and group["disposition"]["default"]
+        )
+        grid = group["components"][0]
+        rows: dict[int, list[tuple[int, int]]] = {}
+        for tile in grid["subcomponents"]:
+            rows.setdefault(tile["tile_vertical_offset"], []).append(
+                (tile["tile_horizontal_offset"], tile["stream_index"])
+            )
+        turns = 0
+        with contextlib.suppress(OSError, KeyError, IndexError, struct.error):
+            turns = heif_quarter_turns(path)
+        return {
+            "rows": [[index for _, index in sorted(rows[y])] for y in sorted(rows)],
+            "coded": (grid["coded_width"], grid["coded_height"]),
+            "crop": (
+                grid["width"],
+                grid["height"],
+                grid["horizontal_offset"],
+                grid["vertical_offset"],
+            ),
+            "quarter_turns": turns,
+        }
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        IndexError,
+        StopIteration,
+        subprocess.TimeoutExpired,
+    ):
+        return None
+
+
+def join_tiles(
+    path: Path, suffix: str, grid: dict
+) -> tuple[bytes, tuple[int, int], str] | None:
+    """Return shrunken RGB pixels, their size, and the crop/rotation still to apply.
+
+    Every tile needs its own decoder, so decoding the whole photo at once exceeds
+    the address-space limit. One row at a time stays inside it.
+    """
+    rows, (coded_width, coded_height) = grid["rows"], grid["coded"]
+    columns = len(rows[0])
+    if any(len(row) != columns for row in rows):
+        return None
+    tile_width, tile_height = coded_width // columns, coded_height // len(rows)
+    shrink = 1
+    while (
+        max(coded_width, coded_height) // (shrink * 2) >= 960
+        and tile_width % (shrink * 2) == tile_height % (shrink * 2) == 0
+    ):
+        shrink *= 2
+    width, height = coded_width // shrink, tile_height // shrink
+    pixels = bytearray()
+    deadline = time.monotonic() + LOCAL_SECONDS
+    for row in rows:
+        pads = "".join(f"[0:{index}]" for index in row)
+        stack = f"hstack=inputs={columns}," if columns > 1 else ""
+        command = [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-threads",
+            "1",
+            "-filter_complex_threads",
+            "1",
+            "-max_alloc",
+            "67108864",
+            "-protocol_whitelist",
+            "file,pipe",
+            "-f",
+            IMAGE_FORMATS[suffix],
+            "-i",
+            str(path),
+            "-filter_complex",
+            f"{pads}{stack}scale={width}:{height},format=rgb24[row]",
+            "-map",
+            "[row]",
+            "-frames:v",
+            "1",
+            "-threads",
+            "1",
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ]
+        try:
+            # Fixed tool/flags and a resolved path; no shell parses input.
+            result = subprocess.run(  # noqa: S603  # nosec B603
+                command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=max(0, deadline - time.monotonic()),
+                check=False,
+                # Per-thread malloc arenas reserve 64 MiB of address space each.
+                env={**os.environ, "MALLOC_ARENA_MAX": "1"},
+            )
+        except OSError, subprocess.TimeoutExpired:
+            return None
+        if result.returncode != 0 or len(result.stdout) != width * height * 3:
+            return None
+        pixels += result.stdout
+    crop = ":".join(str(value // shrink) for value in grid["crop"])
+    turn = {1: "transpose=cclock,", 2: "hflip,vflip,", 3: "transpose=clock,"}
+    transform = f"crop={crop},{turn.get(grid['quarter_turns'], '')}"
+    return bytes(pixels), (width, height * len(rows)), transform
 
 
 def read_counter(pid):
@@ -185,6 +370,24 @@ def render(
 ) -> bytes:
     source_name = remote_url or str(path)
     cover_input = image_data
+    joined_size = None
+    transform = ""
+    if suffix in IMAGE_FORMATS and not remote_url and (grid := tile_grid(path, suffix)):
+        joined = join_tiles(path, suffix, grid)
+        if joined is None:
+            # The first tile alone would be a misleading crop of the photo.
+            return b""
+        cover_input, joined_size, transform = joined
+    elif suffix in ALPHA_SUFFIXES:
+        # librsvg hands over colors already multiplied by their opacity.
+        alpha = "premultiplied" if suffix == ".svg" else "straight"
+        # Bound the canvas first: RGBA copies of a large image exceed max_alloc.
+        transform = (
+            "scale=w='min(iw,1920)':h='min(ih,1920)':"
+            "force_original_aspect_ratio=decrease,format=rgba,split[picture][canvas];"
+            "[canvas]drawbox=color=white:t=fill:replace=1[white];"
+            f"[white][picture]overlay=format=auto:alpha={alpha},"
+        )
     # Force known demuxers/codecs. A disguised HLS/concat playlist must not turn
     # an uploaded file into arbitrary file or network reads.
     if suffix == ".pdf":
@@ -227,7 +430,10 @@ def render(
         if remote_url:
             # Progress lines keep the stall watchdog in run_remote() alive.
             command += ["-progress", "pipe:2", "-nostats"]
-        if suffix in IMAGE_CODECS:
+        if joined_size is not None:
+            size = "{}x{}".format(*joined_size)
+            command += ["-f", "rawvideo", "-pixel_format", "rgb24", "-video_size", size]
+        elif suffix in IMAGE_CODECS:
             command += ["-f", "image2pipe" if cover_input is not None else "image2"]
             if cover_input is None:
                 command += ["-pattern_type", "none"]
@@ -271,7 +477,8 @@ def render(
             "-sn",
             "-dn",
             "-vf",
-            (
+            transform
+            + (
                 "scale=w='min(iw,1920)':h='min(ih,1080)':"
                 "force_original_aspect_ratio=decrease"
                 if poster

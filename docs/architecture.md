@@ -860,6 +860,12 @@ progress line or bytes read. A **10-minute** ceiling per attempt and a
 **Automatic renderer:** one slot per process, **two-second** admission wait,
 **3-minute** operation timeout. Video metadata probing allows **1.5 seconds**.
 The first frame attempt seeks randomly between 40% and 60% of duration, or ten
+**Tiled photos:** phone HEIC/HEIF files store one photo as many tiles. The worker
+decodes one tile row at a time to stay inside its address-space limit, joins the
+rows, then applies the file's crop and rotation. If a tile cannot be decoded, the
+file keeps its icon instead of showing a partial photo. Manual rebuilds stage
+HEIC, HEIF, and AVIF files locally, like PDFs, within the 64 MiB budget.
+
 seconds in if duration is unknown; it and the first-frame fallback each allow
 **60 seconds**. Video decoding reads only keyframes (`-skip_frame nokey`), so
 long reference chains such as UHD HEVC are not decoded. Partial JPEGs are rejected; a nonblack frame

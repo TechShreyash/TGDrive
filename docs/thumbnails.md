@@ -22,7 +22,7 @@ files uploaded before v2.3, run
 
 | File | Generated assets |
 | --- | --- |
-| JPEG, PNG, WebP, GIF, BMP, TIFF, HEIC, HEIF, SVG | **Thumbnail** (first frame for animations; rasterized SVG) |
+| JPEG, PNG, WebP, GIF, BMP, TIFF, HEIC, HEIF, SVG | **Thumbnail** (first frame for animations; rasterized SVG; transparent areas become white) |
 | MP4/M4V/MOV, MKV/WebM, AVI, WMV/ASF, MPEG | **Thumbnail**, **Poster**, and (for videos ≥ 15 s) **Storyboard** |
 | PDF | **Thumbnail** (first page) |
 | MP3, FLAC, M4A, Ogg/Opus, WAV, AAC | **Thumbnail** from embedded artwork when available; otherwise an icon |

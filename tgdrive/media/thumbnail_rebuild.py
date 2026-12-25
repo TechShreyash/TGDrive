@@ -455,7 +455,6 @@ class ThumbnailRebuild:
                 return result or None
             if (
                 suffix in IMAGE_CODECS
-                or suffix in IMAGE_FORMATS
                 or suffix in VIDEO_FORMATS
                 or suffix in AUDIO_FORMATS
             ):
@@ -476,10 +475,16 @@ class ThumbnailRebuild:
                         result["thumbnail"] = thumb
                     return result or None
                 return thumb
-            if suffix != ".pdf":
+            # Tiled HEIC/AVIF photos are read once per tile row, so they are staged
+            # locally like PDFs instead of repeating Telegram reads.
+            if suffix != ".pdf" and suffix not in IMAGE_FORMATS:
                 return None
-            if data["size"] > PDF_BUDGET:
-                raise SourceLimit("PDF exceeds 256 MiB rebuild limit")
+            if data["size"] > source.budget:
+                raise SourceLimit(
+                    "PDF exceeds 256 MiB rebuild limit"
+                    if suffix == ".pdf"
+                    else "Image exceeds 64 MiB rebuild limit"
+                )
             opening = asyncio.create_task(
                 asyncio.to_thread(
                     self.staging._open_source,
