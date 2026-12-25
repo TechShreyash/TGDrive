@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -466,7 +467,16 @@ def test_copy_download_link_is_explicit_public_capability_and_prepare_is_scoped(
     with page.expect_response("**/api/v1/download-links") as response:
         dialog.get_by_role("button", name="Create and Copy Link", exact=True).click()
     link = response.value.json()
-    expect(dialog.get_by_label("Download link", exact=True)).to_have_value(link["url"])
+    # The website shows the short address, which survives moving the file.
+    auth = parse_qs(urlsplit(link["url"]).query)["auth"][0]
+    address = dialog.get_by_label("Download link", exact=True)
+    expect(address).to_have_value(re.compile("auth=" + re.escape(auth)))
+    url = address.input_value()
+    assert parse_qs(urlsplit(url).query) == {
+        "path": ["/" + link["path"].rsplit("/", 1)[-1]],
+        "auth": [auth],
+        "download": ["1"],
+    }
     expect(dialog.get_by_role("alert")).to_contain_text(
         "Select and copy the download link above."
     )
@@ -486,8 +496,7 @@ def test_copy_download_link_is_explicit_public_capability_and_prepare_is_scoped(
     dialog.get_by_role("button", name="Copy Link", exact=True).click()
     expect(dialog.get_by_role("status")).to_have_text("Download link copied.")
     assert not retries
-    assert "auth=" in link["url"]
-    assert page.evaluate("navigator.clipboard.readText()") == link["url"]
+    assert page.evaluate("navigator.clipboard.readText()") == url
     zone = (
         page.request.get(server.url + "/api/config")
         .json()
@@ -510,7 +519,7 @@ def test_copy_download_link_is_explicit_public_capability_and_prepare_is_scoped(
     expect(dialog).to_contain_text("Expires " + expiry)
     public = browser.new_context()
     try:
-        download = public.request.get(link["url"])
+        download = public.request.get(url)
         assert download.status == 200
         assert b'"count":3' in download.body()
     finally:

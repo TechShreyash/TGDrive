@@ -84,21 +84,20 @@ export function useCatalogActions({
                     reloadMetadata();
                 }
             };
-            const askFirst = (dialog: ActionDialogState, retry: string) => {
+            const askFirst = (
+                dialog: ActionDialogState,
+                action: string,
+                retry: string,
+            ) => {
                 if (activeDialog.current)
                     notify(
-                        "This needs confirmation. Close the open dialog, then " +
-                            retry +
-                            ".",
+                        `${action} needs confirmation. Close the open dialog and try ${retry}.`,
                         true,
                     );
                 else if (!isMarked || updateMarkedSelection())
                     setDialog(dialog);
                 else
-                    notify(
-                        "This needs confirmation. To continue, " + retry + ".",
-                        true,
-                    );
+                    notify(`${action} needs confirmation. Try ${retry}.`, true);
             };
             let acceptedDeletion = false;
             const targetNames = new Map(
@@ -112,7 +111,8 @@ export function useCatalogActions({
                     if (links) {
                         askFirst(
                             { type: "trash", items: targets, links },
-                            "choose Move to Trash again",
+                            "Move to Trash",
+                            "Move to Trash again",
                         );
                         return;
                     }
@@ -215,7 +215,8 @@ export function useCatalogActions({
                     if (!confirmed)
                         askFirst(
                             { type: "restore", items: targets },
-                            "try Restore again in Trash",
+                            "Restore",
+                            "Restore again in Trash",
                         );
                 } else if (!confirmed) notify(errorMessage(error), true);
                 if (
