@@ -1749,6 +1749,27 @@ async def test_one_edit_updates_a_bot_serving_both_roles(managed, edited):
     assert applied == [RENEWED_TOKEN]
 
 
+async def test_a_disabled_storage_bot_row_accepts_its_new_token(managed):
+    manager, runtime, settings, _ = managed
+    main_bot_runtime(runtime, settings)
+    row = (await manager.snapshot())["clients"][0]
+    await manager.save(
+        SettingsChange.model_validate(
+            {
+                "expected_revision": 0,
+                "clients": [
+                    {"id": row["id"], "label": "One", "kind": "bot", "enabled": False},
+                    {"label": "Two", "kind": "bot", "credential": SECOND_TOKEN},
+                ],
+            }
+        )
+    )
+    settings.main_bot_token = SecretStr(TOKEN)
+    await runtime.transfers.registry.create("uploading")  # Unrelated drive work.
+    await manager.save(change_main_bot(RENEWED_TOKEN, revision=1))
+    assert saved_tokens(settings) == (RENEWED_TOKEN, [RENEWED_TOKEN, SECOND_TOKEN])
+
+
 async def test_editing_an_unrelated_storage_bot_leaves_the_main_bot_alone(managed):
     manager, runtime, settings, _ = managed
     settings.main_bot_token = SecretStr(RENEWED_TOKEN)  # Rotated in the environment.

@@ -241,7 +241,11 @@ class BotMode:
         source = record.context.get("bot_source")
         if not isinstance(source, dict):
             return None
-        if source.get("account") != self.client.name:
+        if (
+            source.get("account") != self.client.name
+            # Received already; uploading needs no particular bot.
+            and record.context.get("kind") != "upload"
+        ):
             return "This file was sent to a different bot. Send it to the new one."
         return None if self.allows(source.get("sender_id")) else _SENDER_REMOVED
 
@@ -558,12 +562,8 @@ class BotMode:
             raise _ImportFailed("The queued Telegram source identity is invalid.")
         if source["chat_id"] != source["sender_id"]:
             raise _ImportFailed("The queued source is not a private sender chat.")
-        token = self.settings.main_bot_token_value
-        if token is None:
-            raise _ImportFailed(
-                "Restore the original bot configuration before retrying."
-            )
-        bot_id = token.split(":", 1)[0]
+        # An earlier bot's received file can still be uploaded after a switch.
+        bot_id = str(source.get("account")).removeprefix("bot-mode-")
         operation = hashlib.sha256(
             f"bot:{bot_id}:{source['chat_id']}:{source['message_id']}".encode()
         ).hexdigest()
@@ -611,6 +611,12 @@ class BotMode:
                 record.context["size"],
             )
             return
+        if source["account"] != self.client.name:
+            if record.cancel_event.is_set():
+                raise TransferCancelled("Transfer cancelled")
+            raise _ImportFailed(
+                "The original bot account is required to read this file."
+            )
         while True:
             if not self.allows(source["sender_id"]):
                 raise _ImportFailed(_SENDER_REMOVED)
@@ -627,10 +633,6 @@ class BotMode:
                     record.id, phase="waiting_for_telegram"
                 )
             await self._background_pause(record)
-        if source["account"] != self.client.name:
-            raise _ImportFailed(
-                "The original bot account is required to read this file."
-            )
         try:
             async with asyncio.timeout(45):
                 message = await self.client.get_messages(

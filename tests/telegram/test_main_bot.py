@@ -197,7 +197,7 @@ async def test_a_failed_renewal_is_shown_and_started_again(tmp_path, monkeypatch
         )
         save_token(run, RENEWED)
         await run.bot.apply()
-        run.runtime.retry_connections.assert_called_once_with()
+        run.runtime.retry_connections.assert_called_once_with(now=True)
         assert run.bot.status()["state"] == "credentials_revoked"
         await run.bot.start()
         assert run.bot.status()["state"] == "connected"
@@ -339,3 +339,93 @@ async def test_an_off_bot_starts_only_after_it_is_turned_on(tmp_path, monkeypatc
         turn(run, on=True)
         await run.bot.apply()
         assert run.bot.status()["state"] == "connected"
+
+
+@pytest.mark.parametrize("after", ["switched", "off"])
+async def test_a_received_file_can_still_upload_without_its_bot(
+    tmp_path, monkeypatch, after
+):
+    async with supervised(tmp_path, monkeypatch) as run:
+        await run.bot.start()
+        upload = run.manager._upload_path
+        run.manager._upload_path = AsyncMock(side_effect=OSError("channel paused"))
+        await run.mode._file(run.client, run.client.source(1))
+        await settled(run.mode.intake)
+        [failed] = run.manager.registry.list()
+        assert failed.status is TransferStatus.ERROR
+        assert failed.context["kind"] == "upload"
+
+        if after == "switched":
+            save_token(run, OTHER)
+            run.client.name = "bot-mode-654321"
+        else:
+            await run.bot.retire()
+            turn(run, on=False)
+            await run.bot.apply()
+        assert failed.as_dict()["is_retryable"] is True
+        run.manager._upload_path = upload
+        await run.manager.retry_job(failed.id)
+        await settled(run.mode.intake)
+        assert failed.status is TransferStatus.COMPLETED
+        assert run.manager.store.statistics()["files"] == 1
+
+
+@pytest.mark.parametrize("after", ["switched", "off"])
+async def test_cancelling_an_earlier_bots_sent_copy_ends_for_review(
+    tmp_path, monkeypatch, after
+):
+    async with supervised(tmp_path, monkeypatch) as run:
+        run.mode.folder_settings.value.encrypt = False
+        await run.bot.start()
+        source = run.client.source(1)
+        source.copy = AsyncMock(side_effect=OSError("no answer"))
+        await run.mode._file(run.client, source)
+        await settled(run.mode.intake)
+        [failed] = run.manager.registry.list()
+        assert failed.context["send_started"] is True
+        if after == "switched":
+            save_token(run, OTHER)
+            run.client.name = "bot-mode-654321"
+        else:
+            await run.bot.retire()
+            turn(run, on=False)
+            await run.bot.apply()
+        # The owner's Cancel must not leave a job that never ends.
+        await run.manager.registry.update(failed.id, status=TransferStatus.QUEUED)
+        await run.manager.cancel_job(failed.id)
+        await settled(run.mode.intake)
+        assert failed.status is TransferStatus.ERROR
+
+
+async def test_saving_and_refreshing_recover_a_bot_that_gave_up(tmp_path, monkeypatch):
+    async with supervised(tmp_path, monkeypatch) as run:
+        await run.bot.start()
+
+        async def sign_in(_token):
+            run.client.connection_error, run.client.is_connected = None, True
+
+        run.client.renew_token = AsyncMock(side_effect=sign_in)
+        for recover in (run.bot.apply, run.bot.check):
+            run.client.is_connected = False
+            run.client.connection_error = TelegramConnectionError(
+                "Session ended.", "TELEGRAM_CREDENTIALS_REVOKED"
+            )
+            assert run.bot.status()["state"] == "credentials_revoked"
+            await recover()
+            assert run.bot.status()["state"] == "connected"
+        assert run.client.renew_token.await_count == 2
+
+        # Fixed permissions show as soon as the same token is saved again.
+        run.client.problem = RIGHTS
+        await run.bot.check()
+        run.client.problem = None
+        await run.bot.apply()
+        assert run.bot.status()["state"] == "connected"
+
+        # An ordinary outage already reconnects by itself.
+        run.client.connection_error = TelegramConnectionError(
+            "Offline.", "TELEGRAM_RECONNECTING"
+        )
+        before = run.client.renew_token.await_count
+        await run.bot.apply()
+        assert run.client.renew_token.await_count == before

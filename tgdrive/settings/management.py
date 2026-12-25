@@ -1037,7 +1037,7 @@ class ConnectionManager:
 
             async def verify(row: ManagedClient) -> str | None:
                 if not row.enabled:
-                    return row.runtime_name
+                    return _runtime_name(row)
                 if repair is not None and row.id not in repair:
                     return row.runtime_name
                 async with gate:

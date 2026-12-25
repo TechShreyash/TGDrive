@@ -93,9 +93,13 @@ class MainBot:
         if transfers is not None:
             settings = self.runtime.settings
             transfers._bot_intake = None
-            transfers.registry.bot_access.refusal = lambda _record: (
-                _OFF if _idle_state(settings) == "off" else _NO_BOT
-            )
+
+            def refusal(record: Any) -> str | None:
+                if record.context.get("kind") == "upload":
+                    return None  # Received already; uploading needs no Main Bot.
+                return _OFF if _idle_state(settings) == "off" else _NO_BOT
+
+            transfers.registry.bot_access.refusal = refusal
 
     @property
     def pending_imports(self) -> int:
@@ -136,9 +140,12 @@ class MainBot:
         """Follow the saved token without a restart; a failed start is retried."""
         async with self._lock:
             before, now = self._applied, self._configuration()
-            if now == before:
-                return
             mode = self.runtime.bot_mode
+            if now == before and not (
+                mode is not None
+                and (self._connection_lost(mode) or mode.access_problem)
+            ):
+                return
             self._applied, self._problem = now, None
             try:
                 if mode is not None:
@@ -151,6 +158,8 @@ class MainBot:
                     ):
                         # Pending imports belong to this bot, so it keeps running.
                         await mode.renew_token(token)
+                        if mode.started:
+                            await self._verify(mode)
                     else:
                         await self._stop(mode)
                 if self.runtime.telegram_ready:
@@ -161,7 +170,23 @@ class MainBot:
                     "Main Bot could not start (%s); retrying automatically",
                     type(error).__name__,
                 )
-                self.runtime.retry_connections()
+                self.runtime.retry_connections(now=True)
+
+    @staticmethod
+    def _connection_lost(mode: BotMode) -> bool:
+        """Whether the client gave up reconnecting, so only a new sign-in helps."""
+        error = mode.client.connection_error
+        return (
+            mode.started and error is not None and error.code != "TELEGRAM_RECONNECTING"
+        )
+
+    @staticmethod
+    async def _verify(mode: BotMode) -> None:
+        try:
+            await mode.verify_access()
+        except Exception as error:
+            # The bot keeps the reason and refuses new files until it is fixed.
+            logger.warning("Main Bot check failed (%s)", type(error).__name__)
 
     async def _stop(self, mode: BotMode) -> None:
         self.runtime.bot_mode = None
@@ -178,11 +203,15 @@ class MainBot:
             if mode is None or not mode.started:
                 self.runtime.retry_connections(now=True)
                 return
-            try:
-                await mode.verify_access()
-            except Exception as error:
-                # The bot keeps the reason and refuses new files until it is fixed.
-                logger.warning("Main Bot check failed (%s)", type(error).__name__)
+            token = self.runtime.settings.main_bot_token_value
+            if token and self._connection_lost(mode):
+                try:
+                    await mode.renew_token(token)
+                except Exception as error:
+                    self._problem = _problem(error)
+                    self.runtime.retry_connections(now=True)
+                    return
+            await self._verify(mode)
 
     def status(self) -> dict[str, str | None]:
         result = dict(_EMPTY)
