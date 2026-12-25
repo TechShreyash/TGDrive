@@ -247,7 +247,7 @@ class FixtureTransfers:
     async def start_deletions(self, paths: list[str]) -> list[TransferRecord]:
         return [await self.start_deletion(path) for path in paths]
 
-    async def retry_job(self, job_id: str) -> TransferRecord:
+    async def retry_job(self, job_id: str, **_options: Any) -> TransferRecord:
         record = self.registry.get(job_id)
         if record.context.get("showcase"):
             (await self.registry.retry(job_id))
