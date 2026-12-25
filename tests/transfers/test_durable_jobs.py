@@ -5,7 +5,7 @@ import gc
 import weakref
 from types import SimpleNamespace
 from typing import cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from pymongo.errors import ConnectionFailure
@@ -99,6 +99,40 @@ async def test_retry_after_metadata_commit_does_not_duplicate_visible_file(
     assert len(telegram.calls) == 1
     assert not source.exists()
     await pool.stop()
+
+
+async def test_failed_upload_cleanup_is_reclaimed_without_another_restart(
+    tmp_path, monkeypatch
+):
+    pool = ClientPool([Telegram()])
+    manager = manager_for(tmp_path, pool)
+    source = manager.cache_dir / "receipt.part"
+    source.write_bytes(b"bytes")
+    job = await manager.registry.create(
+        "queued",
+        total=5,
+        context={"kind": "upload", "local_path": str(source), "name": "one.bin"},
+    )
+    await manager.registry.shutdown()
+
+    recovered = manager_for(
+        tmp_path,
+        pool,
+        store=reopen_store(tmp_path / "drive"),
+        registry=registry_for(tmp_path / "jobs"),
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "tgdrive.transfers.multipart_transfer.discard_upload_stage",
+            Mock(side_effect=PermissionError("Synthetic staging failure")),
+        )
+        await recovered.recover()
+    assert recovered.registry.get(job.id).requires_new_upload
+    assert source.exists()
+
+    await recovered.reclaim_interrupted_upload_staging()
+    assert not source.exists()
+    assert recovered.registry.get(job.id).status is TransferStatus.ERROR
 
 
 @pytest.mark.parametrize("interruption", ["shutdown", "crash"])

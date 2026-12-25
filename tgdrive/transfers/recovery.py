@@ -319,6 +319,14 @@ class TransferRecovery:
         return guidance
 
     async def settle_interrupted_uploads(self) -> None:
+        await self.reclaim_interrupted_upload_staging(report_failures=True)
+        await self.fail_interrupted_bot_imports()
+        await self.reclaim_interrupted_bot_staging(report_failures=True)
+        self._require_manager()._settled_startup_uploads = True
+
+    async def reclaim_interrupted_upload_staging(
+        self, *, report_failures: bool = False
+    ) -> None:
         from tgdrive.transfers.multipart_transfer import discard_upload_stage
 
         manager = self._require_manager()
@@ -332,18 +340,16 @@ class TransferRecovery:
                 try:
                     await _worker(discard_upload_stage, Path(path), manager.cache_dir)
                 except OSError:
-                    logger.warning(
-                        "Could not reclaim interrupted upload staging id=%s; "
-                        "check the staging drive and restart TGDrive",
-                        record.id,
-                    )
+                    if report_failures:
+                        logger.warning(
+                            "Could not reclaim interrupted upload staging id=%s; "
+                            "TGDrive will retry cleanup",
+                            record.id,
+                        )
                     continue
             self.upload_staging_reclaimed(record.id)
         if uploads is not None:
-            await uploads.settle_interrupted()
-        await self.fail_interrupted_bot_imports()
-        await self.reclaim_interrupted_bot_staging(report_failures=True)
-        manager._settled_startup_uploads = True
+            await uploads.settle_interrupted(report_failures=report_failures)
 
     async def reclaim_interrupted_bot_staging(
         self, *, report_failures: bool = False
@@ -483,7 +489,8 @@ class TransferRecovery:
                     await self.registry.persist(record)
 
     async def reclaim_pending_staging(self, *, report_failures: bool = False) -> None:
-        """Reclaim all pending interrupted bot and workspace staging directories."""
+        """Reclaim all pending interrupted upload, bot and workspace staging."""
+        await self.reclaim_interrupted_upload_staging(report_failures=report_failures)
         await self.reclaim_interrupted_bot_staging(report_failures=report_failures)
         await self.reclaim_interrupted_workspace_staging(
             report_failures=report_failures

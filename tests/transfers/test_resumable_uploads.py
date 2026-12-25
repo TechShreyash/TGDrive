@@ -11,7 +11,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import FastAPI, Request
@@ -127,6 +127,38 @@ async def test_restart_fails_incomplete_receipt_and_reclaims_its_reservation(tmp
     assert replacement["id"] != item["id"]
     assert replacement["offset"] == 0
     assert manager.enqueued == 0
+
+
+async def test_failed_receipt_cleanup_retries_without_restoring_expired_history(
+    tmp_path, monkeypatch
+):
+    uploads, manager = make(tmp_path, staging_budget_bytes=CHUNK_SIZE + 4)
+    item = uploads.create("stuck.bin", "/", CHUNK_SIZE + 4)
+    await uploads.append(item["id"], 0, b"a" * CHUNK_SIZE)
+    uploads.close()
+    manager.registry.close()
+    restarted, manager = make(tmp_path, staging_budget_bytes=CHUNK_SIZE + 4)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "tgdrive.transfers.multipart_transfer.discard_upload_stage",
+            Mock(side_effect=PermissionError("Synthetic staging failure")),
+        )
+        await restarted.settle_interrupted()
+        # The bytes are still on disk, so their reservation must stay counted.
+        assert manager.registry.get(item["id"]).status is TransferStatus.ERROR
+        assert [row["id"] for row in restarted.reservations()] == [item["id"]]
+        with pytest.raises(UploadError, match="reserved by other transfers"):
+            await restarted.create_async("next.bin", "/", CHUNK_SIZE + 4)
+
+    del manager.registry._records[item["id"]]
+    await restarted.settle_interrupted(report_failures=False)
+    assert item["id"] not in manager.registry._records
+    assert restarted.get_unchecked(item["id"])["state"] == "failed"
+    assert not restarted.path(item["id"]).exists()
+    assert restarted.reservations() == []
+    replacement = await restarted.create_async("next.bin", "/", CHUNK_SIZE + 4)
+    assert replacement["offset"] == 0
 
 
 async def test_complete_is_idempotent_after_worker_removed_staging(tmp_path):

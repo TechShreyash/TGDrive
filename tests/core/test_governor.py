@@ -1,12 +1,13 @@
 import asyncio
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from tgdrive.core import governor
 from tgdrive.core.governor import CONCURRENCY, GIB, Governor, cpus, decide, memory
+from tgdrive.storage.mongo import DatabaseUnavailable
 
 
 def test_cgroup_parsing_handles_max_and_fallback(tmp_path):
@@ -167,11 +168,13 @@ def test_tick_applies_through_performance_settings(monkeypatch):
     async def set_uploads_per_bot(value):
         uploads.append(value)
 
+    reclaim_uploads = AsyncMock(side_effect=[None, DatabaseUnavailable("offline")])
     runtime = SimpleNamespace(
         mongo=SimpleNamespace(db=SimpleNamespace(command=Mock())),
         pool=SimpleNamespace(
             set_uploads_per_bot=set_uploads_per_bot,
         ),
+        transfers=SimpleNamespace(reclaim_interrupted_upload_staging=reclaim_uploads),
     )
     item = Governor(settings, runtime)
     monkeypatch.setattr(item, "_service", Service)
@@ -185,6 +188,9 @@ def test_tick_applies_through_performance_settings(monkeypatch):
     assert len(applied) == 1
     assert applied[0]["cache_memory_bytes"] == 256 * 1024**2
     asyncio.run(item.tick())
+    # A failed cleanup save must not stop the rest of the tick.
+    assert reclaim_uploads.await_count == 2
+    reclaim_uploads.side_effect = None
     assert len(applied) == 1
     assert applied[-1]["telegram_request_limit"] == 2
     assert item.snapshot()["reasons"]["telegram_request_limit"] == "startup ceiling (2)"

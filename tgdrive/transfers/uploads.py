@@ -81,54 +81,81 @@ class ResumableUploads:
             for identity, item in self._items.items()
             if item["state"] in _ACTIVE
         }
+        self._interrupted_recorded: set[str] = set()
 
     def owns_interrupted(self, identity: str) -> bool:
         return identity in self._interrupted_on_open
 
-    async def settle_interrupted(self) -> None:
-        from tgdrive.transfers.multipart_transfer import discard_upload_stage
+    async def settle_interrupted(self, *, report_failures: bool = True) -> None:
+        """Fail receipts left by a restart and release their staging.
 
+        Receipts whose staging cannot be removed keep their reservation, so the
+        governor calls this again until cleanup succeeds.
+        """
         for identity in tuple(self._interrupted_on_open):
             item = self.get_unchecked(identity)
+            if item["state"] in _ACTIVE:
+                # Record the failure once: a retry must not restore a history row
+                # that expired while cleanup was still pending.
+                if identity not in self._interrupted_recorded:
+                    await self._record_interrupted(item)
+                    self._interrupted_recorded.add(identity)
+                if not await self._discard_interrupted(
+                    identity, report_failures=report_failures
+                ):
+                    continue
+            self._interrupted_on_open.discard(identity)
+            self._interrupted_recorded.discard(identity)
+            self.manager.registry.upload_staging_reclaimed(identity)
+
+    async def _record_interrupted(self, item: dict[str, Any]) -> None:
+        identity = item["id"]
+        if self._existing_job(identity) is not None:
+            await self.manager.registry.fail_interrupted_upload(identity)
+            return
+        context = dict(
+            kind="upload",
+            name=item.get("name") or "Upload",
+            destination=item.get("parent_id") or "/",
+            destination_id=item.get("parent_node_id"),
+            local_path=str(self.root / (identity + ".part")),
+        )
+        if item.get("folder_upload") is not None:
+            context["folder_upload"] = item["folder_upload"]
+        await self.manager.registry.fail_interrupted_upload(
+            identity,
+            receipt_record=TransferRecord(
+                id=identity,
+                phase="interrupted",
+                current=item["offset"],
+                total=item["total_size"],
+                context=context,
+            ),
+        )
+
+    async def _discard_interrupted(
+        self, identity: str, *, report_failures: bool
+    ) -> bool:
+        from tgdrive.transfers.multipart_transfer import discard_upload_stage
+
+        async with self.locks.setdefault(identity, asyncio.Lock()):
+            item = self.get_unchecked(identity)
             if item["state"] not in _ACTIVE:
-                self._interrupted_on_open.remove(identity)
-                continue
+                return True
             path = self.root / (identity + ".part")
-            if self._existing_job(identity) is None:
-                context = dict(
-                    kind="upload",
-                    name=item.get("name") or "Upload",
-                    destination=item.get("parent_id") or "/",
-                    destination_id=item.get("parent_node_id"),
-                    local_path=str(path),
-                )
-                if item.get("folder_upload") is not None:
-                    context["folder_upload"] = item["folder_upload"]
-                await self.manager.registry.fail_interrupted_upload(
-                    identity,
-                    receipt_record=TransferRecord(
-                        id=identity,
-                        phase="interrupted",
-                        current=item["offset"],
-                        total=item["total_size"],
-                        context=context,
-                    ),
-                )
-            else:
-                await self.manager.registry.fail_interrupted_upload(identity)
             try:
                 await owned_worker(discard_upload_stage, path, self.root)
             except OSError:
-                logger.warning(
-                    "Could not reclaim interrupted receipt staging id=%s; "
-                    "check the staging drive and restart TGDrive",
-                    identity,
-                )
-                continue
+                if report_failures:
+                    logger.warning(
+                        "Could not reclaim interrupted receipt staging id=%s; "
+                        "TGDrive will retry cleanup",
+                        identity,
+                    )
+                return False
             item["state"] = "failed"
             await owned_worker(self._save, item)
-            self._interrupted_on_open.remove(identity)
-            self.manager.registry.upload_staging_reclaimed(identity)
+            return True
 
     def close(self) -> None:
         """The shared MongoDB backend owns its connection lifecycle."""

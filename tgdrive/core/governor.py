@@ -213,6 +213,12 @@ class Governor:
     async def tick(self) -> None:
         service = self._service()
         manager = getattr(self.runtime, "transfers", None)
+        reclaim_uploads = getattr(manager, "reclaim_interrupted_upload_staging", None)
+        if reclaim_uploads is not None:
+            try:
+                await reclaim_uploads()
+            except DatabaseUnavailable:
+                logger.warning("Could not save interrupted upload cleanup progress")
         reclaim_bot = getattr(manager, "reclaim_interrupted_bot_staging", None)
         if reclaim_bot is not None:
             try:

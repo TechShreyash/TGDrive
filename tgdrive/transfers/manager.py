@@ -724,6 +724,13 @@ class TransferManager:
     async def settle_interrupted_uploads(self) -> None:
         await self._recovery.settle_interrupted_uploads()
 
+    async def reclaim_interrupted_upload_staging(
+        self, *, report_failures: bool = False
+    ) -> None:
+        await self._recovery.reclaim_interrupted_upload_staging(
+            report_failures=report_failures
+        )
+
     async def reclaim_interrupted_bot_staging(
         self, *, report_failures: bool = False
     ) -> None:
