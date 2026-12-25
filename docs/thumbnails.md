@@ -39,8 +39,8 @@ Supported videos staged by TGDrive for device, URL, or torrent uploads generate:
   aspect ratio without enlarging smaller videos), and
 - a **Storyboard** for videos **≥ 15 s** (a single JPEG sprite sheet of up to
   100 frames for timeline hover previews and chapter cards). **Storyboard**
-  generation is capped at ~60 s during upload so large 4K files never stall
-  uploads.
+  rendering is capped at ~60 s during upload so large 4K files never stall
+  uploads. Waiting for another upload's previews does not count toward that cap.
 
 Each asset is stored as its own encrypted Telegram document (and copied to the
 **Channel Replica** when enabled), so MKVs and other document uploads do not
@@ -61,8 +61,10 @@ The player opens paused with the stored **Poster** and does not autoplay.
 stored **Storyboard** or jump back to the beginning. Seeking and decoding can
 still produce a black frame on some videos.
 
-Generation or pre-dispatch failures keep the normal video upload. Failed assets
-are recorded for [manual regeneration](#rebuild-existing-thumbnails). Accepted
+Preview failures never fail the upload. If Telegram interrupts or delays a
+preview, TGDrive retries it for up to about a minute, then finishes the file
+without it. Failed assets are recorded for
+[manual regeneration](#rebuild-existing-thumbnails). Accepted
 server uploads can finish with the browser closed.
 
 ## Bandwidth and storage

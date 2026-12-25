@@ -828,10 +828,13 @@ coalesces poster requests; each response rechecks current file/share access and
 verifies the saved image's size and SHA-256. A fresh player gives its optional poster lookup 350 ms. The fallback decodes
 the opening frame for large or unknown-size media. A file up to 4 MiB can
 use a midpoint frame within the initial range.
-Poster publication follows the original parts, with a **15-second attempt
-window**. Transfer byte progress counts the original file, so it can remain at
-100% while poster publication and metadata protection finish. A send that may
-have reached Telegram retains its retry journal instead of being silently skipped.
+Preview publication follows the original parts, with a **15-second attempt
+window** per image. Transfer byte progress counts the original file, so it can
+remain at 100% while preview publication and metadata protection finish. A send
+that may have reached Telegram repeats with the same random ID, for up to
+**60 seconds** across the file's previews. After that the file is committed
+without the preview, which can leave one unreferenced encrypted preview message
+in the channel.
 Generating both sizes normally decodes the source video once, then derives the
 small thumbnail from that picture; unsuccessful poster generation can fall back
 to the existing small-cover renderer within its operation deadline.
@@ -857,15 +860,15 @@ waits are not timed: FFmpeg is stopped only after **30 seconds** with no output,
 progress line or bytes read. A **10-minute** ceiling per attempt and a
 **15-minute** native deadline remain as hang guards.
 
-**Automatic renderer:** one slot per process, **two-second** admission wait,
-**3-minute** operation timeout. Video metadata probing allows **1.5 seconds**.
-The first frame attempt seeks randomly between 40% and 60% of duration, or ten
 **Tiled photos:** phone HEIC/HEIF files store one photo as many tiles. The worker
 decodes one tile row at a time to stay inside its address-space limit, joins the
 rows, then applies the file's crop and rotation. If a tile cannot be decoded, the
 file keeps its icon instead of showing a partial photo. Manual rebuilds stage
 HEIC, HEIF, and AVIF files locally, like PDFs, within the 64 MiB budget.
 
+**Automatic renderer:** one slot per process, **two-second** admission wait,
+**3-minute** operation timeout. Video metadata probing allows **1.5 seconds**.
+The first frame attempt seeks randomly between 40% and 60% of duration, or ten
 seconds in if duration is unknown; it and the first-frame fallback each allow
 **60 seconds**. Video decoding reads only keyframes (`-skip_frame nokey`), so
 long reference chains such as UHD HEVC are not decoded. Partial JPEGs are rejected; a nonblack frame

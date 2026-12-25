@@ -43,7 +43,14 @@ from tgdrive.transfers.staging import (
     check_staging_capacity,
     staging_usage,
 )
-from tgdrive.transfers.tasks import TransferStatus, upload_effects
+from tgdrive.transfers.tasks import (
+    TransferStatus,
+    _retry_after_restart,
+    upload_effects,
+)
+
+# Optional previews may hold back an otherwise stored file for about this long.
+SIDECAR_RETRY_SECONDS = 60
 
 
 def upload_image_paths(path):
@@ -369,23 +376,24 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
         async def _generate_storyboard() -> tuple[
             str, bytes | None, dict[str, int | float] | None
         ]:
-            deadline = time.monotonic() + STORYBOARD_TIMEOUT_SECONDS
+            # Only rendering spends this budget. Time queued behind other uploads'
+            # previews must not fail a Storyboard that never got to start.
+            remaining = float(STORYBOARD_TIMEOUT_SECONDS)
             for _attempt in range(2):
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    return "failed", None, None
-                try:
-                    status, image, meta = await asyncio.wait_for(
-                        generate_storyboard(local_path, file_name),
-                        timeout=remaining,
-                    )
-                except TimeoutError:
-                    return "failed", None, None
+                started: list[float] = []
+                status, image, meta = await generate_storyboard(
+                    local_path,
+                    file_name,
+                    run_timeout=remaining,
+                    on_start=lambda started=started: started.append(time.monotonic()),
+                )
                 if status in {"ok", "skipped"}:
                     return status, image, meta
+                if started:
+                    remaining -= time.monotonic() - started[0]
                 # Do not retry if the attempt consumed the timeout budget.
-                if time.monotonic() >= deadline - 1:
-                    return "failed", None, None
+                if remaining <= 1:
+                    break
             return "failed", None, None
 
         async def _generate_previews() -> tuple[
@@ -795,6 +803,48 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
         destination = await manager._check_destination_or_cancel(record, destination)
         sidecar_results: dict[str, dict[str, Any]] = {}
         failures_map: dict[str, str] = dict(plan.get("preview_failures") or {})
+        retry_until: float | None = None
+
+        async def send_sidecar(sidecar, path, name) -> bool:
+            """Send one optional preview; False means finish the file without it."""
+            nonlocal retry_until
+            delay = 0.0
+            while True:
+                try:
+                    async with payload_timeout(15):
+                        await upload_part(
+                            sidecar, sidecar=True, sidecar_path=path, sidecar_name=name
+                        )
+                    return True
+                except (
+                    OSError,
+                    RPCError,
+                    TransferError,
+                    TelegramConnectionError,
+                    TimeoutError,
+                    ValueError,
+                ) as exc:
+                    if not sidecar.get("send_started"):
+                        return False
+                    if (
+                        record.cancel_event.is_set()
+                        or context.get("cancel_requested")
+                        or record.context is not context
+                    ):
+                        # Cancellation still owns a message Telegram may have stored.
+                        raise
+                    # The reply was lost or Telegram asked for a pause. Repeating the
+                    # same random_id cannot duplicate a message that did arrive.
+                    now = time.monotonic()
+                    if retry_until is None:
+                        retry_until = now + SIDECAR_RETRY_SECONDS
+                    delay = max(2 * delay + 1, sidecar.get("retry_at", 0) - time.time())
+                    if not _retry_after_restart(exc) or now + delay > retry_until:
+                        return False
+                await report(waiting_phase="retry_wait")
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(record.cancel_event.wait(), delay)
+
         for kind, sidecar_path, sidecar_name in (
             ("thumbnail", thumbnail_path, "tgdrive-thumbnail.jpg"),
             ("poster", poster_path, "tgdrive-poster.jpg"),
@@ -803,24 +853,7 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
             sidecar = plan.get(kind)
             if not sidecar:
                 continue
-            try:
-                async with payload_timeout(15):
-                    await upload_part(
-                        sidecar,
-                        sidecar=True,
-                        sidecar_path=sidecar_path,
-                        sidecar_name=sidecar_name,
-                    )
-            except (
-                OSError,
-                RPCError,
-                TransferError,
-                TelegramConnectionError,
-                TimeoutError,
-                ValueError,
-            ):
-                if sidecar.get("send_started"):
-                    raise
+            if not await send_sidecar(sidecar, sidecar_path, sidecar_name):
                 plan.pop(kind, None)
                 failures_map[kind] = "upload_failed"
                 plan["preview_failures"] = failures_map

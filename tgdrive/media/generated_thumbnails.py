@@ -543,11 +543,15 @@ async def _run_worker(
 async def generate_storyboard(
     path: Path,
     name: str,
+    *,
+    run_timeout: float = STORYBOARD_TIMEOUT_SECONDS,
+    on_start=None,
 ) -> tuple[str, bytes | None, dict[str, int | float] | None]:
     """Generate a JPEG Storyboard via an isolated worker process.
 
     Returns ("ok", jpeg_bytes, meta), ("skipped", None, None) for videos < 15 s
-    or non-video files, or ("failed", None, None) on timeout/error.
+    or non-video files, or ("failed", None, None) on timeout/error. run_timeout
+    covers rendering only; waiting behind other previews does not count.
     """
     suffix = Path(name).suffix.lower()
     if suffix not in VIDEO_FORMATS:
@@ -559,9 +563,9 @@ async def generate_storyboard(
     data, returncode = await _run_worker(
         [resolved, suffix, "storyboard"],
         slot=slot,
-        run_timeout=STORYBOARD_TIMEOUT_SECONDS,
+        run_timeout=run_timeout,
         maximum=STORYBOARD_HEADER.size + 4096 + MAX_STORYBOARD_BYTES,
-        acquire_timeout=STORYBOARD_TIMEOUT_SECONDS,
+        on_start=on_start,
     )
     if returncode != 0 or data is None or len(data) < STORYBOARD_HEADER.size:
         return "failed", None, None

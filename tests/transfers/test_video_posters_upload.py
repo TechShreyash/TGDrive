@@ -9,6 +9,7 @@ from typing import cast
 from unittest.mock import AsyncMock
 
 import pytest
+from telethon.errors import FloodWaitError
 
 import tests.transfers.test_multipart_transfers as multipart_tests
 import tgdrive.transfers.tasks as tasks_module
@@ -212,6 +213,85 @@ async def test_predispatch_poster_failures_fall_back_to_original(
         assert not any(
             path.exists() for path in multipart_transfer.upload_image_paths(source)
         )
+    finally:
+        await multipart_tests.dispose(manager)
+
+
+@pytest.mark.parametrize("flood_seconds", [0, 300], ids=["short-pause", "long-pause"])
+async def test_flood_limited_preview_never_fails_a_stored_file(
+    tmp_path, images, monkeypatch, flood_seconds
+):
+    window = multipart_transfer.payload_timeout
+    monkeypatch.setattr(multipart_transfer, "payload_timeout", lambda _: window(0.1))
+    send_staged = PosterAccount.send_staged
+    attempts = []
+
+    async def send(self, *args, **kwargs):
+        if kwargs["file_name"] == "tgdrive-poster.jpg":
+            attempts.append(kwargs["random_id"])
+            if flood_seconds or len(attempts) == 1:
+                await kwargs["before_dispatch"]()
+                raise FloodWaitError(request=None, capture=flood_seconds)
+        return await send_staged(self, *args, **kwargs)
+
+    monkeypatch.setattr(PosterAccount, "send_staged", send)
+    manager, ledger = await manager_for(tmp_path)
+    source = multipart_tests.staged(manager, PAYLOAD)
+    try:
+        record = await manager.enqueue_upload(source, "/", "clip.mp4", len(PAYLOAD))
+        assert record.task is not None
+        await asyncio.wait_for(record.task, 10)
+        assert record.status is TransferStatus.COMPLETED
+        item = multipart_tests.stored(manager)
+        assert ledger.messages[item["message_id"]].content == PAYLOAD
+        assert item["thumbnail"]
+        failures = item.get("preview_failures") or {}
+        if flood_seconds:
+            assert "poster" not in item
+            assert failures["poster"] == "upload_failed"
+            assert len(attempts) == 1
+        else:
+            assert item["poster"] and "poster" not in failures
+            assert len(attempts) == 2 and len(set(attempts)) == 1
+        assert not source.exists()
+    finally:
+        await multipart_tests.dispose(manager)
+
+
+async def test_storyboard_budget_excludes_waiting_behind_other_previews(
+    tmp_path, images, monkeypatch
+):
+    monkeypatch.setattr(covers, "STORYBOARD_TIMEOUT_SECONDS", 0.05)
+    budgets = []
+
+    async def run_worker(args, *, slot, run_timeout, on_start=None, **_):
+        async with slot:
+            if on_start is not None:
+                on_start()
+            budgets.append(run_timeout)
+            meta = b'{"skipped": true}'
+            header = covers.STORYBOARD_HEADER
+            return header.pack(covers.STORYBOARD_MAGIC, len(meta), 0) + meta, 0
+
+    monkeypatch.setattr(covers, "_run_worker", run_worker)
+    slot = covers._background_slots.setdefault(
+        asyncio.get_running_loop(), asyncio.Semaphore(1)
+    )
+    manager, _ = await manager_for(tmp_path)
+    await slot.acquire()
+    try:
+        record = await manager.enqueue_upload(
+            multipart_tests.staged(manager, PAYLOAD), "/", "clip.mp4", len(PAYLOAD)
+        )
+        assert record.task is not None
+        # Another upload's preview holds the only slot well past the whole budget.
+        done, _pending = await asyncio.wait({record.task}, timeout=0.3)
+        assert not done and not budgets
+        slot.release()
+        await asyncio.wait_for(record.task, 10)
+        assert record.status is TransferStatus.COMPLETED
+        assert budgets == [0.05]
+        assert "preview_failures" not in multipart_tests.stored(manager)
     finally:
         await multipart_tests.dispose(manager)
 
