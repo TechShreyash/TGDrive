@@ -168,6 +168,20 @@ function nodeParams(query: Partial<NodeQuery> & { auth?: string; q?: string }) {
         ),
     );
 }
+function searchParams(
+    query: string,
+    offset: number,
+    sort: "name" | "date" | "size",
+    order?: "asc" | "desc",
+) {
+    return new URLSearchParams({
+        q: query,
+        offset: String(offset),
+        limit: "100",
+        sort,
+        ...(order ? { order } : {}),
+    });
+}
 export interface TransferHistoryContext {
     exclude_folders?: string[];
     offset?: number;
@@ -483,16 +497,26 @@ export const api = {
         signal?: AbortSignal,
         order?: "asc" | "desc",
     ) => {
-        const params = new URLSearchParams({
-            q: query,
-            offset: String(offset),
-            limit: "100",
-            sort,
-            ...(order ? { order } : {}),
-        });
+        const params = searchParams(query, offset, sort, order);
         return request<SearchResults>("/api/v1/search?" + params, undefined, {
             signal,
         });
+    },
+    sharedSearch: (
+        query: string,
+        offset: number,
+        sort: "name" | "date" | "size",
+        auth: string,
+        signal?: AbortSignal,
+        order?: "asc" | "desc",
+    ) => {
+        const params = searchParams(query, offset, sort, order);
+        params.set("auth", auth);
+        return request<SearchResults>(
+            "/api/v1/shared/search?" + params,
+            undefined,
+            { signal, notifySessionExpiry: false },
+        );
     },
     folder: (path: string, name: string) =>
         request<CreatedFolder>("/api/v1/folders", { path, name }),

@@ -1102,7 +1102,7 @@ export default function FileBrowser({
                                           ? "The owner has not added any files to this folder."
                                           : "Upload your first file or create a folder to get started."}
                         </p>
-                        {emptySearch && !isPublic && (
+                        {emptySearch && (
                             <button
                                 className="secondary-button"
                                 type="button"
@@ -1276,10 +1276,17 @@ export default function FileBrowser({
                                             !isPublic && !isTrash
                                                 ? sharing(item)
                                                 : "";
-                                        const rowLocation = [
-                                            "My Files",
-                                            ...(item.parent_names || []),
-                                        ].join(" / ");
+                                        const rowLocation = (
+                                            isPublic
+                                                ? item.parent_names?.length
+                                                    ? item.parent_names
+                                                    : ["Shared Files"]
+                                                : [
+                                                      "My Files",
+                                                      ...(item.parent_names ||
+                                                          []),
+                                                  ]
+                                        ).join(" / ");
                                         return [
                                             gridSection(item, index),
                                             <Row

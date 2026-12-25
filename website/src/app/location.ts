@@ -7,7 +7,7 @@ import {
     type FileSort,
     type SortOrder,
 } from "../features/files/fileSorting";
-import { itemLink, type View } from "../shared/types";
+import { isSharedPage, itemLink, type View } from "../shared/types";
 
 export type SettingsSection = "cache" | "transfers" | "regional";
 
@@ -163,7 +163,8 @@ export function readLocation(
     const path = url.searchParams.get("path") || "/";
     const requested = url.searchParams.get("view");
     const section = url.searchParams.get("section");
-    const view: View = path.startsWith("/share_")
+    const auth = url.searchParams.get("auth") || "";
+    const view: View = isSharedPage(path, auth)
         ? "files"
         : path === "/trash"
           ? "trash"
@@ -173,7 +174,7 @@ export function readLocation(
     const state = asRecord(host.state);
     return {
         path,
-        auth: url.searchParams.get("auth") || "",
+        auth,
         view,
         settingsSection,
         previewId: url.searchParams.get("preview") || "",

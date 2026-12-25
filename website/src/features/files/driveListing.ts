@@ -6,14 +6,15 @@ import {
     type MarkedQuery,
     type MarkedView,
 } from "../../shared/api";
-import type {
-    Directory,
-    DriveItem,
-    NodePage,
-    NodeQuery,
-    NodeType,
-    SearchResults,
-    View,
+import {
+    isSharedPage,
+    type Directory,
+    type DriveItem,
+    type NodePage,
+    type NodeQuery,
+    type NodeType,
+    type SearchResults,
+    type View,
 } from "../../shared/types";
 import { publicShareFailure } from "../shares/shareOutcome";
 import { filterGroup, type FileFilter } from "./fileFilters";
@@ -121,6 +122,14 @@ export interface DriveListingTransport {
         signal?: AbortSignal,
         order?: "asc" | "desc",
     ) => Promise<SearchResults>;
+    sharedSearch: (
+        query: string,
+        offset: number,
+        sort: "name" | "date" | "size",
+        auth: string,
+        signal?: AbortSignal,
+        order?: "asc" | "desc",
+    ) => Promise<SearchResults>;
     markedPage: (
         view: MarkedView,
         query: MarkedQuery & { cursor?: string },
@@ -152,6 +161,8 @@ export const defaultDriveListingTransport: DriveListingTransport = {
     sharedNodes: (query, auth, signal) => api.sharedNodes(query, auth, signal),
     search: (query, offset, sort, signal, order) =>
         api.search(query, offset, sort, signal, order),
+    sharedSearch: (query, offset, sort, auth, signal, order) =>
+        api.sharedSearch(query, offset, sort, auth, signal, order),
     markedPage: (view, query, signal) => api.markedPage(view, query, signal),
     markedCounts: (view, query, signal) =>
         api.markedCounts(view, query, signal),
@@ -191,7 +202,7 @@ export function folderDirectory(pages: FolderPages): Directory {
 }
 
 export function computeListingKeys(query: DriveListingQuery): DriveListingKeys {
-    const isPublic = query.path.startsWith("/share_");
+    const isPublic = isSharedPage(query.path, query.auth);
     const isSearch = query.path.startsWith("/search_");
     const isRecent = query.view === "recent";
     const isMarked = query.view === "trash" || query.view === "starred";
@@ -671,13 +682,24 @@ export function createDriveListing(
                     displayedMarkedMutation = mutation;
                     return publish((current) => current);
                 }
-                const result = await transport.search(
-                    query.path.slice(8),
-                    query.searchOffset,
-                    apiSort(query.searchSort),
-                    localController.signal,
-                    query.searchOrder,
-                );
+                const term = query.path.slice(8);
+                const sort = apiSort(query.searchSort);
+                const result = await (isPublic
+                    ? transport.sharedSearch(
+                          term,
+                          query.searchOffset,
+                          sort,
+                          query.auth,
+                          localController.signal,
+                          query.searchOrder,
+                      )
+                    : transport.search(
+                          term,
+                          query.searchOffset,
+                          sort,
+                          localController.signal,
+                          query.searchOrder,
+                      ));
                 const resetOffset =
                     !result.items.length && query.searchOffset > 0;
                 const ok = publish((current) => ({
@@ -694,6 +716,7 @@ export function createDriveListing(
                     },
                     plainDirectory: reconcileDirectory(current.plainDirectory, {
                         name: "Search Results",
+                        share_home: result.share_home,
                         contents: Object.fromEntries(
                             result.items.map((item) => [item.id, item]),
                         ),

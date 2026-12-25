@@ -798,6 +798,7 @@ def test_shared_search_covers_the_whole_shared_folder_and_nothing_else(shared_se
         "photo deeper.jpg": ["Holiday", "Day one", "Evening"],
     }
     assert (body["total"], body["capped"], body["has_more"]) == (3, False, False)
+    assert body["share_home"] == full(shared_search.shared)
     assert all("starred" not in row for row in body["items"])
     assert "Private parent" not in response.text
     folders = search("day").json()["items"]
@@ -872,6 +873,7 @@ def test_shared_search_of_the_whole_drive(shared_search):
     assert [row["parent_names"] for row in body["items"]] == [
         ["Private parent", "Holiday", "Day one"]
     ]
+    assert body["share_home"] == "/"
 
 
 def test_shared_search_needs_a_working_link(shared_search):

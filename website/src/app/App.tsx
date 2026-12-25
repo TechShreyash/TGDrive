@@ -17,7 +17,12 @@ import { useMediaQuery } from "@mantine/hooks";
 import { api, errorMessage } from "../shared/api";
 import { useShareOpen } from "../features/shares/useShareOpen";
 import SharedUnlock from "../features/shares/SharedUnlock";
-import { setTimezone, type DriveItem, type View } from "../shared/types";
+import {
+    isSharedPage,
+    setTimezone,
+    type DriveItem,
+    type View,
+} from "../shared/types";
 import { transfers, type Transfer } from "../features/transfers/transfers";
 import {
     transferFolderDestination,
@@ -204,7 +209,7 @@ export default function App() {
     } | null>(null);
 
     const currentPath = location.path;
-    const isPublic = currentPath.startsWith("/share_");
+    const isPublic = isSharedPage(currentPath, location.auth);
     const publicShareLocked =
         isPublic && Boolean(lockedShare) && lockedShare === location.auth;
     const isSearch = currentPath.startsWith("/search_");
@@ -271,7 +276,9 @@ export default function App() {
 
     const searchLabel =
         view === "files"
-            ? "Search Files and Folders"
+            ? isPublic
+                ? "Search Shared Folder"
+                : "Search Files and Folders"
             : view === "trash"
               ? "Search Trash"
               : view === "starred"
@@ -353,6 +360,7 @@ export default function App() {
         });
     useShareOpen(
         isPublic &&
+            !isSearch &&
             view === "files" &&
             !listingPending &&
             !loading &&
@@ -499,9 +507,8 @@ export default function App() {
     useEffect(() => {
         const shortcut = (event: KeyboardEvent) => {
             if (
-                isPublic ||
                 !searchLabel ||
-                authenticated !== true ||
+                (!isPublic && authenticated !== true) ||
                 document.querySelector("dialog[open]")
             )
                 return;
@@ -746,16 +753,20 @@ export default function App() {
         }
     };
 
+    // Opening a copied results link leaves no folder to go back to.
+    const defaultSearchOrigin = isPublic
+        ? "/share_" + (directory.share_home?.split("/").at(-1) || "root")
+        : lastFolder.current;
     const clearSearch = () => {
         clearTimeout(searchTimer.current);
         setQuery("");
         setScopedSearch({ view, query: "" });
         setSearchOffset(0);
         if (view === "files" && isSearch) {
-            const origin = searchOrigin.current || lastFolder.current;
+            const origin = searchOrigin.current || defaultSearchOrigin;
             searchOrigin.current = null;
             ownSearchNavigation.current = null;
-            navigate(origin, "files", "", true);
+            navigate(origin, "files", isPublic ? location.auth : "", true);
         }
         searchInput.current?.focus();
     };
@@ -778,12 +789,16 @@ export default function App() {
         if (!isSearch)
             searchOrigin.current =
                 view === "files" ? currentPath : lastFolder.current;
-        const origin = searchOrigin.current || "/";
+        const origin = searchOrigin.current || defaultSearchOrigin;
         ownSearchNavigation.current = path;
         setSearchOffset(0);
-        navigate(path, "files", "", isSearch && !commit, {
-            tgdriveSearchOrigin: origin,
-        });
+        navigate(
+            path,
+            "files",
+            isPublic ? location.auth : "",
+            isSearch && !commit,
+            { tgdriveSearchOrigin: origin },
+        );
     };
     const changeSearch = (value: string) => {
         setQuery(value);
@@ -820,7 +835,7 @@ export default function App() {
             mobile={mobile}
             navigationDrawer={navigationDrawer}
             search={{
-                label: searchLabel,
+                label: isPublic && loadFailure?.unavailable ? "" : searchLabel,
                 query,
                 expanded: searchExpanded,
                 loading,

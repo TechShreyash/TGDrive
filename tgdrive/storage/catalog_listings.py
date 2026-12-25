@@ -694,8 +694,8 @@ class CatalogListingsDomain:
                     following = None
             return {"items": items, "next_cursor": following}
 
-    def _shared_folder(self, share_token: str, share_unlock) -> str:
-        """ID of the folder a link shares, if the link may be used right now."""
+    def _shared_folder(self, share_token: str, share_unlock) -> list[dict[str, Any]]:
+        """Chain of the folder a link shares, if the link may be used right now."""
         share = self._shares.active_share(share_token)
         if share is None:
             raise ShareDenied("Invalid share link")
@@ -703,7 +703,7 @@ class CatalogListingsDomain:
         if is_hidden(chain) or chain[-1]["kind"] != "folder":
             raise ShareDenied("Invalid share link")
         self._shares.check_share_scope(chain, share, share_unlock)
-        return chain[-1]["_id"]
+        return chain
 
     def _search_scopes(self, home: str | None) -> Iterator[dict[str, Any]]:
         """Filters that together match everything visible inside ``home``."""
@@ -791,11 +791,12 @@ class CatalogListingsDomain:
         )
         direction = order or ("asc" if sort == "name" else "desc")
         with self._session.transaction(snapshot=True):
-            home = (
+            home_chain = (
                 None
                 if share_token is None
                 else self._shared_folder(share_token, share_unlock)
             )
+            home = home_chain[-1]["_id"] if home_chain else None
             projection = {
                 "_id": 1,
                 "name_key": 1,
@@ -907,7 +908,7 @@ class CatalogListingsDomain:
                 row["parent_names"] = [item["name"] for item in parents]
                 items.append(row)
             more = len(found) > offset + limit
-            return {
+            result: dict[str, Any] = {
                 "items": items,
                 "query": query,
                 "has_more": more,
@@ -915,3 +916,6 @@ class CatalogListingsDomain:
                 "total": len(found),
                 "capped": capped,
             }
+            if home_chain is not None:
+                result["share_home"] = chain_path(home_chain)
+            return result

@@ -111,6 +111,29 @@ describe("file browser page heading", () => {
         );
     });
 
+    it("offers visitors a search of the shared folder without mentioning the drive", () => {
+        const props = makeProps({
+            isPublic: true,
+            isSearch: true,
+            auth: "share-secret",
+            currentPath: "/search_photo",
+        });
+        const html = renderToStaticMarkup(
+            PageHeading({
+                ...props,
+                search: {
+                    ...props.search,
+                    label: "Search Shared Folder",
+                    query: "photo",
+                },
+            }),
+        );
+        expect(html).toContain('role="search"');
+        expect(html).toContain("Search Shared Folder");
+        expect(html).toContain("matching “photo” in this shared folder");
+        expect(html).not.toContain("drive");
+    });
+
     it("hides the back button at the root of My Files and public shared folders", () => {
         const privateRoot = renderToStaticMarkup(
             PageHeading(

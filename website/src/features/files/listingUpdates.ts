@@ -92,6 +92,7 @@ export function reconcileDirectory(
         unchanged &&
         previous.name === next.name &&
         previous.read_only === next.read_only &&
+        previous.share_home === next.share_home &&
         JSON.stringify(previous.breadcrumbs) ===
             JSON.stringify(next.breadcrumbs)
     )

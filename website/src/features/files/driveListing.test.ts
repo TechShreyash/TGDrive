@@ -98,6 +98,13 @@ function fakeTransport(
             has_more: false,
             next_offset: null,
         })),
+        sharedSearch: vi.fn(async (): Promise<SearchResults> => ({
+            query: "",
+            items: [],
+            total: 0,
+            has_more: false,
+            next_offset: null,
+        })),
         markedPage: vi.fn(async () => ({
             items: [],
             next_cursor: null,
@@ -204,6 +211,72 @@ describe("DriveListing controller", () => {
         expect(listing.getSnapshot().search.capped).toBe(true);
         expect(onSearchOffsetReset).toHaveBeenCalledOnce();
         listing.dispose();
+    });
+
+    it("searches a shared folder with the link's credential and never the whole drive", async () => {
+        const sharedSearch = vi.fn(async (): Promise<SearchResults> => ({
+            query: "photo",
+            items: [makeItem("s-1", "photo.jpg")],
+            total: 1,
+            capped: true,
+            has_more: false,
+            next_offset: null,
+            share_home: "/above/shared",
+        }));
+        const transport = fakeTransport({ sharedSearch });
+        const listing = createDriveListing(transport);
+        listing.syncQuery(
+            baseQuery({
+                path: "/search_photo",
+                auth: "share-token",
+                authenticated: null,
+            }),
+        );
+        await vi.waitFor(() =>
+            expect(listing.getSnapshot().search.items).toHaveLength(1),
+        );
+        expect(sharedSearch).toHaveBeenCalledWith(
+            "photo",
+            0,
+            "name",
+            "share-token",
+            expect.any(AbortSignal),
+            "asc",
+        );
+        expect(transport.search).not.toHaveBeenCalled();
+        expect(listing.getSnapshot().search.capped).toBe(true);
+        expect(listing.getSnapshot().plainDirectory.share_home).toBe(
+            "/above/shared",
+        );
+        listing.dispose();
+    });
+
+    it("reports a locked or dead link from a shared search like the folder does", async () => {
+        for (const [code, kind] of [
+            ["SHARE_PASSWORD_REQUIRED", "password"],
+            ["", "unavailable"],
+        ]) {
+            const onShareAuthFailure = vi.fn();
+            const listing = createDriveListing(
+                fakeTransport({
+                    sharedSearch: vi.fn(async () => {
+                        throw new ApiError("Invalid share link", 403, code);
+                    }),
+                }),
+                { onShareAuthFailure },
+            );
+            listing.syncQuery(
+                baseQuery({ path: "/search_photo", auth: "share-token" }),
+            );
+            await vi.waitFor(() =>
+                expect(onShareAuthFailure).toHaveBeenCalledWith(
+                    "share-token",
+                    kind,
+                    expect.any(String),
+                ),
+            );
+            listing.dispose();
+        }
     });
 
     it("pages Starred in server order, loads exact counts, and leaves visited pages intact on background refresh", async () => {
