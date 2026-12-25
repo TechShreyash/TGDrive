@@ -233,7 +233,7 @@ scope and give its pinned, hashed requirements to the locked audit tool.
 ```bash
 uv run --frozen --group e2e playwright install --with-deps chromium
 
-# Fast Chromium profile used on every pull request
+# Fast Chromium profile used on every pull request and push to dev
 TGDRIVE_E2E=1 uv run --frozen --group e2e python -m pytest \
   -m 'e2e and browser_fast' tests/browser/
 
@@ -336,7 +336,8 @@ The [CI workflow](../.github/workflows/ci.yml) keeps routine pushes focused:
 
 | Trigger | Checks |
 | --- | --- |
-| Push to `main` or `dev` | Quality/security, frontend and backend tests with isolated MongoDB and coverage |
+| Push to `main` | Quality/security, frontend and backend tests with isolated MongoDB and coverage |
+| Push to `dev` | Core checks, fast Chromium, and focused Chromium for the pushed changes |
 | Pull request | Core checks, fast Chromium, and focused Chromium for matched source changes or changed browser tests. Container-related changes also build and smoke-check the AMD64 container. |
 | Manual CI run | Core checks, plus the selected additional suite |
 | Manual Build deployment image on dev | Native AMD64 and ARM64 test images, with optional Coolify redeploy |
@@ -345,7 +346,8 @@ The [CI workflow](../.github/workflows/ci.yml) keeps routine pushes focused:
 All Python jobs use **3.14.8**, the sole supported runtime pinned in
 `.python-version` and the Docker image. There is no older-version test matrix.
 The backend job uses Ubuntu 24.04 and the
-[disposable MongoDB harness](#opt-in-mongodb-replica-set-tests).
+[disposable MongoDB harness](#opt-in-mongodb-replica-set-tests). It then runs the
+native media and PDF password tests with the Debian tools TGDrive ships.
 
 Pushes confined to Markdown, `docs/` or `LICENSE` skip automatic CI. Every pull
 request runs CI, including documentation-only changes, so required merge checks
@@ -376,9 +378,9 @@ In **Actions → CI → Run workflow**, select the branch and additional suite:
 
 The [focused selection](../scripts/browser-workflow-tests.sh) maps changes in
 Files, Shares, previews, Transfers, Settings, Backup, Logs and Performance to
-relevant Chromium modules. PRs also run changed browser test modules. For changes
-in shared code, run the relevant modules explicitly or select `browser` for the
-full profile.
+relevant Chromium modules. PRs and `dev` pushes also run changed browser test
+modules. For changes in shared code, run the relevant modules explicitly or
+select `browser` for the full profile.
 
 In a manual run, container checks wait for core checks and archive verification
 waits for the container. Every selected check must pass before release. Use the

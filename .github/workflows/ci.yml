@@ -172,17 +172,33 @@ jobs:
                   bash scripts/with-test-mongo.sh uv run --frozen python -m pytest
                   --cov=tgdrive --cov-report=term-missing
 
+            # Test with the Debian tools TGDrive ships; Ubuntu's FFmpeg is older.
+            - name: Run native media tests in the runtime base image
+              run: |
+                  image=$(awk '$1 == "FROM" && $NF == "runtime" {print $2}' Dockerfile)
+                  docker run --rm -v "$PWD:/src:ro" -w /src \
+                    -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 \
+                    -e PYTHONPATH=/src/.venv/lib/python3.14/site-packages \
+                    "$image" sh -ec '
+                      apt-get update
+                      apt-get install -y --no-install-recommends ffmpeg libarchive13t64 poppler-utils qpdf
+                      exec setpriv --reuid=1001 --regid=1001 --clear-groups python -m pytest \
+                        -W error -q -p no:cacheprovider tests/media tests/transfers/test_pdf_passwords.py'
+
     browser:
         name: Chromium end-to-end
         if: >-
             github.event_name == 'pull_request' ||
-            (github.event_name == 'push' && github.ref_type == 'tag') ||
+            (github.event_name == 'push' &&
+            (github.ref_type == 'tag' || github.ref == 'refs/heads/dev')) ||
             (github.event_name == 'workflow_dispatch' &&
             (inputs.suite == 'browser' || inputs.suite == 'release' || inputs.suite == 'all'))
         runs-on: ubuntu-24.04
         timeout-minutes: 45
         env:
             TGDRIVE_E2E: "1"
+            # Pull requests and dev pushes run the fast profile plus changed areas.
+            FOCUSED: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev') }}
         steps:
             - name: Check out repository
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -214,18 +230,24 @@ jobs:
                   command -v ffmpeg || sudo apt-get install -y ffmpeg
 
             - name: Run fast Chromium profile
-              if: github.event_name == 'pull_request'
+              if: env.FOCUSED == 'true'
               run: >-
                   uv run --frozen --group e2e python -m pytest
                   -m "e2e and browser_fast" tests/browser/
 
-            - name: Run focused Chromium tests for PR changes
-              if: github.event_name == 'pull_request'
+            - name: Run focused Chromium tests for changes
+              if: env.FOCUSED == 'true'
               shell: bash
               env:
                   TGDRIVE_E2E_ARTIFACTS: cache/browser-e2e/focused
+                  PUSH_BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
               run: |
-                  git diff --name-only --no-renames -z HEAD^1 HEAD |
+                  # A push can contain several commits, so compare with the old branch tip.
+                  base=HEAD^1
+                  if [[ -n "$PUSH_BEFORE" ]] && git fetch --no-tags --depth=1 origin "$PUSH_BEFORE"; then
+                      base=$PUSH_BEFORE
+                  fi
+                  git diff --name-only --no-renames -z "$base" HEAD |
                     bash scripts/browser-workflow-tests.sh | sort -zu > "$RUNNER_TEMP/changed-browser-tests"
                   mapfile -d '' -t targets < "$RUNNER_TEMP/changed-browser-tests"
                   if (( ${#targets[@]} )); then
@@ -233,7 +255,7 @@ jobs:
                   fi
 
             - name: Run full Chromium profile
-              if: github.event_name != 'pull_request'
+              if: env.FOCUSED != 'true'
               run: uv run --frozen --group e2e python -m pytest -m e2e tests/browser/
 
             - name: Upload browser screenshots and traces

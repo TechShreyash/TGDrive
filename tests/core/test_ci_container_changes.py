@@ -75,6 +75,71 @@ def test_container_detection_compares_the_whole_pr(
     assert output.read_text(encoding="utf-8") == f"required={str(required).lower()}\n"
 
 
+@pytest.mark.parametrize(
+    ("before", "expected"),
+    [
+        ("first", ["one.txt", "two.txt"]),
+        ("", ["two.txt"]),
+        ("0" * 40, ["two.txt"]),
+    ],
+)
+def test_focused_browser_checks_cover_every_pushed_commit(
+    tmp_path: Path, before: str, expected: list[str]
+) -> None:
+    root = Path(__file__).resolve().parents[2]
+    workflow = (root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    step = workflow.split("name: Run focused Chromium tests for changes\n", 1)[1]
+    script = dedent(step.split("run: |\n", 1)[1].split("\n            - name:", 1)[0])
+
+    def git(cwd: Path, *args: str) -> str:
+        return subprocess.run(  # noqa: S603 - fixed Git commands in isolated repositories
+            [  # noqa: S607 - standard Git executable in isolated repositories
+                "git",
+                "-c",
+                "user.name=CI test",
+                "-c",
+                "user.email=ci@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                *args,
+            ],
+            cwd=cwd,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+    origin = tmp_path / "origin"
+    (origin / "scripts").mkdir(parents=True)
+    # Record the changed paths instead of selecting and running Chromium tests.
+    (origin / "scripts/browser-workflow-tests.sh").write_text(
+        'tr "\\0" "\\n" > "$RUNNER_TEMP/paths"\n', encoding="utf-8"
+    )
+    git(tmp_path, "init", "--initial-branch=dev", str(origin))
+    commits = {}
+    for name in ("first", "one", "two"):
+        (origin / f"{name}.txt").write_text(name, encoding="utf-8")
+        git(origin, "add", ".")
+        git(origin, "commit", "-m", name)
+        commits[name] = git(origin, "rev-parse", "HEAD")
+    checkout = tmp_path / "checkout"
+    git(tmp_path, "clone", "--depth=2", origin.as_uri(), str(checkout))
+
+    subprocess.run(  # noqa: S603 - trusted workflow script and synthetic repository
+        ["bash", "-e", "-o", "pipefail", "-c", script],  # noqa: S607 - standard Bash executable
+        cwd=checkout,
+        env={
+            **os.environ,
+            "PUSH_BEFORE": commits.get(before, before),
+            "RUNNER_TEMP": str(tmp_path),
+        },
+        check=True,
+        capture_output=True,
+    )
+
+    assert (tmp_path / "paths").read_text(encoding="utf-8").splitlines() == expected
+
+
 def test_browser_workflow_patterns_match_tracked_files() -> None:
     root = Path(__file__).resolve().parents[2]
     script = (root / "scripts/browser-workflow-tests.sh").read_text(encoding="utf-8")
