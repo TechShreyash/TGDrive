@@ -47,6 +47,7 @@ from tgdrive.storage.store import (
     MAX_NAME_LENGTH,
     ROOT_ID,
     SCHEMA_VERSION,
+    ShareKind,
     _strict_int,
     _validate_channel_id,
     _validate_id,
@@ -535,7 +536,7 @@ class MongoStore:
         label="",
         replace_existing=False,
         password_hash=None,
-        kind="share",
+        kind: ShareKind = "share",
     ):
         return self._shares.create_share(
             path,
