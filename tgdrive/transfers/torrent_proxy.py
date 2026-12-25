@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import ipaddress
+import re
+import secrets
 import socket
 from collections.abc import Awaitable, Callable
 from urllib.parse import urlsplit
@@ -116,7 +118,8 @@ async def _send_error(writer: asyncio.StreamWriter, status: int, reason: str) ->
 async def _pipe(
     reader: asyncio.StreamReader,
     writer: asyncio.StreamWriter,
-    idle_timeout_seconds: float,
+    idle_timeout_seconds: float | None,
+    on_activity: Callable[[], None] = lambda: None,
 ) -> None:
     try:
         while True:
@@ -125,8 +128,10 @@ async def _pipe(
             )
             if not chunk:
                 break
+            on_activity()
             writer.write(chunk)
             await asyncio.wait_for(writer.drain(), timeout=idle_timeout_seconds)
+            on_activity()
     except OSError, TimeoutError, asyncio.CancelledError:
         pass
     finally:
@@ -165,6 +170,8 @@ class LoopbackValidatingProxy:
         self._max_header_bytes = max_header_bytes
         self._server: asyncio.Server | None = None
         self._tasks: set[asyncio.Task[None]] = set()
+        # Unguessable, so torrent metadata cannot name it as a web seed.
+        self._padding_host = f"padding-{secrets.token_hex(16)}.invalid"
         self.port: int | None = None
 
     @property
@@ -172,6 +179,10 @@ class LoopbackValidatingProxy:
         if self.port is None:
             raise RuntimeError("LoopbackValidatingProxy has not been started.")
         return f"http://127.0.0.1:{self.port}"
+
+    def padding_url(self, size: int) -> str:
+        """URL this proxy answers with ``size`` zero bytes and no network access."""
+        return f"http://{self._padding_host}/{size}"
 
     async def start(self) -> LoopbackValidatingProxy:
         if self._server is not None:
@@ -305,6 +316,9 @@ class LoopbackValidatingProxy:
                 raise _ProxyError(405, "Method Not Allowed")
 
             host, port, netloc, origin_path = _parse_http_target(target)
+            if host == self._padding_host:
+                await self._send_padding(writer, origin_path, headers)
+                return
             validated_ip = await self._resolve_and_validate(host, port)
             content_length: int | None = None
             filtered_headers: list[tuple[str, str]] = []
@@ -359,6 +373,42 @@ class LoopbackValidatingProxy:
             with contextlib.suppress(OSError, asyncio.CancelledError):
                 await writer.wait_closed()
 
+    async def _send_padding(
+        self,
+        writer: asyncio.StreamWriter,
+        origin_path: str,
+        headers: list[tuple[str, str]],
+    ) -> None:
+        path = re.fullmatch(r"/([0-9]{1,19})", origin_path)
+        if path is None:
+            raise _ProxyError(404, "Not Found")
+        size = int(path[1])
+        start, end, status = 0, size - 1, "200 OK"
+        for name, value in headers:
+            if name.lower() == "range" and (
+                span := re.fullmatch(r"bytes=([0-9]{1,19})-([0-9]{0,19})", value)
+            ):
+                start, end = int(span[1]), min(end, int(span[2] or end))
+                status = "206 Partial Content"
+        if start > end:
+            raise _ProxyError(416, "Range Not Satisfiable")
+        remaining = end - start + 1
+        writer.write(
+            (
+                f"HTTP/1.1 {status}\r\n"
+                f"Content-Length: {remaining}\r\n"
+                f"Content-Range: bytes {start}-{end}/{size}\r\n"
+                "Accept-Ranges: bytes\r\n"
+                "Connection: close\r\n"
+                "\r\n"
+            ).encode("ascii")
+        )
+        while remaining:
+            chunk = min(RELAY_CHUNK_BYTES, remaining)
+            writer.write(bytes(chunk))
+            await asyncio.wait_for(writer.drain(), timeout=self._relay_timeout_seconds)
+            remaining -= chunk
+
     async def _relay_bidirectional(
         self,
         client_reader: asyncio.StreamReader,
@@ -366,16 +416,29 @@ class LoopbackValidatingProxy:
         upstream_reader: asyncio.StreamReader,
         upstream_writer: asyncio.StreamWriter,
     ) -> None:
-        client_to_upstream = asyncio.create_task(
-            _pipe(client_reader, upstream_writer, self._relay_timeout_seconds)
-        )
-        upstream_to_client = asyncio.create_task(
-            _pipe(upstream_reader, client_writer, self._relay_timeout_seconds)
-        )
-        done, pending = await asyncio.wait(
-            (client_to_upstream, upstream_to_client),
-            return_when=asyncio.FIRST_COMPLETED,
-        )
-        for task in pending:
-            task.cancel()
-        await asyncio.gather(*done, *pending, return_exceptions=True)
+        loop = asyncio.get_running_loop()
+        pipes: list[asyncio.Task[None]] = []
+        try:
+            # One deadline for both directions: a TLS download sends nothing
+            # upstream while its response is still arriving.
+            async with asyncio.timeout(self._relay_timeout_seconds) as idle:
+
+                def active() -> None:
+                    if not idle.expired():
+                        idle.reschedule(loop.time() + self._relay_timeout_seconds)
+
+                pipes = [
+                    asyncio.create_task(
+                        _pipe(client_reader, upstream_writer, None, active)
+                    ),
+                    asyncio.create_task(
+                        _pipe(upstream_reader, client_writer, None, active)
+                    ),
+                ]
+                await asyncio.wait(pipes, return_when=asyncio.FIRST_COMPLETED)
+        except TimeoutError:
+            pass
+        finally:
+            for pipe in pipes:
+                pipe.cancel()
+            await asyncio.gather(*pipes, return_exceptions=True)

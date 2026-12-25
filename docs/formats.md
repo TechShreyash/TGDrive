@@ -51,7 +51,7 @@ uploads, bare infohashes, v2-only torrents, and IPv6 are unsupported.
 | Feature | Support |
 | --- | --- |
 | Trackers | IP-pinned UDP trackers (direct) and HTTP/HTTPS trackers via TGDrive's loopback validating proxy. Mixed tracker lists skip unsafe or unreachable entries and proceed. |
-| Web seeds | HTTP/HTTPS `url-list` and magnet `ws=` via the loopback validating proxy (post-DNS and redirect-safe private-IP blocking). |
+| Web seeds | HTTP/HTTPS `url-list` and magnet `ws=` via the loopback validating proxy (post-DNS and redirect-safe private-IP blocking). The server does not need to host padding files. |
 | Peer discovery | IPv4 DHT (direct) plus supported trackers. Imports need reachable peers or web seeds. |
 | Padding & 0-byte files | BitTorrent padding files (`attr` containing `p`) and 0-byte files are omitted from the manifest and file picker. Torrents with zero non-empty, non-pad files fail clearly. |
 

@@ -13,3 +13,4 @@ Many public torrents (such as Ubuntu, Debian, and Internet Archive releases) rel
 - BitTorrent v1 and hybrid (v1 metadata) torrents work across UDP trackers, HTTP/HTTPS trackers, IPv4 DHT, and HTTP/HTTPS web seeds with post-DNS, redirect-safe private-IP blocking.
 - BitTorrent v2-only torrents and IPv6 remain unsupported in v2.3 and stay documented in `docs/formats.md`.
 - Zero new runtime binary or C++ build dependencies are added (`aria2` remains a single Debian package on AMD64 and ARM64).
+- Web servers rarely host BitTorrent padding files, but `aria2c` needs their bytes to verify the last piece of the preceding file. When a torrent has web seeds, the proxy answers those files with zeros itself, without network access.

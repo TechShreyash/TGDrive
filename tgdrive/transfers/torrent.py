@@ -17,8 +17,10 @@ import stat
 import sys
 import tempfile
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
+from concurrent.futures import Executor, ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit, urlunsplit
 
@@ -46,6 +48,7 @@ MAX_TRACKERS = 32
 MAX_WEB_SEEDS = 32
 MAX_URL_BYTES = 2048
 METADATA_TIMEOUT = 120
+TRACKER_LOOKUP_SECONDS = 10
 STALL_TIMEOUT = 300
 TORRENT_MAX_ATTEMPTS = 4
 _METADATA_DIRECTORY = ".tgdrive-torrent"
@@ -391,7 +394,7 @@ def validate_source(source: str) -> None:
         ) from None
 
 
-async def _pin_udp_tracker(value: str, remaining_seconds: float) -> str | None:
+async def _pin_udp_tracker(value: str, lookups: Executor) -> str | None:
     try:
         parsed = urlsplit(value)
         if parsed.scheme.lower() != "udp":
@@ -405,9 +408,16 @@ async def _pin_udp_tracker(value: str, remaining_seconds: float) -> str | None:
         ):
             return None
         port = parsed.port or 80
-        async with asyncio.timeout(remaining_seconds):
-            answers = await asyncio.get_running_loop().getaddrinfo(
-                parsed.hostname, port, family=socket.AF_INET, type=socket.SOCK_DGRAM
+        async with asyncio.timeout(TRACKER_LOOKUP_SECONDS):
+            answers = await asyncio.get_running_loop().run_in_executor(
+                lookups,
+                partial(
+                    socket.getaddrinfo,
+                    parsed.hostname,
+                    port,
+                    family=socket.AF_INET,
+                    type=socket.SOCK_DGRAM,
+                ),
             )
         if not answers or any(
             address_is_forbidden(str(item[4][0])) for item in answers
@@ -419,41 +429,52 @@ async def _pin_udp_tracker(value: str, remaining_seconds: float) -> str | None:
         return None
 
 
+def _usable_trackers(values: Iterable[str]) -> list[str]:
+    """Keep the first supported trackers; others must not use up the limit."""
+    result: list[str] = []
+    for value in values:
+        scheme = value.partition(":")[0].lower()
+        if scheme in {"http", "https"}:
+            usable = _validate_http_url(value)
+        else:
+            usable = value if scheme == "udp" else None
+        if usable is not None and usable not in result:
+            result.append(usable)
+            if len(result) == MAX_TRACKERS:
+                break
+    return result
+
+
 async def _resolve_trackers(values: list[str]) -> list[str]:
     """Keep IP-pinned UDP trackers and syntactically valid HTTP(S) trackers."""
-    result: list[str] = []
-    deadline = time.monotonic() + 10
-    for value in values[:MAX_TRACKERS]:
-        try:
-            scheme = urlsplit(value).scheme.lower()
-        except ValueError:
-            continue
-        if scheme == "udp":
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                continue
-            resolved = await _pin_udp_tracker(value, remaining)
-        elif scheme in {"http", "https"}:
-            resolved = _validate_http_url(value, allow_comma=False)
-        else:
-            continue
-        if resolved is not None and resolved not in result:
-            result.append(resolved)
-    return result
+
+    async def resolve(value: str) -> str | None:
+        if value.lower().startswith("udp:"):
+            return await _pin_udp_tracker(value, lookups)
+        return value
+
+    # Hung lookups cannot be cancelled. Their own threads keep them from delaying
+    # other trackers or occupying the workers the rest of TGDrive shares.
+    lookups = ThreadPoolExecutor(MAX_TRACKERS, thread_name_prefix="tracker-dns")
+    try:
+        resolved = await asyncio.gather(*map(resolve, _usable_trackers(values)))
+    finally:
+        lookups.shutdown(wait=False, cancel_futures=True)
+    return list(dict.fromkeys(value for value in resolved if value is not None))
 
 
 def _tracker_urls(metadata: dict) -> list[str]:
     values = [metadata.get(b"announce")]
     tiers = metadata.get(b"announce-list", [])
     if isinstance(tiers, list):
-        for tier in tiers[:32]:
+        for tier in tiers:
             if isinstance(tier, list):
-                values.extend(tier[:32])
-    return [
+                values.extend(tier)
+    return _usable_trackers(
         item.decode("utf-8", "replace")
         for item in values
-        if isinstance(item, bytes) and len(item) <= 2048
-    ][:32]
+        if isinstance(item, bytes) and len(item) <= MAX_URL_BYTES
+    )
 
 
 @contextlib.contextmanager
@@ -783,6 +804,40 @@ async def _parse_metadata(source, sanitized):
         await _stop_parser(process)
 
 
+async def _serve_padding(engine, gid, actual, manifest, wanted):
+    """Point needed padding files at the proxy instead of the web seeds.
+
+    Web servers rarely host padding, and the piece holding the end of a wanted
+    file cannot be verified without it. Peers supply it as usual.
+    """
+    retained = {item.index for item in manifest.files}
+    padding = [
+        index
+        for index, item in enumerate(actual)
+        if index not in retained and int(item["length"]) and item.get("uris")
+    ]
+    if not padding:
+        return
+    status = await engine.call("tellStatus", gid, ["pieceLength"])
+    piece_length = int(status["pieceLength"])
+    pieces, offset = [], 0
+    for item in actual:
+        end = offset + int(item["length"])
+        pieces.append({offset // piece_length, max(offset, end - 1) // piece_length})
+        offset = end
+    needed = set().union(*(pieces[item.index] for item in wanted))
+    for index in padding:
+        if needed.isdisjoint(pieces[index]):
+            continue
+        await engine.call(
+            "changeUri",
+            gid,
+            index + 1,
+            list({item["uri"] for item in actual[index]["uris"]}),
+            [engine.proxy.padding_url(int(actual[index]["length"]))],
+        )
+
+
 @journalled
 async def _stop_download(worker, cancelled):
     worker.cancel()
@@ -984,6 +1039,7 @@ async def _download(source, output_dir, remote, progress, admit, check_capacity)
                     raise TorrentError(
                         "Torrent staging contains an unsafe symbolic link."
                     )
+            await _serve_padding(engine, gid, actual, manifest, wanted)
             await engine.call("unpause", gid)
 
             async def received(current, total):

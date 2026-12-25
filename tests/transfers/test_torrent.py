@@ -5,6 +5,7 @@ import base64
 import hashlib
 import json
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -461,12 +462,12 @@ async def test_resolve_trackers_keeps_http_and_https_and_pins_udp(monkeypatch):
         "public.example": ["93.184.216.34"],
     }
 
-    async def resolve(host, port, **_kwargs):
+    def resolve(host, port, **_kwargs):
         if host == "missing.example":
             raise OSError("no address")
         return [(2, 2, 17, "", (address, port)) for address in answers[host]]
 
-    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", resolve)
+    monkeypatch.setattr(torrent.socket, "getaddrinfo", resolve)
 
     result = await torrent._resolve_trackers(
         [
@@ -487,6 +488,32 @@ async def test_resolve_trackers_keeps_http_and_https_and_pins_udp(monkeypatch):
         "http://tracker.example:6969/announce",
         "https://tracker.example/announce",
     ]
+
+
+async def test_hung_tracker_lookup_does_not_drop_healthy_trackers(monkeypatch):
+    release = threading.Event()
+
+    def resolve(host, port, **_kwargs):
+        if host == "hung.example":
+            release.wait(5)
+        return [(2, 2, 17, "", ("93.184.216.34", port))]
+
+    monkeypatch.setattr(torrent.socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(torrent, "TRACKER_LOOKUP_SECONDS", 0.2)
+    try:
+        assert await torrent._resolve_trackers(
+            ["udp://hung.example:1/announce", "udp://healthy.example:2/announce"]
+        ) == ["udp://93.184.216.34:2/announce"]
+    finally:
+        release.set()
+
+
+async def test_unsupported_trackers_do_not_use_up_the_tracker_limit():
+    unsupported = [f"wss://{i}.example/" for i in range(torrent.MAX_TRACKERS)]
+    healthy = "https://tracker.example/announce"
+    assert await torrent._resolve_trackers([*unsupported, healthy]) == [healthy]
+    tiers = [[value.encode()] for value in [*unsupported, healthy]]
+    assert torrent._tracker_urls({b"announce-list": tiers}) == [healthy]
 
 
 async def test_aria2_passes_loopback_proxy_flags_and_closes_proxy(
@@ -599,12 +626,12 @@ async def test_udp_trackers_skip_unsafe_hosts_and_pin_public_ipv4(monkeypatch):
         "public.example": ["93.184.216.34"],
     }
 
-    async def resolve(host, port, **_kwargs):
+    def resolve(host, port, **_kwargs):
         if host == "missing.example":
             raise OSError("no address")
         return [(2, 2, 17, "", (address, port)) for address in answers[host]]
 
-    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", resolve)
+    monkeypatch.setattr(torrent.socket, "getaddrinfo", resolve)
 
     assert await torrent._resolve_trackers(
         [
