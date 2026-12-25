@@ -19,6 +19,8 @@ import {
 
 export {
     codecError,
+    codecName,
+    isCodecError,
     initialVideoLoadState,
     playbackDeliveryStatus,
     playbackFileStatusUrl,

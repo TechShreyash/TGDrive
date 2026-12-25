@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
     PlaybackStatusEngine,
+    codecError,
+    codecName,
     initialVideoLoadState,
+    isCodecError,
     playbackDeliveryStatus,
     playbackFileStatusUrl,
     playbackWaitMessage,
@@ -613,5 +616,44 @@ describe("PlaybackStatusEngine diagnostics and wait copy", () => {
         );
         expect(fullReport).toContain("Browser rendering delay: Observed");
         expect(fullReport).toContain("Audio context: running");
+    });
+});
+
+describe("codec names", () => {
+    it("names known codecs and never repeats text from the file", () => {
+        expect(codecName("hvc1.2.4.L150")).toBe("HEVC (H.265)");
+        expect(codecName("pcm_s24le")).toBe("PCM");
+        expect(codecName("<b>my-secret</b>")).toBeUndefined();
+        expect(codecName("constructor")).toBeUndefined();
+        expect(codecError("wmv3")).toContain("This video uses WMV 9.");
+        expect(codecError("my-secret")).not.toContain("my-secret");
+        expect(isCodecError(codecError("wmv3"))).toBe(true);
+        expect(isCodecError(codecError())).toBe(true);
+        expect(isCodecError("The video could not play.")).toBe(false);
+    });
+
+    it("separates unknown and missing codecs and reports corrections", () => {
+        const report = new PlaybackStatusEngine().formatReport(
+            {
+                videoCodec: "my-secret",
+                pictureBehindSeconds: 0.04,
+                pictureSync: {
+                    worstSeconds: 2.914,
+                    skips: 1,
+                    pauses: 1,
+                    stopped: true,
+                },
+                buffer: makeBuffer(),
+            },
+            { offline: false, delivery: null, expectingVideo: true },
+        );
+        expect(report).toContain("Video codec: Unknown");
+        expect(report).not.toContain("my-secret");
+        expect(report).toContain("Audio codec: Unavailable");
+        expect(report).toContain("Video decoding: Browser");
+        expect(report).toContain("Picture behind sound: 0.04 s, most 2.91 s");
+        expect(report).toContain(
+            "Picture corrections: 1 skipped ahead, 1 paused together, then stopped",
+        );
     });
 });

@@ -22,6 +22,11 @@ import {
     type PinnedMoviCore,
     type PinnedMoviSource,
 } from "./moviPlayerContracts";
+import {
+    PictureSyncGuard,
+    type PictureLag,
+    type PictureSyncAction,
+} from "./pictureSync";
 
 const styledPrototypes = new WeakSet<object>();
 
@@ -116,32 +121,65 @@ export function videoResumeTime(time: number, duration?: number): number {
         : target;
 }
 
-/** Pinned Movi 0.4.1 adapter: a frozen picture must also hold sound and the clock. */
-export function holdVideoForBuffering(
-    core: MoviPlayer | PinnedMoviCore | null | undefined,
-    now: number,
-): void {
-    const player = pinnedMoviCore(core);
+/** Whether playing sound should currently be accompanied by moving pictures. */
+function playingWithPicture(player: PinnedMoviCore): boolean {
     if (
-        player?.getState() !== "playing" ||
+        player.getState() !== "playing" ||
         !player.getBindAV() ||
         !player.hasPicture ||
         player.isAudioOnly() ||
         player.isPastVideoEnd() ||
         (player.isBackgrounded && !player.isPiPActive)
     ) {
-        return;
+        return false;
     }
     // A fully drained video can leave a soundtrack tail with no next picture to await.
-    if (
+    return !(
         player.eofReached &&
         player._eofFlushRequested &&
         player._eofFlushSettledSeq === player._eofFlushSeq &&
         player.videoDecoder.queueSize === 0 &&
         player.videoRenderer.getQueueSize() === 0
+    );
+}
+
+const SEEK_SETTLE_MS = 2000;
+const RATE_SETTLE_MS = 4000;
+
+/** Seconds the picture is behind the sound, or null when the two cannot be compared. */
+export function pictureLagSeconds(
+    core: MoviPlayer | PinnedMoviCore | null | undefined,
+    playbackRate: number,
+    framePeriodSeconds: number,
+    now: number,
+): number | null {
+    const player = pinnedMoviCore(core);
+    if (
+        !player ||
+        !playingWithPicture(player) ||
+        !player.hasAudioThatCanPlay() ||
+        Math.abs(playbackRate - 1) > 0.01 ||
+        now - player._lastSeekResumeAt < SEEK_SETTLE_MS ||
+        now - player._lastRateChangeAt < RATE_SETTLE_MS
     ) {
-        return;
+        return null;
     }
+    const sound = player.audioRenderer.getAudioClock();
+    const picture = player.videoRenderer.currentTime;
+    if (!(sound >= 0) || !(picture > 0)) return null;
+    // The next picture may simply not be due yet, as in a slideshow.
+    if (player.videoRenderer.getHeadFrameTime() >= sound) return 0;
+    const heldFor = framePeriodSeconds > 0.25 ? framePeriodSeconds : 0;
+    return Math.max(0, sound - picture - heldFor);
+}
+
+/** Pinned Movi 0.4.1 adapter: a frozen picture must also hold sound and the clock. */
+export function holdVideoForBuffering(
+    core: MoviPlayer | PinnedMoviCore | null | undefined,
+    now: number,
+): void {
+    const player = pinnedMoviCore(core);
+    if (!player || !playingWithPicture(player)) return;
     player.cancelBlackFrameWatchdog();
     player._soundCarryingAlone = false;
     player.wasPlayingBeforeRebuffer = true;
@@ -152,6 +190,78 @@ export function holdVideoForBuffering(
     player.clock.pause();
     player.audioRenderer.suspendForBuffering();
     player.videoRenderer.stopPresentationLoop();
+}
+
+/** Jump the picture to the sound. With `hold`, both wait until pictures are ready. */
+export function catchUpPicture(
+    core: MoviPlayer | PinnedMoviCore | null | undefined,
+    now: number,
+    hold: boolean,
+): void {
+    const player = pinnedMoviCore(core);
+    if (!player) return;
+    const caughtUp = player.resyncVideoToAudio("TGDrive picture guard");
+    if (hold) holdVideoForBuffering(player, now);
+    void caughtUp
+        .then(() => {
+            // The jump restarts painting. While held, let pictures queue instead.
+            if (hold && player.getState() === "buffering")
+                player.videoRenderer.stopPresentationLoop();
+        })
+        .catch(() => {});
+}
+
+const HEAVY_SOFTWARE_CODEC = /^(?:hevc|h265|hev1|hvc1)/i;
+
+/** HEVC at 1080p or above is too slow for most devices without a hardware decoder. */
+export function decodesHeavyVideoInSoftware(
+    core: MoviPlayer | PinnedMoviCore | null | undefined,
+): boolean {
+    const player = pinnedMoviCore(core);
+    const track = player?.trackManager.getActiveVideoTrack();
+    return (
+        player?.isSoftwareDecoding() === true &&
+        HEAVY_SOFTWARE_CODEC.test(track?.codec ?? "") &&
+        ((track?.width ?? 0) >= 1920 || (track?.height ?? 0) >= 1080)
+    );
+}
+
+export type UnplayableAudio = {
+    trackId: number;
+    codec: string | undefined;
+    alternative: { id: number; label: string } | null;
+};
+
+/** The silent audio track, and another one worth trying. */
+export function unplayableAudio(
+    core: MoviPlayer | PinnedMoviCore | null | undefined,
+    failedCodecs: ReadonlySet<string> = new Set(),
+): UnplayableAudio | null {
+    const player = pinnedMoviCore(core);
+    const silent = player?.unplayableAudioTrack;
+    if (!player || !silent) return null;
+    const tracks = player.trackManager
+        .getTracks()
+        .filter((track) => track.type === "audio");
+    const other = tracks.find(
+        (track) =>
+            track.id !== silent.id &&
+            track.codec !== silent.codec &&
+            !failedCodecs.has(track.codec ?? ""),
+    );
+    return {
+        trackId: silent.id,
+        codec: silent.codec,
+        alternative: other
+            ? {
+                  id: other.id,
+                  label:
+                      other.label ||
+                      other.language?.toUpperCase() ||
+                      "Track " + (tracks.indexOf(other) + 1),
+              }
+            : null,
+    };
 }
 
 /** Read-only adapter for pinned Movi 0.4.1, after decoder initialization settles.
@@ -264,6 +374,7 @@ export function readMoviDiagnosticsMedia(
         videoWidth: video?.width,
         videoHeight: video?.height,
         audioCodec: audio?.codec,
+        audioUnplayable: Boolean(core?.unplayableAudioTrack),
         currentTime: player.currentTime,
         playbackRate: player.playbackRate,
         framesPresented: health?.framesPresented,
@@ -291,6 +402,9 @@ export class MoviPlayerAdapter {
     #posterUrl: string | undefined;
     #frameId: number | undefined;
     #subtitleRenderer: MovTextRenderer | null = null;
+    #pictureLag: number | null = null;
+    readonly #pictureGuard = new PictureSyncGuard();
+    readonly #failedAudioCodecs = new Set<string>();
 
     static isReconnectEvent(event?: Event): boolean {
         if (event?.type !== "errordisplay" || !(event instanceof CustomEvent)) {
@@ -677,11 +791,58 @@ export class MoviPlayerAdapter {
     }
 
     diagnosticsMedia(): PlaybackDiagnosticsMedia | null {
-        return readMoviDiagnosticsMedia(this.#element);
+        const media = readMoviDiagnosticsMedia(this.#element);
+        return (
+            media && {
+                ...media,
+                pictureBehindSeconds: this.#pictureLag ?? undefined,
+                pictureSync: this.#pictureGuard.summary,
+            }
+        );
     }
 
     unavailableVideoCodec(): string | null {
         return unavailableVideoCodec(this.#element?.player);
+    }
+
+    /** Check sound against picture and correct a late picture. */
+    guardPictureSync(now: number): PictureSyncAction | null {
+        const element = this.#element;
+        if (!element || this.#disposed) return null;
+        const refilling =
+            !element.paused &&
+            !element.seeking &&
+            ["buffering", "paused"].includes(this.coreState() ?? "");
+        const lag: PictureLag = refilling
+            ? "waiting"
+            : pictureLagSeconds(
+                  element.player,
+                  element.playbackRate,
+                  this.framePeriodSeconds(),
+                  now,
+              );
+        this.#pictureLag = typeof lag === "number" ? lag : null;
+        const action = this.#pictureGuard.observe(lag, now);
+        if (action === "skip" || action === "pause")
+            catchUpPicture(element.player, now, action === "pause");
+        return action;
+    }
+
+    decodesHeavyVideoInSoftware(): boolean {
+        return decodesHeavyVideoInSoftware(this.#element?.player);
+    }
+
+    unplayableAudio(): UnplayableAudio | null {
+        const silent = unplayableAudio(
+            this.#element?.player,
+            this.#failedAudioCodecs,
+        );
+        if (silent?.codec) this.#failedAudioCodecs.add(silent.codec);
+        return silent;
+    }
+
+    selectAudioTrack(id: number): void {
+        if (this.#element) pinnedMoviElement(this.#element).pickAudioTrack(id);
     }
 
     holdForBuffering(now: number): void {

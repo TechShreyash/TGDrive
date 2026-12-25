@@ -80,3 +80,8 @@ or split-audio state belonging to a more recent seek.
 The December 2026 build overlay adds a foreground timer fallback for late
 animation callbacks. The renderer returns to native scheduling when callback
 cadence recovers and counts native callbacks separately from timer presentations.
+
+The same build overlay leaves correcting a late picture to TGDrive, which uses the
+player's own video-only resync and buffering hold. An audio track without a decoder
+no longer holds the picture; choosing another track restores sound and seeks to the
+current position.

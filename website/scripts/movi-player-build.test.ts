@@ -888,3 +888,39 @@ describe("reviewed Movi build transform", () => {
         expect(() => moviPlayerBuild()).toThrow(/Review the Movi build patch/);
     });
 });
+
+describe("playback without decodable sound", () => {
+    const start = patched.indexOf("  unplayableAudioTrack = null;");
+    const methods = patched.slice(
+        start,
+        patched.indexOf("  async recoverBrokenAudio() {", start),
+    );
+    const Player = new Function(
+        "g",
+        "Je",
+        `return class { disableAudio = false;\n${methods}\n};`,
+    )({ warn() {} }, "test");
+
+    it("turns the sound off, drops waiting packets and can turn it on again", () => {
+        const pause = vi.fn();
+        const player = Object.assign(new Player(), {
+            audioDecoder: { pendingChunks: [1, 2] },
+            audioRenderer: { pause },
+        });
+        expect(player.releaseSilencedAudio()).toBe(false);
+        player.silenceUnplayableAudio({ id: 1, codec: "tta" });
+        expect(player.disableAudio).toBe(true);
+        expect(player.audioDecoder.pendingChunks).toEqual([]);
+        expect(pause).toHaveBeenCalledOnce();
+        expect(player.releaseSilencedAudio()).toBe(true);
+        expect(player.disableAudio).toBe(false);
+        expect(player.unplayableAudioTrack).toBeNull();
+    });
+
+    it("leaves correcting a late picture to TGDrive", () => {
+        expect(patched).toContain("static TGDRIVE_OWNS_PICTURE_SYNC = true;");
+        expect(patched).not.toContain(
+            "this._videoLagResyncs < MoviPlayer.MAX_VIDEO_LAG_RESYNCS",
+        );
+    });
+});

@@ -54,7 +54,7 @@
     margin-top: 10px;
     pointer-events: auto;
 }
-.advanced-state-actions button {
+.advanced-state-actions :is(a, button) {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -67,13 +67,14 @@
     color: #f5f5f5;
     font-size: 14px;
     line-height: 1.4;
+    text-decoration: none;
     cursor: pointer;
 }
-.advanced-state-actions button:hover {
+.advanced-state-actions :is(a, button):hover {
     border-color: #c4c7cc;
     background: #414449;
 }
-.advanced-state-actions button:focus-visible {
+.advanced-state-actions :is(a, button):focus-visible {
     outline: 2px solid #b6c9ff;
     outline-offset: 3px;
 }
@@ -89,10 +90,68 @@
     margin: 0;
     font-variant-numeric: tabular-nums;
 }
-.advanced-progress-notice {
+.advanced-notices {
     position: absolute;
     inset: 12px 16px auto;
     z-index: 2;
+    display: grid;
+    gap: 8px;
+    pointer-events: none;
+}
+.advanced-notices > * {
+    pointer-events: auto;
+}
+.advanced-notice {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px 12px;
+    padding: 6px 6px 6px 12px;
+    border-radius: 6px;
+    color: #eef1f5;
+    background: #15171be6;
+    font-size: 13px;
+    line-height: 1.5;
+}
+.advanced-notice p {
+    flex: 1 1 24ch;
+    margin: 0;
+}
+.advanced-notice-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+}
+.advanced-notice-actions :is(a, button) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 36px;
+    min-height: 36px;
+    padding: 4px 10px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: #b6c9ff;
+    font: inherit;
+    font-weight: 500;
+    text-decoration: none;
+    cursor: pointer;
+}
+.advanced-notice-actions .advanced-notice-dismiss {
+    padding: 4px;
+    color: inherit;
+}
+.advanced-notice-actions :is(a, button):hover {
+    background: #414449;
+}
+.advanced-notice-actions :is(a, button):focus-visible {
+    outline: 2px solid #b6c9ff;
+    outline-offset: -2px;
+}
+.advanced-progress-notice {
     margin: 0;
     padding: 8px 12px;
     border-radius: 6px;
@@ -179,7 +238,11 @@
     }
 }
 @media (max-width: 720px), (pointer: coarse) {
-    .advanced-state-actions button {
+    .advanced-notice-actions :is(a, button) {
+        min-width: 44px;
+        min-height: 44px;
+    }
+    .advanced-state-actions :is(a, button) {
         min-height: 44px;
     }
 }

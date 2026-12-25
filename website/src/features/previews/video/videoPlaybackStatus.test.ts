@@ -175,7 +175,7 @@ describe("usePlaybackStatus request-status polling stability", () => {
         status.setPlaybackError("The video could not play.");
         status = render();
         expect(watchFileRequestStatusMock).toHaveBeenCalledTimes(2);
-        status.setPlaybackError(codecError);
+        status.setPlaybackError(codecError("hevc"));
         status = render();
         expect(stop).toHaveBeenCalledTimes(1);
 
