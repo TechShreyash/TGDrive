@@ -1090,6 +1090,28 @@ def test_shared_file_lookup_revalidates_scope_password_and_expiry(
     assert backend.db.shares.count_documents({}) == 1
 
 
+def test_shared_search_stays_inside_the_share_across_folder_batches(store, monkeypatch):
+    monkeypatch.setattr("tgdrive.storage.catalog_common.BATCH_SIZE", 2)
+    store.add_file("/", "clip outside.mp4", 1, 1)
+    shared = path(store.create_folder("/", "Shared"))
+    for index in range(5):
+        season = path(store.create_folder(shared, f"Season {index}"))
+        extras = path(store.create_folder(season, "Extras"))
+        store.add_file(extras, f"clip {index}.mp4", index + 2, 1)
+        if index == 4:
+            store.set_trashed(season, True)
+    token = store.create_share(shared)
+    first = store.search_page("clip", limit=3, share_token=token)
+    rest = store.search_page("clip", limit=3, offset=3, share_token=token)
+    assert (first["total"], first["capped"]) == (4, False)
+    assert {
+        row["name"]: row["parent_names"] for row in first["items"] + rest["items"]
+    } == {
+        f"clip {index}.mp4": ["Shared", f"Season {index}", "Extras"]
+        for index in range(4)
+    }
+
+
 def test_share_opens_concurrently_deduplicate_and_restore_legacy_counts(store, backend):
     from concurrent.futures import ThreadPoolExecutor
 

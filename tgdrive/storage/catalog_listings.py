@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import hashlib
+import heapq
 import json
 import re
 import unicodedata
 from collections import Counter
+from collections.abc import Iterator
 from contextlib import closing
-from itertools import batched
+from itertools import batched, dropwhile
+from operator import itemgetter
 from typing import Any, Literal, TypedDict
 
 from pymongo import ASCENDING, DESCENDING
@@ -691,6 +694,35 @@ class CatalogListingsDomain:
                     following = None
             return {"items": items, "next_cursor": following}
 
+    def _shared_folder(self, share_token: str, share_unlock) -> str:
+        """ID of the folder a link shares, if the link may be used right now."""
+        share = self._shares.active_share(share_token)
+        if share is None:
+            raise ShareDenied("Invalid share link")
+        chain = self._graph.ancestors(share["node_id"])
+        if is_hidden(chain) or chain[-1]["kind"] != "folder":
+            raise ShareDenied("Invalid share link")
+        self._shares.check_share_scope(chain, share, share_unlock)
+        return chain[-1]["_id"]
+
+    def _search_scopes(self, home: str | None) -> Iterator[dict[str, Any]]:
+        """Filters that together match everything visible inside ``home``."""
+        if home is None or home == ROOT_ID:
+            yield {}
+            return
+        level = [home]
+        while level:
+            following: list[str] = []
+            for batch in batched(level, self._graph.batch_size, strict=False):
+                inside = {"parent_id": {"$in": list(batch)}}
+                yield inside
+                folders = {**inside, "trashed": False, "kind": "folder"}
+                following.extend(
+                    row["_id"]
+                    for row in self._session.find("nodes", folders, {"_id": 1})
+                )
+            level = following
+
     def search_page(
         self,
         query: str,
@@ -700,7 +732,10 @@ class CatalogListingsDomain:
         sort: str = "name",
         order: str | None = None,
         include_trashed: bool = False,
+        share_token: str | None = None,
+        share_unlock=None,
     ) -> dict[str, Any]:
+        """Matches in the whole drive or, with a link, inside its shared folder."""
         if not isinstance(query, str):
             raise ValidationError("Search query must be a string")
         query = unicodedata.normalize("NFC", query).strip()
@@ -756,6 +791,11 @@ class CatalogListingsDomain:
         )
         direction = order or ("asc" if sort == "name" else "desc")
         with self._session.transaction(snapshot=True):
+            home = (
+                None
+                if share_token is None
+                else self._shared_folder(share_token, share_unlock)
+            )
             projection = {
                 "_id": 1,
                 "name_key": 1,
@@ -774,10 +814,18 @@ class CatalogListingsDomain:
             }
             if not include_trashed:
                 candidate_query["trashed"] = False
-            candidates = list(
-                self._session.find("nodes", candidate_query, projection)
-                .sort("_id", 1)
-                .limit(MAX_SEARCH_MATCHES + 1)
+            candidates = heapq.nsmallest(
+                MAX_SEARCH_MATCHES + 1,
+                (
+                    node
+                    for scope in self._search_scopes(home)
+                    for node in self._session.find(
+                        "nodes", {**candidate_query, **scope}, projection
+                    )
+                    .sort("_id", 1)
+                    .limit(MAX_SEARCH_MATCHES + 1)
+                ),
+                key=itemgetter("_id"),
             )
             capped = len(candidates) > MAX_SEARCH_MATCHES
             candidates = [
@@ -847,8 +895,16 @@ class CatalogListingsDomain:
             for identity in page:
                 node = rows[identity]
                 chain = chains[node["parent_id"]]
-                row = node_record(node, _join_path(chain_path(chain), identity))
-                row["parent_names"] = [item["name"] for item in chain[1:]]
+                row = self._listing_item(
+                    node,
+                    _join_path(chain_path(chain), identity),
+                    shared=home is not None,
+                )
+                parents = chain[1:]
+                if home is not None and home != ROOT_ID:
+                    # Folders above the shared one stay private.
+                    parents = list(dropwhile(lambda item: item["_id"] != home, parents))
+                row["parent_names"] = [item["name"] for item in parents]
                 items.append(row)
             more = len(found) > offset + limit
             return {

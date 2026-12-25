@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import json
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -758,3 +759,166 @@ def test_old_grams_are_dropped_and_tokens_rebuilt(store):
     assert "grams" not in row and "3" in row["tokens"]
     assert "grams_1" not in store.db.nodes.index_information()
     assert names(store, "frieren 3") == ["Frieren - 03.mkv"]
+
+
+SHARED_SEARCH = "/api/v1/shared/search"
+
+
+@pytest.fixture
+def shared_search(search_client):
+    """A shared folder between private folders with the same file names."""
+    client, store, _ = search_client
+    above = store.create_folder("/", "Private parent")
+    shared = store.create_folder(full(above), "Holiday")
+    inner = store.create_folder(full(shared), "Day one")
+    deeper = store.create_folder(full(inner), "Evening")
+    places = {"above": above, "shared": shared, "inner": inner, "deeper": deeper}
+    for index, (name, folder) in enumerate(places.items()):
+        store.add_file(full(folder), f"photo {name}.jpg", index + 1, 10 - index)
+    token = store.create_share(full(shared))
+
+    def search(q="photo", auth=token, **params):
+        return client.get(SHARED_SEARCH, params={"auth": auth, "q": q, **params})
+
+    return SimpleNamespace(
+        client=client, store=store, token=token, search=search, **places
+    )
+
+
+def test_shared_search_covers_the_whole_shared_folder_and_nothing_else(shared_search):
+    store, search = shared_search.store, shared_search.search
+    store.set_starred(full(store.search_page("photo deeper")["items"][0]), True)
+    response = search()
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "private, no-store"
+    body = response.json()
+    assert {row["name"]: row["parent_names"] for row in body["items"]} == {
+        "photo shared.jpg": ["Holiday"],
+        "photo inner.jpg": ["Holiday", "Day one"],
+        "photo deeper.jpg": ["Holiday", "Day one", "Evening"],
+    }
+    assert (body["total"], body["capped"], body["has_more"]) == (3, False, False)
+    assert all("starred" not in row for row in body["items"])
+    assert "Private parent" not in response.text
+    folders = search("day").json()["items"]
+    assert [(row["name"], row["parent_names"]) for row in folders] == [
+        ("Day one", ["Holiday"])
+    ]
+    # The shared folder itself is where the visitor already is.
+    for outside in ("private", "holiday", "photo above"):
+        assert search(outside).json()["items"] == []
+
+
+def test_shared_search_sorts_and_pages_like_the_owner_search(shared_search):
+    for index in range(30):
+        shared_search.store.add_file(
+            full(shared_search.inner), f"clip {index:02}.mp4", index + 100, index + 1
+        )
+    first = shared_search.search("clip", sort="size", order="asc", limit=25).json()
+    assert [row["size"] for row in first["items"]] == list(range(1, 26))
+    assert (first["total"], first["has_more"], first["next_offset"]) == (30, True, 25)
+    last = shared_search.search(
+        "clip", sort="size", order="asc", limit=25, offset=25
+    ).json()
+    assert [row["size"] for row in last["items"]] == list(range(26, 31))
+    owner(shared_search.client)
+    mine = shared_search.client.get("/api/v1/search", params={"q": "clip"}).json()
+    assert [row["id"] for row in mine["items"]] == [
+        row["id"] for row in shared_search.search("clip", limit=50).json()["items"]
+    ]
+    for invalid in ({"limit": 10}, {"offset": -1}, {"sort": "type"}, {"q": "\x00"}):
+        assert shared_search.search(**invalid).status_code == 422, invalid
+
+
+def test_shared_search_leaves_out_trash(shared_search):
+    shared_search.store.set_trashed(full(shared_search.deeper), True)
+    item = shared_search.store.search_page("photo inner")["items"][0]
+    shared_search.store.set_trashed(full(item), True)
+    body = shared_search.search().json()
+    assert [row["name"] for row in body["items"]] == ["photo shared.jpg"]
+    assert body["total"] == 1
+
+
+def test_shared_search_limit_counts_only_matches_inside_the_share(shared_search):
+    from tgdrive.storage.portable_catalog import PortableCatalog
+
+    def add(prefix, parent, count):
+        shared_search.store.db.nodes.insert_many(
+            PortableCatalog.node_document(
+                f"{prefix}-{index:04}",
+                parent["id"],
+                f"scan {prefix} {index:04}.jpg",
+                "file",
+                message_id=index + 1,
+                size=1,
+                upload_date=datetime(2020, 1, 1, tzinfo=UTC).isoformat(),
+            )
+            for index in range(count)
+        )
+
+    # These sort before every match inside the share.
+    add("aaa", shared_search.above, 1005)
+    add("zzz", shared_search.deeper, 3)
+    body = shared_search.search("scan").json()
+    assert (len(body["items"]), body["total"], body["capped"]) == (3, 3, False)
+    add("mmm", shared_search.inner, 1000)
+    body = shared_search.search("scan").json()
+    assert (body["total"], body["capped"]) == (1000, True)
+
+
+def test_shared_search_of_the_whole_drive(shared_search):
+    token = shared_search.store.create_share("/")
+    body = shared_search.search("photo inner", auth=token).json()
+    assert [row["parent_names"] for row in body["items"]] == [
+        ["Private parent", "Holiday", "Day one"]
+    ]
+
+
+def test_shared_search_needs_a_working_link(shared_search):
+    store, search = shared_search.store, shared_search.search
+    file_link = store.create_share(full(store.search_page("photo shared")["items"][0]))
+    for auth in ("wrong-token", file_link):
+        denied = search(auth=auth)
+        assert denied.status_code == 403
+        assert denied.json()["detail"] == "Invalid share link"
+    assert (
+        shared_search.client.get(SHARED_SEARCH, params={"q": "photo"}).status_code
+        == 422
+    )
+    row = next(row for row in store.list_shares() if row["type"] == "folder")
+    store.db.shares.update_one(
+        {"_id": row["id"]}, {"$set": {"expires_at": "2020-01-01T00:00:00Z"}}
+    )
+    assert search().status_code == 403
+    store.db.shares.update_one({"_id": row["id"]}, {"$set": {"expires_at": None}})
+    assert search().status_code == 200
+    assert store.list_shares()[0]["open_count"] == 0
+    store.set_trashed(full(shared_search.above), True)
+    assert search().status_code == 403
+
+
+def test_only_a_few_visitor_searches_run_at_once(shared_search, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event, Semaphore
+
+    started, finish = Semaphore(0), Event()
+    original = shared_search.store.search_page
+
+    def slow(*args, **kwargs):
+        started.release()
+        assert finish.wait(10)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(shared_search.store, "search_page", slow)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        running = [pool.submit(shared_search.search) for _ in range(4)]
+        try:
+            for _ in running:
+                assert started.acquire(timeout=10)
+            busy = shared_search.search()
+        finally:
+            finish.set()
+        assert busy.status_code == 429
+        assert int(busy.headers["retry-after"]) >= 1
+        assert all(search.result().status_code == 200 for search in running)
+    assert shared_search.search().status_code == 200

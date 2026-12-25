@@ -22,9 +22,9 @@ from tgdrive.storage.catalog_common import MAX_CURSOR_LENGTH
 from tgdrive.storage.catalog_shares import ShareDenied
 from tgdrive.storage.demo_files import annotate, check_path
 from tgdrive.storage.mongo_store import MongoStore
-from tgdrive.storage.store import ROOT_ID
+from tgdrive.storage.store import MAX_NAME_LENGTH, ROOT_ID
 from tgdrive.web.admission import enforce_share_mutation_admission
-from tgdrive.web.api_v1_catalog import folder_page
+from tgdrive.web.api_v1_catalog import SEARCH_PAGE_SIZES, folder_page
 from tgdrive.web.archive_api import ArchivePassword
 from tgdrive.web.context import WebContext
 from tgdrive.web.share_links import (
@@ -37,6 +37,9 @@ from tgdrive.web.share_links import (
 )
 
 logger = logging.getLogger("tgdrive.web.api_v1")
+
+# A visitor search can read many folders, so only a few run at a time.
+MAX_VISITOR_SEARCHES = 4
 
 
 class ShareCreate(BaseModel):
@@ -95,9 +98,16 @@ def build_shares_router(context: WebContext) -> APIRouter:
     admin = [Depends(context.require_admin)]
     share_attempts = LoginLimiter()
     share_verify = asyncio.Lock()
+    visitor_searches = asyncio.Semaphore(MAX_VISITOR_SEARCHES)
 
     def describe(value: dict[str, object]) -> dict[str, object]:
         return annotate(value) if settings.demo_mode else value
+
+    def require_shared_access(request: Request) -> None:
+        if drive_admission(
+            context.runtime(request), check_replica=False
+        ).blocks_media_and_shares:
+            raise HTTPException(409, "Shared access is paused until recovery completes")
 
     @router.get("/api/v1/shared/nodes")
     async def shared_nodes(
@@ -115,10 +125,7 @@ def build_shares_router(context: WebContext) -> APIRouter:
     ) -> dict[str, object]:
         """A paged folder listing inside a share, authorized by its token."""
         response.headers["Cache-Control"] = "private, no-store"
-        if drive_admission(
-            context.runtime(request), check_replica=False
-        ).blocks_media_and_shares:
-            raise HTTPException(409, "Shared access is paused until recovery completes")
+        require_shared_access(request)
         try:
             page = await folder_page(
                 context,
@@ -137,6 +144,46 @@ def build_shares_router(context: WebContext) -> APIRouter:
         except ShareDenied, NotFoundError, NotDirectoryError, TrashedItemError:
             # One answer for "no such folder" and "not shared": IDs stay secret.
             raise HTTPException(403, "Invalid share link") from None
+        return describe(page)
+
+    @router.get("/api/v1/shared/search")
+    async def search_shared_folder(
+        request: Request,
+        response: Response,
+        auth: str = Query(min_length=1, max_length=512),
+        q: str = Query(min_length=1, max_length=MAX_NAME_LENGTH),
+        offset: int = Query(default=0, ge=0),
+        limit: int = 50,
+        sort: Literal["name", "date", "size"] = "name",
+        order: Literal["asc", "desc"] | None = None,
+    ) -> dict[str, object]:
+        """Search a whole shared folder, authorized by its token."""
+        response.headers["Cache-Control"] = "private, no-store"
+        require_shared_access(request)
+        if limit not in SEARCH_PAGE_SIZES:
+            raise HTTPException(422, "Results per page must be 25, 50 or 100")
+        if visitor_searches.locked():
+            raise HTTPException(
+                429,
+                "Search is busy. Try again shortly.",
+                headers={"Retry-After": "1"},
+            )
+        async with visitor_searches:
+            try:
+                page = await asyncio.to_thread(
+                    context.store(request).search_page,
+                    q,
+                    offset=offset,
+                    limit=limit,
+                    sort=sort,
+                    order=order,
+                    share_token=auth,
+                    share_unlock=share_unlock(request, settings, auth),
+                )
+            except DriveValidationError as error:
+                raise HTTPException(422, str(error)) from None
+            except ShareDenied, NotFoundError:
+                raise HTTPException(403, "Invalid share link") from None
         return describe(page)
 
     @router.post("/api/v1/shared/opens", status_code=204)

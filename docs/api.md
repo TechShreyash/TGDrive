@@ -214,6 +214,7 @@ match. Match connection rows by `id`.
 | `GET /api/v1/nodes` | Owner | `parent_id` (default `/`), `limit` (1–500; default 100), `sort` (`name`, `size`, `type`, `date`; default `name`), `order` (`asc`, `desc`; default `asc`), optional `type` filter, then one of `cursor` (up to 16,384 characters), `offset` or `around` (an item ID, up to 64 characters) | `{items, total, offset, next_cursor}`, plus `folder` on pages that don't continue a cursor and `index` with `around`. `next_cursor` is `null` on the last page. `422` for an invalid cursor or mixed paging parameters; `404` if the `around` item isn't in the folder |
 | `GET /api/v1/shared/nodes` | Share | `auth` (1–512 characters) plus the same parameters as `/api/v1/nodes` | `{items, total, offset, next_cursor, share_home}` plus `folder` and `index` as above, without `starred`; breadcrumbs start at the shared folder; `private, no-store`. `403` invalid share, folder outside it or `around` item not in the folder; `409` during recovery; `422` bad paging |
 | `GET /api/v1/search` | Owner | `q` (1–255), `offset`, `limit` (`25`, `50` or `100`; default 50), `sort` (`name`, `date`, `size`), `order` | Word-start match, excludes Trash; ranks at most 1,000 candidates, not all global matches. `{items, total, capped, has_more, next_offset}`; `422` for other limits |
+| `GET /api/v1/shared/search` | Share | `auth` plus the same parameters as `/api/v1/search` | Searches the link's whole folder, wherever the visitor is. Same response, without `starred`; `total`, `capped` and the 1,000-match limit count only that folder, and `parent_names` starts at it; `private, no-store`. `403` invalid share or a link to one file; `409` during recovery; `429` with `Retry-After` when four visitor searches are already running |
 | `GET /api/v1/trash` | Owner | Top-level Trash items, optional `q` | Pending deletions are hidden. See [Starred and Trash pagination](#starred-and-trash-pagination) |
 | `POST /api/v1/folders` | Owner | `{"path", "name"}` | Creates a folder under `path` |
 | `POST /api/v1/nodes/rename` | Owner | `{"path", "name"}` | Renames a file (preserving extension) or folder |
@@ -696,7 +697,7 @@ Settings failures use `{detail, code}` with their stated HTTP status, including
 | 413 | Too large | Use a smaller file or chunk |
 | 415 | Wrong chunk content type | Send `application/octet-stream` |
 | 422 | Invalid fields or empty file | Fix the request |
-| 429 | Login throttle or concurrent password-verification limit | Wait for `Retry-After` |
+| 429 | Login throttle, or the limit on concurrent password checks or visitor searches | Wait for `Retry-After` |
 | 502 | Remote source failed | Retry later |
 | 503 | Not ready or queue full | Wait for `Retry-After` |
 | 507 | Not enough staging space | Free space or wait |

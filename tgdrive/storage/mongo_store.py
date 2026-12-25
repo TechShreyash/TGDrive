@@ -496,6 +496,8 @@ class MongoStore:
         sort="name",
         order=None,
         include_trashed=False,
+        share_token=None,
+        share_unlock=None,
     ):
         return self._listings.search_page(
             query,
@@ -504,6 +506,8 @@ class MongoStore:
             sort=sort,
             order=order,
             include_trashed=include_trashed,
+            share_token=share_token,
+            share_unlock=share_unlock,
         )
 
     # ------------------------------------------------------ messages/delete
