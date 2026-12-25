@@ -75,6 +75,11 @@
         width: 100%;
     }
 }
+.modal .download-link-expiry {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 8px;
+}
 .import-destination {
     color: var(--muted);
     overflow-wrap: anywhere;

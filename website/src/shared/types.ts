@@ -176,6 +176,7 @@ export interface UploadSnapshot {
     checksums?: { offset: number; size: number; sha256: string }[];
 }
 export interface Share {
+    kind?: "share" | "download";
     label?: string;
     id?: string;
     node_id?: string;

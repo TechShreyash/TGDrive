@@ -12,6 +12,7 @@ import DownloadLinkDialog from "./DownloadLinkDialog";
 import ItemNameDialog from "./ItemNameDialog";
 import MoveDialog from "./MoveDialog";
 import PdfPasswordDialog from "./PdfPasswordDialog";
+import PreloadDialog from "./PreloadDialog";
 import RemoteImportDialog from "./RemoteImportDialog";
 import ShareDialog from "./ShareDialog";
 
@@ -75,10 +76,17 @@ export default function ActionDialog({
                 onNotice={onNotice}
             />
         );
-    if (dialog.type === "download-link" || dialog.type === "prepare")
+    if (dialog.type === "prepare")
+        return (
+            <PreloadDialog
+                item={dialog.item}
+                onClose={onClose}
+                onNotice={onNotice}
+            />
+        );
+    if (dialog.type === "download-link")
         return (
             <DownloadLinkDialog
-                type={dialog.type}
                 item={dialog.item}
                 onClose={onClose}
                 onChanged={onChanged}

@@ -458,12 +458,13 @@ def test_copy_download_link_is_explicit_public_capability_and_prepare_is_scoped(
     dialog = page.get_by_role("dialog", name="Copy Download Link", exact=True)
     expect(dialog).to_contain_text("Anyone with this link")
     page.evaluate("""() => {
-        navigator.clipboard.writeText = () => Promise.reject(
-            new DOMException("Clipboard permission denied", "NotAllowedError")
-        );
+        navigator.clipboard.write = navigator.clipboard.writeText = () =>
+            Promise.reject(
+                new DOMException("Clipboard permission denied", "NotAllowedError")
+            );
     }""")
     with page.expect_response("**/api/v1/download-links") as response:
-        dialog.get_by_role("button", name="Create or Copy Link", exact=True).click()
+        dialog.get_by_role("button", name="Create and Copy Link", exact=True).click()
     link = response.value.json()
     expect(dialog.get_by_label("Download link", exact=True)).to_have_value(link["url"])
     expect(dialog.get_by_role("alert")).to_contain_text(
@@ -478,7 +479,10 @@ def test_copy_download_link_is_explicit_public_capability_and_prepare_is_scoped(
             else None
         ),
     )
-    page.evaluate("() => delete navigator.clipboard.writeText")
+    page.evaluate(
+        "() => { delete navigator.clipboard.write; "
+        "delete navigator.clipboard.writeText; }"
+    )
     dialog.get_by_role("button", name="Copy Link", exact=True).click()
     expect(dialog.get_by_role("status")).to_have_text("Download link copied.")
     assert not retries
@@ -511,7 +515,7 @@ def test_copy_download_link_is_explicit_public_capability_and_prepare_is_scoped(
         assert b'"count":3' in download.body()
     finally:
         public.close()
-    dialog.get_by_role("button", name="Close", exact=True).click()
+    dialog.get_by_role("button", name="Close Dialog", exact=True).click()
     prepared = []
 
     def prepare(route):

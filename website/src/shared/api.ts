@@ -577,6 +577,15 @@ export const api = {
         } while (cursor);
         return { shares };
     },
+    createDownloadLink: (
+        path: string,
+        expires_in_days: number | null,
+        expires_at?: string,
+    ) =>
+        request<{ id: string; url: string; expires_at: string | null }>(
+            "/api/v1/download-links",
+            { path, expires_in_days, expires_at, new: true },
+        ),
     shareLink: (path: string, share_id?: string) =>
         request<{
             auth: string;
