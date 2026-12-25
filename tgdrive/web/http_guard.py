@@ -341,6 +341,10 @@ class SecurityHeadersMiddleware:
                 # alternative whose UDP path may be unavailable. The deployment
                 # edge must preserve this policy after proxy-generated headers.
                 headers["Alt-Svc"] = "clear"
+                # A personal drive stays out of search results even when someone
+                # posts a link publicly. Crawlers must be able to read this, so
+                # robots.txt does not block them.
+                headers["X-Robots-Tag"] = "noindex"
                 headers.setdefault("X-Content-Type-Options", "nosniff")
                 embeddable = (
                     getattr(scope.get("route"), "path", None) == "/embed"

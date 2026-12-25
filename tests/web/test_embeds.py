@@ -175,3 +175,25 @@ def test_legacy_and_paged_shared_folder_visibility_tracks_catalog_changes(app_cl
     store.set_trashed("/" + report["id"], True)
     store.set_trashed("/" + report["id"], False)
     assert client.get("/api/v1/embed", params=file_params).status_code == 403
+
+
+def test_every_response_asks_search_engines_not_to_index_it(app_client):
+    client, store, _, _ = app_client
+    file = store.add_file("/", "report.pdf", 11, 10)
+    path = "/" + file["id"]
+    auth = store.create_share(path)
+    for method, url in (
+        ("GET", "/"),
+        ("GET", f"/?path=/share_{file['id']}&auth={auth}"),
+        ("GET", f"/embed?path={path}&auth={auth}"),
+        ("GET", "/stream"),
+        ("GET", f"/api/v1/embed?path={path}&auth={auth}"),
+        ("GET", f"/file?path={path}&auth=wrong"),
+        ("GET", "/robots.txt"),
+        ("GET", "/missing-page"),
+        ("POST", "/api/v1/shares"),
+    ):
+        response = client.request(method, url)
+        assert response.headers["x-robots-tag"] == "noindex", (method, url)
+    # A robots.txt block would hide the instruction from the crawler.
+    assert client.get("/robots.txt").status_code == 404
