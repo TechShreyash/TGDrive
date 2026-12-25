@@ -40,8 +40,8 @@ def test_unified_disk_cache_is_512_mib_and_lru_evicts_least_recently_read(
     first = _jpeg(b"1" * 400)
     second = _jpeg(b"2" * 400)
     third = _jpeg(b"3" * 400)
-    # Cap slightly above two entries so saving the third forces exactly one eviction.
-    monkeypatch.setattr(covers, "DISK_BYTES", len(first) + len(second) + 10)
+    # Room for two entries plus headroom, so the third forces exactly one eviction.
+    monkeypatch.setattr(covers, "DISK_BYTES", len(first) * 5 // 2)
 
     covers.save(cache_dir, -100, 1, first)
     covers.save(cache_dir, -100, 2, second)
@@ -53,6 +53,53 @@ def test_unified_disk_cache_is_512_mib_and_lru_evicts_least_recently_read(
     assert covers.read(cache_dir, -100, 1) == first
     assert covers.read(cache_dir, -100, 2) is None
     assert covers.read(cache_dir, -100, 3) == third
+
+
+def test_cache_folder_is_not_listed_on_every_save(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache_dir = covers.preview_cache_dir(tmp_path)
+    image = _jpeg(b"1" * 400)
+    monkeypatch.setattr(covers, "DISK_BYTES", len(image) * 100)
+    listings = []
+    glob = Path.glob
+
+    def counted(self, pattern, **options):
+        listings.append(pattern)
+        return glob(self, pattern, **options)
+
+    monkeypatch.setattr(Path, "glob", counted)
+    for message in range(1, 101):
+        covers.save(cache_dir, -100, message, image)
+    assert len(listings) == 1
+    # Passing the limit lists once and frees room for the next saves.
+    covers.save(cache_dir, -100, 101, image)
+    assert len(listings) == 2
+    assert len(list(cache_dir.iterdir())) == 95
+    assert covers.read(cache_dir, -100, 1) is None
+    assert covers.read(cache_dir, -100, 101) == image
+    covers.save(cache_dir, -100, 102, image)
+    assert len(listings) == 2
+
+
+async def test_startup_moves_old_caches_into_the_shared_cache(tmp_path: Path) -> None:
+    cache_dir = covers.preview_cache_dir(tmp_path)
+    old_thumbnails, old_posters = tmp_path / "thumbnails", tmp_path / "posters"
+    old, current, poster = _jpeg(b"old"), _jpeg(b"current"), _jpeg(b"poster")
+    covers.save(old_thumbnails, -100, 1, old)
+    covers.save(old_thumbnails, -100, 2, old)
+    covers.save(old_posters, -100, 3, poster)
+    covers.save(cache_dir, -100, 2, current)
+    (old_posters / "notes.txt").write_text("not ours")
+
+    await covers.CachedThumbnailRepair(cache_dir).start()
+
+    assert covers.read(cache_dir, -100, 1) == old
+    assert covers.read(cache_dir, -100, 2) == current
+    assert covers.read(cache_dir, -100, 3) == poster
+    assert not old_thumbnails.exists()
+    # A folder holding anything else is kept, with that file untouched.
+    assert [path.name for path in old_posters.iterdir()] == ["notes.txt"]
 
 
 def test_catalog_preview_descriptor_and_failure_validation() -> None:

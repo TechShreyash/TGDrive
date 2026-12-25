@@ -58,6 +58,11 @@ MAX_BYTES = 64 * 1024
 MAX_POSTER_BYTES = 1024 * 1024
 MAX_STORYBOARD_BYTES = 512 * 1024
 MAX_HEIF_META = 4 * 1024**2
+MAX_WEBP_FRAME = 64 * 1024**2
+# One 48 MP RGBA picture needs 192 MiB; ADDRESS_SPACE_BYTES still bounds the total.
+IMAGE_MAX_ALLOC = 256 * 1024**2
+# Exit status for audio that was read successfully and has no embedded artwork.
+NO_ARTWORK_EXIT = 3
 STORYBOARD_MIN_DURATION = 15.0
 STORYBOARD_TILE_W = 160
 STORYBOARD_TILE_H = 90
@@ -159,6 +164,67 @@ def heif_quarter_turns(path: Path) -> int:
             if item == primary and index and transforms[index - 1][0] == b"irot":
                 return transforms[index - 1][1][0] & 3
     return 0
+
+
+def webp_first_frame(path: Path) -> bytes | None:
+    """Repack an animation's first frame as a still; FFmpeg 7 cannot read ANMF."""
+    try:
+        with path.open("rb") as source:
+            header = source.read(12)
+            if header[:4] != b"RIFF" or header[8:] != b"WEBP":
+                return None
+            while len(chunk := source.read(8)) == 8:
+                kind, size = struct.unpack("<4sI", chunk)
+                if kind != b"ANMF":
+                    source.seek(size + (size & 1), os.SEEK_CUR)
+                    continue
+                if not 16 < size <= MAX_WEBP_FRAME:
+                    return None
+                frame = source.read(size)
+                if len(frame) != size:
+                    return None
+                # Frame position, size, duration and flags precede the image chunks.
+                # The frame size uses the same encoding as VP8X's canvas size.
+                body = (
+                    struct.pack("<4sIB3x", b"VP8X", 10, 0x10) + frame[6:12] + frame[16:]
+                )
+                return b"RIFF" + struct.pack("<I", len(body) + 4) + b"WEBP" + body
+    except OSError, struct.error:
+        pass
+    return None
+
+
+def has_no_artwork(source: Path | str, suffix: str, *, remote=False) -> bool:
+    """True only when the audio was readable and really carries no picture."""
+    command = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-max_alloc",
+        "67108864",
+        "-protocol_whitelist",
+        "http,tcp" if remote else "file,pipe",
+        "-f",
+        AUDIO_FORMATS[suffix],
+        "-show_entries",
+        "stream=codec_type",
+        "-of",
+        "csv=p=0",
+        "-i",
+        str(source),
+    ]
+    try:
+        result = subprocess.run(  # noqa: S603  # nosec B603
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=STALL_SECONDS if remote else 10,
+            check=False,
+        )
+    except OSError, subprocess.TimeoutExpired:
+        return False
+    kinds = {line.strip(b",") for line in result.stdout.split()}
+    return result.returncode == 0 and b"audio" in kinds and b"video" not in kinds
 
 
 def tile_grid(path: Path, suffix: str) -> dict | None:
@@ -379,9 +445,11 @@ def render(
             return b""
         cover_input, joined_size, transform = joined
     elif suffix in ALPHA_SUFFIXES:
+        if suffix == ".webp" and cover_input is None and not remote_url:
+            cover_input = webp_first_frame(path)
         # librsvg hands over colors already multiplied by their opacity.
         alpha = "premultiplied" if suffix == ".svg" else "straight"
-        # Bound the canvas first: RGBA copies of a large image exceed max_alloc.
+        # Shrink before the RGBA copies, which would multiply a large image's memory.
         transform = (
             "scale=w='min(iw,1920)':h='min(ih,1920)':"
             "force_original_aspect_ratio=decrease,format=rgba,split[picture][canvas];"
@@ -423,7 +491,7 @@ def render(
             "-filter_threads",
             "1",
             "-max_alloc",
-            "67108864",
+            str(IMAGE_MAX_ALLOC if suffix in IMAGE_CODECS else 64 * 1024**2),
             "-protocol_whitelist",
             "http,tcp" if remote_url else "file,pipe",
         ]
@@ -720,6 +788,12 @@ def main():
         )
     else:
         result = renderer(Path(sys.argv[1]), sys.argv[2])
+    if (
+        not result
+        and sys.argv[2] in AUDIO_FORMATS
+        and has_no_artwork(sys.argv[1], sys.argv[2], remote=mode == "remote")
+    ):
+        sys.exit(NO_ARTWORK_EXIT)
     if isinstance(result, tuple):
         thumbnail, poster = result
         sys.stdout.buffer.write(

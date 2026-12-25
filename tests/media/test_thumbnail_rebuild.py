@@ -1041,16 +1041,69 @@ async def test_short_video_storyboard_skip_does_not_record_issue(rebuild, monkey
     store.add_file("/", "short.mp4", 15, 100, thumbnail=thumb_doc, poster=poster_doc)
 
     async def render(source):
-        return {"storyboard_skipped": True}
+        renders.append(source.data["name"])
+        return {"settled": ["storyboard"]}
 
+    renders = []
     monkeypatch.setattr(manager, "render_file", render)
-    await manager.start(mode="missing_or_failed")
+    for _ in range(2):
+        await manager.start(mode="missing_or_failed")
+        assert manager.task is not None
+        await manager.task
+        assert manager.state["status"] == "completed"
+        assert manager.state["skipped"] == 1
+        assert manager.state["failed"] == 0
+        assert manager.state["failed_files"] == []
+        # The second run remembers the result instead of downloading again.
+        assert len(renders) == 1
+    await manager.start(mode="force")
     assert manager.task is not None
     await manager.task
-    assert manager.state["status"] == "completed"
-    assert manager.state["skipped"] == 1
-    assert manager.state["failed"] == 0
-    assert manager.state["failed_files"] == []
+    assert len(renders) == 2
+
+
+async def test_missing_only_run_settles_music_without_artwork(rebuild, monkeypatch):
+    manager, store, _ = rebuild
+    song = store.add_file("/", "song.mp3", 15, 100)
+    calls = []
+
+    async def generate(path, name, **_):
+        calls.append(name)
+        raise module.covers.NoArtwork
+
+    monkeypatch.setattr(module.covers, "generate", generate)
+    for _ in range(2):
+        await manager.start()
+        assert manager.task is not None
+        await manager.task
+        assert manager.state["skipped"] == 1
+        assert manager.state["failed_files"] == []
+    assert calls == ["song.mp3"]
+    updated = store.get_file(store.resolve_id(song["id"]))
+    assert updated["preview_failures"] == {"thumbnail": "no_artwork"}
+
+
+def test_oversize_storyboard_is_reported_once_then_skipped(rebuild):
+    manager, _, _ = rebuild
+    data = {
+        "name": "movie.mkv",
+        "size": module.SOURCE_BUDGET + 1,
+        "thumbnail": {},
+        "poster": {},
+    }
+    assert manager._needed_assets(data, "missing_or_failed") == (False, False, True)
+    data["preview_failures"] = {"storyboard": "source_limit"}
+    assert manager._needed_assets(data, "missing_or_failed") == (False, False, False)
+    assert manager._needed_assets(data, "force") == (True, True, True)
+    # Files within the limit, or still missing something else, are tried again.
+    assert manager._needed_assets(
+        {**data, "size": module.SOURCE_BUDGET}, "missing_or_failed"
+    ) == (False, False, True)
+    assert manager._needed_assets({**data, "poster": None}, "missing_or_failed") == (
+        False,
+        True,
+        True,
+    )
 
 
 async def test_upload_sidecar_none_records_upload_failed_without_local_fallback(

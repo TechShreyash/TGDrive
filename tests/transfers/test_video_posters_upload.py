@@ -291,7 +291,10 @@ async def test_storyboard_budget_excludes_waiting_behind_other_previews(
         await asyncio.wait_for(record.task, 10)
         assert record.status is TransferStatus.COMPLETED
         assert budgets == [0.05]
-        assert "preview_failures" not in multipart_tests.stored(manager)
+        # The fake renderer reports a short video, which is remembered.
+        assert multipart_tests.stored(manager)["preview_failures"] == {
+            "storyboard": "too_short"
+        }
     finally:
         await multipart_tests.dispose(manager)
 

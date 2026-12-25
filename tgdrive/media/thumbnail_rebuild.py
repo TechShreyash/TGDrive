@@ -67,6 +67,8 @@ VALID_MODES = {"missing_or_failed", "force"}
 STATE_MAX_BYTES = 1024 * 1024
 MAX_FAILED_FILES = 500
 SUPPORTED = covers.SUPPORTED
+# Recorded results that no retry can change. "Everything" still checks again.
+SETTLED = {"thumbnail": "no_artwork", "storyboard": "too_short"}
 
 
 def write_state(
@@ -454,20 +456,24 @@ class ThumbnailRebuild:
                     result.update(await self._render_storyboard(source))
                 return result or None
             if (
-                suffix in IMAGE_CODECS
+                (suffix in IMAGE_CODECS and suffix != ".webp")
                 or suffix in VIDEO_FORMATS
                 or suffix in AUDIO_FORMATS
             ):
                 thumb = None
                 if source.need_thumb:
                     url = await source.open()
-                    thumb = await covers.generate(
-                        Path("remote"),
-                        data["name"],
-                        background=True,
-                        remote_url=url,
-                        source_size=data["size"],
-                    )
+                    try:
+                        thumb = await covers.generate(
+                            Path("remote"),
+                            data["name"],
+                            background=True,
+                            remote_url=url,
+                            source_size=data["size"],
+                            raise_no_artwork=True,
+                        )
+                    except covers.NoArtwork:
+                        return {"settled": ["thumbnail"]}
                     await source.close()
                 if is_video and source.need_storyboard:
                     result = await self._render_storyboard(source)
@@ -475,9 +481,10 @@ class ThumbnailRebuild:
                         result["thumbnail"] = thumb
                     return result or None
                 return thumb
-            # Tiled HEIC/AVIF photos are read once per tile row, so they are staged
-            # locally like PDFs instead of repeating Telegram reads.
-            if suffix != ".pdf" and suffix not in IMAGE_FORMATS:
+            # Tiled HEIC/AVIF photos are read once per tile row, and an animated
+            # WebP's first frame is unpacked from the file. Both are staged locally
+            # like PDFs instead of repeating Telegram reads.
+            if suffix not in {".pdf", ".webp"} and suffix not in IMAGE_FORMATS:
                 return None
             if data["size"] > source.budget:
                 raise SourceLimit(
@@ -544,7 +551,7 @@ class ThumbnailRebuild:
             if status == "ok" and sb_bytes and sb_meta:
                 return {"storyboard": sb_bytes, "storyboard_meta": sb_meta}
             if status == "skipped":
-                return {"storyboard_skipped": True}
+                return {"settled": ["storyboard"]}
             if status == "failed":
                 return {"failures": {"storyboard": "generation_failed"}}
             return {}
@@ -559,11 +566,24 @@ class ThumbnailRebuild:
         is_video = suffix in VIDEO_FORMATS
         if mode == "force":
             return True, is_video, is_video
-        return (
-            data.get("thumbnail") is None,
-            is_video and data.get("poster") is None,
-            is_video and data.get("storyboard") is None,
-        )
+        recorded = data.get("preview_failures") or {}
+
+        def missing(kind):
+            return data.get(kind) is None and (
+                kind not in SETTLED or recorded.get(kind) != SETTLED[kind]
+            )
+
+        need_thumb = missing("thumbnail")
+        need_poster = is_video and missing("poster")
+        need_storyboard = is_video and missing("storyboard")
+        if (
+            not (need_thumb or need_poster)
+            and recorded.get("storyboard") == "source_limit"
+            and data["size"] > SOURCE_BUDGET
+        ):
+            # Already reported once, and the file is still over the read limit.
+            need_storyboard = False
+        return need_thumb, need_poster, need_storyboard
 
     async def _store_assets(
         self, source, data: dict, rendered
@@ -577,6 +597,8 @@ class ThumbnailRebuild:
         updates: dict = {}
         failures: dict[str, str] = dict(data.get("preview_failures") or {})
         new_failures: dict[str, str] = dict(payload.get("failures") or {})
+        settled = payload.get("settled") or ()
+        failures.update({kind: SETTLED[kind] for kind in settled})
         thumbs = posters = storyboards = 0
         old_ids = [data["message_id"]]
         try:
@@ -617,7 +639,7 @@ class ThumbnailRebuild:
                     failures[kind] = "upload_failed"
                     new_failures[kind] = "upload_failed"
         finally:
-            if updates or new_failures:
+            if updates or new_failures or settled:
                 setter = getattr(store, "set_file_previews", None)
                 if callable(setter):
                     kwargs = {**updates}
@@ -732,9 +754,8 @@ class ThumbnailRebuild:
                                 self.state["thumbnails_generated"] += thumbs
                                 self.state["posters_generated"] += posters
                                 self.state["storyboards_generated"] += storyboards
-                                sb_skipped = (
-                                    isinstance(rendered, dict)
-                                    and rendered.get("storyboard_skipped") is True
+                                settled = isinstance(rendered, dict) and rendered.get(
+                                    "settled"
                                 )
                                 if asset_count > 0:
                                     self.state["generated"] += 1
@@ -757,7 +778,7 @@ class ThumbnailRebuild:
                                         data["name"],
                                         f"Preview failure ({summary})",
                                     )
-                                elif sb_skipped:
+                                elif settled:
                                     self.state["skipped"] += 1
                                 else:
                                     self.state["skipped"] += 1

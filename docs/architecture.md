@@ -817,15 +817,16 @@ access and source identity, including cache hits and conditional responses.
 
 User-facing behavior is in [Thumbnails and video posters](thumbnails.md).
 
-Generated JPEGs have a maximum **320-pixel edge and 64 KiB size**. The separate
-`CACHE_DIR/thumbnails` cache holds at most **128 MiB / 4,096 entries**, evicts older
-entries and avoids writes below **64 MiB free disk**. It is excluded from metadata
-backups; attached Telegram covers remain the fallback. Cached bytes do not grant
-access to expired/deleted files.
+Thumbnail JPEGs have a maximum **480-pixel edge and 64 KiB size**. Thumbnails,
+Posters, and Storyboards share the `CACHE_DIR/previews` cache. It holds at most
+**512 MiB**, evicts the least recently used images and avoids writes below
+**64 MiB free disk**. The folder is listed once after startup and again only when
+the running total reaches the limit; each eviction frees about 5%. It is excluded
+from metadata backups, because the images are stored in Telegram. Cached bytes do
+not grant access to expired/deleted files. Startup moves images from v2.2's
+separate `thumbnails` and `posters` folders into this cache.
 
-Video posters use a separate `CACHE_DIR/posters` cache with the same
-**128 MiB / 4,096-entry** bounds and free-space floor. A bounded RAM cache
-coalesces poster requests; each response rechecks current file/share access and
+A bounded RAM cache coalesces poster requests; each response rechecks current file/share access and
 verifies the saved image's size and SHA-256. A fresh player gives its optional poster lookup 350 ms. The fallback decodes
 the opening frame for large or unknown-size media. A file up to 4 MiB can
 use a midpoint frame within the initial range.
@@ -865,7 +866,14 @@ progress line or bytes read. A **10-minute** ceiling per attempt and a
 decodes one tile row at a time to stay inside its address-space limit, joins the
 rows, then applies the file's crop and rotation. If a tile cannot be decoded, the
 file keeps its icon instead of showing a partial photo. Manual rebuilds stage
-HEIC, HEIF, and AVIF files locally, like PDFs, within the 64 MiB budget.
+HEIC, HEIF, AVIF, and WebP files locally, like PDFs, within the 64 MiB budget.
+FFmpeg cannot read animated WebP, so the worker repacks its first frame as a
+still image.
+
+**Settled results:** a rebuild records `no_artwork` for readable audio without a
+picture and `too_short` for videos under 15 seconds. **Missing or failed only**
+skips those files, and also skips videos over 64 MiB that lack only a Storyboard
+once that limit has been reported. **Everything (force)** checks them again.
 
 **Automatic renderer:** one slot per process, **two-second** admission wait,
 **3-minute** operation timeout. Video metadata probing allows **1.5 seconds**.
@@ -878,7 +886,9 @@ is not guaranteed. Admission/decoder failures retain the cover/icon fallback.
 Large JPEGs above **8 MiB** use decoder downsampling. Existing covers change only
 on new upload, explicit rebuild or eligible repair.
 
-The renderer uses **one decoding/filter thread and 64 MiB per allocation** and
+The renderer uses **one decoding/filter thread and 64 MiB per allocation**
+(**256 MiB** for JPEG, PNG, WebP, GIF, BMP, TIFF, and SVG, enough for a 48 MP
+picture with transparency) and
 cannot write files. Where supported, it has a **768 MiB virtual address-space
 limit and 30-second CPU-time limit**. Linux OOM-victim preference is best effort;
 it does not guarantee that the app survives host-wide memory pressure. Failed

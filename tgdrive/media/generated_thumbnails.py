@@ -22,6 +22,7 @@ from tgdrive.media.media_cache import write_checked_atomic
 from tgdrive.media.thumbnail_worker import (
     MAX_POSTER_BYTES,
     MAX_STORYBOARD_BYTES,
+    NO_ARTWORK_EXIT,
     STORYBOARD_HEADER,
     STORYBOARD_MAGIC,
     VIDEO_FORMATS,
@@ -41,6 +42,8 @@ _slots = weakref.WeakKeyDictionary()
 _background_slots = weakref.WeakKeyDictionary()
 _lru_lock = threading.Lock()
 _last_lru_ns = 0
+_cache_lock = threading.Lock()
+_cache_bytes: dict[Path, int] = {}
 PROJECT_ROOT = str(Path(__file__).resolve().parents[2])
 SUPPORTED = {
     ".mp3",
@@ -83,6 +86,10 @@ class ThumbnailRendererBusy(Exception):
     """No native renderer was admitted; the source has not failed to decode."""
 
 
+class NoArtwork(Exception):
+    """The audio file is readable and has no embedded picture to show."""
+
+
 _finish_owned = finish_owned
 _owned_task = await_owned
 _owned_disk_call = owned_worker
@@ -103,6 +110,8 @@ class CachedThumbnailRepair:
     async def start(self):
         with suppress(OSError):
             await _owned_disk_call(self._cleanup_stale_sources)
+        with suppress(OSError):
+            await _owned_disk_call(adopt_old_caches, self.directory)
 
     def _cleanup_stale_sources(self):
         if self.directory.is_symlink():
@@ -409,6 +418,7 @@ async def generate(
     background=False,
     remote_url=None,
     source_size=None,
+    raise_no_artwork=False,
 ) -> bytes | None:
     return await _generate(
         path,
@@ -418,6 +428,7 @@ async def generate(
         background=background,
         remote_url=remote_url,
         source_size=source_size,
+        raise_no_artwork=raise_no_artwork,
     )
 
 
@@ -606,6 +617,7 @@ async def _generate(
     remote_url=None,
     source_size=None,
     images=False,
+    raise_no_artwork=False,
 ) -> bytes | None:
     suffix = Path(name).suffix.lower()
     if suffix not in SUPPORTED:
@@ -646,6 +658,8 @@ async def _generate(
         and (images or data.startswith(b"\xff\xd8\xff"))
     ):
         return data
+    if raise_no_artwork and returncode == NO_ARTWORK_EXIT:
+        raise NoArtwork
     return None
 
 
@@ -662,6 +676,37 @@ def _touch_lru(path: Path) -> None:
 def preview_cache_dir(cache_dir: Path) -> Path:
     """Unified 512 MiB disk LRU cache for Thumbnails, Posters, and Storyboards."""
     return cache_dir / "previews"
+
+
+def adopt_old_caches(directory: Path) -> None:
+    """Move v2.2's separate thumbnail and poster caches into the shared cache.
+
+    The file names are unchanged, so upgraded drives keep their images, and the
+    old folders stop holding disk space outside the shared limit.
+    """
+    for name in ("thumbnails", "posters"):
+        old = directory.parent / name
+        if old.is_symlink() or not old.is_dir():
+            continue
+        images = [
+            path
+            for path in old.glob("*.jpg")
+            if len(path.stem) == 64 and not path.is_symlink()
+        ]
+        if not images:
+            continue
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        for path in images:
+            target = directory / path.name
+            with suppress(OSError):
+                if target.exists():
+                    path.unlink()
+                else:
+                    path.replace(target)
+        with suppress(OSError):
+            old.rmdir()  # Keeps the folder when it holds anything else.
+    _cache_bytes.pop(directory, None)
+    _enforce_cache_limit(directory)
 
 
 def location(directory: Path, channel: int, message: int, *, version=None) -> Path:
@@ -724,19 +769,36 @@ def save(
     except OSError:
         return
     _touch_lru(target)
-    # Unified 512 MiB disposable LRU cache across Thumbnails, Posters, and Storyboards.
-    entries = []
-    for path in directory.glob("*.jpg"):
-        try:
-            if len(path.stem) == 64 and not path.is_symlink():
-                info = path.stat()
-                entries.append((info.st_mtime_ns, path, info.st_size))
-        except FileNotFoundError:
-            continue
-    total = sum(row[2] for row in entries)
-    for _, path, size in sorted(entries):
-        if total <= DISK_BYTES:
-            break
-        with suppress(FileNotFoundError):
-            path.unlink()
-        total -= size
+    _enforce_cache_limit(directory, added=len(data))
+
+
+def _enforce_cache_limit(directory: Path, *, added: int = 0) -> None:
+    """Keep the shared disposable LRU cache of generated images within its limit.
+
+    The folder is listed only on first use and when the running total reaches the
+    limit. Replaced or externally removed files only make that total too high, and
+    the next listing corrects it.
+    """
+    with _cache_lock:
+        known = _cache_bytes.get(directory)
+        if known is not None and known + added <= DISK_BYTES:
+            _cache_bytes[directory] = known + added
+            return
+        entries = []
+        for path in directory.glob("*.jpg"):
+            try:
+                if len(path.stem) == 64 and not path.is_symlink():
+                    info = path.stat()
+                    entries.append((info.st_mtime_ns, path, info.st_size))
+            except FileNotFoundError:
+                continue
+        total = sum(row[2] for row in entries)
+        # Free some room at once, so a full cache is not listed on every save.
+        target = DISK_BYTES if total <= DISK_BYTES else DISK_BYTES * 95 // 100
+        for _, path, size in sorted(entries):
+            if total <= target:
+                break
+            with suppress(FileNotFoundError):
+                path.unlink()
+            total -= size
+        _cache_bytes[directory] = total

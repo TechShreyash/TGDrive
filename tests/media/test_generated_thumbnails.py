@@ -362,7 +362,7 @@ def test_disk_cover_cache_is_small_private_and_channel_scoped(tmp_path, monkeypa
     import tgdrive.media.generated_thumbnails as module
 
     cover = b"\xff\xd8\xff" + b"cover" * 100
-    monkeypatch.setattr(module, "DISK_BYTES", len(cover) * 2 + 10)
+    monkeypatch.setattr(module, "DISK_BYTES", len(cover) * 5 // 2)
     for message in [10, 11, 12]:
         save(tmp_path, -100, message, cover)
     assert len(list(tmp_path.glob("*.jpg"))) == 2

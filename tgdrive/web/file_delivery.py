@@ -449,30 +449,21 @@ def build_file_delivery_router(
                     name=file_data["name"],
                 )
 
-            # 2. Pre-v2.3 fallback: unified disk LRU cache keyed by message_id.
-            content = await asyncio.to_thread(
-                read,
-                cache_dir,
-                settings.storage_channel,
-                file_data["message_id"],
-                version=poster_identity(file_data),
-            )
-            if content:
-                return Thumbnail(content, "image/jpeg")
+            # 2. Pre-v2.3 images. Startup moves them into the shared cache; the
+            # old folder is read only when that move was not possible.
+            for directory in (cache_dir, legacy_dir):
+                for version in (poster_identity(file_data), None):
+                    content = await asyncio.to_thread(
+                        read,
+                        directory,
+                        settings.storage_channel,
+                        file_data["message_id"],
+                        version=version,
+                    )
+                    if content:
+                        return Thumbnail(content, "image/jpeg")
 
-            # 3. Legacy local cache (read-only fallback for pre-v2.3 files).
-            for legacy_version in (poster_identity(file_data), None):
-                content = await asyncio.to_thread(
-                    read,
-                    legacy_dir,
-                    settings.storage_channel,
-                    file_data["message_id"],
-                    version=legacy_version,
-                )
-                if content:
-                    return Thumbnail(content, "image/jpeg")
-
-            # 4. Native Telegram thumbnail.
+            # 3. Native Telegram thumbnail.
             provider = await resolved_hooks.load_thumbnail(
                 pool=pool,
                 channel_id=settings.storage_channel,
@@ -481,7 +472,7 @@ def build_file_delivery_router(
             if provider is not None:
                 return provider
 
-            # 5. 204 (icon fallback).
+            # 4. 204 (icon fallback).
             return None
 
         try:

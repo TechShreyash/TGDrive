@@ -193,7 +193,7 @@ Saves retain revision/ETag conflict checks (`409`) and rollback on apply failure
 Reductions apply immediately; expansion may wait for the five-second governor
 pass. Lowering staging preserves unchanged/shrinking admitted claims, not new
 or growing claims. Limits reserve no physical space and actual free-space checks
-remain. Cover/poster caches and protected recovery files are separate; these
+remain. The preview image cache and protected recovery files are separate; these
 values do not cap process RSS.
 
 `upload_limit_bytes_per_second` and `download_limit_bytes_per_second` are also
@@ -551,8 +551,8 @@ not scan for malware. See
 
 | Item | Behavior |
 | --- | --- |
-| Uploaded parts, posters | AES-256-CTR with `ENCRYPTION_KEY` and a random 128-bit nonce per document, saved in the catalog part record. Sizes are unchanged, so range reads and seeking work. |
-| Telegram metadata | Random `<hex>.bin` name, `application/octet-stream`, no caption and no Telegram thumbnail. Previews come from TGDrive's local cover cache. |
+| Uploaded parts, Thumbnails, Posters, Storyboards | AES-256-CTR with `ENCRYPTION_KEY` and a random 128-bit nonce per document, saved in the catalog part record. Sizes are unchanged, so range reads and seeking work. |
+| Telegram metadata | Random `<hex>.bin` name, `application/octet-stream`, no caption and no Telegram thumbnail. Preview images are separate encrypted documents, cached locally by TGDrive. |
 | Bot mode, encryption on (default) | The server downloads the forwarded file to `CACHE_DIR/bot-imports`, then uploads it encrypted through the normal upload queue. Slower; uses server bandwidth and disk. |
 | Bot mode, encryption off | Telegram copies the message without server download/re-upload; that file remains plaintext. Set in **Settings → Transfer limits → Bot uploads**. |
 | Unencrypted parts | Legacy files uploaded by 2.2 and bot-mode copies made with encryption off have no nonce and are read as plain bytes. Upgrading does not re-encrypt them. |
@@ -561,7 +561,7 @@ not scan for malware. See
 
 The media cache keeps fetched Telegram bytes: ciphertext for encrypted documents,
 plaintext for legacy/plain documents. Decryption happens per read. Local upload
-staging, generated covers and parser/preview output can contain plaintext; these
+staging, cached preview images and parser/preview output can contain plaintext; these
 are not encrypted by `ENCRYPTION_KEY`. The host process holds the key and is a
 trusted party. HTTPS protects browser delivery; it does not remove that trust.
 `ENCRYPTION_KEY` does not encrypt the live MongoDB catalog; protect database

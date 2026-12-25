@@ -96,8 +96,8 @@ staging updates preserve that cooldown/recovery state.
 </details>
 
 These ceilings cover retained media payload, not whole-process RAM or every disk
-write. Cover and poster caches each have separate 128 MiB disk budgets; recovery
-files are separate. VM/WSL filesystem readings do not prove physical backing-disk
+write. Thumbnails, Posters, and Storyboards share a separate 512 MiB disk cache;
+recovery files are separate. VM/WSL filesystem readings do not prove physical backing-disk
 headroom. Configured backing probes add a separate measurement; failed required
 measurements refuse writes. Checks include captured outstanding staging claims
 where applicable but remain observations, not atomic filesystem quotas.

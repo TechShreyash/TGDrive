@@ -95,7 +95,9 @@ stored Telegram document again — never re-decoding the original file.
 3. Pick a mode:
    - **Missing or failed only** *(default)*: generates only missing or
      previously failed **Thumbnails**, **Posters**, and **Storyboards**. Reuses
-     an existing **Poster** when only the **Thumbnail** is missing.
+     an existing **Poster** when only the **Thumbnail** is missing. Music without
+     artwork, videos under 15 seconds, and videos too large for a **Storyboard**
+     are checked once and then skipped.
    - **Everything (force)**: re-renders and replaces all **Thumbnails**,
      **Posters**, and **Storyboards**. On bots, replaced Telegram documents
      cannot be deleted, so forced regeneration updates which document the
@@ -113,13 +115,15 @@ to continue. Demo visitors cannot start, pause, resume, or cancel regeneration.
 
 The worker processes one file at a time and yields to active transfers and
 playback before fetching another source block. Per-file read budgets remain
-**64 MiB for videos** (**256 MiB for PDFs**) and **960 seconds across
+**64 MiB for videos and images** (**256 MiB for PDFs**) and **960 seconds across
 attempts**, excluding deliberate foreground waits. Reads use the lower-priority
 queue, paced to 2 MiB/s before block/cache overhead. The source-byte counter
 includes cache reads, so it is not a network meter.
 
 When generation fails, existing **Thumbnails**, **Posters**, and **Storyboards**
-stay in place. Changed or removed files are skipped.
+stay in place. Changed or removed files are skipped. Videos over 64 MiB can get a
+**Thumbnail** and **Poster** this way, but not a **Storyboard**; those are made
+during upload.
 
 ## Existing files and fallback
 

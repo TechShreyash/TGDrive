@@ -789,10 +789,16 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
                             **(plan.get("preview_failures") or {}),
                             "storyboard": "staging_failed",
                         }
-                elif sb_status == "failed":
+                else:
+                    # Recording short videos keeps regeneration from downloading
+                    # them again just to measure them.
                     plan["preview_failures"] = {
                         **(plan.get("preview_failures") or {}),
-                        "storyboard": "generation_failed",
+                        "storyboard": (
+                            "too_short"
+                            if sb_status == "skipped"
+                            else "generation_failed"
+                        ),
                     }
                 plan["storyboard_checked"] = True
                 await persist()

@@ -49,8 +49,8 @@ foreground reads wait and measured headroom permits. Their ceiling does not
 reserve RAM or cap total process memory.
 See [preloading](guides/transfers.md#preload-a-file-for-smoother-playback-and-downloads).
 
-**Regenerate all thumbnails** refreshes existing file covers in the background
-after confirmation. See [rebuild progress and limits](thumbnails.md#rebuild-existing-thumbnails).
+**Regenerate thumbnails, posters, and storyboards** creates missing preview images,
+or replaces all of them, in the background after confirmation. See [rebuild progress and limits](thumbnails.md#rebuild-existing-thumbnails).
 
 ## Transfer limits
 
@@ -109,7 +109,7 @@ services:
 <details>
 <summary>What the ceilings cover and how tuning applies them</summary>
 
-Small-cover and poster caches each have a separate 128 MiB disk budget, and
+Thumbnails, Posters, and Storyboards share a separate 512 MiB disk cache, and
 protected recovery files are separate. No ceiling guarantees that other host
 applications leave space available.
 
