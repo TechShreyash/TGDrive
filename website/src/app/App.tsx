@@ -568,9 +568,14 @@ export default function App() {
             if (
                 dialog &&
                 !isMarked &&
-                !["url", "torrent", "prepare", "archive", "extract"].includes(
-                    dialog.type,
-                )
+                ![
+                    "url",
+                    "torrent",
+                    "prepare",
+                    "archive",
+                    "extract",
+                    "trash",
+                ].includes(dialog.type)
             )
                 reloadMetadata();
             setDialog(null);
@@ -1284,6 +1289,7 @@ export default function App() {
                         void action("delete", targets).catch(() => {});
                     }}
                     onRestore={(targets) => action("restore", targets, true)}
+                    onTrash={(targets) => action("trash", targets, true)}
                 />
             )}
             {demoFilesReadOnly && (

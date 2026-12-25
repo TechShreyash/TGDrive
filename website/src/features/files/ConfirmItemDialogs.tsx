@@ -50,6 +50,67 @@ export function RestoreConfirmDialog({
     );
 }
 
+export function TrashConfirmDialog({
+    items,
+    links,
+    onClose,
+    onChanged,
+    onTrash,
+}: {
+    items: DriveItem[];
+    links: number;
+    onClose: () => void;
+    onChanged: () => void;
+    onTrash: (items: DriveItem[]) => Promise<void>;
+}) {
+    const { busy, error, close, run } = useDialogAction(onClose);
+    const only = items.length === 1 ? items[0] : undefined;
+    const subject = only
+        ? "“" +
+          only.name +
+          "”" +
+          (only.type === "folder" ? " and its contents have " : " has ")
+        : "The " + items.length + " selected items and their contents have ";
+    return (
+        <Modal
+            title="Move to Trash and Revoke Links?"
+            icon={<Trash2 />}
+            tone="red"
+            onClose={close}
+        >
+            <p>
+                {subject}
+                {links === 1 ? "1 active link. " : links + " active links. "}
+                {links === 1
+                    ? "Moving to Trash revokes it, and restoring does not bring it back."
+                    : "Moving to Trash revokes them, and restoring does not bring them back."}
+            </p>
+            <ErrorNotice message={error} />
+            <div className="dialog-actions">
+                <button
+                    className="secondary-button"
+                    onClick={close}
+                    disabled={busy}
+                >
+                    Cancel
+                </button>
+                <button
+                    className="danger-button"
+                    disabled={busy}
+                    onClick={() =>
+                        void run(async () => {
+                            await onTrash(items);
+                            onChanged();
+                        })
+                    }
+                >
+                    {busy ? <Spinner /> : null} Move to Trash
+                </button>
+            </div>
+        </Modal>
+    );
+}
+
 export function DeleteConfirmDialog({
     items,
     onClose,

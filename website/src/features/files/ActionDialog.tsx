@@ -6,6 +6,7 @@ import ArchiveDialog, { type ArchiveDialogState } from "./ArchiveDialog";
 import {
     DeleteConfirmDialog,
     RestoreConfirmDialog,
+    TrashConfirmDialog,
 } from "./ConfirmItemDialogs";
 import DownloadLinkDialog from "./DownloadLinkDialog";
 import ItemNameDialog from "./ItemNameDialog";
@@ -25,6 +26,7 @@ export type ActionDialogState =
     | { type: "move"; items: DriveItem[] }
     | { type: "delete"; items: DriveItem[] }
     | { type: "restore"; items: DriveItem[] }
+    | { type: "trash"; items: DriveItem[]; links: number }
     | { type: "preview"; item: DriveItem }
     | { type: "download-link"; item: DriveItem }
     | { type: "prepare"; item: DriveItem };
@@ -41,6 +43,7 @@ export default function ActionDialog({
     onNotice,
     onDelete,
     onRestore,
+    onTrash,
 }: {
     dialog: ActionDialogState;
     destination: string;
@@ -53,6 +56,7 @@ export default function ActionDialog({
     onNotice: (message: string, error?: boolean) => void;
     onDelete: (items: DriveItem[]) => void;
     onRestore: (items: DriveItem[]) => Promise<void>;
+    onTrash: (items: DriveItem[]) => Promise<void>;
 }) {
     if (dialog.type === "pdf-password")
         return (
@@ -106,6 +110,16 @@ export default function ActionDialog({
                 onClose={onClose}
                 onChanged={onChanged}
                 onRestore={onRestore}
+            />
+        );
+    if (dialog.type === "trash")
+        return (
+            <TrashConfirmDialog
+                items={dialog.items}
+                links={dialog.links}
+                onClose={onClose}
+                onChanged={onChanged}
+                onTrash={onTrash}
             />
         );
     if (dialog.type === "delete")

@@ -539,6 +539,10 @@ export const api = {
                 status?: string;
             }[];
         }>("/api/v1/nodes/bulk", { paths, action, allow_public_exposure }),
+    activeLinks: (paths: string[]) =>
+        request<{ active_links: number }>("/api/v1/nodes/active-links", {
+            paths,
+        }),
     move: (
         paths: string[],
         destination: string,
