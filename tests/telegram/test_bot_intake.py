@@ -476,15 +476,16 @@ async def test_bot_timeout_fails_with_manual_retry_message(tmp_path, during):
             "<b>Upload failed</b>\nTelegram timed out. Try again.\n"
             "Open Transfers in TGDrive and choose Retry on this import."
         )
+        # The import settles just before the bot sends its feedback.
+        sent = client.reply_to if during == "source lookup" else source.status.edit_text
+        async with asyncio.timeout(5):
+            while not sent.await_args_list:  # noqa: ASYNC110 - bounded observation.
+                await asyncio.sleep(0.01)
         if during == "source lookup":
             client.reply_to.assert_awaited_once_with(
                 1, source.id, feedback, parse_mode="html"
             )
         else:
-            # The import settles just before the bot edits its status message.
-            async with asyncio.timeout(5):
-                while not source.status.edit_text.await_args_list:  # noqa: ASYNC110
-                    await asyncio.sleep(0.01)
             assert source.status.edit_text.await_args_list[-1].args[0] == feedback
             client.reply_to.assert_not_awaited()
 
