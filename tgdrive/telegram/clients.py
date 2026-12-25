@@ -552,6 +552,19 @@ class Client:
         self.identity_retry_at = None
         await self._disconnect_transport()
 
+    async def renew_token(self, token: str) -> None:
+        """Adopt a new token for this same bot, reconnecting only if it must."""
+        self._token = token
+        if self._connection_task is None:
+            return  # The next start signs in with it.
+        if self.is_connected:
+            with suppress(Exception):
+                async with asyncio.timeout(20):
+                    await self._check_account()
+                    return
+        await self.stop()
+        await self.start()
+
     async def _defer_read(self, error: FloodWaitError | FloodPremiumWaitError) -> None:
         deadline = time.time() + max(1, error.seconds) + 0.25
         pool = getattr(self, "_identity_pool", None)

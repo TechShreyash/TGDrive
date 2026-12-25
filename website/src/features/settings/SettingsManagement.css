@@ -136,6 +136,9 @@
     background: var(--surface-subtle);
     border-radius: 12px;
 }
+.main-bot-actions {
+    margin-top: 18px;
+}
 .managed-client-row {
     display: grid;
     grid-template-columns: 36px minmax(130px, 1fr) minmax(130px, 1fr) 96px;

@@ -197,7 +197,11 @@ def _checked_settings(settings, catalog, credentials, document=None):
                 row.credential.get_secret_value() for row in rows if row.kind == "user"
             ),
             "SESSION_SECRET": credentials["session_secret"],
-            "MAIN_BOT_TOKEN": None,  # nosec B105 # None clears the credential.
+            # The environment's bot also serves the original drive, so only a token
+            # saved after the restore applies here.
+            "MAIN_BOT_TOKEN": document.main_bot.credential
+            if document.main_bot is not None
+            else None,
             "managed_revision": document.revision if document is not None else 0,
             "managed_client_ids": tuple(row.id for row in rows),
             "managed_client_labels": tuple(row.label for row in rows),

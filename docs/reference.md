@@ -125,7 +125,7 @@ do not make a configuration file safe to publish.
 | --- | --- | --- |
 | `API_ID` | Required unless supplied by saved settings | Positive integer Telegram application ID; the web editor bounds it to 1–2147483647. |
 | `API_HASH` | Required unless supplied by saved settings, secret | Exactly 32 hexadecimal characters; surrounding whitespace is removed. |
-| `MAIN_BOT_TOKEN` | Required by the new-drive setup, secret | One bot token for the Telegram chat interface. On initial setup, it also supplies the first storage bot when no legacy BOT_TOKENS list is provided. Tokens must match the expected numeric-ID and secret format; Telegram verifies actual validity on connection. |
+| `MAIN_BOT_TOKEN` | Required by the new-drive setup, secret | One bot token for the Main Bot, the Telegram chat interface. Used until a Main Bot token is first saved in **Connections**; then only the saved token applies. The bot needs the same channel permissions as a storage bot. On initial setup, it also supplies the first storage bot when no legacy BOT_TOKENS list is provided. Tokens must match the expected numeric-ID and secret format; Telegram verifies actual validity on connection. |
 | `BOT_TOKENS` | Legacy bootstrap, secret | Existing comma-separated storage bot lists remain supported; duplicates are rejected. An explicit list is preserved rather than replaced by MAIN_BOT_TOKEN. For new deployments, use MAIN_BOT_TOKEN and add further storage bots through Connections. |
 | `STORAGE_CHANNEL` | Required | Negative integer private channel ID. Confirmed catalogs bind to this channel; changing it is not relocation and can trigger RECOVERY_REQUIRED. Use the membership/permissions from [Telegram setup](setup.md#2-prepare-telegram). |
 | `STRING_SESSIONS` | Empty by default, secret | Comma-separated Telethon StringSession credentials for optional Premium users; duplicates are rejected. Sessions must already be authorized and identify Premium user accounts. |
@@ -133,10 +133,9 @@ do not make a configuration file safe to publish.
 | `TELEGRAM_ADMIN_IDS` | Omitted/empty by default | Comma-separated positive numeric Telegram user IDs allowed to use the bot in private chat; usernames are not accepted. Used until the list in **Settings → Bot imports** is first saved; then only the saved list applies. [Telegram bot access](configuration.md#telegram-bot-access). |
 
 After initialization, saved **Connections** are authoritative for storage
-accounts. Changing MAIN_BOT_TOKEN does not replace their saved credentials; it
-changes the chat interface's token. If one bot serves both roles and its token
-changes, update both places. Existing BOT_TOKENS deployments can continue without
-enabling the chat interface.
+accounts, and for the Main Bot once its token is saved there. If one bot serves
+both roles, a new token saved for either updates both. Existing BOT_TOKENS
+deployments can continue without a Main Bot.
 For legacy Compose setup, keep BOT_TOKENS in the private `.env` file; a shell
 export alone is not passed to the container.
 

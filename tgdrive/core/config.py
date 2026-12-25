@@ -325,8 +325,14 @@ class Settings(BaseSettings):
                 for row in document.clients
                 if row.kind == kind and row.enabled
             ]
+            main_bot = (
+                {"MAIN_BOT_TOKEN": document.main_bot.credential}
+                if document.main_bot is not None
+                else {}
+            )
             return {
                 **bootstrap,
+                **main_bot,
                 "API_ID": document.api_id,
                 "API_HASH": document.api_hash,
                 "BOT_TOKENS": ",".join(

@@ -62,6 +62,13 @@ class FakeLifecycleClient(FakeBotClient):
         self.stops = 0
         self.is_connected = False
 
+    connection_error = None
+    problem: tuple[str, str] | None = None
+
+    async def storage_channel_problem(self, _channel: int, *, require_pin: bool):
+        assert require_pin is False
+        return self.problem
+
     def register_bot(self, mode: object) -> None:
         self.handlers.append((mode, 0))
 

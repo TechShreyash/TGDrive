@@ -227,10 +227,12 @@ Manage accounts in **Connections**; saves apply at once, without a restart. Keep
 channel permissions. **Changing channel ID does not move files**; a different
 drive needs its own database.
 
-`MAIN_BOT_TOKEN` separately controls the Telegram chat interface. If a bot serves
-both storage and chat uploads and its token changes, update its saved token in
-**Connections** and `MAIN_BOT_TOKEN` in the deployment, then restart/redeploy.
-Changing the deployment variable alone does not replace saved storage credentials.
+The Main Bot, which receives files in Telegram, has its own card there. When it is
+also a storage bot, one new token updates both. `MAIN_BOT_TOKEN` has no effect
+once a Main Bot token is saved, and changing it never replaces saved storage
+credentials. A new token for the same bot is accepted while imports are pending,
+and they continue. Finish or cancel pending bot imports before switching to a
+different bot.
 
 Finish or cancel unfinished/failed transfers before changing accounts, enabled
 states or API credentials. With work pending, repair only the token/session for

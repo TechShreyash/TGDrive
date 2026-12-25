@@ -25,6 +25,11 @@ MANAGEMENT_REQUESTS = [
     ("POST", "/api/v1/settings/thumbnails/rebuild/resume", {}),
     ("POST", "/api/v1/settings/thumbnails/rebuild/cancel", {}),
     ("PATCH", "/api/v1/settings", {"expected_revision": 0, "api_id": 99999}),
+    (
+        "PATCH",
+        "/api/v1/settings",
+        {"expected_revision": 0, "main_bot": {"credential": TOKEN}},
+    ),
     ("PATCH", "/api/v1/settings/performance", {"timezone": "UTC"}),
     ("PATCH", "/api/v1/settings/bot-mode", {"folder_path": "/"}),
     ("PUT", "/api/v1/settings/bot-mode/allowed-users/7", {"name": "Asha"}),

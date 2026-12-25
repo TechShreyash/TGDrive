@@ -324,3 +324,33 @@ async def test_stop_joins_native_shielded_cleanup_before_returning(
     finally:
         release.set()
         await stopped
+
+
+@pytest.mark.parametrize("revoked", [False, True])
+async def test_a_renewed_token_reconnects_only_a_revoked_session(
+    tmp_path, monkeypatch, revoked
+):
+    client, _waits = client_for(tmp_path, monkeypatch, updates=True)
+    renewed = "123456:" + "n" * 30
+    try:
+        await client.renew_token(renewed)  # Before the first start.
+        assert not client.native.connected
+        await client.start()
+        connection = client._connection_task
+        if revoked:
+            me = client.native.me
+            monkeypatch.setattr(client.native, "me", None)
+            client.native.authorized = False
+            original = client.native.sign_in
+
+            async def sign_in(**values):
+                await original(**values)
+                client.native.me = me
+
+            monkeypatch.setattr(client.native, "sign_in", sign_in)
+        await client.renew_token(renewed)
+        assert client.is_connected
+        assert (client._connection_task is connection) is not revoked
+        assert client.native.sign_ins == ([{"bot_token": renewed}] if revoked else [])
+    finally:
+        await client.stop()

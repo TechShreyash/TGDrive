@@ -1,3 +1,21 @@
+.bot-imports-status {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    margin: 0 0 16px;
+    color: var(--muted);
+    font-size: 13.5px;
+    overflow-wrap: anywhere;
+}
+.bot-imports-status > svg {
+    flex: none;
+    color: var(--icon);
+}
+.bot-imports-status strong {
+    color: var(--ink);
+    font-weight: 500;
+}
 #bot-mode {
     scroll-margin-top: 20px;
 }

@@ -6,6 +6,7 @@ import type {
     FolderTreeRequest,
     FolderTreeResponse,
     Job,
+    MainBotStatus,
     ManagementSettings,
     ManagementUpdate,
     PublicConfig,
@@ -157,7 +158,7 @@ export interface BotUploadSettings {
     resolved_path: string | null;
     folder_label: string;
     available: boolean;
-    enabled: boolean;
+    main_bot: MainBotStatus;
     encrypt: boolean;
     avoid_temporary_copies: boolean;
     /** Hidden from public demo visitors. */

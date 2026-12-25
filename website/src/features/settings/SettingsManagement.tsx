@@ -36,6 +36,7 @@ import {
     type ConnectionDraft,
 } from "./settingsManagement";
 import { transfers, uploadBackupState } from "../transfers/transfers";
+import MainBotCard from "./MainBotCard";
 import PremiumConnection from "./PremiumConnection";
 import DemoModeNotice from "../../shared/DemoModeNotice";
 import SettingHelp from "../../shared/SettingHelp";
@@ -80,6 +81,7 @@ export default function SettingsManagement({
     const [draft, setDraft] = useState<ConnectionDraft | null>(null);
     const [target, setTarget] = useState<string | null>(null);
     const [premiumOpen, setPremiumOpen] = useState(false);
+    const [mainBotOpen, setMainBotOpen] = useState(false);
     const [error, setError] = useState("");
     const [formError, setFormError] = useState<{
         message: string;
@@ -99,6 +101,7 @@ export default function SettingsManagement({
         ),
     );
     const checksPending = Boolean(
+        settings?.main_bot.checking ||
         settings?.clients.some(
             (client) =>
                 ["queued", "checking"].includes(
@@ -660,6 +663,7 @@ export default function SettingsManagement({
                                 refreshingConnections ||
                                 checksBusy ||
                                 Boolean(draft) ||
+                                mainBotOpen ||
                                 premiumOpen
                             }
                             aria-label={refreshLabel}
@@ -674,6 +678,19 @@ export default function SettingsManagement({
                             <span>{refreshLabel}</span>
                         </button>
                     </div>
+                    <MainBotCard
+                        settings={settings}
+                        demoMode={demoMode}
+                        disabled={Boolean(draft) || premiumOpen}
+                        onEditing={setMainBotOpen}
+                        onSaved={(value) => {
+                            ++generation.current;
+                            publishSettings(value);
+                            announceSaved();
+                            setNotice("");
+                        }}
+                        onConflict={() => load()}
+                    />
                     <section
                         className="settings-section"
                         aria-labelledby="storage-clients-heading"
@@ -708,6 +725,7 @@ export default function SettingsManagement({
                                     disabled={
                                         demoMode ||
                                         Boolean(draft) ||
+                                        mainBotOpen ||
                                         premiumOpen ||
                                         settings.clients.length >=
                                             MAX_STORAGE_CLIENTS
@@ -722,6 +740,7 @@ export default function SettingsManagement({
                                     disabled={
                                         demoMode ||
                                         Boolean(draft) ||
+                                        mainBotOpen ||
                                         premiumOpen ||
                                         blocked ||
                                         settings.clients.length >=
@@ -840,6 +859,7 @@ export default function SettingsManagement({
                                                     draft &&
                                                     target !== client.id,
                                                 ) ||
+                                                mainBotOpen ||
                                                 premiumOpen
                                             }
                                             onClick={() =>
@@ -937,6 +957,7 @@ export default function SettingsManagement({
                                     demoMode ||
                                     saving ||
                                     Boolean(draft && target !== "api") ||
+                                    mainBotOpen ||
                                     premiumOpen
                                 }
                                 onClick={() =>
@@ -1039,6 +1060,7 @@ export default function SettingsManagement({
                                 disabled={
                                     demoMode ||
                                     Boolean(draft) ||
+                                    mainBotOpen ||
                                     premiumOpen ||
                                     settings.clients.length >=
                                         MAX_STORAGE_CLIENTS

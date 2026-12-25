@@ -147,6 +147,17 @@ See [startup and recovery boundaries](architecture.md#lifecycle).
 
 ## Telegram bot access
 
+**Connections → Main Bot** shows the bot you chat with and whether it is
+connected. Choose **Change token** to replace its token, or to switch to another
+bot when no imports are pending. TGDrive checks the bot, then uses it without a
+restart. `MAIN_BOT_TOKEN` applies until you first save a token there. After that
+TGDrive uses only the saved token, and later edits to the variable have no effect.
+
+The Main Bot needs the same storage channel permissions as a storage bot: **Post
+Messages** and **Delete Messages**. Without them it stays off, and Connections
+shows the reason. Once you fix them it starts by itself; choose **Refresh** to
+check right away. Your Channel Backup bot cannot also be the Main Bot.
+
 Your bot accepts [files sent in Telegram](guides/import.md#upload-through-your-telegram-bot)
 only from **Allowed users**. Manage them in **Settings → Bot imports**:
 
@@ -169,8 +180,7 @@ for large files. Each choice applies to files sent after you change it.
 
 The bot's **Open in TGDrive** button uses the website address once it has been
 saved; set `PUBLIC_URL` to supply it earlier. Installations that only set
-`BOT_TOKENS` need `MAIN_BOT_TOKEN`, then a container recreation, to enable bot
-imports. Exact names: [Telegram accounts](reference.md#telegram-accounts).
+`BOT_TOKENS` can add a Main Bot in **Connections**. Exact names: [Telegram accounts](reference.md#telegram-accounts).
 
 ## Public demo mode
 

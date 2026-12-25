@@ -13,6 +13,7 @@ import {
     type RefreshNotice,
 } from "../../shared/useManualRefresh";
 import AllowedUsers from "./AllowedUsers";
+import { CONNECTIONS_URL, mainBotLabel, mainBotName } from "./mainBot";
 import "./BotModeSettings.css";
 
 export default function BotModeSettings({
@@ -80,6 +81,24 @@ export default function BotModeSettings({
     return (
         <>
             {saved && (
+                <p className="bot-imports-status">
+                    <Bot size={16} aria-hidden="true" />
+                    <span>
+                        Main Bot:{" "}
+                        <strong>
+                            {saved.main_bot.state === "not_configured"
+                                ? mainBotLabel(saved.main_bot)
+                                : `${mainBotName(saved.main_bot)} · ${mainBotLabel(saved.main_bot)}`}
+                        </strong>
+                    </span>
+                    <a className="inline-link" href={CONNECTIONS_URL}>
+                        {saved.main_bot.state === "not_configured"
+                            ? "Set it up in Connections"
+                            : "Manage in Connections"}
+                    </a>
+                </p>
+            )}
+            {saved && (
                 <AllowedUsers
                     settings={saved}
                     demoMode={demoMode}
@@ -128,14 +147,6 @@ export default function BotModeSettings({
                             </p>
                             {!saved.available && (
                                 <ErrorNotice message="This folder is no longer available. Choose another before sending more files to the bot." />
-                            )}
-                            {!saved.enabled && (
-                                <p className="settings-help">
-                                    This installation has no Main Bot yet, so
-                                    these settings are not in use. Add its token
-                                    as MAIN_BOT_TOKEN and recreate the
-                                    container.
-                                </p>
                             )}
                             <div className="upload-settings-actions">
                                 <Button

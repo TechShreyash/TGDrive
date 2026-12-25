@@ -481,6 +481,26 @@ export interface StagingDiskStats {
     free_disk_bytes: number | null;
     disk_capacity?: StorageCapacity;
 }
+export type MainBotState =
+    | "connected"
+    | "reconnecting"
+    | "credentials_revoked"
+    | "missing_permissions"
+    | "unavailable"
+    | "not_configured";
+export interface MainBotStatus {
+    state: MainBotState;
+    error: string | null;
+    display_name: string | null;
+    username: string | null;
+}
+export interface ManagedMainBot extends MainBotStatus {
+    /** False while MAIN_BOT_TOKEN still applies. */
+    saved: boolean;
+    /** The Storage Bot row which is the same Telegram bot. */
+    storage_client_id: string | null;
+    checking: boolean;
+}
 export interface ManagementSettings {
     revision: number;
     applied_revision: number;
@@ -490,6 +510,7 @@ export interface ManagementSettings {
     storage_channel_error?: string | null;
     clients: ManagedClient[];
     active_clients: Omit<ManagedClient, "enabled" | "configured">[];
+    main_bot: ManagedMainBot;
     stats: ManagementStats;
     recovery?: DriveProtection | null;
 }
@@ -505,6 +526,7 @@ export interface ManagementUpdate {
     api_id?: number;
     api_hash?: string;
     clients?: ManagedClientUpdate[];
+    main_bot?: { credential: string };
 }
 
 export interface PremiumChallenge {

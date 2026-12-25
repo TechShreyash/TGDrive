@@ -147,7 +147,7 @@ Open `.env` in a text editor and fill in:
 | --- | --- |
 | `MONGODB_URI` | Your private Atlas/replica-set connection URI |
 | `API_ID` / `API_HASH` | From Telegram's API page |
-| `MAIN_BOT_TOKEN` | Your bot's token |
+| `MAIN_BOT_TOKEN` | Your bot's token. Change it later in **Connections** |
 | `STORAGE_CHANNEL` | Your channel's negative numeric ID |
 | `ADMIN_PASSWORD` | A unique web password: 12 characters minimum, 15+ recommended |
 | `ENCRYPTION_KEY` | Generate the 64-character key below. [Save a copy off the server](#save-your-encryption-key). |

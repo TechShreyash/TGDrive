@@ -31,6 +31,7 @@ from tgdrive.replication.replica_state import read_private
 from tgdrive.settings.managed_settings import (
     ManagedClient,
     ManagedDocument,
+    ManagedMainBot,
     SettingsProblem,
     credential_id,
     read_document,
@@ -334,6 +335,27 @@ def test_changed_catalog_and_foreign_nonempty_drive_are_never_overwritten(settin
         _apply(settings)
     assert installed(settings)["storage_channel_id"] == OLD
     assert not (settings.resolved_data_dir / "recovery-archive").exists()
+
+
+def test_only_a_main_bot_saved_after_activation_applies(settings):
+    settings.main_bot_token = SecretStr("33333:" + "m" * 24)  # The original drive's.
+    prepare_activation(settings, candidate(settings, catalog(settings)))
+    _apply(settings)
+    assert effective_settings(settings).main_bot_token_value is None
+    current = read_document(settings.resolved_data_dir)
+    assert current is not None and current.main_bot is None
+    token = "44444:" + "n" * 24
+    save_document(
+        settings.resolved_data_dir,
+        current.model_copy(
+            update={
+                "revision": current.revision + 1,
+                "main_bot": ManagedMainBot(credential=SecretStr(token)),
+            }
+        ),
+        current.revision,
+    )
+    assert effective_settings(settings).main_bot_token_value == token
 
 
 def test_applied_settings_keep_newer_connections_and_never_reinstall_catalog(settings):

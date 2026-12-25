@@ -189,9 +189,9 @@ covered in [connection management](architecture.md#connection-management).
 | Method and route | Purpose | Notes and errors |
 | --- | --- | --- |
 | `GET /api/v1/settings` | Redacted configuration, running clients, job/catalog `stats` and recovery state | Never calls Telegram |
-| `PATCH /api/v1/settings` | `expected_revision`, optional `api_id`, `api_hash`, `clients` (the full desired list) | `409 SETTINGS_CONFLICT`, `409 SETTINGS_BUSY`, `422 SETTINGS_INVALID`, `503 SETTINGS_PREFLIGHT_FAILED` |
+| `PATCH /api/v1/settings` | `expected_revision`, optional `api_id`, `api_hash`, `clients` (the full desired list), `main_bot` | `409 SETTINGS_CONFLICT`, `409 SETTINGS_BUSY`, `409 REPLICA_SAME_BOT`, `422 SETTINGS_INVALID`, `422 CHANNEL_RIGHTS`, `503 SETTINGS_PREFLIGHT_FAILED` |
 | `POST /api/v1/settings/refresh` | Re-check saved accounts and channel access in the background | `202` |
-| `GET`, `PATCH /api/v1/settings/bot-mode` | Bot import `folder_path`, `site_url`, `encrypt` and `avoid_temporary_copies` | `no-store`. `PATCH` changes only the fields sent. `allowed_users` is `null` for public demo visitors |
+| `GET`, `PATCH /api/v1/settings/bot-mode` | Bot import `folder_path`, `site_url`, `encrypt` and `avoid_temporary_copies` | `no-store`. `PATCH` changes only the fields sent. `main_bot` has its `state`, `error` and names. `allowed_users` is `null` for public demo visitors |
 | `PUT /api/v1/settings/bot-mode/allowed-users/{user_id}` | Add an Allowed User: optional `name`, up to 64 characters | Returns the settings. The first change saves the list, which then replaces `TELEGRAM_ADMIN_IDS` |
 | `PATCH /api/v1/settings/bot-mode/allowed-users/{user_id}` | Change an Allowed User's nickname: optional `name` | Returns the settings. `404` if they are no longer allowed; it never adds anyone |
 | `DELETE /api/v1/settings/bot-mode/allowed-users/{user_id}` | Remove an Allowed User and stop their queued imports | Returns the settings; repeating it is harmless |
@@ -203,6 +203,14 @@ In `clients`, keep an existing row's `id` and omit `credential` to keep its secr
 omit a row to remove it. Limits: 50 rows, at least one enabled bot, labels 1–80
 characters. Account errors include `TELEGRAM_CREDENTIALS_REVOKED`,
 `TELEGRAM_CHANNEL_ACCESS` and `TELEGRAM_ACCOUNT_REMOVED`.
+
+`main_bot` describes the Main Bot: `state` (`connected`, `reconnecting`,
+`credentials_revoked`, `missing_permissions`, `unavailable` or `not_configured`),
+`error` with what to fix, `display_name`, `username`, `saved` (false while
+`MAIN_BOT_TOKEN` applies), `checking`, and `storage_client_id` when it is also a
+row in `clients`. Send `{"credential": "<token>"}` to replace its token. A token
+for the same bot also updates that row, and the reverse. `409 SETTINGS_BUSY` means
+a different bot must wait for pending bot imports. The token is never returned.
 
 `revision` identifies the saved configuration and `applied_revision` identifies
 the configuration the pool exposes in `active_clients`, including accounts

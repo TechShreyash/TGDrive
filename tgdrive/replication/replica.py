@@ -26,6 +26,7 @@ from tgdrive.replication.staged_snapshot_store import (
     StagedSnapshotStore,
 )
 from tgdrive.settings.managed_settings import SettingsProblem
+from tgdrive.telegram.main_bot import bot_id
 
 _worker = owned_worker
 _CopyMapping = CopyMapping
@@ -291,8 +292,18 @@ class ChannelReplica:
         """Return the verified open file; its caller owns closing that descriptor."""
         return self._recovery.open_recovery_file()
 
+    def backup_bot_token(self) -> str | None:
+        return self.journal.get("config", {}).get("token")
+
     async def configure(self, channel, token, independent):
         state = await _worker(self._check_saved_state)
+        main_token = self.settings.main_bot_token_value
+        if main_token and bot_id(main_token) == bot_id(token):
+            raise SettingsProblem(
+                "Use a separate backup bot; this bot is the Main Bot.",
+                code="REPLICA_SAME_BOT",
+                status=409,
+            )
         if not independent or channel == self.settings.storage_channel or channel >= 0:
             raise SettingsProblem(
                 "Use two different private channels and confirm independent "

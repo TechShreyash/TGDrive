@@ -26,6 +26,7 @@ from tgdrive.storage.mongo_store import MongoStore
 from tgdrive.telegram.bot_mode import BotMode
 from tgdrive.telegram.client_pool import ClientPool
 from tgdrive.telegram.clients import build_bot_mode_client, build_client_pool
+from tgdrive.telegram.main_bot import MainBot
 from tgdrive.transfers.background import BackgroundAdmission
 from tgdrive.transfers.bandwidth import FileBandwidth
 from tgdrive.transfers.manager import TransferManager, restore_telegram_cooldowns
@@ -197,6 +198,8 @@ class Runtime:
         self.store: MongoStore | None = None
         self.transfers: TransferManager | None = None
         self.bot_mode: BotMode | None = None
+        self.telegram_ready = False
+        self.main_bot = MainBot(self, self._create_bot_mode)
         self.ready = False
         self.recovery_only = False
         self.archive_restore_restart_required = False
@@ -388,23 +391,11 @@ class Runtime:
                         "owner metadata and backup controls remain available"
                     )
             bot_start_failed = False
-            bot_client = build_bot_mode_client(self.settings) if lineage_ready else None
-            if bot_client is not None:
-                bot_client.bind_send_gate(self.pool.pace_send, self.pool.defer_channel)
-                binder = getattr(bot_client, "bind_bandwidth", None)
-                if callable(binder):
-                    binder(self.bandwidth)
-                self.bot_mode = BotMode(
-                    client=bot_client,
-                    settings=self.settings,
-                    store=self.store,
-                    folder_settings=get_bot_settings(self.settings, self),
-                    before_write=self._check_bot_upload_allowed,
-                    before_delete=lambda: self.backup.verify_lineage(self.store),
-                    transfers=self.transfers,
-                )
+            self.telegram_ready = lineage_ready
+            self.main_bot.detach()
+            if lineage_ready:
                 try:
-                    await self.bot_mode.start()
+                    await self.main_bot.start()
                 except Exception as error:
                     bot_start_failed = True
                     logger.warning(
@@ -416,10 +407,7 @@ class Runtime:
             self.ready = True
             self.governor.start()
             if not lineage_ready or bot_start_failed:
-                self._reconnector = asyncio.create_task(
-                    self._reconnect(storage_ready=lineage_ready),
-                    name="telegram-reconnect",
-                )
+                self.retry_connections()
             logger.info("TGDrive runtime is ready")
         except BaseException as error:
             if isinstance(error, DatabaseUnavailable):
@@ -512,6 +500,40 @@ class Runtime:
         await _worker(self._check_upload_allowed)
         await self._verify_storage_channel()
 
+    def _create_bot_mode(self) -> BotMode | None:
+        store = self.store
+        client = build_bot_mode_client(self.settings)
+        if client is None or store is None:
+            return None
+        client.bind_send_gate(self.pool.pace_send, self.pool.defer_channel)
+        binder = getattr(client, "bind_bandwidth", None)
+        if callable(binder):
+            binder(self.bandwidth)
+        return BotMode(
+            client=client,
+            settings=self.settings,
+            store=store,
+            folder_settings=get_bot_settings(self.settings, self),
+            before_write=self._check_bot_upload_allowed,
+            before_delete=lambda: self.backup.verify_lineage(store),
+            transfers=self.transfers,
+        )
+
+    def retry_connections(self, *, now: bool = False) -> None:
+        """Keep trying in the background; ``now`` skips the wait between tries."""
+        if not self.ready:
+            return
+        running = self._reconnector
+        if running is not None and not running.done():
+            # Storage recovery is never interrupted, only the bot's next try.
+            if not now or not self.telegram_ready:
+                return
+            running.cancel()
+        self._reconnector = asyncio.create_task(
+            self._reconnect(storage_ready=self.telegram_ready),
+            name="telegram-reconnect",
+        )
+
     async def _reconnect(self, *, storage_ready: bool = False) -> None:
         store = self.store
         if store is None:
@@ -524,31 +546,13 @@ class Runtime:
                     await self.backup.backup(store)
                     if self.transfers is not None:
                         await self.transfers.recover()
-                    storage_ready = True
+                    storage_ready = self.telegram_ready = True
                     logger.info("Telegram connection and catalog lineage verified")
-                if self.bot_mode is None:
-                    client = build_bot_mode_client(self.settings)
-                    if client is not None:
-                        client.bind_send_gate(
-                            self.pool.pace_send, self.pool.defer_channel
-                        )
-                        binder = getattr(client, "bind_bandwidth", None)
-                        if callable(binder):
-                            binder(self.bandwidth)
-                        self.bot_mode = BotMode(
-                            client=client,
-                            settings=self.settings,
-                            store=store,
-                            folder_settings=get_bot_settings(self.settings, self),
-                            before_write=self._check_bot_upload_allowed,
-                            before_delete=lambda: self.backup.verify_lineage(store),
-                            transfers=self.transfers,
-                        )
-                if self.bot_mode is not None:
-                    await self.bot_mode.start()
+                await self.main_bot.start()
                 return
-            except Exception:
-                await asyncio.sleep(30)
+            except Exception as error:
+                # Telegram may name a longer wait, such as after many sign-ins.
+                await asyncio.sleep(max(30, getattr(error, "seconds", 0)))
 
     async def _verify_storage_channel(self) -> None:
         """Recheck Telegram-side changes before resuming durable mutations."""

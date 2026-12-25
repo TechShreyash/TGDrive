@@ -76,7 +76,7 @@ modules from their owning package; package initializers do not load services.
 | `core/` | Configuration, lifecycle (`DriveAdmission`), concurrency (`SingleFlight`, `ResizableSemaphore`, `owned_worker`), security, errors and deployment policy |
 | `web/` | Application factory, route admission (`admission.py`), HTTP routes (`api_v1.py`, `reader_progress.py`, `transfer_api.py`, `media_streaming.py`, `thumbnail_api.py`, `file_requests.py`), schemas, guards and share links |
 | `storage/` | Catalog facade (`mongo_store.py`), fenced `CatalogSession`, `PortableCatalog`, schema/domain collaborators (`catalog_*.py`), `reader_progress.py` and file-part records |
-| `telegram/` | Client pools, origin admission (`origin_admission.py`), channel state, account identity, bot commands/mode and best-effort chat progress (`bot_chat.py`) |
+| `telegram/` | Client pools, origin admission (`origin_admission.py`), channel state, account identity, Main Bot lifecycle (`main_bot.py`), bot commands/mode and best-effort chat progress (`bot_chat.py`) |
 | `transfers/` | Typed lifecycles (`lifecycle.py`), `TransferHistoryStore`, concurrent `WorkspaceChildRunner`, durable jobs, upload receipts, staging, split uploads and URL/torrent/archive imports |
 | `media/` | `TelegramMediaPort` (`port.py`), `BlockCache`, 1..N range delivery, shared cache, scheduling, previews, readers and thumbnails |
 | `settings/` | Managed preferences, `ConnectionVerifier` connection management and Premium login |
@@ -177,8 +177,12 @@ renews in the background and is checked inside writes.
 Recovery of unfinished uploads still requires their local staged bytes.
 The reconnect loop retries Telegram startup when the storage connection or main
 bot is unavailable. A main bot lifecycle failure leaves the drive ready when
-storage is already available. Bot retries reuse the bot instance and registered
-handlers. A failed reconnect attempt waits 30 seconds before the next attempt.
+storage is already available. `MainBot` (`telegram/main_bot.py`) owns that
+lifecycle. It starts the bot, checks its storage channel permissions before it
+listens, follows a token saved in Connections, and reports the status shown there.
+A new token for the same bot keeps the instance and its pending imports; a
+different bot replaces it. Retries reuse the bot instance and registered handlers.
+A failed attempt waits 30 seconds, or longer when Telegram asks for it.
 Automatic initialization runs only under the ownership lock and refuses saved
 drive records or recovery state. The catalog, channel binding and initial
 connection settings commit in one transaction. The first catalog open checks the

@@ -62,12 +62,26 @@ class ManagedClient(PrivateModel):
         return SecretStr(raw)
 
 
+class ManagedMainBot(PrivateModel):
+    credential: SecretStr
+
+    @field_validator("credential")
+    @classmethod
+    def valid_credential(cls, value: SecretStr) -> SecretStr:
+        raw = value.get_secret_value().strip()
+        if not _BOT.fullmatch(raw):
+            raise ValueError("The Main Bot token is invalid")
+        return SecretStr(raw)
+
+
 class ManagedDocument(PrivateModel):
     schema_version: Literal[1] = 1
     revision: int = Field(ge=1)
     api_id: int = Field(gt=0, le=2147483647)
     api_hash: SecretStr
     clients: list[ManagedClient] = Field(min_length=1)
+    # None means never saved, so MAIN_BOT_TOKEN still applies (ADR 0006).
+    main_bot: ManagedMainBot | None = None
 
     @field_validator("api_hash")
     @classmethod
@@ -92,13 +106,17 @@ class ManagedDocument(PrivateModel):
         return values
 
     def private_bytes(self) -> bytes:
-        result = self.model_dump(exclude={"api_hash", "clients"})
+        result = self.model_dump(exclude={"api_hash", "clients", "main_bot"})
         result["api_hash"] = self.api_hash.get_secret_value()
         result["clients"] = [
             row.model_dump(exclude={"credential"})
             | {"credential": row.credential.get_secret_value()}
             for row in self.clients
         ]
+        if self.main_bot is not None:  # Older documents must stay byte-identical.
+            result["main_bot"] = {
+                "credential": self.main_bot.credential.get_secret_value()
+            }
         return json.dumps(result, ensure_ascii=False, allow_nan=False).encode()
 
 
@@ -193,6 +211,8 @@ def apply_document(settings, document: ManagedDocument) -> None:
                 )
             ),
         )
+    if document.main_bot is not None:
+        settings.main_bot_token = document.main_bot.credential
     settings.managed_revision = document.revision
     settings.managed_client_ids = tuple(row.id for row in rows)
     settings.managed_client_labels = tuple(row.label for row in rows)

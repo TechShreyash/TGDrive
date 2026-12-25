@@ -17,6 +17,7 @@ from tgdrive.core.errors import (
 )
 from tgdrive.settings.managed_settings import SettingsProblem
 from tgdrive.storage.store import _normalize_path
+from tgdrive.telegram.main_bot import main_bot_status
 
 DEFAULT_FOLDER_NAME = "TGDriveBotModeFiles"
 SETTINGS_LOCATION = "/?view=settings&section=bot-imports#bot-mode"
@@ -193,7 +194,7 @@ class BotSettings:
                 "resolved_path": path,
                 "folder_label": label,
                 "available": available,
-                "enabled": bool(self.settings.main_bot_token_value),
+                "main_bot": main_bot_status(self.runtime, self.settings),
                 "encrypt": self.value.encrypt,
                 "avoid_temporary_copies": self.value.avoid_temporary_copies,
                 "allowed_users": (

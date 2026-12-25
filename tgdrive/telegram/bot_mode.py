@@ -27,6 +27,11 @@ from tgdrive.telegram.bot_chat import ImportChats
 from tgdrive.telegram.bot_commands import COMMANDS, BotCommandRouter
 from tgdrive.telegram.bot_intake import BotIntake
 from tgdrive.telegram.clients import Client, _block_identity
+from tgdrive.telegram.connection_errors import (
+    TelegramConnectionError,
+    connection_problem,
+)
+from tgdrive.telegram.main_bot import PERMISSIONS_HELP
 from tgdrive.telegram.shared_intake import (
     COPY_UNCERTAIN,
     IntakeUnavailable,
@@ -114,6 +119,7 @@ class BotMode:
             self.intake.listener = self.chats.wake
         self._registered = False
         self._started = False
+        self.access_problem: TelegramConnectionError | None = None
         self.commands = BotCommandRouter(
             folder_settings=self.folder_settings,
             get_transfers=lambda: self.transfers,
@@ -132,10 +138,16 @@ class BotMode:
             return
         # Messages are checked against this list, so read it before listening.
         await self.folder_settings.load()
+        await self.client.start()
+        try:
+            await self.verify_access()
+        except BaseException:
+            await self.client.stop()
+            raise
+        # Listening only now keeps a bot without permissions from accepting files.
         if not self._registered:
             self.client.register_bot(self)
             self._registered = True
-        await self.client.start()
         self._started = True
         if self.intake is not None:
             self.intake.start()
@@ -145,6 +157,39 @@ class BotMode:
             self._publish_commands(), name="bot-command-menu"
         )
         logger.info("Telegram bot mode started")
+
+    @property
+    def started(self) -> bool:
+        return self._started
+
+    async def verify_access(self) -> None:
+        """Require the storage channel permissions every Storage Bot needs."""
+        try:
+            async with asyncio.timeout(30):
+                problem = await self.client.storage_channel_problem(
+                    self.settings.storage_channel, require_pin=False
+                )
+        except ValueError:
+            # Telethon cannot find a channel this bot does not belong to.
+            problem = ("TELEGRAM_CHANNEL_ACCESS", PERMISSIONS_HELP)
+        except Exception as error:
+            failure = connection_problem(error, "bot")
+            if failure is None or failure.code != "TELEGRAM_CHANNEL_ACCESS":
+                raise
+            problem = (failure.code, PERMISSIONS_HELP)
+        self.access_problem = (
+            TelegramConnectionError(problem[1], problem[0]) if problem else None
+        )
+        if self.access_problem is not None:
+            raise self.access_problem
+
+    async def renew_token(self, token: str) -> None:
+        """Keep serving the same bot, and its pending imports, with a new token."""
+        try:
+            await self.client.renew_token(token)
+        except BaseException:
+            self._started = False  # A later start connects it again.
+            raise
 
     async def _publish_commands(self) -> None:
         try:
@@ -186,9 +231,11 @@ class BotMode:
 
     def _retry_refusal(self, record) -> str | None:
         source = record.context.get("bot_source")
-        if isinstance(source, dict) and not self.allows(source.get("sender_id")):
-            return _SENDER_REMOVED
-        return None
+        if not isinstance(source, dict):
+            return None
+        if source.get("account") != self.client.name:
+            return "This file was sent to a different bot. Send it to the new one."
+        return None if self.allows(source.get("sender_id")) else _SENDER_REMOVED
 
     def _settings_changed(self) -> None:
         # Someone removed again should be told their ID, not ignored.
@@ -284,6 +331,15 @@ class BotMode:
         if not self.allows(message.from_user.id):
             await self._unauthorized(_client, message)
             return
+        if self.access_problem is not None:
+            # A Refresh found missing permissions; they may be fixed by now.
+            try:
+                await self.verify_access()
+            except TelegramConnectionError:
+                raise _ImportFailed(
+                    "The bot is missing storage channel permissions. "
+                    "Open Connections in TGDrive to see how to fix it."
+                ) from None
         if self.before_write is not None:
             result = self.before_write()
             if inspect.isawaitable(result):
