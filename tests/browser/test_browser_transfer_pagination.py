@@ -347,6 +347,66 @@ def test_return_to_transfers_retains_current_page_without_hidden_polling(
     expect(finished).to_contain_text("retained-0.bin")
 
 
+def test_failed_page_jump_stays_on_the_requested_page(server, desktop):
+    _, page = desktop
+    records = [
+        {
+            "id": f"jump-{index}",
+            "name": f"jump-{index}.bin",
+            "kind": "upload",
+            "status": "completed",
+            "phase": "completed",
+            "current": 1,
+            "total": 1,
+            "created_at": 1000 - index,
+            "finished_at": 1001 - index,
+        }
+        for index in range(61)
+    ]
+    failing = [True]
+
+    def history(route):
+        query = route.request.post_data_json
+        if query["page"] == 3 and failing[0]:
+            route.fulfill(
+                status=503, json={"detail": "History temporarily unavailable"}
+            )
+            return
+        offset = query["offset"]
+        route.fulfill(
+            json={
+                "jobs": records[offset : offset + 20],
+                "page": query["page"],
+                "page_size": 20,
+                "total_tasks": len(records),
+                "total_pages": 4,
+                "has_more": offset + 20 < len(records),
+            }
+        )
+
+    page.route("**/api/v1/jobs", lambda route: route.fulfill(json={"jobs": []}))
+    page.route("**/api/v1/transfers/history/tasks", history)
+    login(page, server.url)
+    page.goto(server.url + "/?view=activity")
+    region = page.get_by_role("region", name="Transfer History", exact=True)
+    finished = region.locator('[data-category="finished"]')
+    pager = region.get_by_role("navigation", name="Finished transfer pages")
+    pager.get_by_role("button", name="Page 2 of finished transfers", exact=True).click()
+    expect(finished).to_contain_text("jump-20.bin")
+
+    pager.get_by_role("button", name="Page 3 of finished transfers", exact=True).click()
+    expect(region.get_by_role("alert")).to_contain_text(
+        "History temporarily unavailable"
+    )
+    expect(pager.get_by_role("status")).to_contain_text("Page 3 of 4")
+    expect(finished).not_to_contain_text("jump-20.bin")
+    failing[0] = False
+    region.get_by_role("button", name="Try Again", exact=True).click()
+    expect(finished).to_contain_text("jump-40.bin")
+    expect(pager.get_by_role("status")).to_contain_text("Page 3 of 4")
+    expect(region.get_by_role("alert")).to_have_count(0)
+
+
 def test_transfer_search_context_is_reset_without_hidden_search_or_late_rows(
     server, desktop
 ):

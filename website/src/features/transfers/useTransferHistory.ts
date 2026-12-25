@@ -94,11 +94,9 @@ export function useTransferHistory({
             } catch (cause) {
                 if (signal.aborted || generation.current !== version)
                     return false;
-                if (loadedContext.current !== context) {
-                    setJobs([]);
-                    setPage(null);
-                    if (pageNumber > 1) setPageNumber(1);
-                }
+                // Keep the requested page and its pager so Try Again reloads it
+                // and page 1 still reaches uploads saved in this browser.
+                if (loadedContext.current !== context) setJobs([]);
                 setError(errorMessage(cause));
                 if (explicit) throw cause;
                 return false;
