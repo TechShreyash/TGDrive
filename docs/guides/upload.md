@@ -14,7 +14,7 @@
 
 ## Can I close the tab?
 
-Keep it open until **Transfers** says **You can close this tab**. TGDrive needs to stay running to finish the upload. In a mixed queue where some uploads are already handed off while other device uploads are still sending, **Transfers** shows **Keep this tab open for other uploads** until every device upload finishes handing off to the server.
+Keep it open until **Transfers** says **You can close this tab**. TGDrive needs to stay running to finish the upload. If the server already has some of your files but others are still sending, **Transfers** keeps showing **Keep this tab open** until it has them all. When a search hides the files still sending, the message reads **Keep this tab open for other uploads**.
 
 ![A running upload in Transfers with You can close this tab above it](../assets/guides/upload-progress.jpg)
 
