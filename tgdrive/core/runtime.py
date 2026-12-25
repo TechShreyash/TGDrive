@@ -179,7 +179,7 @@ class Runtime:
         )
         self.remote = RemoteClient(
             bandwidth=self.bandwidth,
-            download_concurrency=settings.remote_download_concurrency,
+            download_concurrency=settings.max_concurrent_transfers,
             max_bytes=settings.upload_limit,
             min_free_bytes=settings.min_free_bytes,
             storage_settings=settings,

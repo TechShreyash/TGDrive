@@ -161,6 +161,7 @@ class Settings(BaseSettings):
     remote_connect_timeout: float = Field(
         default=20.0, alias="REMOTE_CONNECT_TIMEOUT", gt=0
     )
+    # Unused; still accepted from older .env files and recovery copies.
     remote_download_concurrency: int = Field(
         default=2, alias="REMOTE_DOWNLOAD_CONCURRENCY", ge=1
     )

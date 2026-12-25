@@ -166,8 +166,9 @@ The managed variable names are `CACHE_MEMORY_BYTES`,
 `CACHE_DISK_BYTES`, `CACHE_MIN_FREE_BYTES`, `PRELOAD_MAX_JOBS`,
 `TELEGRAM_UPLOAD_PIPELINE`, `TELEGRAM_REQUEST_LIMIT`, `TELEGRAM_PARTS_PER_SECOND`,
 `TELEGRAM_MEDIA_PER_BOT`, `TELEGRAM_MAX_QUEUE`, `TELEGRAM_UPLOADS_PER_BOT`,
-`REMOTE_DOWNLOAD_CONCURRENCY`, `MAX_FILE_SIZE`, `STAGING_BUDGET_BYTES`,
-`MIN_FREE_BYTES`.
+`MAX_FILE_SIZE`, `STAGING_BUDGET_BYTES`, `MIN_FREE_BYTES`.
+`REMOTE_DOWNLOAD_CONCURRENCY` is still accepted but has no effect; use
+`MAX_CONCURRENT_TRANSFERS`.
 `PATCH /api/v1/settings/performance` rejects those managed names with `422`.
 It also accepts the five nullable owner byte ceilings below, saved in MongoDB.
 `null` selects Auto. Values must be strict integers up to `2^53 - 1`; cache
@@ -208,7 +209,7 @@ Other owner choices are saved in MongoDB:
 | Variable | Default | Meaning and bounds |
 | --- | --- | --- |
 | `AUTO_PRELOAD` | true | Enable extra bounded warming after delivered original audio/video playback bytes. Explicit downloads and unclassified range clients stay within requested ranges. Disabling it leaves adaptive response read-ahead and manual **Preload file** available. |
-| `MAX_CONCURRENT_TRANSFERS` (`max_concurrent_transfers`) | 2 | Integer `1–8`. Live **Concurrent transfers** limit in **Settings → Performance**; updates URL full-speed, torrent, upload, and chunk-receiver limits without restarting while `BackgroundAdmission` pressure scaling stays active. |
+| `MAX_CONCURRENT_TRANSFERS` (`max_concurrent_transfers`) | 2 | Integer `1–8`. Live **Concurrent transfers** limit in **Settings → Transfer limits**; updates URL full-speed, torrent, upload, and chunk-receiver limits without restarting while `BackgroundAdmission` pressure scaling stays active. |
 | `UPLOAD_SPLIT_MIB` | 2000 | TGDrive's default and maximum document size for every account, including Premium. Explicit 1–2000 values choose a smaller part size; 0 also uses 2000 MiB. Persisted plans keep their original boundaries. |
 | `TIMEZONE` | Asia/Kolkata | Installation-wide display timezone for owner and public dates/share expiry. Use a valid IANA name; the default is Asia/Kolkata (UTC+05:30). |
 
@@ -355,7 +356,7 @@ or [change the limits](configuration.md#transfer-limits).
 | Variable | Default | Validation and behavior |
 | --- | --- | --- |
 | `UPLOAD_SESSION_TTL_SECONDS` | 86400 | Integer at least 60; incomplete receipt idle lifetime in seconds, refreshed after each committed chunk. There is no declared upper bound in configuration. |
-| `MAX_CONCURRENT_TRANSFERS` | 2 | Integer at least 1 in env; clamped to `1–8` when seeding the live **Concurrent transfers** setting (`max_concurrent_transfers`) in **Settings → Performance**. Bounds URL full-speed downloads, torrent imports, uploads, and chunk receivers via separate limiters so slow peers do not occupy local upload-preparation slots. It does not cap Telegram uploads across bots. |
+| `MAX_CONCURRENT_TRANSFERS` | 2 | Integer at least 1 in env; clamped to `1–8` when seeding the live **Concurrent transfers** setting (`max_concurrent_transfers`) in **Settings → Transfer limits**. Bounds URL full-speed downloads, torrent imports, uploads, and chunk receivers via separate limiters so slow peers do not occupy local upload-preparation slots. It does not cap Telegram uploads across bots. |
 | `TRANSFER_TTL_SECONDS` | 3600 | Integer, at least 60; terminal jobs become eligible for cleanup on admission or explicit pruning. Compact server-transfer history is kept separately; files are unaffected. |
 
 New documents use at most **2000 MiB (2,097,152,000 bytes)** for every account,

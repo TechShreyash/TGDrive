@@ -15,7 +15,6 @@ const TUNING_LABELS: Record<string, string> = {
     telegram_upload_pipeline: "Upload pipeline",
     telegram_request_limit: "Requests per account",
     telegram_media_per_bot: "Media operations per account",
-    remote_download_concurrency: "Full-speed URL downloads",
     preload_max_jobs: "Concurrent preloads",
 };
 
@@ -39,7 +38,6 @@ const TUNING_CATEGORIES = [
             "telegram_upload_pipeline",
             "telegram_request_limit",
             "telegram_media_per_bot",
-            "remote_download_concurrency",
             "preload_max_jobs",
         ],
     },
@@ -58,8 +56,6 @@ const TUNING_DESCRIPTIONS: Record<string, string> = {
     telegram_upload_pipeline: "Simultaneous chunk delivery pipelines",
     telegram_request_limit: "Safe API requests allowed per Telegram account",
     telegram_media_per_bot: "Concurrent Telegram media operations per account",
-    remote_download_concurrency:
-        "Full-speed URL imports running simultaneously",
     preload_max_jobs: "Background preload tasks running simultaneously",
 };
 

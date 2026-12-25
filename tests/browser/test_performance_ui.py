@@ -22,6 +22,7 @@ def preferences():
         "revision": '"first-revision"',
         "timezone": "Asia/Kolkata",
         "auto_preload": True,
+        "max_concurrent_transfers": 2,
         "upload_split_mib": 2000,
         "cache_disk_limit_bytes": None,
         "cache_memory_limit_bytes": None,
@@ -36,6 +37,7 @@ def preferences():
         "defaults": {
             "timezone": "Asia/Kolkata",
             "auto_preload": True,
+            "max_concurrent_transfers": 2,
             "upload_split_mib": 2000,
             "cache_disk_limit_bytes": None,
             "cache_memory_limit_bytes": None,
