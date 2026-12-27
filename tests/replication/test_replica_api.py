@@ -238,7 +238,11 @@ def test_activation_requires_pending_destination_and_preserves_plan_on_failure(
     )
     assert accepted.status_code == 200
     assert accepted.json()["phase"] == "restart_required"
-    assert replica.journal.get("activation") is True
+    # Startup finishes this only if the catalog names the same restore.
+    assert replica.journal.get("activation") == {
+        "id": json.loads(manifest.read_text())["id"],
+        "replaces": replica.settings.storage_channel,
+    }
     assert replica.journal.get("candidate") == pending
     assert replica.journal.get("recovery") == recovery
     assert (

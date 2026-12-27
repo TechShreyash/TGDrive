@@ -275,7 +275,8 @@ def register_replica_routes(app, settings, require_admin, get_runtime):
     async def report(request: Request):
         return Response(
             json.dumps(
-                await asyncio.to_thread(service(request).status), ensure_ascii=False
+                await asyncio.to_thread(service(request).report_details),
+                ensure_ascii=False,
             ),
             media_type="application/json",
             headers={
@@ -329,12 +330,16 @@ def register_replica_routes(app, settings, require_admin, get_runtime):
                                 "to confirm activation.",
                                 status=422,
                             )
-                    return await owned_worker(
+                    result = await owned_worker(
                         partial(
                             current.activate,
                             outstanding_bytes=current._remaining_staging_bytes(),
                         )
                     )
+                    # Without an open drive the loop applies it right away.
+                    current.start()
+                    current._wake.set()
+                    return result
                 if payload.target_channel is not None:
                     return await invoke(
                         current.recover_to(

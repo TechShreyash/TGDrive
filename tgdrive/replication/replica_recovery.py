@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import re
 import secrets
@@ -20,14 +21,22 @@ from pydantic import SecretStr
 from tgdrive.recovery.missing_files import MissingFiles, lost_documents
 from tgdrive.recovery.recovery_file import LegacyRecoveryFile
 from tgdrive.replication.replica_activation import (
+    apply_activation,
+    has_manifest,
+    has_staged_file,
     is_legacy_inline_candidate,
     legacy_recovery_record_error,
+    load_manifest,
     prepare_activation,
+    retire_activation,
 )
 from tgdrive.replication.replica_state import parts_in
+from tgdrive.replication.restore_switch import pending_restore
 from tgdrive.replication.staged_snapshot_store import PROGRESS_SECONDS
 from tgdrive.settings.managed_settings import SettingsProblem
 from tgdrive.storage.capacity import CapacityUnavailable
+
+logger = logging.getLogger(__name__)
 
 
 def _now() -> str:
@@ -224,6 +233,7 @@ class ReplicaRecovery:
                     replica.activate,
                     outstanding_bytes=replica._remaining_staging_bytes(),
                 )
+                replica._wake.set()
             finally:
                 replica.control.release()
         return True
@@ -739,7 +749,11 @@ class ReplicaRecovery:
             if await replica._stopped(recovery=True):
                 return
             await worker(replica.update, phase="recovering", error=None)
-            await self.recover_staged(transport, candidate, recovery, target_pin)
+            try:
+                await self.recover_staged(transport, candidate, recovery, target_pin)
+            except FileNotFoundError:
+                if not await worker(self.clear_lost_recovery):
+                    raise
         finally:
             await transport.close()
             await worker(replica._discard_staged, candidate)
@@ -867,7 +881,12 @@ class ReplicaRecovery:
             await worker(
                 replica.report,
                 "warning" if missing["count"] else "info",
-                _check_summary(missing) + " Review and activate to switch TGDrive.",
+                _check_summary(missing)
+                + (
+                    ""
+                    if candidate.get("discovered")
+                    else " Review and activate to switch TGDrive."
+                ),
             )
         finally:
             if mapping is not None:
@@ -965,7 +984,7 @@ class ReplicaRecovery:
                 "Complete and verify recovery before activation.", status=409
             )
         try:
-            prepare_activation(
+            identity = prepare_activation(
                 replica.settings, candidate, outstanding_bytes=outstanding_bytes
             )
         except OSError as error:
@@ -974,39 +993,182 @@ class ReplicaRecovery:
                 "probe and free space after upload commitments, then retry.",
                 status=503 if isinstance(error, CapacityUnavailable) else 507,
             ) from None
-        replica.journal.set("activation", True)
-        replica.update(phase="restart_required")
-        replica.report(
-            "info",
-            "Recovery activation saved. Restart TGDrive; "
-            "the former catalog is preserved.",
+        replica.journal.set(
+            "activation",
+            {"id": identity, "replaces": replica.settings.storage_channel},
         )
+        if self.applies_now():
+            # The backup loop does this next; see apply_now().
+            replica.update(phase="recovering", current_file="", error=None)
+            replica.report("info", "Writing the restored drive to MongoDB.")
+        else:
+            replica.update(phase="restart_required")
+            replica.report(
+                "info",
+                "Recovery activation saved. Restart TGDrive; "
+                "the former catalog is preserved.",
+            )
         return replica.status()
+
+    def applies_now(self) -> bool:
+        """A process without an open drive can switch before it restarts.
+
+        Waiting for the restart would lose the restore when the new container
+        gets an empty DATA_DIR.
+        """
+        runtime = self._replica.runtime
+        return (
+            getattr(runtime, "store", None) is None
+            and bool(getattr(runtime, "recovery_only", False))
+            and getattr(runtime, "mongo", None) is not None
+        )
+
+    async def apply_now(self) -> None:
+        replica = self._replica
+        worker = replica._run_worker
+        await worker(apply_activation, replica.settings, replica.runtime.mongo)
+        saved = await worker(
+            replica.journal.get_many, {"activation": None, "candidate": None}
+        )
+        if not await worker(
+            self.activation_applied, saved["activation"], saved["candidate"]
+        ):
+            await worker(self.clear_lost_recovery)
+            return
+        await worker(
+            replica.update, phase="restart_required", current_file="", error=None
+        )
+        await worker(
+            replica.report,
+            "info",
+            "The drive is restored in MongoDB. Restart TGDrive to open it.",
+        )
+
+    def activation_applied(self, activation, candidate) -> bool:
+        """Return whether the catalog in MongoDB proves this restore was applied."""
+        replica = self._replica
+        row = replica.runtime.mongo.db.catalog.find_one({"_id": "catalog"}) or {}
+        applied = row.get("replica_activation_id")
+        if isinstance(activation, dict):
+            return applied == activation["id"]
+        # Earlier releases saved only that some activation was pending.
+        if manifest := load_manifest(replica.settings):
+            return applied == manifest["id"]
+        catalog = (candidate or {}).get("catalog") or {}
+        return (
+            bool(applied)
+            and row.get("drive_id") == catalog.get("drive_id")
+            and row.get("storage_channel_id") == catalog.get("storage_channel_id")
+            and row.get("revision", 0) >= catalog.get("revision", 0)
+        )
+
+    def clear_lost_recovery(self) -> bool:
+        """Forget a restore whose files vanished with DATA_DIR before it was applied.
+
+        MongoDB remembers the restore, but its record and index are local. The
+        backup channel, its copies and the live drive are not touched.
+        """
+        replica = self._replica
+        with replica.journal.lock:
+            saved = replica.journal.get_many(
+                {
+                    "activation": None,
+                    "candidate": None,
+                    "recovery": None,
+                    "config": {},
+                    "status": {},
+                }
+            )
+            activation, candidate = saved["activation"], saved["candidate"]
+            if not (activation or candidate or saved["recovery"]):
+                return False
+            if is_legacy_inline_candidate(candidate):
+                return False
+            if activation:
+                step = pending_restore(replica.runtime.mongo) or {}
+                if (
+                    has_manifest(replica.settings)
+                    or step.get("phase") == "switching"
+                    or self.activation_applied(activation, candidate)
+                ):
+                    return False
+            lost_files = not candidate or not has_staged_file(
+                replica.settings, candidate.get("staged")
+            )
+            if not activation and not lost_files:
+                return False
+            replica.journal.set_many(
+                {
+                    "activation": None,
+                    "recovery": None,
+                    "candidate": None if lost_files else candidate,
+                    "status": saved["status"]
+                    | {
+                        "phase": "ready_to_activate"
+                        if not lost_files
+                        else "idle"
+                        if saved["config"].get("enabled")
+                        else "disabled",
+                        "current_file": "",
+                        "error": None,
+                    },
+                }
+            )
+        replica.report(
+            "warning",
+            "A prepared restore was lost, because DATA_DIR was replaced before it "
+            "was applied. Nothing was changed. Start the restore again, and keep "
+            "DATA_DIR on a persistent volume.",
+        )
+        return True
 
     def complete_activation(self) -> None:
         """Finalize journal state on startup after Recovery Activation completes."""
         replica = self._replica
         with replica.journal.lock:
-            if not replica.journal.presence(("activation",))["activation"]:
+            saved = replica.journal.get_many(
+                {"activation": None, "candidate": None, "status": {}}
+            )
+            activation, candidate = saved["activation"], saved["candidate"] or {}
+            if activation and not self.activation_applied(activation, candidate):
+                self.clear_lost_recovery()
                 return
-            saved = replica.journal.get_many({"candidate": None, "status": {}})
-            candidate = saved["candidate"] or {}
-            backup_config = candidate.get("backup_config")
-            replica.journal.set_many(
-                {
-                    "activation": None,
-                    "recovery": None,
-                    "candidate": None,
-                    "job": None,
-                    "missing_files": candidate.get("missing_files"),
-                    "config": dict(backup_config, enabled=True)
-                    if backup_config
-                    else {},
-                    "status": saved["status"]
-                    | {
-                        "phase": "idle" if backup_config else "disabled",
-                        "protected_revision": 0,
-                        "error": None,
-                    },
-                }
+            if activation:
+                backup_config = candidate.get("backup_config")
+                replica.journal.set_many(
+                    {
+                        "activation": None,
+                        "recovery": None,
+                        "candidate": None,
+                        "job": None,
+                        "missing_files": candidate.get("missing_files"),
+                        "config": dict(backup_config, enabled=True)
+                        if backup_config
+                        else {},
+                        "status": saved["status"]
+                        | {
+                            "phase": "idle" if backup_config else "disabled",
+                            "protected_revision": 0,
+                            "failures": 0,
+                            "error": None,
+                        },
+                    }
+                )
+        replaced = activation.get("replaces") if isinstance(activation, dict) else None
+        try:
+            retire_activation(replica.settings, replaced)
+            replica._discard_staged(candidate)
+        except Exception as error:
+            # The drive is restored and open; only private leftovers remain.
+            logger.warning(
+                "Could not remove the files of the finished restore (%s)",
+                type(error).__name__,
+            )
+        channel = (candidate.get("catalog") or {}).get("storage_channel_id")
+        if replaced is not None and channel not in {None, replaced}:
+            replica.report(
+                "warning",
+                f"The restored drive uses storage channel {channel}. Set "
+                f"STORAGE_CHANNEL={channel} in the deployment, so a new server "
+                "opens the right channel.",
             )

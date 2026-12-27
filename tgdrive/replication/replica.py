@@ -265,9 +265,15 @@ class ChannelReplica:
         return self.journal.presence(_SAVED_STATE_KEYS)
 
     def startup_recovery_evidence(self) -> StartupRecoveryEvidence:
+        if warning := data_directory_warning(self.directory):
+            logger.warning(warning)
         pending = ("candidate", "recovery", "activation")
         existing = ("config", "job", "restore_point")
+        self._check_saved_state()
+        self._recovery.clear_lost_recovery()
         saved = self._check_saved_state()
+        # An upgrade from 2.0-2.2 runs next and removes journal rows directly.
+        self.journal.forget()
         return StartupRecoveryEvidence(
             pending_recovery=any(saved[key] for key in pending),
             existing_drive=any(saved[key] for key in existing),
@@ -607,10 +613,14 @@ class ChannelReplica:
                 return
             self._retry_saved_error = False
             saved = await _worker(
-                self.journal.get_many, {"config": {}, "recovery": None}
+                self.journal.get_many,
+                {"config": {}, "recovery": None, "activation": None},
+                presence=("activation",),
             )
             try:
-                if saved["recovery"]:
+                if saved["activation"]:
+                    await self._recovery.apply_now()
+                elif saved["recovery"]:
                     await self._recover_copy(saved["recovery"])
                 else:
                     await self._sync(saved["config"])
@@ -621,8 +631,14 @@ class ChannelReplica:
 
     def _due(self) -> bool:
         saved = self.journal.get_many(
-            {"status": {}, "config": {}, "recovery": None, "job": None},
-            presence=("job",),
+            {
+                "status": {},
+                "config": {},
+                "recovery": None,
+                "activation": None,
+                "job": None,
+            },
+            presence=("activation", "job"),
         )
         state, error = saved["status"], saved["status"].get("error") or {}
         phase, moment = state.get("phase"), time.time()
@@ -632,6 +648,8 @@ class ChannelReplica:
             return False
         if error.get("retry_at", 0) > moment:
             return False
+        if saved["activation"]:
+            return self._recovery.applies_now()
         if saved["recovery"]:
             return True
         store = getattr(self.runtime, "store", None)

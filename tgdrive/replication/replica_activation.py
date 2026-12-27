@@ -12,15 +12,18 @@ import copy
 import hashlib
 import io
 import json
+import logging
 import os
 import re
 import secrets
 import stat
-from contextlib import closing
+import time
+from contextlib import closing, suppress
 from pathlib import Path
 
-from bson import BSON, json_util
+from bson import json_util
 from pydantic import SecretStr
+from pymongo.errors import PyMongoError
 
 from tgdrive.core.config import Settings
 from tgdrive.recovery.staged_snapshot import RecoveryResourceLimit
@@ -29,6 +32,14 @@ from tgdrive.replication.replica_state import (
     atomic_private,
     private_reader,
     read_legacy_value,
+)
+from tgdrive.replication.restore_switch import (
+    begin_loading,
+    begin_switch,
+    discard_loading,
+    finish_switch,
+    load_rows,
+    pending_restore,
 )
 from tgdrive.settings.managed_settings import (
     ManagedClient,
@@ -46,7 +57,11 @@ from tgdrive.storage.mongo import DatabaseUnavailable
 from tgdrive.storage.portable_catalog import PortableCatalog
 from tgdrive.storage.store import ROOT_ID, SCHEMA_VERSION
 
+logger = logging.getLogger(__name__)
+
 MANIFEST = "channel-activation.json"
+RESTORED_CHANNEL = "restored-channel.json"
+APPLY_ATTEMPTS = 3
 _MAX_STAGED_PATH_BYTES = 4096
 _PHASES = {"prepared", "preserved", "installing", "applied"}
 _MONGO_DOMAIN = ("nodes", "shares", "operations", "deletions", "preparations")
@@ -174,10 +189,10 @@ def _document(credentials, revision):
     )
 
 
-def _checked_settings(settings, catalog, credentials, document=None):
+def _checked_settings(settings, catalog, credentials, document=None, *, revision=1):
     restoring = document is None
     if document is None:
-        document = _document(credentials, 1)
+        document = _document(credentials, revision)
     rows = [
         row
         for kind in ("bot", "user")
@@ -196,14 +211,16 @@ def _checked_settings(settings, catalog, credentials, document=None):
             "STRING_SESSIONS": ",".join(
                 row.credential.get_secret_value() for row in rows if row.kind == "user"
             ),
-            "SESSION_SECRET": credentials["session_secret"],
-            "MAIN_BOT_TOKEN": None,  # nosec B105 # None clears the credential.
             "managed_revision": document.revision if document is not None else 0,
             "managed_client_ids": tuple(row.id for row in rows),
             "managed_client_labels": tuple(row.label for row in rows),
         }
     )
     if restoring:
+        value.update(
+            SESSION_SECRET=credentials["session_secret"],
+            MAIN_BOT_TOKEN=None,  # nosec B106 # None clears the credential.
+        )
         for filename, policy in credentials["preferences"].items():
             if filename == "performance-preferences.json":
                 value.update({name.upper(): item for name, item in policy.items()})
@@ -259,6 +276,12 @@ def staged_source(settings, descriptor):
         ) != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns):
             raise ValueError("Staged recovery index changed")
     return snapshot
+
+
+def has_staged_file(settings, descriptor) -> bool:
+    """Return whether the local index of a restore still exists."""
+    path = descriptor.get("path") if isinstance(descriptor, dict) else None
+    return isinstance(path, str) and (settings.resolved_data_dir / path).is_file()
 
 
 def staged_catalog(snapshot, channel):
@@ -488,6 +511,11 @@ def _manifest_path(settings):
     return settings.resolved_data_dir / MANIFEST
 
 
+def has_manifest(settings) -> bool:
+    path = _manifest_path(settings)
+    return path.exists() or path.is_symlink()
+
+
 def _activation_identity(value):
     fields = (
         "candidate",
@@ -502,7 +530,7 @@ def _activation_identity(value):
 
 def load_manifest(settings):
     path = _manifest_path(settings)
-    if not path.exists() and not path.is_symlink():
+    if not has_manifest(settings):
         return None
     try:
         with private_reader(path) as source:
@@ -529,8 +557,12 @@ def load_manifest(settings):
             or value["phase"] not in _PHASES
         ):
             raise ValueError
-        checked = _candidate(settings, value["candidate"])
-        if checked != value["candidate"] or value["backend"] != "mongodb":
+        # An applied restore no longer needs its local index. The identity check
+        # below still covers every field.
+        if value["backend"] != "mongodb" or (
+            value["phase"] != "applied"
+            and _candidate(settings, value["candidate"]) != value["candidate"]
+        ):
             raise ValueError
         fingerprint = value["mongodb_key_before_sha256"]
         if fingerprint is not None and (
@@ -633,7 +665,18 @@ def effective_settings(settings):
     """Use recovery credentials before constructing pools and session managers."""
     value = load_manifest(settings)
     if value is None:
-        return settings
+        restored = _read_restored_channel(settings)
+        if (
+            restored is None
+            or restored[0] == settings.storage_channel
+            or restored[1] not in {None, settings.storage_channel}
+        ):
+            return settings
+        logger.warning(
+            "STORAGE_CHANNEL still names the channel from before the restore. The "
+            "restored channel is used; update STORAGE_CHANNEL in the deployment."
+        )
+        return settings.model_copy(update={"storage_channel": restored[0]})
     candidate = value["candidate"]
     try:
         document = None
@@ -645,6 +688,7 @@ def effective_settings(settings):
             candidate["catalog"],
             candidate["credentials"],
             document,
+            revision=value["settings_revision"] + 1,
         )
     except DatabaseUnavailable:
         raise
@@ -685,42 +729,43 @@ def _preserve_mongo(backend, archive, *, min_free_bytes=0, probe_directory=None)
         reserve_bytes=min_free_bytes,
     )
     temporary = archive / (".mongodb-preserve-" + secrets.token_hex(12))
+    pending = bytearray()
 
-    def snapshot(session):
-        backend.fence(session)
-        temporary.unlink(missing_ok=True)
-        fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        with os.fdopen(fd, "wb", buffering=0) as target:
-
-            def write(content):
-                for offset in range(0, len(content), 64 * 1024):
-                    chunk = memoryview(content)[offset : offset + 64 * 1024]
-                    require_headroom(
-                        measure_capacity(archive, probe_directory=probe_directory),
-                        len(chunk),
-                        reserve_bytes=min_free_bytes,
-                    )
-                    if target.write(chunk) != len(chunk):
-                        raise OSError("Incomplete recovery preservation write")
-
-            write(b"{")
-            for index, name in enumerate(_MONGO_ARCHIVE):
-                if index:
-                    write(b",")
-                write(json.dumps(name).encode() + b":[")
-                for row_index, row in enumerate(
-                    backend.db[name].find({}, session=session)
-                ):
-                    if row_index:
-                        write(b",")
-                    write(json_util.dumps(row, separators=(",", ":")).encode())
-                write(b"]")
-            write(b"}")
-            target.flush()
-            os.fsync(target.fileno())
+    def flush(target):
+        for offset in range(0, len(pending), 64 * 1024):
+            chunk = bytes(pending[offset : offset + 64 * 1024])
+            require_headroom(
+                measure_capacity(archive, probe_directory=probe_directory),
+                len(chunk),
+                reserve_bytes=min_free_bytes,
+            )
+            if target.write(chunk) != len(chunk):
+                raise OSError("Incomplete recovery preservation write")
+        pending.clear()
 
     try:
-        backend.transaction(snapshot)
+        fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        with os.fdopen(fd, "wb", buffering=0) as target:
+            # No store is open and this instance owns the database, so nothing
+            # changes between these reads. A single transaction would not last.
+            backend.check_owner()
+            pending.extend(b"{")
+            for index, name in enumerate(_MONGO_ARCHIVE):
+                pending.extend(b"," if index else b"")
+                pending.extend(json.dumps(name).encode() + b":[")
+                with closing(backend.db[name].find({}).batch_size(1000)) as rows:
+                    for row_index, row in enumerate(rows):
+                        pending.extend(b"," if row_index else b"")
+                        pending.extend(
+                            json_util.dumps(row, separators=(",", ":")).encode()
+                        )
+                        if len(pending) >= 64 * 1024:
+                            flush(target)
+                pending.extend(b"]")
+            pending.extend(b"}")
+            flush(target)
+            os.fsync(target.fileno())
+        backend.check_owner()
         os.replace(temporary, destination)
         _sync(archive)
     finally:
@@ -779,34 +824,82 @@ def _staged_nodes(snapshot, channel):
         yield from _database_nodes(rows)
 
 
-def _insert_rows(collection, rows, session):
-    """Bound each recovery write batch by document count and encoded bytes."""
-    batch, size = [], 0
-    iterator = iter(rows)
-    try:
-        for row in iterator:
-            encoded_bytes = len(BSON.encode(row))
-            if batch and (len(batch) >= 256 or size + encoded_bytes > 8 * 1024**2):
-                collection.insert_many(batch, session=session)
-                batch, size = [], 0
-            batch.append(row)
-            size += encoded_bytes
-        if batch:
-            collection.insert_many(batch, session=session)
-    finally:
-        close = getattr(iterator, "close", None)
-        if close is not None:
-            close()
+def _check_unchanged(backend, value, before, session):
+    """Refuse the switch if the live drive changed since it was prepared."""
+    if before is None:
+        current = {"kind": "missing"}
+    else:
+        current = {
+            "kind": "mongodb",
+            "drive_id": before.get("drive_id"),
+            "revision": before.get("revision"),
+            "channel": before.get("storage_channel_id"),
+            "digest": _digest(before),
+            "empty": _mongo_empty(backend, session),
+        }
+    if current != value["expected"]:
+        raise ActivationError(
+            "MongoDB metadata changed after recovery was prepared; nothing was "
+            "replaced."
+        )
+    saved = backend.db.settings.find_one({"_id": "telegram"}, session=session)
+    if (saved["revision"] if saved else 0) != value["settings_revision"]:
+        raise ActivationError(
+            "Connection settings changed after recovery was prepared; nothing "
+            "was replaced."
+        )
+    digest = (
+        hashlib.sha256(
+            ManagedDocument.model_validate(saved["document"]).private_bytes()
+        ).hexdigest()
+        if saved
+        else None
+    )
+    if digest != value["settings_sha256"]:
+        raise ActivationError("Connection settings changed; nothing was replaced.")
+
+
+def _restored_settings(settings, value, rows):
+    """Return the settings rows of the restored drive with working connections."""
+    from argon2 import PasswordHasher
+
+    credentials = value["candidate"]["credentials"]
+    desired = _document(credentials, value["settings_revision"] + 1)
+    result = {row["_id"]: row for row in rows}
+    result["telegram"] = {
+        "_id": "telegram",
+        "revision": desired.revision,
+        "document": json.loads(desired.private_bytes()),
+    }
+    for filename, policy in credentials["preferences"].items():
+        identity = filename.removesuffix(".json")
+        result[identity] = {"_id": identity, "document": policy}
+    document = dict(result.get("bootstrap", {}).get("document", {}))
+    document.update(
+        {
+            "STORAGE_CHANNEL": value["candidate"]["catalog"]["storage_channel_id"],
+            "SESSION_SECRET": credentials["session_secret"],
+            "API_ID": desired.api_id,
+            "API_HASH": desired.api_hash.get_secret_value(),
+            "BOT_TOKENS": ",".join(credentials["bot_tokens"]),
+            "STRING_SESSIONS": "",
+            "MAIN_BOT_TOKEN": None,  # nosec B105 - token reset
+            "ADMIN_PASSWORD_HASH": settings.admin_password_hash.get_secret_value()
+            if settings.admin_password_hash
+            else PasswordHasher().hash(settings.admin_password.get_secret_value()),
+        }
+    )
+    document.pop("ADMIN_PASSWORD", None)
+    result["bootstrap"] = {"_id": "bootstrap", "document": document}
+    return list(result.values())
 
 
 def _apply_mongo(settings, value, backend):
-    from argon2 import PasswordHasher
-
-    from tgdrive.transfers.task_history_index import HISTORY_INDEX
-
+    """Load the restored rows beside the live ones, then switch to them."""
+    current = backend.db.catalog.find_one({"_id": "catalog"})
+    if current and current.get("replica_activation_id") == value["id"]:
+        return
     candidate = value["candidate"]
-    desired = _document(candidate["credentials"], value["settings_revision"] + 1)
-    connection_document = json.loads(desired.private_bytes())
     staged = staged_source(settings, candidate["staged"])
 
     def rows(name):
@@ -819,66 +912,22 @@ def _apply_mongo(settings, value, backend):
                 else:
                     yield row
 
-    owner_hash = (
-        settings.admin_password_hash.get_secret_value()
-        if settings.admin_password_hash
-        else PasswordHasher().hash(settings.admin_password.get_secret_value())
+    begin_loading(backend, value["id"])
+    for name in ("jobs", "bot_folders", "shares"):
+        load_rows(backend, value["id"], name, rows(name))
+    load_rows(
+        backend,
+        value["id"],
+        "nodes",
+        _staged_nodes(staged, candidate["catalog"]["storage_channel_id"]),
     )
+    settings_rows = _restored_settings(settings, value, rows("settings"))
 
-    def replace(session):
+    def switch(session):
         backend.fence(session)
         before = backend.db.catalog.find_one({"_id": "catalog"}, session=session)
-        if before and before.get("replica_activation_id") == value["id"]:
-            return
-        # Read and compare inside the same fenced transaction as every replace.
-        if before is None:
-            current = {"kind": "missing"}
-        else:
-            current = {
-                "kind": "mongodb",
-                "drive_id": before.get("drive_id"),
-                "revision": before.get("revision"),
-                "channel": before.get("storage_channel_id"),
-                "digest": _digest(before),
-                "empty": _mongo_empty(backend, session),
-            }
-        if current != value["expected"]:
-            raise ActivationError(
-                "MongoDB metadata changed after recovery was prepared; nothing was "
-                "replaced."
-            )
-        current_settings = backend.db.settings.find_one(
-            {"_id": "telegram"}, session=session
-        )
-        if (current_settings["revision"] if current_settings else 0) != value[
-            "settings_revision"
-        ]:
-            raise ActivationError(
-                "Connection settings changed after recovery was prepared; nothing "
-                "was replaced."
-            )
-        settings_digest = (
-            hashlib.sha256(
-                ManagedDocument.model_validate(
-                    current_settings["document"]
-                ).private_bytes()
-            ).hexdigest()
-            if current_settings
-            else None
-        )
-        if settings_digest != value["settings_sha256"]:
-            raise ActivationError("Connection settings changed; nothing was replaced.")
-        for name in ("settings", "sessions", "identities"):
-            backend.db[name].delete_many({}, session=session)
-        _insert_rows(backend.db.settings, rows("settings"), session)
-        for name in (*_MONGO_DOMAIN, "jobs", "receipts", "bot_folders", "backups"):
-            backend.db[name].delete_many({}, session=session)
-        backend.db.runtime.delete_one({"_id": HISTORY_INDEX}, session=session)
-        for name in ("jobs", "bot_folders"):
-            _insert_rows(backend.db[name], rows(name), session)
-        nodes = _staged_nodes(staged, candidate["catalog"]["storage_channel_id"])
-        _insert_rows(backend.db.nodes, nodes, session)
-        _insert_rows(backend.db.shares, rows("shares"), session)
+        # Read and compare in the same fenced transaction that hides the old drive.
+        _check_unchanged(backend, value, before, session)
         metadata = {
             "_id": "catalog",
             "schema_version": SCHEMA_VERSION,
@@ -890,51 +939,10 @@ def _apply_mongo(settings, value, backend):
             "replica_activation_id": value["id"],
             **staged.counters,
         }
-        backend.db.catalog.replace_one(
-            {"_id": "catalog"}, metadata, upsert=True, session=session
-        )
-        backend.db.settings.replace_one(
-            {"_id": "telegram"},
-            {
-                "_id": "telegram",
-                "revision": desired.revision,
-                "document": connection_document,
-            },
-            upsert=True,
-            session=session,
-        )
-        for filename, policy in candidate["credentials"]["preferences"].items():
-            identity = filename.removesuffix(".json")
-            backend.db.settings.replace_one(
-                {"_id": identity},
-                {"_id": identity, "document": policy},
-                upsert=True,
-                session=session,
-            )
-        bootstrap = backend.db.settings.find_one({"_id": "bootstrap"}, session=session)
-        if bootstrap is None:
-            bootstrap = {"_id": "bootstrap", "document": {}}
-        bootstrap["document"].update(
-            {
-                "STORAGE_CHANNEL": metadata["storage_channel_id"],
-                "SESSION_SECRET": candidate["credentials"]["session_secret"],
-                "API_ID": desired.api_id,
-                "API_HASH": desired.api_hash.get_secret_value(),
-                "BOT_TOKENS": ",".join(candidate["credentials"]["bot_tokens"]),
-                "STRING_SESSIONS": "",
-                "MAIN_BOT_TOKEN": None,  # nosec B105 - token reset
-                "ADMIN_PASSWORD_HASH": owner_hash,
-            }
-        )
-        bootstrap["document"].pop("ADMIN_PASSWORD", None)
-        backend.db.settings.replace_one(
-            {"_id": "bootstrap"}, bootstrap, upsert=True, session=session
-        )
+        begin_switch(backend, value["id"], settings_rows, metadata, session)
 
-    backend.transaction(replace)
-    with backend._settings_lock:
-        backend._settings_cached = False
-        backend._settings_document = None
+    backend.transaction(switch)
+    finish_switch(backend)
 
 
 def _check_connections(settings, value):
@@ -948,36 +956,115 @@ def _check_connections(settings, value):
         )
 
 
-def apply_activation(settings, mongo_backend=None):
-    """Apply once under startup ownership; any interrupted step is safe to replay."""
-    value = load_manifest(settings)
-    if value is None or value["phase"] == "applied":
-        return False
-    if mongo_backend is None:
-        raise ActivationError(
-            "The configured recovery database is unavailable; no fallback was "
-            "attempted."
-        )
+def _apply_phases(settings, value, backend):
     if value["phase"] in {"prepared", "preserved"}:
         _check_connections(settings, value)
-        if _source(settings, mongo_backend) != value["expected"]:
+        if _source(settings, backend) != value["expected"]:
             raise ActivationError(
                 "Local metadata changed after recovery was prepared; nothing was "
                 "replaced."
             )
         if value["phase"] == "prepared":
-            _preserve(settings, value, mongo_backend)
+            _preserve(settings, value, backend)
             value["phase"] = "preserved"
             _write(settings, value)
         # This durable boundary authorizes replay after an interrupted MongoDB
-        # transaction, with the previous state preserved above.
+        # step, with the previous state preserved above.
         value["phase"] = "installing"
         _write(settings, value)
     if value["phase"] == "installing":
-        _apply_mongo(settings, value, mongo_backend)
+        _apply_mongo(settings, value, backend)
         value["phase"] = "applied"
         _write(settings, value)
-    return True
+
+
+def apply_activation(settings, mongo_backend=None):
+    """Apply once under startup ownership; any interrupted step is safe to replay."""
+    value = load_manifest(settings)
+    # A switch that has begun needs nothing from DATA_DIR, which may be gone.
+    finished = mongo_backend is not None and finish_switch(mongo_backend)
+    if value is None or value["phase"] == "applied":
+        if mongo_backend is not None and pending_restore(mongo_backend):
+            discard_loading(mongo_backend)
+        return finished
+    if mongo_backend is None:
+        raise ActivationError(
+            "The configured recovery database is unavailable; no fallback was "
+            "attempted."
+        )
+    for attempt in range(1, APPLY_ATTEMPTS + 1):
+        try:
+            _apply_phases(settings, value, mongo_backend)
+            return True
+        except (DatabaseUnavailable, PyMongoError) as error:
+            # Another instance that took over must not be disturbed.
+            mongo_backend.check_owner()
+            logger.warning(
+                "The restore could not continue (%s), attempt %s of %s",
+                type(error).__name__,
+                attempt,
+                APPLY_ATTEMPTS,
+            )
+            if attempt < APPLY_ATTEMPTS:
+                time.sleep(2**attempt)
+    raise ActivationError(
+        "MongoDB could not finish the restore. Nothing is lost, and the next start "
+        "continues where it stopped. Check the MongoDB connection and its free "
+        "space, then restart TGDrive."
+    )
+
+
+def _restored_channel_path(settings):
+    return settings.resolved_data_dir / RESTORED_CHANNEL
+
+
+def _read_restored_channel(settings):
+    """Return which channel replaced which one, or ``None``."""
+    try:
+        with private_reader(_restored_channel_path(settings)) as source:
+            value = json.loads(source.read())
+        channel, replaced = value["storage_channel"], value["replaces"]
+        if type(channel) is not int or type(replaced) not in {int, type(None)}:
+            raise ValueError
+        return channel, replaced
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        logger.warning(
+            "%s cannot be read (%s) and is ignored",
+            RESTORED_CHANNEL,
+            type(error).__name__,
+        )
+        return None
+
+
+def retire_activation(settings, replaces=None):
+    """Remove the private files of a restore that is applied and open.
+
+    MongoDB holds everything now. The record keeps credentials and its index is
+    an unencrypted catalog. Only the new channel stays saved, for as long as the
+    environment still names ``replaces``, the channel from before the restore.
+    """
+    value = load_manifest(settings)
+    if value is None or value["phase"] != "applied":
+        return
+    channel = value["candidate"]["catalog"]["storage_channel_id"]
+    earlier = _read_restored_channel(settings)
+    if earlier and earlier[0] == replaces:
+        replaces = earlier[1]
+    if channel == replaces:
+        _restored_channel_path(settings).unlink(missing_ok=True)
+    else:
+        atomic_private(
+            _restored_channel_path(settings),
+            json.dumps({"storage_channel": channel, "replaces": replaces}).encode(),
+        )
+    archived = _archive_dir(settings.resolved_data_dir, value["id"]) / MANIFEST
+    archived.unlink(missing_ok=True)
+    _manifest_path(settings).unlink()
+    _sync(settings.resolved_data_dir)
+    with suppress(OSError, ValueError, SettingsProblem):
+        staged_source(settings, value["candidate"]["staged"]).path.unlink()
 
 
 _staged_source = staged_source
