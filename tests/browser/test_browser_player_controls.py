@@ -11,6 +11,7 @@ import subprocess
 from pathlib import Path
 from statistics import median
 from typing import Any
+from urllib.parse import urlencode, urlsplit
 
 import pytest
 
@@ -152,6 +153,45 @@ def test_playback_diagnostics_copy_or_select_without_file_identity(
     assert opening and float(opening[1]) > 0
     assert "multitrack.mkv" not in report and server.url not in report
     assert "auth=" not in report and "path=" not in report
+
+
+def test_playback_report_from_a_share_link_leaves_out_private_details(
+    server: Server, desktop: tuple[Any, Any], browser: Any
+) -> None:
+    _, owner = desktop
+    login(owner, server.url)
+    folder = server.control()["seed"]["preview_folder"]
+    share = owner.request.post(server.url + "/api/v1/shares", data={"path": folder})
+    assert share.ok, share.text()
+    auth = share.json()["auth"]
+    folder_id = folder.rsplit("/", 1)[-1]
+    with browser.new_context() as guest:
+        page = guest.new_page()
+        page.goto(
+            server.url + "/?" + urlencode({"path": "/share_" + folder_id, "auth": auth})
+        )
+        page.get_by_role("button", name="multitrack.mkv", exact=True).dblclick()
+        page.wait_for_function("()=>document.querySelector('movi-player')?.duration>4")
+        player = page.locator("movi-player")
+        # The report also carries the last failure, so make the player report one.
+        player.evaluate("el => el.dispatchEvent(new Event('error'))")
+        expect(page.get_by_role("alert")).to_contain_text("The video could not play")
+        page.get_by_role("button", name="Playback Diagnostics", exact=True).click()
+        dialog = page.get_by_role("dialog", name="Playback Diagnostics", exact=True)
+        report = dialog.get_by_role(
+            "textbox", name="Playback Diagnostics"
+        ).input_value()
+        assert "Player message: The video could not play" in report
+        for private in (
+            "multitrack",
+            server.url,
+            urlsplit(server.url).netloc,
+            auth,
+            folder_id,
+            "auth=",
+            "path=",
+        ):
+            assert private not in report
 
 
 @pytest.mark.parametrize("action", ["continue", "retry"])

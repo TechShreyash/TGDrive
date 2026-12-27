@@ -471,11 +471,13 @@ def test_actual_unavailable_wmv_codec_stays_in_custom_player_with_original_downl
     expect(dialog.get_by_role("alert")).to_contain_text(
         "codec is unsupported on this device", timeout=30000
     )
-    expect(dialog.get_by_role("button", name="Try again", exact=True)).to_be_visible()
+    # Another try cannot add a codec, so the notice offers the original.
+    notice = dialog.locator(".advanced-state")
+    expect(notice.get_by_role("button", name="Try again", exact=True)).to_have_count(0)
     assert dialog.evaluate("element => element.matches(':modal')")
     expect(dialog.locator(".preview-surface > video")).to_have_count(0)
     with page.expect_download() as result:
-        dialog.get_by_role("link", name="Download Original", exact=True).click()
+        notice.get_by_role("link", name="Download Original", exact=True).click()
     assert (
         hashlib.sha256(Path(result.value.path()).read_bytes()).digest()
         == hashlib.sha256(
