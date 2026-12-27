@@ -988,13 +988,15 @@ class TransferManager:
                 ),
             )
         elif context.get("kind") == "remote":
+            from tgdrive.transfers.remote_pipeline import chosen_name
+
             self.registry.spawn(
                 record.id,
                 lambda item: self._remote_pipeline(
                     item,
                     url=context["url"],
                     destination=context["destination"],
-                    filename=context.get("name"),
+                    filename=chosen_name(context),
                 ),
             )
         else:

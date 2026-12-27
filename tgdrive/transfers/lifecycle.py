@@ -29,6 +29,7 @@ _COMMON_DEFAULT_SKIP_FALSE = frozenset(
         "torrent_downloaded",
         "source_stalled",
         "single_threaded",
+        "name_from_source",
         "bot_copy_deleted",
         "deletion_cleanup_started",
     }
@@ -121,6 +122,8 @@ class UrlImport(_LifecycleBase):
     source_kind: str | None = "remote"
     url: str | None = None
     single_threaded: bool = False
+    # The owner chose no name, so a retry asks the source again.
+    name_from_source: bool = False
     download_mode: str | None = None
     source_attempt: int | None = None
     source_retry_at: float | None = None

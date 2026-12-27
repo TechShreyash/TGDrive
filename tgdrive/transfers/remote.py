@@ -127,6 +127,8 @@ class RemoteDestinationExists(RemoteError):
 
 
 type ProgressCallback = Callable[[int, int | None], Awaitable[None] | None]
+# Receives the name under which the file will be saved, before its first byte.
+type NameCallback = Callable[[str], None]
 # Next attempt, delay in seconds, failure, and how many received bytes stay staged.
 type RetryCallback = Callable[[int, float, Exception, int], Awaitable[None] | None]
 
@@ -323,7 +325,20 @@ def safe_filename(
 
     if not candidate:
         candidate = unquote(urlsplit(url).path.rsplit("/", 1)[-1])
-    candidate = unquote(candidate or "").replace("\\", "/").rsplit("/", 1)[-1]
+    return clean_filename(
+        unquote(candidate or ""), content_type, fallback=fallback, max_length=max_length
+    )
+
+
+def clean_filename(
+    name: str,
+    content_type: str | None = None,
+    *,
+    fallback: str = "download.bin",
+    max_length: int = 200,
+) -> str:
+    """Make a name safe on every platform. Its text is used as it is, not decoded."""
+    candidate = name.replace("\\", "/").rsplit("/", 1)[-1]
     candidate = _UNSAFE_FILENAME_CHARS.sub("_", candidate).strip().rstrip(". ")
 
     if candidate in ("", ".", ".."):
@@ -493,6 +508,7 @@ class RemoteClient:
         retry: RetryCallback | None = None,
         retry_not_before: float = 0,
         check_capacity: Callable[[int], Awaitable[None]] | None = None,
+        named: NameCallback | None = None,
     ) -> DownloadResult:
         """Retry temporary source failures within one shared operation budget.
 
@@ -532,6 +548,7 @@ class RemoteClient:
                                     max_bytes=self.max_bytes
                                     if max_bytes is None
                                     else max_bytes,
+                                    named=named,
                                 )
                             finally:
                                 self._download_ticket.reset(token)
@@ -647,6 +664,7 @@ class RemoteClient:
         cancel_event: asyncio.Event | None,
         progress: ProgressCallback | None,
         max_bytes: int,
+        named: NameCallback | None = None,
     ) -> DownloadResult:
         from tgdrive.transfers.remote_ranges import download_ranges
 
@@ -663,6 +681,7 @@ class RemoteClient:
                     cancel_event=cancel_event,
                     progress=progress,
                     max_bytes=max_bytes,
+                    named=named,
                 )
             else:
                 await self._report_progress(progress, partial.written, partial.size)
@@ -738,6 +757,7 @@ class RemoteClient:
         cancel_event: asyncio.Event | None,
         progress: ProgressCallback | None,
         max_bytes: int,
+        named: NameCallback | None = None,
     ) -> tuple[Any, Any, PartialFile]:
         """Start a full response, its readable body and its empty staged file."""
         from tgdrive.transfers.remote_encoding import GzipBody
@@ -761,8 +781,10 @@ class RemoteClient:
             name = (
                 self._source_name(headers, url, final_url)
                 if filename is None
-                else safe_filename(None, filename, content_type)
+                else clean_filename(filename, content_type)
             )
+            if named is not None:
+                named(name)
             size = self._declared_size(response.status, headers)
             # A labelled encoding makes it unclear which bytes a range counts.
             labelled = self._header(headers, "Content-Encoding") or "identity"

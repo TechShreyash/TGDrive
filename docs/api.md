@@ -691,6 +691,10 @@ All routes are **Owner** `POST`.
 | `/api/cancelUpload` | `id` or `client_request_id`, not both | Compatibility adapter for `/api/v1/transfers/cancel` |
 | `/api/upload` | Multipart `file`, `path`, optional `client_request_id` | One-shot upload without resume |
 
+Without a `filename`, the job's `name` starts as the last part of the link. It
+changes to the real name as soon as the source answers, before the first byte,
+and stays after a failure or a cancellation.
+
 Source, size and storage checks run inside the job, so they show as job errors,
 not HTTP errors. Reusing a `client_request_id` with different values returns
 `409`. That ID mapping lives in memory and is lost on restart; keep the job ID.

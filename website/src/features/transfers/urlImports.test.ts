@@ -167,3 +167,44 @@ it("shows a source retry countdown and its bounded attempt count", () => {
     );
     expect(state.phase).not.toContain("Telegram");
 });
+
+it("shows the name that the source gives, also after a cancellation", async () => {
+    const manager = new TransferManager({
+        api: createTestTransferApi({
+            remote: async () => ({
+                id: job.id,
+                data: { ...job, name: "download", updated_at: 1 },
+            }),
+        }),
+    });
+    manager.startRemote(
+        "https://files.example/download?id=7",
+        "/",
+        false,
+        requestId,
+    );
+    await vi.waitFor(() => expect(manager.snapshot()[0]?.jobId).toBe(job.id));
+    manager.observeHistoryJobs([
+        {
+            ...job,
+            name: "Real name.mkv",
+            status: "cancelled",
+            phase: "cancelled",
+            updated_at: 2,
+        },
+    ]);
+    expect(manager.snapshot()[0]).toMatchObject({
+        name: "Real name.mkv",
+        batchName: "Real name.mkv",
+        state: "cancelled",
+    });
+});
+
+it("keeps its own name while the server has none", () => {
+    expect(fromJob({ ...job, name: "Transfer" }, "remote")).not.toHaveProperty(
+        "name",
+    );
+    expect(
+        fromJob({ ...job, status: "error", phase: "failed" }, "remote").phase,
+    ).toBe("URL import failed");
+});

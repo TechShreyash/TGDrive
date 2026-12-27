@@ -913,7 +913,9 @@ export function fromJob(job: Job, previousKind?: string): Partial<Transfer> {
                   ? "Backup Needs Attention. Retry to secure this file"
                   : job.kind === "torrent"
                     ? "Torrent import failed"
-                    : "Upload failed"
+                    : job.kind === "remote"
+                      ? "URL import failed"
+                      : "Upload failed"
             : state === "cancelled"
               ? job.replaced_by
                   ? "Interrupted by a restart. Sent again as a new upload."
@@ -1084,6 +1086,12 @@ export function fromJob(job: Job, previousKind?: string): Partial<Transfer> {
                   ...(job.name ? { name: job.name, batchName: job.name } : {}),
                   ...(job.destination ? { destination: job.destination } : {}),
               }
+            : {}),
+        // The source can name the file only after the download has started.
+        ...((job.kind === "remote" || previousKind === "remote") &&
+        job.name &&
+        job.name !== "Transfer"
+            ? { name: job.name, batchName: job.name }
             : {}),
         ...(job.folder_upload
             ? {
