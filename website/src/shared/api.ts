@@ -432,18 +432,21 @@ export const api = {
         sessionGeneration++;
         return result;
     },
-    nodes: (query: NodeQuery, signal?: AbortSignal) =>
+    /** `quiet` requests run ahead of need, so a refusal must not sign out. */
+    nodes: (query: NodeQuery, signal?: AbortSignal, quiet = false) =>
         request<NodePage>("/api/v1/nodes?" + nodeParams(query), undefined, {
             signal,
+            notifySessionExpiry: !quiet,
         }),
     recent: (
         query: { type?: NodeType; cursor?: string; limit: 25 | 50 | 100 },
         signal?: AbortSignal,
+        quiet = false,
     ) =>
         request<Pick<NodePage, "items" | "next_cursor">>(
             "/api/v1/recent?" + nodeParams(query),
             undefined,
-            { signal },
+            { signal, notifySessionExpiry: !quiet },
         ),
     sharedNodes: (query: NodeQuery, auth: string, signal?: AbortSignal) => {
         if (!auth)

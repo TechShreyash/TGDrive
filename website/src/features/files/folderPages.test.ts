@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import {
     applyPage,
-    emptyFolderPages,
+    firstRows,
     folderComplete,
     loadPrefix,
+    nextRequest,
     pageRequest,
     reconcilePages,
     removeRows,
@@ -49,7 +50,7 @@ const folderRecord = {
 describe("cursor-paged folder cache", () => {
     it("loads 200 rows first, then continues the cursor and jumps by offset", async () => {
         const fetch = server(1000);
-        let state = await loadPrefix(emptyFolderPages, fetch);
+        let state = await loadPrefix(fetch);
         expect(fetch).toHaveBeenCalledWith({ offset: 0, limit: 200 });
         expect([state.loaded, state.total, state.cursor]).toEqual([
             200,
@@ -79,7 +80,7 @@ describe("cursor-paged folder cache", () => {
 
     it("places an around page at its absolute index", async () => {
         const fetch = server(1000);
-        const state = await loadPrefix(emptyFolderPages, fetch);
+        const state = await loadPrefix(fetch);
         const request = { around: "id-456", limit: 1 };
         const next = applyPage(state, request, await fetch(request));
         expect(next.rows[456]?.id).toBe("id-456");
@@ -88,7 +89,7 @@ describe("cursor-paged folder cache", () => {
 
     it("ignores a cursor page that a refresh made stale", async () => {
         const fetch = server(1000);
-        const state = await loadPrefix(emptyFolderPages, fetch);
+        const state = await loadPrefix(fetch);
         const page = await fetch({ cursor: "200", limit: 500 });
         expect(
             applyPage(
@@ -99,44 +100,44 @@ describe("cursor-paged folder cache", () => {
         ).toBe(200);
     });
 
-    it("refreshes the loaded prefix in 500-item cursor steps and keeps unchanged rows", async () => {
-        const fetch = server(1300);
-        let state = await loadPrefix(emptyFolderPages, fetch);
-        state = applyPage(
-            state,
-            { cursor: "200", limit: 500 },
-            await fetch({ cursor: "200", limit: 500 }),
-        );
-        state = applyPage(
-            state,
-            { cursor: "700", limit: 500 },
-            await fetch({ cursor: "700", limit: 500 }),
-        );
-        expect(state.loaded).toBe(1200);
-        fetch.mockClear();
+    it("asks for a nearby page with the first rows, and only for the first rows of a far one", () => {
+        expect(firstRows(0)).toBe(200);
+        expect(firstRows(1)).toBe(200);
+        expect(firstRows(3)).toBe(400);
+        expect(firstRows(4)).toBe(500);
+        expect(firstRows(5)).toBe(200);
+    });
+
+    it("keeps unchanged rows when a refresh returns the same items", async () => {
+        const state = await loadPrefix(server(1300));
         const renamed = server(1300, (index) =>
             index === 5 ? "renamed" : "file-" + index,
         );
-        const fresh = await loadPrefix(state, renamed);
-        expect(renamed.mock.calls.map(([request]) => request)).toEqual([
-            { offset: 0, limit: 500 },
-            { cursor: "500", limit: 500 },
-            { cursor: "1000", limit: 200 },
-        ]);
-        const merged = reconcilePages(state, fresh);
-        expect(merged.loaded).toBe(1200);
+        const merged = reconcilePages(state, await loadPrefix(renamed));
+        expect(merged.loaded).toBe(200);
         expect(merged.rows[4]).toBe(state.rows[4]);
         expect(merged.rows[5]).not.toBe(state.rows[5]);
         expect(merged.rows[5]?.name).toBe("renamed");
         expect(merged.folder).toBe(state.folder);
-        expect(reconcilePages(merged, await loadPrefix(merged, renamed))).toBe(
-            merged,
-        );
+        expect(reconcilePages(merged, await loadPrefix(renamed))).toBe(merged);
+    });
+
+    it("continues a long prefix in steps of at most 500 rows", async () => {
+        const fetch = server(1300);
+        const state = await loadPrefix(fetch, 1200);
+        expect(fetch.mock.calls.map(([request]) => request)).toEqual([
+            { offset: 0, limit: 500 },
+            { cursor: "500", limit: 500 },
+            { cursor: "1000", limit: 200 },
+        ]);
+        expect(state.loaded).toBe(1200);
+        expect(nextRequest(state)).toEqual({ cursor: "1200", limit: 500 });
+        expect(nextRequest(await loadPrefix(server(3)))).toBeNull();
     });
 
     it("marks a small folder complete and drops deleted rows", async () => {
         const fetch = server(3);
-        const state = await loadPrefix(emptyFolderPages, fetch);
+        const state = await loadPrefix(fetch);
         expect(fetch).toHaveBeenCalledTimes(1);
         expect(folderComplete(state)).toBe(true);
         const next = removeRows(state, (row) => row.id === "id-1");
@@ -158,7 +159,7 @@ describe("cursor-only listings (Recent)", () => {
                 next_cursor: end < rows.length ? String(end) : null,
             };
         });
-        let state = await loadPrefix(emptyFolderPages, fetch, 100);
+        let state = await loadPrefix(fetch, 100);
         expect([state.loaded, state.total]).toEqual([100, 101]);
         expect(pageRequest(state, 0)).toBeNull();
         expect(fetch).toHaveBeenCalledOnce();
