@@ -634,12 +634,14 @@ export default function ChannelBackup({
                             {state.error?.code ===
                             "LEGACY_BACKUP_REQUIRES_UPGRADE" ? (
                                 <p>{state.error.action}</p>
-                            ) : state.error?.retry_at ? (
+                            ) : state.error?.code ===
+                              "REPLICA_NO_BACKUP" ? null : state.error
+                                  ?.retry_at ? (
                                 <p>
-                                    Restart TGDrive after{" "}
-                                    {retryTime(state.error.retry_at)} to check
-                                    again. You can also inspect a saved recovery
-                                    file below.
+                                    TGDrive checks again at{" "}
+                                    {retryTime(state.error.retry_at)}. You can
+                                    leave this page open, or inspect a saved
+                                    recovery file below.
                                 </p>
                             ) : (
                                 <p>

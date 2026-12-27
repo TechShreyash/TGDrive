@@ -233,6 +233,7 @@ class Runtime:
         self.stop_process: Callable[[], None] | None = None
         self._connecting: asyncio.Task[bool] | None = None
         self._reconnector: asyncio.Task[None] | None = None
+        self._backup_search: asyncio.Task[None] | None = None
         self._channel_check_lock = asyncio.Lock()
         self._channel_verified_until = 0.0
         self._stored_messages = StoredMessageCheck()
@@ -806,11 +807,11 @@ class Runtime:
         return failures
 
     async def _cancel_background_starts(self) -> None:
-        for task in (self._reconnector, self._connecting):
+        for task in (self._reconnector, self._connecting, self._backup_search):
             if task is not None:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
-        self._reconnector = self._connecting = None
+        self._reconnector = self._connecting = self._backup_search = None
 
     async def _close_owned_logs_and_release(self) -> None:
         try:
@@ -863,27 +864,61 @@ class Runtime:
             found = True
         else:
             try:
-                found = await replica.discover_backup()
-                if not found and evidence.existing_drive:
-                    from tgdrive.settings.managed_settings import SettingsProblem
-
-                    raise SettingsProblem(
-                        "Saved Channel Backup state refers to an existing drive, "
-                        "but the storage channel has no pinned backup.",
-                        code="REPLICA_CHECKPOINT_MISSING",
-                        status=409,
-                    )
+                found = await self._find_backup(evidence)
             except Exception as error:
                 if (task := asyncio.current_task()) is not None and task.cancelling():
                     raise
                 logger.warning("The Telegram backup check was inconclusive")
                 await _worker(replica._record_failure, error, startup_discovery=True)
                 self.backup_discovery_unconfirmed = True
+                self._backup_search = asyncio.create_task(
+                    self._repeat_backup_search(evidence), name="backup-search"
+                )
                 found = True
         if found:
             self.recovery_only = True
             replica.start()
         return found
+
+    async def _find_backup(self, evidence: StartupRecoveryEvidence) -> bool:
+        from tgdrive.settings.managed_settings import SettingsProblem
+
+        found = await self.replica.discover_backup()
+        if not found and evidence.existing_drive:
+            raise SettingsProblem(
+                "Saved Channel Backup state refers to an existing drive, "
+                "but the storage channel has no pinned backup.",
+                code="REPLICA_CHECKPOINT_MISSING",
+                status=409,
+            )
+        return found
+
+    async def _repeat_backup_search(self, evidence: StartupRecoveryEvidence) -> None:
+        """Look again after a Telegram pause or an outage, without a restart."""
+        from tgdrive.settings.managed_settings import SettingsProblem
+
+        replica = self.replica
+        while (pause := await _worker(replica.backup_search_pause)) is not None:
+            await asyncio.sleep(pause)
+            async with replica._operation:
+                # The owner may have opened a saved backup in the meantime.
+                if await _worker(replica.backup_search_pause) is None:
+                    return
+                try:
+                    if await self._find_backup(evidence):
+                        self.backup_discovery_unconfirmed = False
+                        return
+                    # Opening a new drive is a decision of a complete startup.
+                    raise SettingsProblem(
+                        "The storage channel has no backup. Restart TGDrive to "
+                        "start with a new, empty drive.",
+                        code="REPLICA_NO_BACKUP",
+                        status=409,
+                    )
+                except Exception as error:
+                    await _worker(
+                        replica._record_failure, error, startup_discovery=True
+                    )
 
     def _prepare_runtime_directories(self) -> None:
         cache_dir = self.settings.resolved_cache_dir

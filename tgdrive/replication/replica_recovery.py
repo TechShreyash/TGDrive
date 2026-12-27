@@ -61,8 +61,8 @@ def _check_summary(missing) -> str:
     summary = (
         "Every file was found in Telegram."
         if missing["complete"]
-        else f"The first {missing['checked']} stored documents were checked. The "
-        "rest is checked in the background after the restore."
+        else f"{missing['checked']} stored documents were checked. The rest is "
+        "checked in the background after the restore."
     )
     if missing["count"]:
         names = ", ".join(row["name"] for row in missing["files"][:5])
@@ -513,7 +513,7 @@ class ReplicaRecovery:
 
         Returns True when a candidate was saved for one-click restore and False
         only after a usable storage channel expressly reports no pin.
-        An incomplete or unrecognized check raises.
+        An incomplete or unrecognized check raises; the caller records it.
         """
         from tgdrive.replication.replica_transport import ReplicaTransportError
 
@@ -552,8 +552,6 @@ class ReplicaRecovery:
                 return await self.save_discovery(bundle, channel, token, key)
             except ReplicaTransportError as error:
                 if error.retry_after:
-                    await worker(replica._record_failure, error, startup_discovery=True)
-                    await worker(self.check_recovery_wait)
                     raise
                 if pinned is not None:
                     pin_error = error
@@ -568,7 +566,7 @@ class ReplicaRecovery:
                 "No storage bot is configured to verify the Telegram backup pin.",
                 "REPLICA_ACCESS",
             )
-        raise (await worker(replica._record_failure, last, startup_discovery=True))
+        raise last
 
     async def save_discovery(self, bundle, channel, token, key) -> bool:
         replica = self._replica
@@ -1013,8 +1011,11 @@ class ReplicaRecovery:
         """List files whose documents are gone; they never stop a restore.
 
         Progress is saved, so a pause or restart continues where it stopped.
+        When Telegram asks for a pause, the background check does the rest.
         Returns ``None`` when the owner paused.
         """
+        from tgdrive.replication.replica_transport import ReplicaTransportError
+
         replica = self._replica
         worker = replica._run_worker
         source = candidate["catalog"]["storage_channel_id"]
@@ -1023,6 +1024,7 @@ class ReplicaRecovery:
         if any(saved.get(name) != value for name, value in identity.items()):
             saved = {}
         missing, files = MissingFiles(saved.get("missing")), saved.get("files", 0)
+        checked_to = saved.get("sequence", 0)
         total = {"total_files": staged.file_count, "total_bytes": staged.total_bytes}
         await worker(replica.update, done_files=files, **total)
         reported = time.monotonic()
@@ -1030,28 +1032,33 @@ class ReplicaRecovery:
         async def check(group):
             return await transport.unusable_documents(source, group)
 
-        pages = replica._staged_store().documents(
-            staged, source, saved.get("sequence", 0)
-        )
+        async def save():
+            await worker(replica.update, done_files=files, **total)
+            await worker(
+                replica.journal.set,
+                "restore_check",
+                identity
+                | {"sequence": checked_to, "files": files, "missing": missing.value()},
+            )
+
+        pages = replica._staged_store().documents(staged, source, checked_to)
         async for sequence, found, documents in pages:
             if await replica._stopped(recovery=True):
                 return None
             if missing.checked >= RESTORE_CHECK_DOCUMENTS:
                 return missing.value() | {"complete": False}
-            missing.add(documents, await lost_documents(check, documents))
-            files += found
+            try:
+                lost = await lost_documents(check, documents)
+            except ReplicaTransportError as error:
+                await save()
+                if error.code != "REPLICA_FLOOD_WAIT":
+                    raise
+                # This only lists files, so a pause must not hold up the restore.
+                return missing.value() | {"complete": False}
+            missing.add(documents, lost)
+            files, checked_to = files + found, sequence
             if time.monotonic() - reported >= PROGRESS_SECONDS:
-                await worker(replica.update, done_files=files, **total)
-                await worker(
-                    replica.journal.set,
-                    "restore_check",
-                    identity
-                    | {
-                        "sequence": sequence,
-                        "files": files,
-                        "missing": missing.value(),
-                    },
-                )
+                await save()
                 reported = time.monotonic()
         await worker(replica.update, done_files=files, **total)
         return missing.value() | {"complete": True}
