@@ -764,7 +764,13 @@ class RemoteClient:
                 else safe_filename(None, filename, content_type)
             )
             size = self._declared_size(response.status, headers)
-            version = SourceVersion.from_headers(headers) if source.ranges else None
+            # A labelled encoding makes it unclear which bytes a range counts.
+            labelled = self._header(headers, "Content-Encoding") or "identity"
+            version = (
+                SourceVersion.from_headers(headers)
+                if source.ranges and labelled.strip().lower() == "identity"
+                else None
+            )
             content = response.content
             if self._body_is_encoded(headers, name):
                 # The stated size counts the compressed bytes.
