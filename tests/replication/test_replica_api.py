@@ -19,6 +19,7 @@ from tgdrive.core.runtime import Runtime
 from tgdrive.core.security import SESSION_COOKIE
 from tgdrive.replication.replica import ChannelReplica
 from tgdrive.storage.mongo import DatabaseUnavailable
+from tgdrive.web import api_v1_system
 from tgdrive.web.app import create_app
 
 
@@ -938,6 +939,38 @@ def test_back_up_now_uses_one_independent_recovery_checkpoint(owner):
     assert response.status_code == 200
     replica._sync.assert_awaited_once_with(config, force_snapshot=True)
     runtime.backup.snapshot_now.assert_not_awaited()
+
+
+def test_owner_can_pause_during_a_long_requested_backup(owner, monkeypatch):
+    client, runtime, replica = owner
+    monkeypatch.setattr(api_v1_system, "BACKUP_REPLY_SECONDS", 0.01)
+    monkeypatch.setattr(replica, "start", lambda: None)
+    runtime.backup = SimpleNamespace(
+        ensure_revision=AsyncMock(),
+        protection_status=lambda _store: {"state": "protected"},
+    )
+    replica.journal.set(
+        "config", {"channel": -100222333444, "token": TOKEN, "enabled": True}
+    )
+
+    async def copy_until_paused(_config, *, force_snapshot=False):
+        for _ in range(1000):
+            if await replica._stopped():
+                return
+            await asyncio.sleep(0.01)
+
+    replica._sync = copy_until_paused
+    login(client)
+    assert client.post("/api/v1/backup", json={}).status_code == 202
+    response = client.post("/api/v1/replica/action", json={"action": "pause"})
+    assert response.status_code == 200 and response.json()["phase"] == "paused"
+
+    async def ended():
+        await asyncio.wait({runtime.backup.running}, timeout=10)
+        return runtime.backup.running.done()
+
+    assert client.portal.call(ended)
+    assert not replica._operation.locked()
 
 
 @pytest.mark.parametrize(

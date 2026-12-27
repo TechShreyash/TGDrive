@@ -215,6 +215,8 @@ class MongoProtection:
         self._send_failures: dict[str, int] = {}
         self._requested = False
         self._check: asyncio.Task | None = None
+        # A backup that the owner asked for and that may outlast the request.
+        self.running: asyncio.Task[None] | None = None
         self.recovery_required = False
         self.recovery_error = None
 
@@ -1062,10 +1064,11 @@ class MongoProtection:
 
     async def stop(self, store):
         self._stop.set()
-        if self._check:
-            self._check.cancel()
-            await asyncio.gather(self._check, return_exceptions=True)
-            self._check = None
+        for task in (self._check, self.running):
+            if task:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        self._check = self.running = None
         if self._task:
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)
