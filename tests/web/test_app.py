@@ -811,18 +811,11 @@ async def test_devices_share_owner_access_but_keep_independent_sessions(
                     for device in devices[:2]
                 )
             )
-            assert sorted(response.status_code for response in simultaneous_logins) == [
+            # The second device waits for the first check instead of failing.
+            assert [response.status_code for response in simultaneous_logins] == [
                 200,
-                429,
+                200,
             ]
-            for device, response in zip(devices, simultaneous_logins, strict=False):
-                if response.status_code == 429:
-                    assert response.headers["retry-after"] == "1"
-                    assert response.json()["detail"] == "Login busy; retry shortly"
-                    assert response.json()["code"] == "LOGIN_BUSY"
-                    assert (
-                        await device.post("/api/checkPassword", json=password)
-                    ).status_code == 200
 
             original_tokens = [
                 device.cookies.get(SESSION_COOKIE) for device in devices[:2]
@@ -1126,6 +1119,7 @@ def test_password_hashing_does_not_stall_health_or_spawn_unbounded_work(
         return True
 
     monkeypatch.setattr(app_module, "verify_password", slow_password_check)
+    monkeypatch.setattr(app_module, "LOGIN_WAIT_SECONDS", 0.05)
     with ThreadPoolExecutor(max_workers=1) as workers:
         first = workers.submit(client.post, "/api/checkPassword", json={"pass": "test"})
         try:
@@ -1135,9 +1129,44 @@ def test_password_hashing_does_not_stall_health_or_spawn_unbounded_work(
             assert busy.status_code == 429
             assert busy.headers["retry-after"] == "1"
             assert busy.json()["code"] == "LOGIN_BUSY"
+            assert busy.json()["detail"] == "Login busy; retry shortly"
         finally:
             release.set()
         assert first.result(timeout=5).status_code == 200
+
+
+async def test_waiting_guesses_from_one_visitor_still_stop_after_five_failures(
+    tmp_path, monkeypatch
+):
+    import httpx2
+
+    checked = []
+
+    def wrong_password(candidate, _expected):
+        checked.append(candidate)
+        return False
+
+    settings = make_settings(tmp_path)
+    runtime = FakeRuntime(new_store(tmp_path / "drive.json"))
+    register_test_backend(monkeypatch, settings, runtime.mongo)
+    monkeypatch.setattr(app_module, "verify_password", wrong_password)
+    app = create_app(settings, runtime=runtime)
+
+    async def attempt(address):
+        transport = httpx2.ASGITransport(app=app, client=(address, 1))
+        async with httpx2.AsyncClient(
+            transport=transport, base_url="https://testserver"
+        ) as client:
+            response = await client.post("/api/checkPassword", json={"pass": "guess"})
+            return response.status_code
+
+    # One IPv6 customer can use any address in their /64.
+    statuses = await asyncio.gather(
+        *(attempt(f"2001:db8:0:1::{index}") for index in range(1, 9))
+    )
+    assert sorted(statuses) == [401] * 5 + [429] * 3
+    assert len(checked) == 5
+    assert await attempt("2001:db8:0:2::1") == 401
 
 
 @pytest.mark.parametrize(

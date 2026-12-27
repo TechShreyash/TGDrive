@@ -292,7 +292,8 @@ removing the demo administrator password invalidates elevated sessions without
 invalidating ordinary sessions. Outside demo mode the extra password is ignored.
 
 Password verification stays limited to one concurrent check. A simultaneous
-login can receive `429` with code `LOGIN_BUSY`; the website retries that response
+login waits up to two seconds for its turn, then receives `429` with code
+`LOGIN_BUSY`; the website retries that response
 up to three total attempts, waiting 1–2 seconds between tries. Incorrect passwords,
 the five-failure throttle and network errors are not automatically retried.
 
@@ -424,7 +425,8 @@ rejected alongside private, loopback, link-local, multicast and reserved ranges.
 | `BIND_ADDRESS` | Compose interpolation only; defaults to 127.0.0.1 for the host binding. It is not a Settings field. |
 | `PORT` | Local Compose's host port defaults to 8000; the supplied container command always listens on internal port 8000. |
 | `FORWARDED_ALLOW_IPS` | Optional explicit Uvicorn proxy trust override. The container launcher defaults to loopback plus the private IPs resolved from `TGDRIVE_PROXY_HOSTS`; the hosted Compose file sets that hostname to `coolify-proxy`. Unset or `auto` enables discovery. |
-| `TGDRIVE_PROXY_HOSTS` | Deployment-owned, comma-separated internal proxy hostnames. Only their resolved private IPs are trusted. A DNS failure retains loopback trust and logs an actionable warning; it never enables wildcard trust. |
+| `TGDRIVE_PROXY_HOSTS` | Deployment-owned, comma-separated internal proxy hostnames. Only their resolved private IPs are trusted. TGDrive looks them up again every minute, and at once when the proxy appears under a new address. A DNS failure keeps the last known address and logs a warning; it never enables wildcard trust. |
+| `TGDRIVE_TRUST_CLOUDFLARE` | On by default. When the connection comes from one of Cloudflare's published addresses, `CF-Connecting-IP` names the visitor, so visitors do not share one login limit. The header is ignored from anyone else. Set `false` to turn this off. |
 | `TGDRIVE_AUTO_SECRETS` | Standard Compose sets true in the container environment. Generates a missing `SESSION_SECRET` once for a new drive in persistent DATA_DIR. It never generates `ENCRYPTION_KEY`; existing drives must reuse their original secrets. |
 | `DATA_BACKING_CAPACITY_DIR` | Optional absolute path to an existing empty directory on the verified backing filesystem for `DATA_DIR`; deployment-only, not restored from backups. |
 | `CACHE_BACKING_CAPACITY_DIR` | Equivalent backing probe for `CACHE_DIR`; configure separately for distinct backing filesystems. |
@@ -502,7 +504,7 @@ that prevent startup are explained in container logs. See
 - **Requests:** mutations check Origin/Fetch Metadata; private routes authenticate
   before body processing. JSON controls have [finite body limits](api.md#conventions-and-authentication)
   even for signed-in/demo visitors; receipt PATCH chunks are 8 MiB. Login allows
-  five failures per client IP in five minutes and bounds
+  five failures per client IP (per /64 network for IPv6) in five minutes and bounds
   expensive password verification to one concurrent check. The throttle resets
   after restart and does not stop distributed attempts. Add login rate limiting
   at a public deployment's trusted proxy; there are no per-share traffic quotas.

@@ -39,6 +39,7 @@ from tgdrive.core.security import (
     SESSION_COOKIE,
     LoginLimiter,
     SessionManager,
+    client_group,
     credential_session_key,
     demo_admin_session_key,
     verify_password,
@@ -101,6 +102,9 @@ from tgdrive.web.transfer_api import register_transfer_routes
 __all__ = ["RECENT_WRITE_SECONDS", "create_app", "require_admin"]
 
 logger = logging.getLogger(__name__)
+# How long, and how many at once, sign-ins wait for the one password check.
+LOGIN_WAIT_SECONDS = 2.0
+LOGIN_QUEUE = 8
 PROJECT_DIR = Path(__file__).resolve().parents[2]
 WEBSITE_DIR = PROJECT_DIR / "website"
 STATIC_DIR = (
@@ -268,6 +272,7 @@ def create_app(
     # Argon2 is deliberately expensive. Bound its memory/CPU use and keep it off
     # the HTTP event loop so a login does not stall streams and health checks.
     login_lock = asyncio.Lock()
+    login_queue = asyncio.Semaphore(LOGIN_QUEUE)
     opened_tracker = OpenedTracker()
 
     @asynccontextmanager
@@ -315,6 +320,7 @@ def create_app(
             await app_runtime.start()
             sampler = None
             try:
+                await owned_worker(sessions.reload)
                 await _app.state.thumbnail_rebuild.restore()
                 demo_store = app_runtime.store if settings.demo_mode else None
                 if demo_store is not None:
@@ -588,25 +594,37 @@ def create_app(
             ).recovery_only,
         }
 
+    def login_blocked(client_key: str) -> JSONResponse | None:
+        decision = limiter.check(client_key)
+        if decision.allowed:
+            return None
+        logger.warning(
+            "Owner login blocked after repeated failures; retry in %s s",
+            decision.retry_after,
+        )
+        return JSONResponse(
+            status_code=429,
+            headers={"Retry-After": str(decision.retry_after)},
+            content={
+                "status": "Too many login attempts",
+                "detail": "Too many login attempts",
+            },
+        )
+
     @app.post("/api/checkPassword")
     async def check_password(payload: LoginRequest, request: Request) -> JSONResponse:
-        client_key = request.client.host if request.client else "unknown"
-        decision = limiter.check(client_key)
-        if not decision.allowed:
-            logger.warning(
-                "Owner login blocked after repeated failures; retry in %s s",
-                decision.retry_after,
-            )
-            return JSONResponse(
-                status_code=429,
-                headers={"Retry-After": str(decision.retry_after)},
-                content={
-                    "status": "Too many login attempts",
-                    "detail": "Too many login attempts",
-                },
-            )
-        expected = password_hash
-        if login_lock.locked():
+        client_key = client_group(request.client.host if request.client else "unknown")
+        blocked = login_blocked(client_key)
+        if blocked is not None:
+            return blocked
+        try:
+            # People signing in at the same moment wait for each other; a flood of
+            # attempts is refused so it cannot build a long queue.
+            if login_queue.locked():
+                raise TimeoutError
+            async with login_queue, asyncio.timeout(LOGIN_WAIT_SECONDS):
+                await login_lock.acquire()
+        except TimeoutError:
             return JSONResponse(
                 status_code=429,
                 headers={"Retry-After": "1"},
@@ -616,16 +634,23 @@ def create_app(
                     "code": "LOGIN_BUSY",
                 },
             )
-        async with login_lock:
-            valid = await hash_thread(verify_password, payload.password, expected)
+        try:
+            # Earlier attempts from this visitor may have failed during the wait.
+            blocked = login_blocked(client_key)
+            if blocked is not None:
+                return blocked
+            valid = await hash_thread(verify_password, payload.password, password_hash)
             demo_admin = False
             if not valid and demo_password_hash is not None:
                 demo_admin = await hash_thread(
                     verify_password, payload.password, demo_password_hash
                 )
                 valid = demo_admin
+            if not valid:
+                limiter.failure(client_key)
+        finally:
+            login_lock.release()
         if not valid:
-            limiter.failure(client_key)
             # No address: proxies make it meaningless and it is personal data.
             logger.warning("Owner login failed: wrong password")
             return _json_error("Invalid password", 401)
