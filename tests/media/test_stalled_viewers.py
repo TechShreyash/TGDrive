@@ -94,6 +94,12 @@ async def test_a_waiting_viewer_takes_the_place_of_the_longest_stopped_one(
 
         monkeypatch.setattr(stream_pipeline, "HEAD_WAIT_SECONDS", 5)
         monkeypatch.setattr(stream_pipeline, "STALLED_SECONDS", 0.1)
+        # An active viewer would have freed a block within this time.
+        waiting = asyncio.create_task(scratch.acquire())
+        await asyncio.sleep(0.2)
+        assert not first.task.done() and not waiting.done()
+        waiting.cancel()
+        monkeypatch.setattr(stream_pipeline, "PATIENCE_SECONDS", 0.1)
         async with asyncio.timeout(4):
             body = await response_body(await stream(pool, CONTENTS))
         assert body == CONTENTS[0]

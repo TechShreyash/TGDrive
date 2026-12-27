@@ -45,8 +45,10 @@ if TYPE_CHECKING:
 
 BLOCK = MEDIA_BLOCK_BYTES
 HEAD_WAIT_SECONDS = 30
-# A viewer who reads nothing for this long may lose its place to a waiting one.
+# A viewer who reads nothing for this long may lose its place to one that has
+# waited longer than active viewers normally take to finish a block.
 STALLED_SECONDS = 60
+PATIENCE_SECONDS = 2
 
 
 class _AdaptiveReadAhead:
@@ -150,7 +152,7 @@ class _ScratchBudget:
         self.peak = max(self.peak, self.used)
         return True
 
-    def _end_stalled(self) -> float | None:
+    def _end_stalled(self, waiting_since: float) -> float | None:
         """End the longest-stalled response, or say how soon one may be ended."""
         stalled = min(
             (stream for stream in self._streams if stream.stalled_since is not None),
@@ -160,7 +162,11 @@ class _ScratchBudget:
         if stalled is None or stalled.stalled_since is None:
             return None
         remaining = (
-            stalled.stalled_since + STALLED_SECONDS - asyncio.get_running_loop().time()
+            max(
+                stalled.stalled_since + STALLED_SECONDS,
+                waiting_since + PATIENCE_SECONDS,
+            )
+            - asyncio.get_running_loop().time()
         )
         if remaining > 0:
             return remaining
@@ -176,6 +182,7 @@ class _ScratchBudget:
         )
         self.waiters += 1
         self.foreground_waiters += int(foreground)
+        waiting_since = asyncio.get_running_loop().time()
         try:
             while True:
                 self.changed.clear()
@@ -204,11 +211,11 @@ class _ScratchBudget:
                             if stream.reclaim_one():
                                 break
                         else:
-                            # Only stopped viewers are left. One of them may go
-                            # once it has read nothing for a while: players and
-                            # browsers resume from the missing byte.
+                            # Only blocks held by viewers are left. One who
+                            # stopped reading may go: players and browsers
+                            # resume from the missing byte.
                             if foreground:
-                                recheck_after = self._end_stalled()
+                                recheck_after = self._end_stalled(waiting_since)
                     if self.used < self.limit:
                         self._turns.admitted(self._head_groups[ticket][1])
                         self._last_group = self._head_groups[ticket][0]
