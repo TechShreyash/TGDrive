@@ -517,12 +517,18 @@ that prevent startup are explained in container logs. See
   restore preserves scope/expiry and revokes owner sessions. Previously delivered
   bytes cannot be withdrawn. Compatibility single-item mutations lack v1's public
   exposure confirmation; direct callers must check sharing themselves.
-- **Visitor search:** covers only the shared folder. Four searches can run at a
-  time across all links; others get `429` and can retry after a second.
+- **Visitor search:** covers only the shared folder and checks the link, its expiry
+  and its password each time. Four searches can run at a time across all links, two
+  of them for one visitor. A visitor is one IP address, or one /64 network for IPv6,
+  and can search 120 times a minute. More get `429` and `Retry-After`. TGDrive gives
+  up a search after 10 seconds. The owner's own search has no such limits.
 - **Search engines:** every response carries `X-Robots-Tag: noindex`, including
-  files, shared links and the public demo. Major search engines follow it. It does
-  not stop someone who has a link. TGDrive serves no `robots.txt`, because a
-  blocked crawler could not read the instruction. Keep the header at your proxy.
+  files, shared links, errors and the public demo. The pages repeat it in a `robots`
+  meta tag. Major search engines follow it. It does not stop someone who has a link,
+  and other crawlers may ignore it. TGDrive serves no `robots.txt`, because a
+  blocked crawler could not read the instruction. Keep the header at your proxy and
+  don't block crawlers there. Link previews in chat apps show a general TGDrive card
+  without the item's name.
 - **Browser:** local scripts/fonts/assets use CSP, nosniff, frame and referrer
   restrictions. Only successful `/embed` shell responses permit cross-origin
   framing (`frame-ancestors *`, no `X-Frame-Options`); other routes retain

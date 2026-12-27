@@ -1266,6 +1266,12 @@ A link with a password is always a Share Link. The kind only decides where the
 owner finds a link and which address TGDrive copies. Access checks don't look at
 it: scope, expiry, password and revocation work the same for both.
 
+A visitor's search first reads the link, the shared folder's location and every
+visible folder below it, one request per level. It then looks for matches only in
+those folders. Everything comes from one MongoDB snapshot, so a move or Trash that
+happens meanwhile can't mix two states. Matches elsewhere in the drive neither use
+up the 1,000-match limit nor change how many requests a search needs.
+
 Shares resolve stable item IDs and current scope, so explicit links survive
 moves/renames. Owner listings include expired links; access and exposure warnings
 use active shares only. Secret rotation prevents reconstructing existing URLs
