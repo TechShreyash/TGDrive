@@ -1081,3 +1081,42 @@ async def test_dispatched_upload_without_part_journal_preserves_staging(
         manager.registry.close()
         manager.store.close()
         await pool.stop()
+
+
+async def test_cancel_keeps_messages_that_a_restore_point_may_list(
+    tmp_path, monkeypatch
+):
+    telegram = Telegram()
+    pool = ClientPool([telegram])
+    await pool.start()
+    manager = manager_for(tmp_path, pool)
+    source = manager.cache_dir / "receipt.part"
+    source.write_bytes(b"bytes")
+    add_file = manager.store.add_file
+
+    def add_then_fail(*args, **kwargs):
+        add_file(*args, **kwargs)
+        raise RuntimeError("the answer was lost")
+
+    monkeypatch.setattr(manager.store, "add_file", add_then_fail)
+    job = await manager.enqueue_upload(source, "/", "one.bin", 5)
+    assert job.task is not None
+    await job.task
+    assert job.status is TransferStatus.ERROR
+    [identity] = manager.store.list_directory("/")
+    # A backup can list the file from here on. Then it is deleted for good, and the
+    # catalog's record of this upload expires.
+    manager.store.set_trashed("/" + identity, True)
+    deletion = await manager.start_deletion("/" + identity)
+    assert deletion.task is not None
+    await deletion.task
+    backend = manager.store._catalog_session.backend
+    backend.db.operations.delete_many({})
+    assert not manager.store.has_file_operation(job.id)
+
+    await manager.cancel_job(job.id)
+    await job.task
+    assert job.status is TransferStatus.CANCELLED
+    assert len(telegram.messages) == 1 and telegram.deleted == []
+    assert not source.exists()
+    await pool.stop()

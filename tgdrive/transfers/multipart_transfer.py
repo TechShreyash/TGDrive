@@ -909,7 +909,10 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
 
         async def finish_cancellation():
             nonlocal cleanup
-            await _cleanup_parts(manager, record, upload_effects(plan))
+            # The catalog, and a backup of it, may list these messages once adding
+            # the file was tried. Keep them; nothing could bring them back.
+            if not context.get("catalog_started"):
+                await _cleanup_parts(manager, record, upload_effects(plan))
             cleanup = True
             raise TransferCancelled("Transfer cancelled")
 
@@ -954,6 +957,7 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
         folder = context.get("destination_id")
         if folder is not None:
             destination = "/" if folder == ROOT_ID else "/" + folder
+        context["catalog_started"] = True
         try:
             # The operation row in this transaction proves that the file exists, so
             # a restart needs no separate marker in the job.
@@ -970,10 +974,13 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
                 **sidecar_fields,
             )
         except _DESTINATION_ERRORS:
+            if not await asyncio.to_thread(manager._metadata_committed, record):
+                context.pop("catalog_started")
             await manager._check_destination_or_cancel(record, destination)
             if record.cancel_event.is_set():
                 await finish_cancellation()
             raise
+        context.pop("catalog_started")
         context["metadata_committed"] = True
         context["catalog_revision"] = manager.store.revision
         cache_dir = preview_cache_dir(manager.settings.resolved_cache_dir)
