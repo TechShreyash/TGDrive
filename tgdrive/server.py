@@ -6,51 +6,133 @@ import ipaddress
 import logging
 import os
 import socket
+import sys
+from contextlib import suppress
+from typing import Any
 
 import uvicorn
 
 logger = logging.getLogger(__name__)
 # The listener is reachable within the container network; Compose controls ingress.
 _CONTAINER_BIND = "0.0.0.0"  # noqa: S104  # nosec B104
+# Longer than the 90 s for which reverse proxies commonly reuse a connection. A
+# server that closes first makes the proxy fail an upload chunk now and then.
+KEEP_ALIVE_SECONDS = 100
+# Open requests may finish for this long before the drive stops. Together with
+# closing the drive this stays below the 30 s that Docker hosts often allow.
+GRACEFUL_SHUTDOWN_SECONDS = 10
+
+
+class ProxyAddresses:
+    """Addresses whose forwarded headers are trusted, looked up on each call."""
+
+    def __init__(self) -> None:
+        explicit = os.environ.get("FORWARDED_ALLOW_IPS", "").strip()
+        self.fixed = explicit if explicit != "auto" else ""
+        self.hosts = [
+            host.strip()
+            for host in os.environ.get("TGDRIVE_PROXY_HOSTS", "").split(",")
+            if host.strip()
+        ]
+        self._known: dict[str, set[str]] = {}
+        self._unresolved: set[str] = set()
+
+    @property
+    def can_change(self) -> bool:
+        return bool(self.hosts) and not self.fixed
+
+    def __call__(self) -> str:
+        if self.fixed:
+            return self.fixed
+        trusted = {"127.0.0.1", "::1"}
+        for host in self.hosts:
+            try:
+                found = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+            except socket.gaierror:
+                # A short DNS failure must not lock the owner out.
+                trusted |= self._known.get(host, set())
+                if host not in self._unresolved:
+                    self._unresolved.add(host)
+                    logger.warning(
+                        "Configured proxy hostname could not be resolved; only "
+                        "loopback and other resolved proxies are trusted. TGDrive "
+                        "keeps looking; check that the proxy has joined the "
+                        "application network."
+                    )
+                continue
+            self._unresolved.discard(host)
+            addresses = {ipaddress.ip_address(row[4][0]) for row in found}
+            self._known[host] = {
+                str(ip)
+                for ip in addresses
+                if ip.is_private and not ip.is_unspecified and not ip.is_multicast
+            }
+            trusted |= self._known[host]
+        return ",".join(sorted(trusted))
 
 
 def trusted_proxy_ips() -> str:
-    explicit = os.environ.get("FORWARDED_ALLOW_IPS", "").strip()
-    if explicit and explicit != "auto":
-        return explicit
-    trusted = {"127.0.0.1", "::1"}
-    for host in os.environ.get("TGDRIVE_PROXY_HOSTS", "").split(","):
-        host = host.strip()
-        if not host:
-            continue
-        try:
-            addresses = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
-        except socket.gaierror:
-            logger.warning(
-                "Configured proxy hostname could not be resolved; only loopback "
-                "and other resolved proxies are trusted. Restart after the proxy "
-                "joins the application network."
-            )
-            continue
-        for address in addresses:
-            ip = ipaddress.ip_address(address[4][0])
-            if ip.is_private and not ip.is_unspecified and not ip.is_multicast:
-                trusted.add(str(ip))
-    return ",".join(sorted(trusted))
+    return ProxyAddresses()()
+
+
+class Server(uvicorn.Server):
+    """Uvicorn, plus an early shutdown signal and a stop after a fatal error."""
+
+    app: Any = None
+    exit_code = 0
+
+    def fail(self) -> None:
+        """Stop cleanly with an error, so the container is started again."""
+        self.exit_code = 1
+        self.should_exit = True
+
+    async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
+        self.app.state.gate.begin_shutdown()
+        await super().shutdown(sockets)
+
+
+def create_server() -> Server:
+    addresses = ProxyAddresses()
+
+    def load() -> Any:
+        # Uvicorn sets up its logging before it calls this; the application then
+        # replaces those handlers with redacted ones.
+        from tgdrive.web.app import create_app
+        from tgdrive.web.client_address import TrustedProxyMiddleware
+
+        server.app = create_app()
+        server.app.state.stop_process = server.fail
+        return TrustedProxyMiddleware(
+            server.app,
+            trusted=addresses(),
+            lookup=addresses if addresses.can_change else None,
+            cloudflare=os.environ.get("TGDRIVE_TRUST_CLOUDFLARE", "").strip().lower()
+            not in {"0", "false", "no", "off"},
+        )
+
+    server = Server(
+        uvicorn.Config(
+            load,
+            factory=True,
+            host=_CONTAINER_BIND,
+            port=8000,
+            workers=1,
+            # TrustedProxyMiddleware does this and follows a proxy that moves.
+            proxy_headers=False,
+            timeout_keep_alive=KEEP_ALIVE_SECONDS,
+            timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_SECONDS,
+            access_log=False,
+        )
+    )
+    return server
 
 
 def main() -> None:
-    uvicorn.run(
-        "tgdrive.web.app:create_app",
-        factory=True,
-        host=_CONTAINER_BIND,
-        port=8000,
-        workers=1,
-        proxy_headers=True,
-        forwarded_allow_ips=trusted_proxy_ips(),
-        timeout_graceful_shutdown=45,
-        access_log=False,
-    )
+    server = create_server()
+    with suppress(KeyboardInterrupt):
+        server.run()
+    if server.exit_code or not server.started:
+        sys.exit(server.exit_code or 3)
 
 
 if __name__ == "__main__":

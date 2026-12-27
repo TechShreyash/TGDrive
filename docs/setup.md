@@ -395,10 +395,16 @@ Use **Redeploy** to pull the newest image under your configured tag. Turn off
 Git auto-deploy to update on your own schedule. Preserve the existing Coolify
 application, variables and volumes when switching to the image-based Compose
 file. Older installations using `/compose.prebuilt.yaml` can keep that path.
-Because TGDrive enforces single-owner MongoDB locking, keep Coolify's UI
-healthcheck-gated zero-downtime rolling updates disabled (or stop the old
-container before gating on the new container's readiness) to avoid deadlocking
-on the ownership lock.
+Only one container can own a drive. During an update the new container answers
+its health check at once and shows a **TGDrive is starting** page. It waits up to
+65 seconds for the old container to stop, then opens the drive. If the old one is
+still running after that, the new one exits and its restart policy tries again.
+Expect a short break rather than a zero-downtime update.
+
+TGDrive normally stops within 25 seconds. When you deploy the image without
+Compose, set the stop time (Docker's `--stop-timeout`, Coolify's stop grace
+period) to **60 seconds**. A container that is killed earlier keeps its ownership
+for up to a minute, and the next one has to wait for that.
 [Coolify Compose guide](https://coolify.io/docs/applications/builds/docker-compose).
 
 ### Coolify with a manually built image

@@ -7,14 +7,20 @@ import fcntl
 import inspect
 import logging
 import time
-from contextlib import AsyncExitStack
+from collections.abc import Callable
+from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from pymongo.errors import PyMongoError
 
-from tgdrive.core.concurrency import ResizableSemaphore, journalled, owned_worker
+from tgdrive.core.concurrency import (
+    ResizableSemaphore,
+    drain_task,
+    journalled,
+    owned_worker,
+)
 from tgdrive.core.config import Settings
 from tgdrive.media.media_reader import MediaReadCache, set_media_cache_for
 from tgdrive.observability.owner_logs import OwnerLogs
@@ -45,6 +51,10 @@ _worker = owned_worker
 
 OWNERSHIP_WAIT_SECONDS = 65.0
 OWNERSHIP_RETRY_INTERVAL = 2.0
+# After this, the drive opens and Telegram keeps connecting in the background.
+TELEGRAM_START_SECONDS = 10.0
+# Media readers have already ended; do not hold up the next instance for others.
+POOL_DRAIN_SECONDS = 5.0
 
 DriveMode = Literal[
     "ready",
@@ -203,7 +213,11 @@ class Runtime:
         self._activation_unavailable: ActivationError | None = None
         self._owner_lock = None
         self._mongo_acquired = False
-        self._reconnector = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        # The launcher sets this to stop the process, so the container restarts.
+        self.stop_process: Callable[[], None] | None = None
+        self._connecting: asyncio.Task[bool] | None = None
+        self._reconnector: asyncio.Task[None] | None = None
         self._channel_check_lock = asyncio.Lock()
         self._channel_verified_until = 0.0
         self.storage_channel_error: str | None = None
@@ -223,17 +237,7 @@ class Runtime:
         starting_task = asyncio.current_task()
         self._prepare_runtime_directories()
         try:
-            self._owner_lock = (
-                self.settings.resolved_data_dir / ".instance.lock"
-            ).open("a")
-            try:
-                fcntl.flock(self._owner_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError as exc:
-                self._owner_lock.close()
-                self._owner_lock = None
-                raise RuntimeError(
-                    "Another TGDrive instance owns this data directory"
-                ) from exc
+            await self._lock_data_directory()
             self.owner_logs.start()
             from tgdrive.replication.replica import ChannelReplica
 
@@ -265,6 +269,7 @@ class Runtime:
                         )
                         waiting = True
                     await asyncio.sleep(min(OWNERSHIP_RETRY_INTERVAL, remaining))
+            self._watch_ownership()
             logger.info("Checking MongoDB transaction support and write permissions")
             await _worker(self.mongo.transaction, self.mongo.fence)
 
@@ -308,39 +313,7 @@ class Runtime:
                         "Storage-channel configuration conflicts with local state"
                     )
             await restore_telegram_cooldowns(self.pool, self.registry.list())
-            connected = False
-            try:
-                await self.pool.start()
-                connected = True
-            except Exception as exc:
-                if starting_task is not None and starting_task.cancelling():
-                    raise
-                logger.warning(
-                    "Telegram unavailable during startup: %s; metadata stays available",
-                    type(exc).__name__,
-                )
-            lineage_ready = False
-            if connected:
-                try:
-                    # Clean local copies can still be older than a remote pin.
-                    # Verify before resuming any Telegram side effects.
-                    await self._verify_storage_channel()
-                    await self.backup.backup(self.store)
-                    lineage_ready = True
-                except RecoveryConflict:
-                    if starting_task is not None and starting_task.cancelling():
-                        raise
-                    logger.warning(
-                        "Recovery conflict: metadata stays available; "
-                        "Telegram mutation recovery is paused"
-                    )
-                except Exception:
-                    if starting_task is not None and starting_task.cancelling():
-                        raise
-                    logger.warning(
-                        "Initial channel verification failed; the saved catalog "
-                        "remains available and transfer recovery waits for repair"
-                    )
+            lineage_ready = await self._connect_storage_briefly()
 
             async def ensure_backup(required_revision: int) -> int:
                 await self._verify_storage_channel()
@@ -387,38 +360,22 @@ class Runtime:
                         "Durable transfers are waiting for verified protection; "
                         "owner metadata and backup controls remain available"
                     )
-            bot_start_failed = False
-            bot_client = build_bot_mode_client(self.settings) if lineage_ready else None
-            if bot_client is not None:
-                bot_client.bind_send_gate(self.pool.pace_send, self.pool.defer_channel)
-                binder = getattr(bot_client, "bind_bandwidth", None)
-                if callable(binder):
-                    binder(self.bandwidth)
-                self.bot_mode = BotMode(
-                    client=bot_client,
-                    settings=self.settings,
-                    store=self.store,
-                    folder_settings=get_bot_settings(self.settings, self),
-                    before_write=self._check_bot_upload_allowed,
-                    before_delete=lambda: self.backup.verify_lineage(self.store),
-                    transfers=self.transfers,
-                )
-                try:
-                    await self.bot_mode.start()
-                except Exception as error:
-                    bot_start_failed = True
-                    logger.warning(
-                        "Main bot startup failed (%s); retrying automatically",
-                        type(error).__name__,
-                    )
+            if lineage_ready:
+                self.bot_mode = self._build_bot_mode(self.store)
             self.backup.start(self.store)
             self.replica.start()
             self.ready = True
             self.governor.start()
-            if not lineage_ready or bot_start_failed:
+            if self.bot_mode is not None:
+                # Imports begin only after this start succeeds.
+                background = self._start_bot_mode(self.bot_mode)
+            elif not lineage_ready:
+                background = self._reconnect()
+            else:
+                background = None
+            if background is not None:
                 self._reconnector = asyncio.create_task(
-                    self._reconnect(storage_ready=lineage_ready),
-                    name="telegram-reconnect",
+                    background, name="telegram-reconnect"
                 )
             logger.info("TGDrive runtime is ready")
         except BaseException as error:
@@ -512,10 +469,143 @@ class Runtime:
         await _worker(self._check_upload_allowed)
         await self._verify_storage_channel()
 
+    async def _lock_data_directory(self) -> None:
+        """Own DATA_DIR, giving a stopping instance time to finish with it."""
+        lock = self._owner_lock = (
+            self.settings.resolved_data_dir / ".instance.lock"
+        ).open("a")
+        deadline = time.monotonic() + OWNERSHIP_WAIT_SECONDS
+        waiting = False
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return
+            except BlockingIOError as exc:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    lock.close()
+                    self._owner_lock = None
+                    raise RuntimeError(
+                        "Another TGDrive instance owns this data directory"
+                    ) from exc
+                if not waiting:
+                    logger.info(
+                        "Another instance is using the data directory; "
+                        "waiting up to %.0fs for it to stop",
+                        OWNERSHIP_WAIT_SECONDS,
+                    )
+                    waiting = True
+            await asyncio.sleep(min(OWNERSHIP_RETRY_INTERVAL, remaining))
+
+    def _watch_ownership(self) -> None:
+        self._loop = asyncio.get_running_loop()
+        cast(Any, self.mongo).on_ownership_lost = self.ownership_lost
+
+    def ownership_lost(self) -> None:
+        """Stop after another instance took over the database.
+
+        MongoBackend calls this from any thread. Its writes are already refused,
+        and nothing in this process can make them valid again.
+        """
+        if self.stop_process is None or self._loop is None:
+            logger.critical(
+                "Another TGDrive instance took over this database. "
+                "Changes are stopped until this one restarts."
+            )
+            return
+        logger.critical(
+            "Another TGDrive instance took over this database. This one is stopping."
+        )
+        with suppress(RuntimeError):  # The event loop has already closed.
+            self._loop.call_soon_threadsafe(self.stop_process)
+
+    async def _connect_storage(self) -> bool:
+        """Connect the storage accounts and confirm this catalog may change files."""
+        try:
+            await self.pool.start()
+        except Exception as exc:
+            logger.warning(
+                "Telegram unavailable during startup: %s; metadata stays available",
+                type(exc).__name__,
+            )
+            return False
+        try:
+            # Clean local copies can still be older than a remote pin.
+            # Verify before resuming any Telegram side effects.
+            await self._verify_storage_channel()
+            await self.backup.backup(self.store)
+        except RecoveryConflict:
+            logger.warning(
+                "Recovery conflict: metadata stays available; "
+                "Telegram mutation recovery is paused"
+            )
+            return False
+        except Exception:
+            logger.warning(
+                "Initial channel verification failed; the saved catalog "
+                "remains available and transfer recovery waits for repair"
+            )
+            return False
+        return True
+
+    async def _connect_storage_briefly(self) -> bool:
+        """Wait a short time for Telegram; a slow login must not hide the drive."""
+        connecting = asyncio.create_task(
+            self._connect_storage(), name="telegram-connect"
+        )
+        try:
+            await asyncio.wait({connecting}, timeout=TELEGRAM_START_SECONDS)
+        except asyncio.CancelledError:
+            connecting.cancel()
+            with suppress(asyncio.CancelledError):
+                await drain_task(connecting)
+            raise
+        if connecting.done():
+            return connecting.result()
+        logger.warning(
+            "Telegram is slow to connect; the drive opens now and transfers "
+            "start once it answers"
+        )
+        self._connecting = connecting
+        return False
+
+    def _build_bot_mode(self, store: MongoStore) -> BotMode | None:
+        client = build_bot_mode_client(self.settings)
+        if client is None:
+            return None
+        client.bind_send_gate(self.pool.pace_send, self.pool.defer_channel)
+        binder = getattr(client, "bind_bandwidth", None)
+        if callable(binder):
+            binder(self.bandwidth)
+        return BotMode(
+            client=client,
+            settings=self.settings,
+            store=store,
+            folder_settings=get_bot_settings(self.settings, self),
+            before_write=self._check_bot_upload_allowed,
+            before_delete=lambda: self.backup.verify_lineage(store),
+            transfers=self.transfers,
+        )
+
+    async def _start_bot_mode(self, bot_mode: BotMode) -> None:
+        """Start the Main Bot without holding up the drive, then keep retrying."""
+        try:
+            await bot_mode.start()
+        except Exception as error:
+            logger.warning(
+                "Main bot startup failed (%s); retrying automatically",
+                type(error).__name__,
+            )
+            await self._reconnect(storage_ready=True)
+
     async def _reconnect(self, *, storage_ready: bool = False) -> None:
         store = self.store
         if store is None:
             return
+        if self._connecting is not None:
+            # Startup stopped waiting for this; the checks below repeat its steps.
+            await self._connecting
+            self._connecting = None
         while self.ready:
             try:
                 if not storage_ready:
@@ -527,23 +617,7 @@ class Runtime:
                     storage_ready = True
                     logger.info("Telegram connection and catalog lineage verified")
                 if self.bot_mode is None:
-                    client = build_bot_mode_client(self.settings)
-                    if client is not None:
-                        client.bind_send_gate(
-                            self.pool.pace_send, self.pool.defer_channel
-                        )
-                        binder = getattr(client, "bind_bandwidth", None)
-                        if callable(binder):
-                            binder(self.bandwidth)
-                        self.bot_mode = BotMode(
-                            client=client,
-                            settings=self.settings,
-                            store=store,
-                            folder_settings=get_bot_settings(self.settings, self),
-                            before_write=self._check_bot_upload_allowed,
-                            before_delete=lambda: self.backup.verify_lineage(store),
-                            transfers=self.transfers,
-                        )
+                    self.bot_mode = self._build_bot_mode(store)
                 if self.bot_mode is not None:
                     await self.bot_mode.start()
                 return
@@ -627,10 +701,7 @@ class Runtime:
             except Exception as exc:
                 logger.exception("Failed to stop the resource governor")
                 failures.append(exc)
-        if self._reconnector is not None:
-            self._reconnector.cancel()
-            await asyncio.gather(self._reconnector, return_exceptions=True)
-            self._reconnector = None
+        await self._cancel_background_starts()
         failures.extend(await self._close_media_resources())
         if self.transfers is not None:
             try:
@@ -662,12 +733,6 @@ class Runtime:
             except Exception as exc:
                 logger.exception("Final metadata backup failed")
                 failures.append(exc)
-        try:
-            stop_failures = await self.pool.stop(drain_timeout=20)
-            failures.extend(error for _, error in stop_failures)
-        except Exception as exc:
-            logger.exception("Failed to stop Telegram client pool")
-            failures.append(exc)
         closers: list[TransferRegistry | ResumableUploads | BotMode | MongoStore] = [
             self.registry
         ]
@@ -677,13 +742,24 @@ class Runtime:
             closers.append(self.bot_mode)
         if self.store is not None:
             closers.append(self.store)
+        writers_stopped = True
+        for resource in closers:
+            try:
+                resource.close()
+            except Exception as exc:
+                logger.exception("Failed to close local persistence")
+                failures.append(exc)
+                writers_stopped = False
         try:
-            for resource in closers:
-                try:
-                    resource.close()
-                except Exception as exc:
-                    logger.exception("Failed to close local persistence")
-                    failures.append(exc)
+            if writers_stopped:
+                # Later writes are refused, so the next instance can open the drive
+                # now. Telegram connections and local files close after that.
+                await _worker(self._release_mongo)
+            stop_failures = await self.pool.stop(drain_timeout=POOL_DRAIN_SECONDS)
+            failures.extend(error for _, error in stop_failures)
+        except Exception as exc:
+            logger.exception("Failed to stop Telegram client pool")
+            failures.append(exc)
         finally:
             await self._close_owned_logs_and_release()
         if failures:
@@ -692,16 +768,26 @@ class Runtime:
             logger.info("TGDrive runtime stopped cleanly")
         return failures
 
+    async def _cancel_background_starts(self) -> None:
+        for task in (self._reconnector, self._connecting):
+            if task is not None:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        self._reconnector = self._connecting = None
+
     async def _close_owned_logs_and_release(self) -> None:
         try:
             await self.owner_logs.close()
         finally:
             await _worker(self._release_owner_lock)
 
-    def _release_owner_lock(self) -> None:
+    def _release_mongo(self) -> None:
         if self._mongo_acquired:
             self.mongo.release()
             self._mongo_acquired = False
+
+    def _release_owner_lock(self) -> None:
+        self._release_mongo()
         if self._owner_lock is not None:
             self._owner_lock.close()
             self._owner_lock = None
@@ -730,6 +816,7 @@ class Runtime:
             cleanup.push_async_callback(self._close_media_resources)
             if getattr(self, "governor", None) is not None:
                 cleanup.push_async_callback(self.governor.stop)
+            cleanup.push_async_callback(self._cancel_background_starts)
 
     async def _offer_backup_restore(self, evidence: StartupRecoveryEvidence) -> bool:
         """Keep an empty MongoDB in recovery until discovery confirms a clean setup."""

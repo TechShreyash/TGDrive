@@ -116,10 +116,10 @@ recovery screen.
 
 </details>
 
-If a running instance has lost database ownership, restoring network access
-does not reclaim its lease or resume writes. Stop competing instances, restore
-MongoDB access and restart the same deployment once. Telegram transport repair
-does not remove this ownership fence.
+When another instance takes over the database, the older one refuses every
+change, logs the reason and stops. Its restart policy starts it again, and it
+waits for ownership like any new instance. If this repeats, two deployments use
+the same database: stop one of them.
 
 ## If someone changed the Telegram channel
 

@@ -171,15 +171,29 @@ an uncertain acknowledgement, retrying with the same operation ID is safe.
 
 | Event | Behavior |
 | --- | --- |
-| Startup | Validate required MongoDB configuration and connectivity, acquire ownership, initialize a pristine database or load the existing catalog, start clients/jobs |
+| Startup | Open the web port with a starting page, validate required MongoDB configuration and connectivity, acquire ownership, initialize a pristine database or load the existing catalog, start clients/jobs |
 | Invalid/unreachable MongoDB | Reject startup; saved local recovery settings do not bypass database access |
 | Missing catalog with prior state | Preserve it for explicit owner recovery; never replace it with an empty drive |
-| Lost ownership | Stop admitting writes; repair and restart safely |
-| Shutdown | Persist interrupted work, stop tasks, release resources/ownership |
+| Lost ownership | Refuse writes, then stop so the restart policy starts a new process |
+| Shutdown | End media streams, persist interrupted work, stop writers, release database ownership, then close Telegram and local files |
 | Reinstall | Reuse the same MongoDB database and deployment identity |
 
 The ownership lease is a renewable lock that permits one installation to write. It
-renews in the background and is checked inside writes.
+renews in the background and is checked inside writes. A new process waits up to
+65 seconds for the previous one, both for this lease and for the lock on
+`DATA_DIR`. Until the drive is open, the container answers `/healthz` with
+`starting`, shows a page that reloads itself, and answers every other request
+with `503` and code `STARTING`: nobody can sign in or reach a share before
+ownership and recovery state are known. Saved sign-ins are read again after
+ownership is acquired.
+
+Slow Telegram logins do not keep the drive closed. After 10 seconds the catalog
+opens and the storage accounts keep connecting in the background. The Main Bot
+always starts in the background; bot imports begin once it is ready.
+
+A stop gives open requests 10 seconds. Media streams end after 2 seconds, and
+players ask for the rest from the next process. Ownership is released as soon as
+the last writer has stopped.
 Recovery of unfinished uploads still requires their local staged bytes.
 The reconnect loop retries Telegram startup when the storage connection or main
 bot is unavailable. A main bot lifecycle failure leaves the drive ready when

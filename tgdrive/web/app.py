@@ -97,6 +97,7 @@ from tgdrive.web.request_ids import (
     TransferStarts,
 )
 from tgdrive.web.schemas import LoginRequest
+from tgdrive.web.service_gate import ServiceGate, ServiceGateMiddleware
 from tgdrive.web.transfer_api import register_transfer_routes
 
 __all__ = ["RECENT_WRITE_SECONDS", "create_app", "require_admin"]
@@ -276,7 +277,7 @@ def create_app(
     opened_tracker = OpenedTracker()
 
     @asynccontextmanager
-    async def lifespan(_app: FastAPI):
+    async def services(_app: FastAPI):
         from tgdrive.observability.traffic import checkpoint_history, sample_performance
 
         @journalled
@@ -314,7 +315,6 @@ def create_app(
                             "Could not checkpoint performance history on shutdown"
                         )
 
-        install_default_pool()
         try:
             await _app.state.thumbnail_repair.start()
             await app_runtime.start()
@@ -341,6 +341,18 @@ def create_app(
             sessions.close()
             await owned_worker(close_worker_pools)
 
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        install_default_pool()
+        stop_process = _app.state.stop_process
+        if stop_process is None:
+            async with services(_app):
+                yield
+            return
+        app_runtime.stop_process = stop_process
+        async with gate.background_start(services(_app), on_failure=stop_process):
+            yield
+
     app = FastAPI(
         title="TGDrive",
         version=__version__,
@@ -350,6 +362,10 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.settings = settings
+    gate = app.state.gate = ServiceGate()
+    # The container launcher replaces this with a function that stops the server.
+    # It also makes the web port open before the drive is ready.
+    app.state.stop_process = None
     app.state.runtime = app_runtime
     app.state.sessions = sessions
     app.state.login_limiter = limiter
@@ -783,5 +799,6 @@ def create_app(
     )
     app.add_middleware(SameOriginMiddleware)
     app.add_middleware(ApiBodyGuardMiddleware, sessions=sessions)
+    app.add_middleware(ServiceGateMiddleware, gate=gate)
     app.add_middleware(SecurityHeadersMiddleware, secure=settings.cookie_secure)
     return app
