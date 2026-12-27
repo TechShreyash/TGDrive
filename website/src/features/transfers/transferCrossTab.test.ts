@@ -2,14 +2,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { UploadSnapshot } from "../../shared/types";
 import type { DeviceLockPort, TransferApiPort } from "./transferPorts";
 import { TransferManager } from "./transfers";
+import { deviceUploadMessage, leavingStopsUpload } from "./deviceUploadStatus";
+import { canChooseOriginal } from "./transferTasks";
 import {
     createMemoryDeviceLocks,
     createTestTransferApi,
+    type MemoryDeviceLocks,
 } from "./transferTestLocks";
 import type { UploadChunkTransport } from "./uploadTransport";
 
 const managers: TransferManager[] = [];
-let sharedLocks: DeviceLockPort;
+let sharedLocks: MemoryDeviceLocks;
 
 function manager(
     send: UploadChunkTransport | undefined,
@@ -152,6 +155,130 @@ describe("device receipt ownership across tabs", () => {
             uploadId: "receipt",
             file: undefined,
         });
+    });
+
+    it("shows what another tab sends and asks for the file once that tab closed", async () => {
+        const created = deferred<UploadSnapshot>();
+        const { api, createUpload } = backend(created);
+        const sending = vi.fn(holdChunk);
+        const owner = manager(sending, api);
+        const files = ["one.bin", "two.bin"].map(
+            (name) => new File(["data"], name),
+        );
+        owner.add(files, "/", 10);
+        const other = manager(undefined, api);
+        expect(other.snapshot()[0]).toMatchObject({ state: "awaiting_file" });
+        other.setEnabled(true);
+        await vi.waitFor(() =>
+            expect(other.snapshot().map((item) => item.phase)).toEqual([
+                "Waiting to upload in another tab",
+                "Waiting to upload in another tab",
+            ]),
+        );
+        expect(deviceUploadMessage(other.snapshot())).toBe(
+            "Uploading in another tab. Keep that tab open",
+        );
+        expect(other.snapshot().some(canChooseOriginal)).toBe(false);
+        expect(other.snapshot().some(leavingStopsUpload)).toBe(false);
+
+        owner.setEnabled(true);
+        created.resolve(snapshot());
+        await vi.waitFor(() => expect(sending).toHaveBeenCalled());
+        await vi.waitFor(() =>
+            expect(other.snapshot()[0]).toMatchObject({
+                state: "receiving",
+                phase: "Uploading in another tab",
+                uploadId: "receipt",
+            }),
+        );
+        // Showing the upload never saves over the row of the tab that sends it.
+        other.clearFinished();
+        expect(createUpload).toHaveBeenCalledTimes(
+            owner.snapshot().filter((item) => item.uploadId).length,
+        );
+        const saved = JSON.parse(
+            localStorage.getItem(
+                "tgdrive.uploads.v2:" + owner.snapshot()[0]!.key,
+            )!,
+        );
+        expect(saved).toMatchObject({ state: "receiving" });
+        expect(saved.phase).not.toContain("another tab");
+
+        owner.setEnabled(false);
+        sharedLocks.closeTabs();
+        await vi.waitFor(() =>
+            expect(other.snapshot().map((item) => item.phase)).toEqual([
+                "Choose the original file to resume",
+                "Choose the original file to resume",
+            ]),
+        );
+        expect(other.snapshot().every(canChooseOriginal)).toBe(true);
+        expect(other.snapshot()[0]?.uploadId).toBe("receipt");
+    });
+
+    it("lets the sending tab settle a restart and follows its new receipt", async () => {
+        const created = deferred<UploadSnapshot>();
+        const { api } = backend(created);
+        const jobs = vi.fn<TransferApiPort["jobs"]>(async () => ({ jobs: [] }));
+        api.jobs = jobs;
+        const sending = vi.fn(holdChunk);
+        const owner = manager(sending, api);
+        owner.add([new File(["data"], "one.bin")], "/", 10);
+        owner.setEnabled(true);
+        created.resolve(snapshot());
+        await vi.waitFor(() => expect(sending).toHaveBeenCalled());
+        const other = manager(undefined, api);
+        other.setEnabled(true);
+        await vi.waitFor(() =>
+            expect(other.snapshot()[0]?.sentElsewhere).toBe(true),
+        );
+        jobs.mockResolvedValue({
+            jobs: [
+                {
+                    id: "receipt",
+                    kind: "upload",
+                    status: "error",
+                    phase: "interrupted",
+                    interrupted_upload_recovery: "start_again",
+                    current: 0,
+                    total: 4,
+                    updated_at: 5,
+                },
+            ],
+        });
+        other.refreshJobs();
+        await vi.waitFor(() =>
+            expect(jobs.mock.calls.length).toBeGreaterThan(2),
+        );
+        await new Promise((resolve) => setTimeout(resolve));
+        expect(other.snapshot()).toHaveLength(1);
+        expect(other.snapshot()[0]).toMatchObject({
+            phase: "Uploading in another tab",
+            jobId: undefined,
+        });
+        // The owner saves its next step, and the other tab follows it.
+        const { key } = owner.snapshot()[0]!;
+        const name = "tgdrive.uploads.v2:" + key;
+        const row = JSON.parse(localStorage.getItem(name)!);
+        localStorage.setItem(
+            name,
+            JSON.stringify({ ...row, uploadId: "receipt-2", current: 2 }),
+        );
+        await vi.waitFor(() =>
+            expect(other.snapshot()[0]).toMatchObject({
+                uploadId: "receipt-2",
+                current: 2,
+            }),
+        );
+        localStorage.setItem(
+            name,
+            JSON.stringify({ ...row, tab: undefined, state: "awaiting_file" }),
+        );
+        await vi.waitFor(() =>
+            expect(other.snapshot()[0]?.phase).toBe(
+                "Choose the original file to resume",
+            ),
+        );
     });
 
     it("rejects unsupported coordination before creating a device receipt", async () => {

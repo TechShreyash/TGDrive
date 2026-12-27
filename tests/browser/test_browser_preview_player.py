@@ -401,6 +401,37 @@ def test_late_stored_poster_still_covers_an_untouched_video(
 
 
 @pytest.mark.parametrize("name", ["movtext-subtitles.mp4", "multitrack.mkv"])
+def test_video_bytes_are_requested_once_while_the_player_loads(
+    server: Server, desktop: tuple[Any, Any], name: str
+) -> None:
+    _, page = desktop
+    login(page, server.url)
+    page.get_by_role("button", name="Preview samples", exact=True).dblclick()
+    engine: list[Any] = []
+    asked: list[str] = []
+    page.route("**/*.wasm", lambda route: engine.append(route))
+
+    def note(request: Any) -> None:
+        if "/file?" in request.url:
+            asked.append(request.headers.get("range", request.method))
+
+    page.on("request", note)
+    page.get_by_role("button", name=name, exact=True).dblclick()
+    player = preview_dialog(page).locator("movi-player")
+    expect(player).to_be_attached(timeout=30000)
+    # The engine has not arrived yet, but the video has been requested.
+    assert len(asked) == 1 and asked[0].startswith("bytes=0-"), asked
+    page.unroute("**/*.wasm")
+    for route in engine:
+        route.continue_()
+    page.wait_for_function("()=>document.querySelector('movi-player')?.duration>0")
+    assert "HEAD" not in asked
+    assert sum(value.startswith("bytes=0-") for value in asked) == 1, asked
+    player.locator("button.movi-play-pause").click()
+    page.wait_for_function("()=>document.querySelector('movi-player')?.currentTime>0.3")
+
+
+@pytest.mark.parametrize("name", ["movtext-subtitles.mp4", "multitrack.mkv"])
 def test_failed_video_offers_the_browser_player_only_where_it_can_help(
     server: Server, desktop: tuple[Any, Any], name: str
 ) -> None:

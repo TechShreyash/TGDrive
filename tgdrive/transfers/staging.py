@@ -222,6 +222,19 @@ def capture_staging(manager, *, receipts=None, exclude=None) -> StagingSnapshot:
     return StagingSnapshot(reserved, remaining, tuple(staged))
 
 
+def _kept_for_retry(manager, receipts) -> str | None:
+    """Name the space that failed transfers keep; nobody is waiting for it."""
+    jobs = capture_staging(manager, receipts=receipts).jobs
+    failed = StagingSnapshot(0, 0, tuple(job for job in jobs if not job.active))
+    kept, _ = failed.measure()
+    if not kept:
+        return None
+    return (
+        f"Failed transfers keep {kept / 2**20:,.0f} MiB for Retry: retry or cancel "
+        "them in Transfers"
+    )
+
+
 def check_staging(
     settings, manager, size, *, receipts=None, exclude=None, written=0, directory=None
 ) -> int:
@@ -236,7 +249,8 @@ def check_staging(
         if size > existing:
             raise StorageUnavailable(
                 "Temporary upload storage is reserved by other transfers. "
-                "Finish or cancel a transfer, or increase the upload budget."
+                + (_kept_for_retry(manager, receipts) or "Finish or cancel a transfer")
+                + ", or increase the upload budget."
             )
     check_staging_capacity(
         settings,

@@ -414,9 +414,13 @@ Staging admission can still reject new work.
 A disconnect while receiving a chunk leaves its offset unchanged. The
 `499` response may not reach the disconnected client; reconnect and query the
 offset before resending, following the lost-response procedure above.
-A server restart ends unfinished receipts. Reading, writing or completing an
-interrupted receipt returns 410 with the `UPLOAD_INTERRUPTED` error code in
-responses with a body. Start a new receipt for a missing file.
+An unfinished receipt continues after a server restart. Its offset can then be lower
+than the last one you received, so read it before you send the next chunk. A chunk with
+another offset returns `409 UPLOAD_OFFSET_CHANGED`. After a restart the first request
+for a large receipt can take longer, because TGDrive checks the bytes it kept. If they
+are lost or damaged, the receipt is interrupted: reading, writing or completing it
+returns 410 with the `UPLOAD_INTERRUPTED` error code in responses with a body. Start a
+new receipt for a missing file.
 
 ## Previews and media
 
@@ -525,8 +529,9 @@ structural stage fields so clients do not need to match display prose:
 
 Treat unknown phases as normal; rates
 and ETAs cover only the current phase. An upload whose `complete` request returned a
-job continues after a restart. An upload that was still receiving bytes, or an
-import, that a restart ended has `status: "error"`, `phase: "interrupted"` and
+job continues after a restart, and a receipt that is still receiving bytes stays open.
+An upload whose received bytes were lost, or an import, that a restart ended has
+`status: "error"`, `phase: "interrupted"` and
 `interrupted_upload_recovery: "start_again"`. Submit a new job to start again.
 Use [transfer history](#transfer-history) for older work and see
 [the transfer pipeline](architecture.md#transfer-pipeline) for the lifecycle.

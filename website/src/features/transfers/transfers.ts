@@ -10,7 +10,8 @@ import type {
 } from "../../shared/types";
 import {
     defaultDeviceLockPort,
-    defaultRecoveryStoragePort,
+    browserRecoveryStorage,
+    RECOVERY_PREFIX,
     defaultTransferApiPort,
     type DeviceLockPort,
     type RecoveryStoragePort,
@@ -51,6 +52,7 @@ import {
 import { JobList } from "./jobList";
 import { fromJob, jobNeedsBotIntakeCleanup } from "./TransferProjection";
 import {
+    lacksFile,
     retainTransferBatches,
     safeTransferMetadata,
     TransferRecoveryStore,
@@ -96,6 +98,10 @@ export interface Transfer {
     /** The receipt of this file that a server restart ended. */
     replacesUploadId?: string;
     jobId?: string;
+    /** The browser tab that has the file. */
+    tab?: string;
+    /** Another open tab has the file, so this one only shows the upload. */
+    sentElsewhere?: boolean;
     remoteRequestId?: string;
     kind?: string;
     error?: string;
@@ -193,6 +199,32 @@ function transferFileIsVisible(item: Transfer): boolean {
     return item.state === "completed" || item.stage === "backup_pending";
 }
 
+/** Rows that are saved in the background are complete whenever a lock changes hands. */
+function withSavedRows(
+    locks: DeviceLockPort,
+    storage: RecoveryStoragePort,
+): DeviceLockPort {
+    if (!storage.refresh) return locks;
+    return {
+        available: () => locks.available(),
+        holdTab: (id) => locks.holdTab?.(id),
+        watchTab: async (id) => locks.watchTab?.(id),
+        run: (key, work, signal) =>
+            locks.run(
+                key,
+                async () => {
+                    await storage.refresh?.(RECOVERY_PREFIX + key);
+                    try {
+                        return await work();
+                    } finally {
+                        await storage.saved?.();
+                    }
+                },
+                signal,
+            ),
+    };
+}
+
 export interface TransferManagerDeps {
     sendChunk?: UploadChunkTransport;
     api?: TransferApiPort;
@@ -203,11 +235,17 @@ export interface TransferManagerDeps {
 export class TransferManager {
     private readonly api: TransferApiPort;
     private readonly locks: DeviceLockPort;
+    private readonly storage: RecoveryStoragePort;
     private readonly recovery: TransferRecoveryStore;
     private readonly deletions: DeletionJobTracker;
     private readonly receipts: DeviceReceiptRunner;
     private readonly cancellations: CancellationGroup;
     private items: Transfer[] = [];
+    private readonly tab = crypto.randomUUID().slice(0, 8);
+    /** Other tabs that were looked for once, and those that are open. */
+    private seenTabs = new Set([this.tab]);
+    private openTabs = new Set<string>();
+    private heldTab = false;
     private listeners = new Set<() => void>();
     private batchProgress = new BatchProgressTracker();
     private enabled = false;
@@ -240,10 +278,12 @@ export class TransferManager {
     constructor(deps: TransferManagerDeps = {}) {
         const sendChunk = deps.sendChunk ?? sendUploadChunk;
         this.api = deps.api ?? defaultTransferApiPort;
-        this.locks = deps.locks ?? defaultDeviceLockPort;
-        this.recovery = new TransferRecoveryStore(
-            deps.storage ?? defaultRecoveryStoragePort,
+        this.storage = deps.storage ?? browserRecoveryStorage();
+        this.locks = withSavedRows(
+            deps.locks ?? defaultDeviceLockPort,
+            this.storage,
         );
+        this.recovery = new TransferRecoveryStore(this.storage);
         this.cancellations = new CancellationGroup(this.api);
         this.deletions = new DeletionJobTracker({
             api: this.api,
@@ -317,12 +357,74 @@ export class TransferManager {
     ): Promise<T> {
         return this.locks.run(key, work, signal);
     }
-    private deviceStorageChanged = (event: StorageEvent) => {
+    private deviceStorageChanged = (
+        event: Pick<StorageEvent, "key" | "newValue">,
+    ) => {
         const result = this.recovery.handleStorageEvent(event, this.items);
-        if (!result.changed) return;
+        if (!result.changed) {
+            const key = event.key?.split(":")[1];
+            const item = this.items.find((row) => row.key === key);
+            if (item) this.followOtherTabs([item], true);
+            return;
+        }
         this.items = result.items;
         this.publish(false);
     };
+    private async loadMoreRows() {
+        await this.storage.load?.((changes) => {
+            if (!this.enabled) return;
+            // Another tab can save thousands of rows that this tab does not show.
+            const shown =
+                changes.length > 20 &&
+                new Set(this.items.map((item) => RECOVERY_PREFIX + item.key));
+            for (const [key, newValue] of changes)
+                if (!shown || shown.has(key))
+                    this.deviceStorageChanged({ key, newValue });
+        });
+        const items = this.recovery.restoreMore(this.items);
+        if (items === this.items) return;
+        this.items = items;
+        this.publish(false);
+        this.followOtherTabs();
+    }
+    /** Shows uploads that another open tab sends, instead of asking for a file. */
+    private followOtherTabs(items = this.items, saved = false) {
+        let changed = false;
+        for (const item of items) {
+            if (!lacksFile(item)) continue;
+            const tab = saved ? this.recovery.savedTab(item) : item.tab;
+            if (tab && !this.seenTabs.has(tab)) {
+                this.seenTabs.add(tab);
+                void this.watchTab(tab);
+                continue;
+            }
+            const open = Boolean(tab && this.openTabs.has(tab));
+            if (!open && !item.sentElsewhere) continue;
+            this.recovery.followOtherTab(item, open);
+            changed = true;
+        }
+        if (!changed) return;
+        this.progressTimer ??= setTimeout(
+            () => this.publish(false),
+            PROGRESS_UPDATE_MS,
+        );
+        if (this.hasActiveWork()) this.scheduleJobsRefresh();
+    }
+    private async watchTab(tab: string) {
+        const other = await this.locks.watchTab?.(tab).catch(() => undefined);
+        if (!other) return;
+        this.openTabs.add(tab);
+        this.followOtherTabs(this.items, true);
+        await other.closed.catch(() => {});
+        this.openTabs.delete(tab);
+        this.followOtherTabs(this.items, true);
+    }
+    /** Other tabs see that this one has the file, as long as it is open. */
+    private ownsFile(): Pick<Transfer, "tab"> {
+        if (!this.heldTab) this.locks.holdTab?.(this.tab);
+        this.heldTab = true;
+        return { tab: this.tab };
+    }
     batchProgressSnapshot = () => this.batchProgress.snapshot();
     deletionSnapshot = () => this.deletions.snapshot();
     trackDeletions(jobs: Pick<Job, "id" | "name">[]) {
@@ -406,6 +508,9 @@ export class TransferManager {
         const item = this.items.find((item) => item.key === key);
         if (item) {
             Object.assign(item, values);
+            if (values.file)
+                Object.assign(item, this.ownsFile(), { sentElsewhere: false });
+            else if ("file" in values) item.tab = undefined;
             if (item.state !== "receiving") item.sentCurrent = undefined;
             if (["receiving", "verifying"].includes(item.state))
                 item.startedAt ??= Date.now();
@@ -465,6 +570,8 @@ export class TransferManager {
                 this.pollVisibilityChanged,
             );
         this.recovery.historyStorageDirty = true;
+        this.followOtherTabs();
+        if (this.storage.load) void this.loadMoreRows();
         void this.poll();
         void this.receipts.startNext();
     }
@@ -553,6 +660,7 @@ export class TransferManager {
                 current: 0,
                 total: file.size,
                 file,
+                ...this.ownsFile(),
             });
         }
         this.publish();
@@ -874,6 +982,7 @@ export class TransferManager {
             }
             Object.assign(item, {
                 file,
+                ...this.ownsFile(),
                 state: "queued",
                 error: undefined,
                 finishedAt: undefined,
@@ -1380,6 +1489,7 @@ export class TransferManager {
                 if (!item.jobId) {
                     item.jobId = job.id;
                     item.file = undefined;
+                    item.sentElsewhere = undefined;
                 }
                 this.receipts.clearRetryState(item.key);
                 const wasVisible = transferFileIsVisible(item);

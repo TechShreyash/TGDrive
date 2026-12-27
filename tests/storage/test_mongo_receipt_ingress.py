@@ -1,8 +1,9 @@
 """Upload receipts in a real MongoDB.
 
-Offsets live in memory while TGDrive runs. A receipt is saved when it opens, about
-once a minute while bytes arrive, and when it ends. These tests hold or break those
-saves and check that no acknowledged byte is lost or counted twice.
+Offsets live in memory while TGDrive runs. A receipt is saved when it opens, every
+ten seconds while a long upload arrives, at a planned stop, and when it ends. These
+tests hold or break those saves and check that no acknowledged byte is lost or
+counted twice.
 """
 
 from __future__ import annotations
@@ -30,6 +31,11 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+@pytest.fixture(autouse=True)
+def save_every_size(monkeypatch):
+    monkeypatch.setattr(uploads_module, "_SMALL_UPLOAD_BYTES", 0)
+
+
 def receipt_for(backend, tmp_path):
     settings = SimpleNamespace(
         resolved_cache_dir=tmp_path / "cache",
@@ -55,8 +61,8 @@ async def test_receipt_save_runs_beside_the_event_loop_and_drains_on_disconnect(
 ):
     uploads, manager = receipt_for(backend, tmp_path)
     monkeypatch.setattr(uploads_module, "_SAVE_SECONDS", 0.0)
-    payload = b"receipt data" * 10000
-    item = uploads.create("receipt.bin", "/", len(payload))
+    payload = b"r" * CHUNK_SIZE
+    item = uploads.create("receipt.bin", "/", len(payload) + 1)
     entered, release = threading.Event(), threading.Event()
     original = backend.write
     loop_thread = threading.get_ident()
@@ -119,7 +125,7 @@ async def test_failed_receipt_saves_lose_no_byte_and_are_made_up_once(
 ):
     uploads, manager = receipt_for(backend, tmp_path)
     monkeypatch.setattr(uploads_module, "_SAVE_SECONDS", 0.0)
-    chunks = [b"a" * CHUNK_SIZE, b"durable retry"]
+    chunks = [b"a" * CHUNK_SIZE, b"b" * CHUNK_SIZE, b"durable retry"]
     size = sum(map(len, chunks))
     original = backend.write
     down, saves = True, []
@@ -153,9 +159,13 @@ async def test_failed_receipt_saves_lose_no_byte_and_are_made_up_once(
 
         # One later save makes up for it, with every chunk listed once.
         down = False
-        committed = await uploads.append(item["id"], CHUNK_SIZE, chunks[1])
+        saved = await uploads.append(item["id"], CHUNK_SIZE, chunks[1])
         assert saves == [item["id"]] * 2
-        assert saved_receipt(backend, item) == committed
+        assert saved_receipt(backend, item) == saved
+        assert saved["offset"] == 2 * CHUNK_SIZE
+        # Completion follows the last chunk at once, so that needs no save.
+        committed = await uploads.append(item["id"], 2 * CHUNK_SIZE, chunks[2])
+        assert saves == [item["id"]] * 2
         assert committed["offset"] == size
         assert [chunk["sha256"] for chunk in committed["checksums"]] == [
             hashlib.sha256(chunk).hexdigest() for chunk in chunks
@@ -181,58 +191,99 @@ async def test_failed_receipt_saves_lose_no_byte_and_are_made_up_once(
         manager.registry.close()
 
 
-@pytest.mark.parametrize("saved", [0, CHUNK_SIZE], ids=["behind", "saved"])
-async def test_interrupted_receipt_stays_failed_when_mongodb_reopens(
-    backend, tmp_path, monkeypatch, saved
+CHUNKS = [b"a" * CHUNK_SIZE, b"b" * CHUNK_SIZE, b"c"]
+
+
+async def receive_two_chunks(uploads, monkeypatch, *, saved):
+    """Return a receipt whose saved offset is behind the acknowledged one."""
+    item = await uploads.create_async("continued.bin", "/", 2 * CHUNK_SIZE + 1)
+    monkeypatch.setattr(uploads_module, "_SAVE_SECONDS", 0.0 if saved else 3600.0)
+    await uploads.append(item["id"], 0, CHUNKS[0])
+    monkeypatch.setattr(uploads_module, "_SAVE_SECONDS", 3600.0)
+    await uploads.append(item["id"], CHUNK_SIZE, CHUNKS[1])
+    assert uploads.get_unchecked(item["id"])["offset"] == 2 * CHUNK_SIZE
+    return item
+
+
+@pytest.mark.parametrize("end", ["crash at open", "crash later", "planned stop"])
+async def test_receiving_upload_continues_when_mongodb_reopens(
+    backend, tmp_path, monkeypatch, end
 ):
     uploads, manager = receipt_for(backend, tmp_path)
-    if saved:
-        monkeypatch.setattr(uploads_module, "_SAVE_SECONDS", 0.0)
-    item = await uploads.create_async("interrupted.bin", "/", 2 * CHUNK_SIZE + 1)
-    await uploads.append(item["id"], 0, b"a" * CHUNK_SIZE)
-    monkeypatch.setattr(uploads_module, "_SAVE_SECONDS", 60.0)
-    await uploads.append(item["id"], CHUNK_SIZE, b"b" * CHUNK_SIZE)
-    # The saved offset is behind the bytes that the browser was told about.
-    assert uploads.get_unchecked(item["id"])["offset"] == 2 * CHUNK_SIZE
+    saved = 0 if end == "crash at open" else CHUNK_SIZE
+    item = await receive_two_chunks(uploads, monkeypatch, saved=saved)
     assert saved_receipt(backend, item)["offset"] == saved
-    uploads.close()
+    if end == "planned stop":
+        await uploads.save_progress()
+        saved = 2 * CHUNK_SIZE
+        assert saved_receipt(backend, item) == uploads.get_unchecked(item["id"])
     manager.registry.close()
 
-    restarted, manager = receipt_for(backend, tmp_path)
-    try:
-        await restarted.settle_interrupted()
-        assert not restarted.path(item["id"]).exists()
-        assert restarted.reservations() == []
-    finally:
-        restarted.close()
+    for _ in range(2):  # Stopping again before the browser returns changes nothing.
+        uploads, manager = receipt_for(backend, tmp_path)
+        await uploads.settle_interrupted()
+        assert [row["offset"] for row in uploads.reservations()] == [saved]
+        position = await uploads.inspect(item["id"])
+        assert position == saved_receipt(backend, item)
+        assert position["offset"] == saved
+        assert uploads.path(item["id"]).stat().st_size == saved
         manager.registry.close()
 
-    restarted, manager = receipt_for(backend, tmp_path)
+    uploads, manager = receipt_for(backend, tmp_path)
     try:
-        await restarted.settle_interrupted()
+        for offset in range(0, 3 * CHUNK_SIZE, CHUNK_SIZE):
+            chunk = CHUNKS[offset // CHUNK_SIZE]
+            if offset < saved:
+                # A browser that starts too early hears where to continue.
+                with pytest.raises(UploadError) as conflict:
+                    await uploads.append(item["id"], offset, chunk)
+                assert conflict.value.code == "UPLOAD_OFFSET_CHANGED"
+            else:
+                await uploads.append(item["id"], offset, chunk)
+        job = await uploads.complete(item["id"])
+        whole = b"".join(CHUNKS)
+        assert job.context["sha256"] == hashlib.sha256(whole).hexdigest()
+        assert uploads.path(item["id"]).read_bytes() == whole
+        assert manager.enqueued == 1
+    finally:
+        manager.registry.close()
+
+
+async def test_receipt_without_its_bytes_stays_failed_when_mongodb_reopens(
+    backend, tmp_path, monkeypatch
+):
+    uploads, manager = receipt_for(backend, tmp_path)
+    item = await receive_two_chunks(uploads, monkeypatch, saved=True)
+    os.truncate(uploads.path(item["id"]), CHUNK_SIZE - 1)
+    manager.registry.close()
+
+    for _ in range(2):
+        uploads, manager = receipt_for(backend, tmp_path)
+        await uploads.settle_interrupted()
         failed = manager.registry.get(item["id"])
         assert failed.status is TransferStatus.ERROR
-        # Shown progress is the last saved one, at most about a minute old.
-        assert failed.current == saved
+        assert failed.current == CHUNK_SIZE  # The last saved position.
         assert failed.finished_at is not None
+        assert not uploads.path(item["id"]).exists()
+        assert uploads.reservations() == []
+        manager.registry.close()
+
+    uploads, manager = receipt_for(backend, tmp_path)
+    try:
         # No offset continues it: not the saved one, nor the acknowledged one.
-        for offset in {0, saved, 2 * CHUNK_SIZE}:
+        for offset in (0, CHUNK_SIZE, 2 * CHUNK_SIZE):
             with pytest.raises(UploadError, match="Start a new upload") as error:
-                await restarted.append(item["id"], offset, b"c")
+                await uploads.append(item["id"], offset, b"c")
             assert error.value.status == 410
-        for refused in (restarted.inspect, restarted.complete):
+        for refused in (uploads.inspect, uploads.complete):
             with pytest.raises(UploadError, match="Start a new upload") as error:
                 await refused(item["id"])
             assert error.value.status == 410
         assert manager.enqueued == 0
-        assert not restarted.path(item["id"]).exists()
-        replacement = await restarted.create_async(
-            "interrupted.bin", "/", CHUNK_SIZE + 1
-        )
+        replacement = await uploads.create_async("again.bin", "/", CHUNK_SIZE + 1)
         assert replacement["id"] != item["id"]
         assert replacement["offset"] == 0
     finally:
-        restarted.close()
         manager.registry.close()
 
 

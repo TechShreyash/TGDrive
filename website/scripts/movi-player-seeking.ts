@@ -333,6 +333,12 @@ export function patchMoviSeeking(source: string): string {
             "throw this.seekingToKeyframe = false, this.seekSessionId === Q2 &&",
             "if (this.seekSessionId !== Q2) return this.abandonSupersededSeek(Q2);\n      throw this.seekingToKeyframe = false,",
         ],
+        // After buffering, the core is "paused" until its own play() has resumed.
+        // A seek in that moment must go on playing, or the picture stays frozen.
+        [
+            '(this.wasPlayingBeforeSeek = "playing" === C2 || "buffering" === C2',
+            '(this.wasPlayingBeforeSeek = "playing" === C2 || "paused" === C2 && this._resumeToPlayPending || "buffering" === C2',
+        ],
         // A viewer can pause while the picture-only recovery seek waits for bytes.
         // Leave the clock frozen and let the next play realign the moved demuxer.
         [

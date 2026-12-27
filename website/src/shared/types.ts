@@ -182,6 +182,7 @@ export interface TransferTaskHistoryPage {
     has_more: boolean;
 }
 export interface UploadSnapshot {
+    state?: string;
     folder_upload?: FolderUploadMetadata;
     parent_id?: string;
     id: string;

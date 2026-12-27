@@ -1,9 +1,10 @@
 """Browser uploads: bounded staging and resumable chunks, verified before use.
 
-A receipt is saved when it opens, about once a minute while bytes arrive, and when
-it ends. Offsets and checksums live in memory: a restart ends an upload that was
-still receiving, so a saved offset would never be resumed. An upload that received
-every byte belongs to its job, which continues after a restart.
+Offsets and checksums live in memory. A receipt is saved when it opens, every ten
+seconds while a long upload arrives, at a planned stop, and when it ends. A saved
+offset names only bytes that the disk has confirmed, so an upload continues from it
+after a restart. The browser may have to send a little again, but never everything.
+An upload that received every byte belongs to its job.
 """
 
 from __future__ import annotations
@@ -17,11 +18,13 @@ import logging
 import os
 import re
 import secrets
+import stat
 import time
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, suppress
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 from weakref import WeakValueDictionary
 
 from pymongo.errors import PyMongoError
@@ -57,7 +60,13 @@ CHUNK_SIZE = 8 * 1024 * 1024
 _ACTIVE = {"receiving", "queued", "cancelling"}
 _SETTLED = {"finished", "cancelled", "failed"}
 _ID = re.compile(r"[0-9a-f]{32}")
-_SAVE_SECONDS = 60.0
+# After a crash the browser sends at most about this many seconds again.
+_SAVE_SECONDS = 10.0
+# The disk confirms bytes in steps of this size, so one step never takes long.
+_SYNC_BYTES = 64 * 1024 * 1024
+# Uploads up to this size are saved only when they open and at a planned stop.
+_SMALL_UPLOAD_BYTES = 4 * CHUNK_SIZE
+_STOP_SECONDS = 10.0
 # An upload that restarts interrupt again and again replaces all earlier tries.
 _MAX_REPLACED = 20
 _DATABASE_ERRORS = (DriveError, PyMongoError, DatabaseUnavailable)
@@ -81,6 +90,15 @@ def _request_content(
     return hashlib.sha256(content.encode()).hexdigest()
 
 
+@dataclass(slots=True)
+class _Progress:
+    """How far the disk and the database have confirmed a receipt."""
+
+    synced: int = 0
+    saved: int = -1  # Never.
+    saved_at: float = 0.0
+
+
 class UploadError(ValueError):
     def __init__(
         self, message: str, status: int = 409, *, code: str = "UPLOAD_ERROR"
@@ -88,6 +106,17 @@ class UploadError(ValueError):
         super().__init__(message)
         self.status = status
         self.code = code
+
+
+def _receiving_failure(error: OSError) -> Exception:
+    """What a failed write means for the browser."""
+    if error.errno in {errno.ENOSPC, errno.EDQUOT}:
+        return UploadError(
+            "Upload storage filled while receiving data. "
+            "Free disk space, then resume this upload.",
+            507,
+        )
+    return error
 
 
 class ResumableUploads:
@@ -104,7 +133,7 @@ class ResumableUploads:
         self._mongo = backend.db.receipts
         self._items: dict[str, dict[str, Any]] = {}
         self._terminal_expiry: dict[str, float] = {}
-        self._saved_at: dict[str, float] = {}
+        self._progress: dict[str, _Progress] = {}
         # Ended receipts whose last save failed. The next new upload saves them.
         self._unsaved: set[str] = set()
         for row in self._mongo.find({}):
@@ -128,14 +157,74 @@ class ResumableUploads:
         # Uploads whose job may continue, until startup has checked their bytes.
         self.accepted_on_open: set[str] = set()
         self._interrupted_on_open: set[str] = set()
+        # Receipts that continue, until their kept bytes match their checksums.
+        self._unchecked: set[str] = set()
         for identity, item in self._items.items():
             if item["state"] in _ACTIVE:
                 record = self._existing_job(identity)
                 if record is not None and record.accepted_upload:
                     self.accepted_on_open.add(identity)
-                else:
+                elif record is not None or not self._continue_receiving(identity):
                     self._interrupted_on_open.add(identity)
         self._interrupted_recorded: set[str] = set()
+
+    def _continue_receiving(self, identity: str) -> bool:
+        """Keep a receipt from before the restart whose saved bytes are still here."""
+        item = self._items[identity]
+        if (
+            item["state"] != "receiving"
+            or item["expires_at"] <= time.time()
+            or not _ID.fullmatch(identity)
+        ):
+            return False
+        offset = item["offset"]
+        path = self.root / (identity + ".part")
+        try:
+            data = path.lstat()
+            if not stat.S_ISREG(data.st_mode) or data.st_size < offset:
+                return False
+            # The disk never confirmed the bytes after the saved offset.
+            os.truncate(path, offset)
+        except OSError:
+            return False
+        self._progress[identity] = _Progress(offset, offset, time.monotonic())
+        if offset:
+            self._unchecked.add(identity)
+        return True
+
+    async def _check_kept(self, upload_id: str) -> None:
+        """Compare the bytes of a continued receipt with their checksums, once.
+
+        Another or a damaged file costs one read here. Found only after the last
+        byte, it would cost the whole upload.
+        """
+        if upload_id not in self._unchecked:
+            return
+
+        def check() -> None:
+            try:
+                with (self.root / (upload_id + ".part")).open("rb") as handle:
+                    self._check_chunks(item, handle)
+            except (UploadError, OSError) as exc:
+                logger.warning(
+                    "Staged bytes changed during the restart id=%s reason=%s; "
+                    "upload the file again",
+                    upload_id,
+                    type(exc).__name__,
+                )
+                self._interrupted_on_open.add(upload_id)
+            self._unchecked.discard(upload_id)
+
+        async with self.locks.setdefault(upload_id, asyncio.Lock()):
+            item = self.get_unchecked(upload_id)
+            if item["state"] != "receiving":
+                self._unchecked.discard(upload_id)
+            if upload_id in self._unchecked:
+                async with self._verifying:
+                    await owned_worker(check)
+        if upload_id in self._interrupted_on_open:
+            # The browser sends the file again now and needs this space for it.
+            await self.settle_interrupted()
 
     def owns_interrupted(self, identity: str) -> bool:
         return identity in self._interrupted_on_open
@@ -270,12 +359,13 @@ class ResumableUploads:
             if request and self._requests.get(request["key"]) == upload_id:
                 del self._requests[request["key"]]
             del self._terminal_expiry[upload_id]
-            self._saved_at.pop(upload_id, None)
+            self._progress.pop(upload_id, None)
 
     def _save(self, item: dict[str, Any]) -> None:
         from datetime import UTC, datetime
 
-        document = {"_id": item["id"], "data": item}
+        saved = self._confirmed(item) if item["state"] == "receiving" else item
+        document = {"_id": item["id"], "data": saved}
         if item["state"] in _SETTLED:
             purge_at = time.time() + 86400
             if item["state"] != "failed":
@@ -288,9 +378,21 @@ class ResumableUploads:
             self._terminal_expiry[item["id"]] = document["purge_at"].timestamp()
         else:
             self._terminal_expiry.pop(item["id"], None)
-        self._saved_at[item["id"]] = time.monotonic()
+        progress = self._progress_of(item["id"])
+        progress.saved, progress.saved_at = saved["offset"], time.monotonic()
         self._unsaved.discard(item["id"])
         self._items[item["id"]] = copy.deepcopy(item)
+
+    def _progress_of(self, upload_id: str) -> _Progress:
+        return self._progress.setdefault(upload_id, _Progress())
+
+    def _confirmed(self, item: dict[str, Any]) -> dict[str, Any]:
+        """The receipt with only the bytes that the disk has confirmed."""
+        synced = self._progress_of(item["id"]).synced
+        if synced >= item["offset"]:
+            return item
+        chunks = [chunk for chunk in item["checksums"] if chunk["offset"] < synced]
+        return item | {"offset": synced, "checksums": chunks}
 
     def _remember_request(self, item: dict[str, Any]) -> None:
         if request := item.get("request"):
@@ -388,6 +490,7 @@ class ResumableUploads:
         return item
 
     async def inspect(self, upload_id: str) -> dict[str, Any]:
+        await self._check_kept(upload_id)
         async with self.locks.setdefault(upload_id, asyncio.Lock()):
             return await owned_worker(self.get, upload_id)
 
@@ -597,6 +700,7 @@ class ResumableUploads:
         upload_id = self._requests.get(request["key"])
         if upload_id is None:
             return None
+        await self._check_kept(upload_id)
         async with self.locks.setdefault(upload_id, asyncio.Lock()):
             item = copy.deepcopy(self._items.get(upload_id))
             if item is None:
@@ -614,7 +718,7 @@ class ResumableUploads:
             if self._expired(item):
                 await owned_worker(self._cancel_receiving, item)
                 return None
-            if item["state"] == "receiving" and upload_id not in self._saved_at:
+            if item["state"] == "receiving" and self._progress_of(upload_id).saved < 0:
                 # Its first save had no answer, so a restart might not know it.
                 await owned_worker(self._save, item)
             return item
@@ -655,6 +759,7 @@ class ResumableUploads:
         self, upload_id: str, offset: int, body: bytes | bytearray
     ) -> dict[str, Any]:
         """Store the next chunk. Receiving never waits for uploads to Telegram."""
+        await self._check_kept(upload_id)
         async with self.slots, self.locks.setdefault(upload_id, asyncio.Lock()):
             item = await self._active_item(upload_id)
             if item["state"] != "receiving":
@@ -707,13 +812,7 @@ class ResumableUploads:
                     checksum = await asyncio.shield(work)
                     break
                 except OSError as exc:
-                    if exc.errno in {errno.ENOSPC, errno.EDQUOT}:
-                        raise UploadError(
-                            "Upload storage filled while receiving data. "
-                            "Free disk space, then resume this upload.",
-                            507,
-                        ) from None
-                    raise
+                    raise _receiving_failure(exc) from None
                 except asyncio.CancelledError:
                     if work.cancelled():
                         raise
@@ -728,58 +827,133 @@ class ResumableUploads:
             self._items[upload_id] = item
             if cancelled:
                 raise asyncio.CancelledError
-            await self._save_occasionally(item)
+            await self._keep_progress(item)
             return copy.deepcopy(item)
 
-    async def _save_occasionally(self, item: dict[str, Any]) -> None:
-        """Keep the saved progress of a long upload roughly current."""
-        now = time.monotonic()
-        if now - self._saved_at.get(item["id"], 0.0) < _SAVE_SECONDS:
+    async def _keep_progress(self, item: dict[str, Any]) -> None:
+        """Let a long upload survive a crash, without a save for every chunk."""
+        if (
+            item["total_size"] <= _SMALL_UPLOAD_BYTES
+            or item["offset"] == item["total_size"]  # Completion follows at once.
+        ):
             return
-        self._saved_at[item["id"]] = now
+        progress = self._progress_of(item["id"])
+        now = time.monotonic()
+        save = now - progress.saved_at >= _SAVE_SECONDS
+        if not save and item["offset"] - progress.synced < _SYNC_BYTES:
+            return
+        if save:
+            progress.saved_at = now
         try:
-            await owned_worker(self._save, item)
+            await self._confirm(item, save=save)
         except _DATABASE_ERRORS as exc:
-            # The bytes are staged and counted. The next save includes them.
+            # The bytes are staged and counted. The next save includes them. It has
+            # its full distance, because each attempt can wait for a timeout.
+            progress.saved_at = time.monotonic()
             logger.warning(
                 "Could not save upload progress id=%s reason=%s",
                 item["id"],
                 type(exc).__name__,
             )
+        except OSError as exc:
+            raise _receiving_failure(exc) from None
+
+    async def _confirm(self, item: dict[str, Any], *, save: bool) -> None:
+        """Wait until the disk has the received bytes; then the offset may be saved."""
+        upload_id = item["id"]
+        progress = self._progress_of(upload_id)
+
+        def confirm() -> None:
+            try:
+                with (self.root / (upload_id + ".part")).open("r+b") as handle:
+                    os.fsync(handle.fileno())
+            except OSError:
+                # The system reports a lost write once, so a later success would
+                # prove nothing. The browser sends everything unconfirmed again.
+                self._items[upload_id] = copy.deepcopy(self._confirmed(item))
+                raise
+            progress.synced = item["offset"]
+            if save:
+                self._save(item)
+
+        await owned_worker(confirm)
+
+    async def save_progress(self) -> None:
+        """Before a planned stop, save exactly how much of each upload arrived."""
+        waiting = [
+            upload_id
+            for upload_id, item in self._items.items()
+            if item["state"] == "receiving"
+            and upload_id not in self._interrupted_on_open
+            and item["offset"] > self._progress_of(upload_id).saved
+        ]
+        # A receipt in use may be busy with a long check; the others come first.
+        waiting.sort(key=lambda upload_id: self.locks.get(upload_id) is not None)
+        saved = 0
+        try:
+            async with asyncio.timeout(_STOP_SECONDS):
+                for upload_id in waiting:
+                    async with self.locks.setdefault(upload_id, asyncio.Lock()):
+                        item = self.get_unchecked(upload_id)
+                        if item["state"] != "receiving":
+                            continue
+                        try:
+                            await self._confirm(item, save=True)
+                            saved += 1
+                        except OSError as exc:
+                            logger.warning(
+                                "Could not keep upload progress id=%s reason=%s",
+                                upload_id,
+                                type(exc).__name__,
+                            )
+        except (TimeoutError, *_DATABASE_ERRORS) as exc:
+            logger.warning(
+                "Some uploads continue from an earlier position after the restart: %s",
+                type(exc).__name__,
+            )
+        if saved:
+            logger.info("Saved the position of %s unfinished uploads", saved)
 
     @staticmethod
-    def _verify(item: dict[str, Any], path: Path) -> str:
-        """Compare staged bytes with the received ones; return the file's checksum."""
-        if not path.is_file() or path.stat().st_size != item["total_size"]:
-            raise UploadError(
-                "Staged bytes are missing or incomplete. Select the file again."
-            )
+    def _check_chunks(item: dict[str, Any], handle: BinaryIO) -> str:
+        """Compare staged bytes with the received ones; return their checksum."""
         expected_offset = 0
         whole = hashlib.sha256()
         single = len(item["checksums"]) == 1
+        for chunk in item["checksums"]:
+            if (
+                chunk["offset"] != expected_offset
+                or not 0 < chunk["size"] <= CHUNK_SIZE
+            ):
+                raise UploadError("Upload checksum journal is inconsistent")
+            content = handle.read(chunk["size"])
+            if (
+                len(content) != chunk["size"]
+                or hashlib.sha256(content).hexdigest() != chunk["sha256"]
+            ):
+                raise UploadError("Staged file checksum failed. Select the file again.")
+            expected_offset += len(content)
+            if not single:
+                whole.update(content)
+        if expected_offset != item["offset"]:
+            raise UploadError("Upload checksum journal is incomplete")
+        return item["checksums"][0]["sha256"] if single else whole.hexdigest()
+
+    @classmethod
+    def _verify(cls, item: dict[str, Any], path: Path) -> str:
+        """Check a file whose bytes have all arrived; return its checksum."""
+        if (
+            not path.is_file()
+            or not item["offset"] == item["total_size"] == path.stat().st_size
+        ):
+            raise UploadError(
+                "Staged bytes are missing or incomplete. Select the file again."
+            )
         with path.open("r+b") as handle:
-            for chunk in item["checksums"]:
-                if (
-                    chunk["offset"] != expected_offset
-                    or not 0 < chunk["size"] <= CHUNK_SIZE
-                ):
-                    raise UploadError("Upload checksum journal is inconsistent")
-                content = handle.read(chunk["size"])
-                if (
-                    len(content) != chunk["size"]
-                    or hashlib.sha256(content).hexdigest() != chunk["sha256"]
-                ):
-                    raise UploadError(
-                        "Staged file checksum failed. Select the file again."
-                    )
-                expected_offset += len(content)
-                if not single:
-                    whole.update(content)
-            if expected_offset != item["total_size"]:
-                raise UploadError("Upload checksum journal is incomplete")
+            checksum = cls._check_chunks(item, handle)
             # The browser may leave now, so the bytes must survive a power loss.
             os.fsync(handle.fileno())
-        return item["checksums"][0]["sha256"] if single else whole.hexdigest()
+        return checksum
 
     def check_staged(self, upload_id: str) -> None:
         """Check a staged file against a receipt that lists all of its chunks."""
@@ -789,6 +963,7 @@ class ResumableUploads:
 
     @journalled
     async def complete(self, upload_id: str) -> Any:
+        await self._check_kept(upload_id)
         started = time.monotonic()
         async with self.locks.setdefault(upload_id, asyncio.Lock()):
             item = await self._active_item(upload_id)

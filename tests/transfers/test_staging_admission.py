@@ -11,6 +11,7 @@ import pytest
 from tests.support.mongo_fixtures import register_test_backend
 from tests.transfers.test_resumable_uploads import make
 from tgdrive.transfers import staging
+from tgdrive.transfers.lifecycle import lifecycle_from_dict
 from tgdrive.transfers.staging import remaining_staging, staging_usage
 from tgdrive.transfers.tasks import TransferStatus
 from tgdrive.transfers.uploads import UploadError
@@ -20,7 +21,6 @@ def test_governor_keeps_allocated_torrent_bytes_in_total_budget(tmp_path, monkey
     from dataclasses import replace
 
     from tgdrive.core.governor import CONCURRENCY, GIB, decide
-    from tgdrive.transfers.lifecycle import lifecycle_from_dict
     from tgdrive.transfers.staging import StorageUnavailable, check_staging
 
     context = {
@@ -68,6 +68,32 @@ def test_governor_keeps_allocated_torrent_bytes_in_total_budget(tmp_path, monkey
     free = 4 * GIB
     with pytest.raises(StorageUnavailable, match="free disk space"):
         check_staging(settings, manager, 6 * GIB, exclude=job.id, written=6 * GIB)
+
+
+@pytest.mark.parametrize("failed", [True, False])
+def test_a_refusal_names_the_space_that_failed_transfers_keep(tmp_path, failed):
+    context = {
+        "kind": "torrent",
+        "staging_size": 300 * 2**20,
+        "staging_written": 300 * 2**20,
+        "staging_directory": str(tmp_path),
+    }
+    job = SimpleNamespace(
+        id="torrent",
+        terminal=failed,
+        task=None,
+        context=context,
+        lifecycle=lifecycle_from_dict(context),
+    )
+    manager = SimpleNamespace(registry=SimpleNamespace(staging_records=lambda: [job]))
+    settings = SimpleNamespace(
+        resolved_cache_dir=tmp_path, staging_budget_bytes=400 * 2**20
+    )
+    with pytest.raises(staging.StorageUnavailable) as refused:
+        staging.check_staging(settings, manager, 200 * 2**20)
+    hint = "Failed transfers keep 300 MiB for Retry: retry or cancel them in Transfers"
+    assert (hint in str(refused.value)) is failed
+    assert ("Finish or cancel a transfer" in str(refused.value)) is not failed
 
 
 @pytest.fixture(autouse=True)

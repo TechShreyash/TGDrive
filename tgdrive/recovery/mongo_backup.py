@@ -21,8 +21,11 @@ from typing import TYPE_CHECKING
 from pymongo.errors import PyMongoError
 
 from tgdrive.core.concurrency import await_owned, owned_worker
-from tgdrive.recovery.backup import BackupError, RecoveryConflict
-from tgdrive.recovery.recovery_file import write_recovery_snapshot
+from tgdrive.recovery.backup import BackupError, RecoveryConflict, pin_conflict
+from tgdrive.recovery.recovery_file import (
+    MAX_STAGED_RECOVERY_BYTES,
+    write_recovery_snapshot,
+)
 from tgdrive.recovery.schedule import (
     LOOK_INTERVAL_SECONDS,
     MINIMUM_INTERVAL_SECONDS,
@@ -33,6 +36,11 @@ from tgdrive.recovery.schedule import (
 from tgdrive.recovery.staged_snapshot import RecoveryResourceLimit
 from tgdrive.recovery.storage_check import StorageCheck
 from tgdrive.settings.managed_settings import SettingsProblem
+from tgdrive.storage.capacity import (
+    measure_capacity,
+    probe_for_directory,
+    require_headroom,
+)
 from tgdrive.storage.mongo import DatabaseUnavailable
 from tgdrive.storage.mongo_store import MongoStore
 from tgdrive.storage.store import ROOT_ID, SCHEMA_VERSION
@@ -64,12 +72,6 @@ _PIN_UNVERIFIED = (
     "The previous Telegram backup pin could not be verified. Its recovery file "
     "is retained; a new backup will be scheduled."
 )
-_PIN_CONFLICT = (
-    "Another TGDrive backup is pinned in the storage channel, and it is not an "
-    "older one of this drive. A second installation may be using this channel. "
-    "Stop it. If this is the right installation, unpin that message in Telegram; "
-    "backups then continue by themselves."
-)
 FIRST_LOOK_SECONDS = 30
 # The backup channel's cycle also pins a restore point in the main channel. If it
 # is this late, for example during its first long copy, make one without it.
@@ -79,6 +81,7 @@ MAX_SEND_FAILURES = 5
 # Each backup of a busy drive adds one row. Old rows only fill the history.
 HISTORY_ROWS_KEPT = 500
 _SENDER_GONE = frozenset({"TELEGRAM_ACCOUNT_REMOVED", "TELEGRAM_CREDENTIALS_REVOKED"})
+_FINISHED = frozenset({"confirmed", "interrupted", "superseded"})
 _worker = owned_worker
 
 
@@ -581,9 +584,14 @@ class MongoProtection:
         return catalog.get("replica_activation_id")
 
     async def _give_up(self, row, reason):
-        """Stop a backup that can never finish. Its file and message are kept."""
-        await self._save(row, status="interrupted")
+        """Stop a backup that can never finish."""
+        await self._retire(row, "interrupted")
         raise BackupError(reason + "; a new snapshot will be scheduled")
+
+    async def _retire(self, row, status):
+        """Remove the local file too, because it is never sent again."""
+        await self._save(row, status=status)
+        await asyncio.to_thread(self._prune_confirmed_files, [row], None)
 
     async def snapshot_now(self, store, *, scheduled=False):
         async with self._lock:
@@ -600,10 +608,14 @@ class MongoProtection:
                 # A restore brings back a row that describes the drive before it.
                 or pending.get("restore") != restored
             ):
-                await self._save(pending, status="superseded")
+                await self._retire(pending, "superseded")
                 pending = None
             # An explicit backup may have confirmed while the timer or lock was waiting.
-            if scheduled and pending is None and not self._due(store):
+            if (
+                scheduled
+                and pending is None
+                and not await asyncio.to_thread(self._due, store)
+            ):
                 return False
             try:
                 previous_files = await asyncio.to_thread(
@@ -767,7 +779,7 @@ class MongoProtection:
         if failures >= MAX_SEND_FAILURES or (
             isinstance(error, TelegramConnectionError) and error.code in _SENDER_GONE
         ):
-            await self._save(row, status="interrupted")
+            await self._retire(row, "interrupted")
 
     @staticmethod
     async def _read_remote(client, message, size, target=None):
@@ -793,7 +805,7 @@ class MongoProtection:
         main_pin = getattr(self.replica, "main_pin", None) or nullcontext()
         async with main_pin:
             if self._replaced_by_channel_backup(row):
-                await self._save(row, status="superseded")
+                await self._retire(row, "superseded")
                 self._last_error = None
                 return
             await self._pin(row, row["message_id"])
@@ -856,7 +868,7 @@ class MongoProtection:
         def known():
             assert self.replica is not None
             return bool(
-                backups.find_one({"message_id": current})
+                backups.find_one({"channel_id": channel, "message_id": current})
                 or self.replica.journal.owns_publication(channel, current)
             )
 
@@ -885,7 +897,7 @@ class MongoProtection:
         ):
             return
         logger.warning("The storage channel has a pinned backup of another drive")
-        raise PinConflict(_PIN_CONFLICT)
+        raise PinConflict(pin_conflict("storage channel"))
 
     async def _read_pin(self, client, channel, message_id):
         """Open a pinned backup and return its drive, revision and file count.
@@ -897,11 +909,16 @@ class MongoProtection:
         document = getattr(message, "document", None)
         name = getattr(document, "file_name", None) or ""
         size = getattr(document, "file_size", None)
-        if type(size) is not int or re.fullmatch(r"tgdrive-.*\.tgdb", name) is None:
+        if (
+            type(size) is not int
+            or size > MAX_STAGED_RECOVERY_BYTES
+            or re.fullmatch(r"tgdrive-.*\.tgdb", name) is None
+        ):
             return None
         assert self.replica is not None
         replica = self.replica
         path = replica.directory / (".pinned-" + secrets.token_hex(12))
+        await asyncio.to_thread(self._require_room, replica.directory, size)
         bundle = None
         try:
             with path.open("xb") as target:
@@ -926,6 +943,16 @@ class MongoProtection:
         finally:
             path.unlink(missing_ok=True)
             await _worker(replica._discard_staged, bundle)
+
+    def _require_room(self, directory, size):
+        require_headroom(
+            measure_capacity(
+                directory, probe_directory=probe_for_directory(self.settings, directory)
+            ),
+            size,
+            reserve_bytes=self.settings.min_free_bytes,
+            outstanding_bytes=self._remaining_staging_bytes(),
+        )
 
     async def read_current_pin(self):
         """Open the newest pinned backup, or return ``None`` when there is none."""
@@ -974,7 +1001,7 @@ class MongoProtection:
                         not isinstance(identity, str)
                         or re.fullmatch(r"[A-Za-z0-9_-]{1,128}", identity) is None
                         or identity == current_id
-                        or row.get("status") != "confirmed"
+                        or row.get("status") not in _FINISHED
                         or row.get("format") != "tgdrive-backup-v2"
                     ):
                         continue

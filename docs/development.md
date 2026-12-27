@@ -662,11 +662,13 @@ The duration-rescan correction is an additional single-pass in-memory Vite
 transform of the pinned ESM slim entry (`website/scripts/movi-player-build.ts`),
 shared by development and production builds. It applies `patchDurationRescan`,
 `patchMoviSeeking`, and `patchPresentationClock` directly with exact
-version/source guards instead of a `patchMoviSource` round-trip. Normal
+version/source guards instead of a `patchMoviSource` round-trip. The same step
+leaves the unused Shaka Player and dash.js code out (`dropStreamLibraries`). Normal
 commands do not rewrite `node_modules` or change the published viewer archive.
 `movi-player-build.test.ts` runs the build transform on the pinned entry, verifies
 that changed inputs are rejected, and exercises seek and decoded-picture
-behavior from the resulting code. The same build overlay gives the foreground
+behavior from the resulting code. It also runs `videoOpening.ts`, which hands the
+early first range to the player, on that code. The same build overlay gives the foreground
 renderer a timer when browser animation callbacks stall.
 `movi-presentation-clock.test.ts` covers the timer, native callback recovery,
 and cancellation without rewriting the installed package.

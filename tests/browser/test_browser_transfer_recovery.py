@@ -203,6 +203,49 @@ def test_saved_recovery_works_when_server_history_fails(server, desktop, tmp_pat
     expect(row.get_by_role("button", name="Choose File", exact=True)).to_have_count(0)
 
 
+@pytest.mark.parametrize("stored", ["localStorage", "IndexedDB"])
+def test_a_second_tab_follows_an_upload_until_its_tab_is_closed(
+    server, desktop, stored
+):
+    context, sending = desktop
+    if stored == "IndexedDB":
+        # From this many saved values on, further uploads go to IndexedDB.
+        sending.add_init_script(
+            "for (let i = localStorage.length; i < 3000; i++)"
+            " localStorage.setItem('filler:' + i, '1');"
+        )
+    held = []
+
+    def hold_bytes(route):
+        if route.request.method == "PATCH":
+            held.append(route)
+        else:
+            route.continue_()
+
+    context.route("**/api/v1/uploads/*", hold_bytes)
+    login(sending, server.url)
+    _choose_upload(sending, "shared.bin", 4)
+    panel = sending.locator("#transfer-dialog")
+    expect(panel.get_by_text("shared.bin", exact=True)).to_be_visible()
+    saved_locally = "Object.keys(localStorage).some(k => k.includes('uploads.v2:'))"
+    assert sending.evaluate(saved_locally) is (stored == "localStorage")
+
+    other = context.new_page()
+    other.goto(server.url + "/?view=activity")
+    row = other.locator(".transfer-item").filter(has_text="shared.bin")
+    expect(row).to_contain_text("Uploading in another tab")
+    expect(row.get_by_role("button", name="Choose File", exact=True)).to_have_count(0)
+    sending.close()
+    expect(row).to_contain_text("Choose the original file to resume")
+    expect(row.get_by_role("button", name="Choose File", exact=True)).to_be_visible()
+
+    # The saved upload also survives a page without any other tab.
+    other.reload()
+    expect(row).to_contain_text("Choose the original file to resume")
+    row.get_by_role("button", name="Cancel shared.bin", exact=True).click()
+    expect(row.get_by_role("button", name="Choose File", exact=True)).to_have_count(0)
+
+
 def test_resume_result_is_scoped_dismissible_and_clears_when_resolved(
     server, desktop, tmp_path
 ):

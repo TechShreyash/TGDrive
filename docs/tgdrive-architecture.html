@@ -1491,7 +1491,7 @@
           limits: [
             'Chunk size: 8 MiB (except final chunk); 24h idle receipt TTL',
             '429 pauses browser admission globally; 507 defers only that file',
-            'Server restart settles unfinished browser uploads as Failed and reclaims staging'
+            'Browser uploads continue after a server restart; lost staging settles them as Failed'
           ],
           flows: ['upload']
         },

@@ -242,6 +242,7 @@ export function isSourceWaiting(item: Transfer, now: number): boolean {
 }
 
 function structuralStageLabel(item: Transfer, stage: NormalizedStage): string {
+    if (item.sentElsewhere) return item.phase;
     if (item.state === "receiving") {
         if (stage.phase === "preparing") return "Preparing device upload";
         if (stage.phase === "confirming")
