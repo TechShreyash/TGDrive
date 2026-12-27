@@ -8,10 +8,10 @@ import logging
 import secrets
 import threading
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime, timedelta
 from itertools import batched
-from typing import Any
+from typing import Any, TypedDict
 
 from pymongo import DeleteMany, InsertOne, UpdateMany, UpdateOne
 
@@ -24,6 +24,7 @@ from tgdrive.core.errors import (
 from tgdrive.storage import store as _store_mod
 from tgdrive.storage.catalog_common import (
     CatalogGraph,
+    Chain,
     chain_path,
     decode_cursor,
     encode_cursor,
@@ -36,6 +37,8 @@ from tgdrive.storage.portable_catalog import validate_share_password_hash
 from tgdrive.storage.store import (
     _SHARE_UNSET,
     ROOT_ID,
+    ShareKind,
+    _share_kind,
     _share_label,
     _validate_timestamp,
 )
@@ -50,6 +53,32 @@ SHARE_OPEN_SAVE_SECONDS = 10
 MAX_UNSAVED_OPENS = 1000
 # With more links than this, each listing looks up only its own items.
 MAX_REMEMBERED_LINKS = 10_000
+DOWNLOAD_LINK_IS_OPEN = (
+    "Download Links cannot have a password. Create a Share Link instead."
+)
+
+
+def share_kind(row: dict[str, Any], node: dict[str, Any]) -> ShareKind:
+    """Whether a link is a Share Link or a Download Link.
+
+    Links saved before the kind was recorded are told apart by the label, item
+    and password they had then. ``update_share`` records the answer before any
+    of those can change.
+    """
+    if row.get("password_hash"):
+        # Download Links never ask for a password. An older version that opened
+        # this drive may have added one, and the link must stay protected.
+        return "share"
+    if "kind" in row:
+        return _share_kind(row["kind"])
+    older_download_link = row.get("label") == "Download link" and node["kind"] == "file"
+    return "download" if older_download_link else "share"
+
+
+class DownloadLinkState(TypedDict):
+    link: dict[str, Any] | None
+    # Whether an active Share Link with a password covers the file.
+    password_link: bool
 
 
 class ShareDenied(PermissionError):
@@ -149,6 +178,7 @@ class CatalogShareDomain:
         label: str = "",
         replace_existing: bool = False,
         password_hash: str | None = None,
+        kind: ShareKind = "share",
     ) -> tuple[str, dict[str, Any]]:
         """Create a link; returns its token and the listed record."""
         expiry = (
@@ -159,8 +189,11 @@ class CatalogShareDomain:
             else None
         )
         label = _share_label(label)
+        kind = _share_kind(kind)
         if password_hash is not None:
             validate_share_password_hash(password_hash)
+            if kind == "download":
+                raise ValidationError(DOWNLOAD_LINK_IS_OPEN)
         created = _store_mod._utc_now()
         if expiry is not None and expiry <= created:
             raise ValidationError("Share expiry must be in the future")
@@ -168,6 +201,8 @@ class CatalogShareDomain:
         def change() -> tuple[str, dict[str, Any]]:
             node, _, chain = self._graph.resolve(path)
             ensure_visible(chain)
+            if kind == "download" and node["kind"] != "file":
+                raise ValidationError("Download Links are for files only.")
             self._graph.ensure_demo_mutable(chain, descendants=True)
             self._graph.ensure_mutable(chain)
             namespace = self._session.namespace("shares")
@@ -186,6 +221,7 @@ class CatalogShareDomain:
             row: dict[str, Any] = {
                 "_id": identity,
                 "id": identity,
+                "kind": kind,
                 "node_id": node["_id"],
                 "token_hash": hashlib.sha256(token.encode()).hexdigest(),
                 "created_at": created,
@@ -230,23 +266,98 @@ class CatalogShareDomain:
                 return None
             return self._listed(row, chain, token_factory)
 
+    def _shared_ids(self, chains: Iterable[Chain]) -> set[str]:
+        """The items on these paths that have an active link of their own."""
+        identities = {row["_id"] for chain in chains for row in chain}
+        return {
+            row["node_id"]
+            for row in self._session.find(
+                "shares",
+                {"node_id": {"$in": sorted(identities)}},
+                {"node_id": 1, "expires_at": 1},
+            )
+            if self.unexpired_share(row) is not None
+        }
+
+    def _destinations(self, paths: Sequence[str]) -> list[Chain]:
+        chains = []
+        for node, _, chain in self._graph.resolve_all(paths):
+            if node["kind"] != "folder":
+                raise NotDirectoryError("Upload destination must be a folder")
+            ensure_visible(chain)
+            chains.append(chain)
+        return chains
+
     def is_public(self, *paths: str) -> bool:
         """Whether an active link covers any of these visible folders."""
         with self._session.transaction():
-            identities: set[str] = set()
-            for node, _, chain in self._graph.resolve_all(paths):
-                if node["kind"] != "folder":
-                    raise NotDirectoryError("Upload destination must be a folder")
-                ensure_visible(chain)
-                identities.update(row["_id"] for row in chain)
-            return any(
-                self.unexpired_share(row) is not None
-                for row in self._session.find(
-                    "shares",
-                    {"node_id": {"$in": sorted(identities)}},
-                    {"expires_at": 1},
-                )
+            return bool(self._shared_ids(self._destinations(paths)))
+
+    def move_adds_access(self, paths: Sequence[str], destination: str) -> bool:
+        """Whether an active link would cover an item it did not cover before."""
+        with self._session.transaction():
+            shared = self._shared_ids(self._destinations([destination]))
+            # Links on the item itself or inside it go with it and add nobody.
+            return bool(shared) and any(
+                not shared <= {row["_id"] for row in chain}
+                for _, _, chain in self._graph.resolve_all(paths)
             )
+
+    def count_active_links(self, paths: Sequence[str]) -> int:
+        """Active links to these items or anything inside them.
+
+        Moving the items to Trash revokes exactly these.
+        """
+        selected = {path.rstrip("/").rsplit("/", 1)[-1] for path in paths}
+        total = 0
+        with self._session.transaction(snapshot=True):
+            links = self._session.find("shares", {}, {"node_id": 1, "expires_at": 1})
+            for batch in batched(links, self._graph.batch_size, strict=False):
+                active = Counter(
+                    row["node_id"]
+                    for row in batch
+                    if self.unexpired_share(row) is not None
+                )
+                chains = self._graph.chains(set(active))
+                total += sum(
+                    count
+                    for node, count in active.items()
+                    if (chain := chains.get(node)) is not None
+                    and not is_hidden(chain)
+                    and not selected.isdisjoint(row["_id"] for row in chain)
+                )
+        return total
+
+    def download_link(self, path: str, *, token_factory) -> DownloadLinkState:
+        """What to tell the owner before copying a file's Download Link."""
+        with self._session.transaction():
+            node, _, chain = self._graph.resolve(path)
+            if node["kind"] != "file":
+                raise NotFileError("Not a file")
+            ensure_visible(chain)
+            covering = [
+                row
+                for row in self._session.find(
+                    "shares", {"node_id": {"$in": [row["_id"] for row in chain]}}
+                )
+                if self.unexpired_share(row) is not None
+            ]
+            usable = [
+                link
+                for row in covering
+                if row["node_id"] == node["_id"]
+                and share_kind(row, node) == "download"
+                and (link := self._listed(row, chain, token_factory))["copyable"]
+            ]
+        return {
+            # A link without an expiry outlasts all others.
+            "link": max(
+                usable,
+                key=lambda link: (link["expires_at"] is None, link["expires_at"] or ""),
+                default=None,
+            ),
+            "password_link": any(row.get("password_hash") for row in covering),
+        }
 
     def mark_shared(self, items: Iterable[dict[str, Any]]) -> None:
         """Add ``shared`` to every listed item that an active link covers."""
@@ -358,6 +469,7 @@ class CatalogShareDomain:
         node, path = chain[-1], chain_path(chain)
         return {
             "name": node["name"],
+            "kind": share_kind(row, node),
             "type": node["kind"],
             "size": node.get("size"),
             "folder_path": path.rsplit("/", 1)[0] or "/",
@@ -402,7 +514,10 @@ class CatalogShareDomain:
             self._graph.ensure_mutable(chain)
             if label is expiry is password_hash is _SHARE_UNSET:
                 return
-            change: dict[str, Any] = {}
+            kind = share_kind(row, chain[-1])
+            if kind == "download" and password_hash not in (_SHARE_UNSET, None):
+                raise ValidationError(DOWNLOAD_LINK_IS_OPEN)
+            change: dict[str, Any] = {"kind": kind}
             unset: dict[str, Any] = {}
             if expiry is not _SHARE_UNSET:
                 change["expires_at"] = expiry
@@ -420,7 +535,7 @@ class CatalogShareDomain:
                     unset["password_hash"] = ""  # nosec B105 - MongoDB unset placeholder
                 else:
                     change["password_hash"] = password_hash
-            update: dict[str, Any] = {"$set": change} if change else {}
+            update: dict[str, Any] = {"$set": change}
             if unset:
                 update["$unset"] = unset
             namespace = self._session.namespace("shares")

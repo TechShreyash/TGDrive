@@ -22,3 +22,12 @@ export function shareUrl(auth: string, nodeId: string, folder: boolean) {
         })
     );
 }
+
+/** Address a download manager can fetch, on the site the owner is browsing. */
+export function downloadUrl(auth: string, nodeId: string) {
+    return (
+        window.location.origin +
+        "/file?" +
+        new URLSearchParams({ path: "/" + nodeId, auth, download: "1" })
+    );
+}

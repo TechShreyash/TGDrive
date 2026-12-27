@@ -64,6 +64,10 @@ class MoveItems(BaseModel):
     allow_public_exposure: bool = False
 
 
+class SelectedItems(BaseModel):
+    paths: list[str] = Field(min_length=1, max_length=MAX_SELECTED_ITEMS)
+
+
 class BulkItems(BaseModel):
     paths: list[str] = Field(min_length=1, max_length=MAX_SELECTED_ITEMS)
     action: Literal["trash", "restore", "delete"]
@@ -406,8 +410,8 @@ def build_catalog_router(context: WebContext) -> APIRouter:
         check_paths(store, selected, descendants=True)
 
         def move() -> list[dict[str, object] | None] | None:
-            if not payload.allow_public_exposure and store.is_public(
-                payload.destination
+            if not payload.allow_public_exposure and store.move_adds_access(
+                selected, payload.destination
             ):
                 return None
             return store.move_many(
@@ -429,6 +433,14 @@ def build_catalog_router(context: WebContext) -> APIRouter:
                 for path, result in zip(selected, moved, strict=True)
             ]
         }
+
+    @router.post("/api/v1/nodes/active-links", dependencies=admin)
+    def count_active_links(
+        payload: SelectedItems, request: Request
+    ) -> dict[str, object]:
+        """Active links to the items or anything inside them, which Trash revokes."""
+        store = context.store(request)
+        return {"active_links": store.count_active_links(payload.paths)}
 
     @router.post("/api/v1/nodes/bulk", dependencies=admin)
     async def bulk_items(payload: BulkItems, request: Request) -> Response:

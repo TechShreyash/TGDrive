@@ -133,7 +133,7 @@ def test_context_switch_trash_shares_and_preloads_keep_search_scoped(server, des
     expect(page.locator(".share-row")).to_contain_text("Movie.mp4")
     assert "view=shares" in page.url
     search.fill("missing")
-    expect(page.get_by_role("heading", name="No Matching Shared Links")).to_be_visible()
+    expect(page.get_by_role("heading", name="No Matching Share Links")).to_be_visible()
 
     page.get_by_role("button", name="Reset search").click()
     expect(search).to_be_focused()
@@ -387,3 +387,140 @@ def test_compact_fixed_directory_controls_leave_room_for_files(
         open_admin(page)
         page.get_by_role("link", name="Backups", exact=True).focus()
         expect(page.get_by_role("link", name="Backups", exact=True)).to_be_in_viewport()
+
+
+@pytest.mark.parametrize("width,height", [(1536, 695), (390, 844)])
+def test_visitor_searches_the_whole_shared_folder(
+    server, desktop, browser, width, height
+):
+    _, owner = desktop
+    login(owner, server.url)
+    shared = server.control()["seed"]["folder"]
+    inner = owner.request.post(
+        server.url + "/api/v1/folders", data={"path": shared, "name": "Holiday"}
+    )
+    deeper = owner.request.post(
+        server.url + "/api/v1/folders",
+        data={
+            "path": shared + "/" + inner.json()["id"],
+            "name": "Holiday photos",
+        },
+    )
+    assert inner.ok and deeper.ok
+    private = owner.request.post(
+        server.url + "/api/v1/folders", data={"path": "/", "name": "Holiday private"}
+    )
+    assert private.ok
+    share = owner.request.post(
+        server.url + "/api/v1/shares", data={"path": shared, "password": "secret"}
+    ).json()
+    opens = []
+    visitor = browser.new_context(
+        viewport={"width": width, "height": height}, has_touch=width < 700
+    )
+    try:
+        page = visitor.new_page()
+        page.on(
+            "request",
+            lambda request: (
+                opens.append(request.url)
+                if request.url.endswith("/shared/opens")
+                else None
+            ),
+        )
+        link = f"{server.url}/?path=/share_{shared.strip('/')}&auth={share['auth']}"
+        page.goto(link)
+        password = page.get_by_label("Share password", exact=True)
+        expect(password).to_be_visible()
+        page.get_by_role("heading").first.click()
+        page.keyboard.press("Control+k")
+        password.fill("secret")
+        page.keyboard.press("Enter")
+        holiday = page.get_by_role("button", name="Holiday", exact=True)
+        expect(holiday).to_be_visible()
+        # The search shortcut waits for the password.
+        expect(page.locator("#file-search:focus")).to_have_count(0)
+        holiday.press("Enter")
+        expect(page.get_by_role("heading", name="Holiday", exact=True)).to_be_visible()
+        folder_url = page.url
+
+        trigger = page.get_by_role("button", name="Search Shared Folder", exact=True)
+        if width < 700:
+            expect(trigger).to_be_in_viewport(ratio=1)
+            trigger.click()
+        else:
+            page.keyboard.press("/")
+        search = page.get_by_role("searchbox", name="Search Shared Folder", exact=True)
+        expect(search).to_be_focused()
+        search.fill("holiday")
+        expect(
+            page.get_by_role("heading", name="Search Results", exact=True)
+        ).to_be_visible()
+        expect(page.locator(".page-subtitle")).to_contain_text("in this shared folder")
+        results = page.locator(".file-row")
+        expect(results).to_have_count(2)
+        expect(page.get_by_text("Holiday private")).to_have_count(0)
+        locations = page.locator(".search-result-location")
+        assert set(locations.all_inner_texts()) == {"資料", "資料 / Holiday"}
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.screenshot(
+            path=ARTIFACTS / f"visitor-search-{width}.png", animations="disabled"
+        )
+
+        # A folder opens as usual, and Back returns to the same results.
+        page.get_by_role("button", name="Holiday photos", exact=True).press("Enter")
+        expect(
+            page.get_by_role("heading", name="Holiday photos", exact=True)
+        ).to_be_visible()
+        page.go_back()
+        expect(search).to_have_value("holiday")
+        expect(results).to_have_count(2)
+
+        # So does a file.
+        name = "résumé #1.txt"
+        search.fill("résumé")
+        page.get_by_role("button", name=name, exact=True).first.press("Enter")
+        expect(page.get_by_role("dialog", name=name)).to_be_visible()
+        page.go_back()
+        expect(page.get_by_role("dialog")).to_have_count(0)
+        expect(search).to_have_value("résumé")
+
+        # Reloaded or copied results still know which folder to return to.
+        copied = visitor.new_page()
+        held = []
+        copied.route("**/api/v1/shared/search?*", lambda route: held.append(route))
+        with copied.expect_request("**/api/v1/shared/search?*"):
+            copied.goto(page.url)
+        # Before that is known, Escape stays here and does not blame the link.
+        box = copied.get_by_role("searchbox", name="Search Shared Folder", exact=True)
+        box.press("Escape")
+        expect(box).to_have_value("résumé")
+        for route in held:
+            route.continue_()
+        expect(copied.locator(".file-row").first).to_be_visible()
+        copied.get_by_role("button", name="Clear Search", exact=True).click()
+        expect(copied.get_by_role("heading", name="資料", exact=True)).to_be_visible()
+        assert "auth=" + share["auth"] in copied.url
+        copied.close()
+
+        search.fill("nothing like this")
+        expect(
+            page.get_by_role("heading", name="No Matching Files or Folders")
+        ).to_be_visible()
+        page.get_by_role("button", name="Back to folder", exact=True).click()
+        expect(page.get_by_role("heading", name="Holiday", exact=True)).to_be_visible()
+        assert page.url == folder_url
+        assert len(opens) == 1
+
+        # Searching a revoked link says the same as opening it.
+        assert owner.request.delete(
+            server.url + "/api/v1/shares",
+            data={"path": shared, "share_id": share["id"]},
+        ).ok
+        if width < 700:
+            trigger.click()
+        search.fill("holiday")
+        expect(page.get_by_text("This link has expired, was revoked")).to_be_visible()
+        expect(search).to_have_count(0)
+    finally:
+        visitor.close()

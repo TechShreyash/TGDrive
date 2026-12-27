@@ -517,6 +517,12 @@ that prevent startup are explained in container logs. See
   restore preserves scope/expiry and revokes owner sessions. Previously delivered
   bytes cannot be withdrawn. Compatibility single-item mutations lack v1's public
   exposure confirmation; direct callers must check sharing themselves.
+- **Visitor search:** covers only the shared folder. Four searches can run at a
+  time across all links; others get `429` and can retry after a second.
+- **Search engines:** every response carries `X-Robots-Tag: noindex`, including
+  files, shared links and the public demo. Major search engines follow it. It does
+  not stop someone who has a link. TGDrive serves no `robots.txt`, because a
+  blocked crawler could not read the instruction. Keep the header at your proxy.
 - **Browser:** local scripts/fonts/assets use CSP, nosniff, frame and referrer
   restrictions. Only successful `/embed` shell responses permit cross-origin
   framing (`frame-ancestors *`, no `X-Frame-Options`); other routes retain

@@ -81,6 +81,7 @@ class ApiBodyGuardMiddleware:
         body_limit = self.body_limit
         if path in {
             "/api/v1/folders/tree",
+            "/api/v1/nodes/active-links",
             "/api/v1/nodes/bulk",
             "/api/v1/nodes/move",
             "/api/v1/archives",
@@ -326,6 +327,10 @@ def _security_headers(
     """Headers for every answer that does not set its own."""
     frame_ancestors = "*" if embeddable else "'none'"
     headers = {
+        # A personal drive stays out of search results even when someone posts a
+        # link publicly. A crawler must be able to read this, so robots.txt does
+        # not turn it away.
+        "x-robots-tag": "noindex",
         "x-content-type-options": "nosniff",
         "referrer-policy": "no-referrer",
         "permissions-policy": (

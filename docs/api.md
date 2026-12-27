@@ -225,6 +225,7 @@ match. Match connection rows by `id`.
 | `GET /api/v1/nodes` | Owner | `parent_id` (default `/`), `limit` (1–500; default 100), `sort` (`name`, `size`, `type`, `date`; default `name`), `order` (`asc`, `desc`; default `asc`), optional `type` filter, then one of `cursor` (up to 16,384 characters), `offset` or `around` (an item ID, up to 64 characters) | `{items, total, offset, next_cursor}`, plus `folder` on pages that don't continue a cursor and `index` with `around`. `next_cursor` is `null` on the last page. `422` for an invalid cursor or mixed paging parameters; `404` if the `around` item isn't in the folder |
 | `GET /api/v1/shared/nodes` | Share | `auth` (1–512 characters) plus the same parameters as `/api/v1/nodes` | `{items, total, offset, next_cursor, share_home}` plus `folder` and `index` as above, without `starred`; breadcrumbs start at the shared folder; `private, no-store`. `403` invalid share, folder outside it or `around` item not in the folder; `409` during recovery; `422` bad paging |
 | `GET /api/v1/search` | Owner | `q` (1–255), `offset`, `limit` (`25`, `50` or `100`; default 50), `sort` (`name`, `date`, `size`), `order` | Word-start match, excludes Trash; ranks at most 1,000 candidates, not all global matches. `{items, total, capped, has_more, next_offset}`; `422` for other limits |
+| `GET /api/v1/shared/search` | Share | `auth` plus the same parameters as `/api/v1/search` | Searches the link's whole folder, wherever the visitor is. Same response plus `share_home`, without `starred`; `total`, `capped` and the 1,000-match limit count only that folder, and `parent_names` starts at it; `private, no-store`. `403` invalid share or a link to one file; `409` during recovery; `429` with `Retry-After` when four visitor searches are already running |
 | `GET /api/v1/trash` | Owner | Top-level Trash items, optional `q` | Pending deletions are hidden. See [Starred and Trash pagination](#starred-and-trash-pagination) |
 | `POST /api/v1/folders` | Owner | `{"path", "name"}` | Creates a folder under `path` |
 | `POST /api/v1/nodes/rename` | Owner | `{"path", "name"}` | Renames a file (preserving extension) or folder |
@@ -280,14 +281,16 @@ sending and reuse it after an uncertain response.
 | --- | --- | --- | --- |
 | `POST /api/v1/nodes/move` | Owner | `paths`, `destination`, `conflict` (`keep_both` or `skip`), `allow_public_exposure` | Cycles rejected; no overwrite |
 | `POST /api/v1/nodes/bulk` | Owner | `paths`, `action` (`trash`, `restore`, `delete`), `allow_public_exposure` | Delete returns `202` with job IDs; poll them |
+| `POST /api/v1/nodes/active-links` | Owner | `paths` | `{"active_links": 2}`: active links to these items and everything inside them. Trash revokes them without asking |
 
 One request accepts up to **1,000** `paths`; more return `422`. Split a larger
 selection into several requests. Moving, trashing and restoring a selection takes the
 same number of database requests for one item as for 1,000.
 
-Move, trash and restore succeed or roll back together per request. Moving or
-restoring into a shared folder returns `409 PUBLIC_EXPOSURE_CONFIRMATION_REQUIRED`;
-repeat with `allow_public_exposure: true` after the owner confirms.
+Move, trash and restore succeed or roll back together per request. A move that
+puts an item under an active link that did not cover it before returns
+`409 PUBLIC_EXPOSURE_CONFIRMATION_REQUIRED`, and so does any restore into a shared
+folder. Repeat with `allow_public_exposure: true` after the owner confirms.
 
 Permanent deletion checks and records the full selection before starting jobs. The
 `202` response lists accepted job IDs and returns `status: "error"` for every item
@@ -625,13 +628,14 @@ count returns `409 MARKED_CURSOR_STALE`.
 
 | Method and route | Access | Purpose | Notes and errors |
 | --- | --- | --- | --- |
-| `GET /api/v1/shares` | Owner | All links, active and expired | Reports `password_required`, `open_count`, and `opens_since`. Omits tokens and password hashes |
-| `POST /api/v1/shares` | Owner | `path`, optional `label`, `password`, `expires_in_days` (1–3650, default 7; `null` = never) or explicit `expires_at` | `201` with `auth`; up to 100 links per item |
+| `GET /api/v1/shares` | Owner | All links, active and expired | Reports `kind` (`share` or `download`), `password_required`, `open_count`, and `opens_since`. Omits tokens and password hashes |
+| `POST /api/v1/shares` | Owner | `path`, optional `label`, `password`, `expires_in_days` (1–3650, default 7; `null` = never) or explicit `expires_at` | `201` with `auth` |
 | `POST /api/v1/shares/link` | Owner | Copy an existing link by `share_id` or `path` | `409` unrecoverable or ambiguous; `410` expired |
-| `PATCH /api/v1/shares` | Owner | `share_id` and any of `label`, `expires_at` (`null` = never), or `password` (`null` removes protection) | Update one link |
+| `PATCH /api/v1/shares` | Owner | `share_id` and any of `label`, `expires_at` (`null` = never), or `password` (`null` removes protection) | Update one link. A Download Link cannot have a password (`400`) |
 | `DELETE /api/v1/shares` | Owner | Revoke one link by `share_id`, or all direct links by `path` | |
-| `POST /api/v1/download-links` | Owner | `path`: attachment URL plus `expires_at` for a download manager | Reuses a copyable "Download link" share that has no password and stays valid for at least 12 hours. A new share lasts one day |
-| `POST /api/getFileShareAuth`, `/api/getFolderShareAuth` | Owner | Older link-creation routes | |
+| `GET /api/v1/download-links` | Owner | `path`: what to show before copying a file's Download Link | `{link, password_link}`. `link` is the active Download Link that lasts longest, or `null`. `password_link` is `true` when an active Share Link with a password covers the file |
+| `POST /api/v1/download-links` | Owner | Get a Download Link. `path`, optional `expires_in_days` (1–3650, default 1; `null` = never) or explicit `expires_at`, and `new` (default `false`) | `{id, url, expires_at, path}`. Files only. Reuses the Download Link that lasts longest if it stays valid for at least 12 hours, and then ignores the expiry you sent. Otherwise, and always with `new: true`, it creates one |
+| `POST /api/getFileShareAuth`, `/api/getFolderShareAuth` | Owner | Older Share Link creation routes | |
 | `GET /api/v1/embed` | Share | File metadata for the embed viewer | Token required even with an owner cookie |
 | `POST /api/v1/shared/unlock` | Share | `auth`, `password`, optional `embedded` (defaults to false) | Sets an HTTP-only unlock cookie for up to eight hours. `403` invalid link or `SHARE_PASSWORD_INCORRECT`, `429` retry later |
 | `POST /api/v1/shared/opens` | Share | Records a displayed visit using `auth`, the displayed item `path` and a random 32-character lowercase hex `event_id` | `204` for a counted or previously seen event. Standard share scope and password checks apply. Counts are saved about every 10 seconds, so a crash can lose the newest ones. `429` after 30 visits per visitor or 600 per link in one minute. Retry IDs are retained for up to one day and excluded from backups |
@@ -767,7 +771,7 @@ Settings failures use `{detail, code}` with their stated HTTP status, including
 | 413 | Too large | Use a smaller file or chunk |
 | 415 | Wrong chunk content type | Send `application/octet-stream` |
 | 422 | Invalid fields or empty file | Fix the request |
-| 429 | Login throttle, concurrent password-verification limit, too many counted visits or too many unfinished transfers | Wait for `Retry-After` |
+| 429 | Login throttle, too many password checks or visitor searches at once, too many counted visits or searches by one visitor, or too many unfinished transfers | Wait for `Retry-After` |
 | 502 | Remote source failed | Retry later |
 | 503 | Not ready or queue full | Wait for `Retry-After` |
 | 507 | Not enough staging space | Free space or wait |

@@ -315,3 +315,83 @@ def test_bulk_delete_confirmation_retries_a_failed_job(
             assert store.list_trash() == {}
         finally:
             client.portal.call(manager.close)
+
+
+def test_move_asks_only_when_a_link_newly_covers_an_item(app_client):
+    client, store, _, _ = app_client
+    login(client)
+
+    def folder(parent, name):
+        return "/" + store.create_folder(parent, name)["id"]
+
+    shared = folder("/", "Shared")
+    first, second = folder(shared, "First"), folder(shared, "Second")
+    nested = folder(shared, "Nested link")
+    private = folder("/", "Private")
+    store.create_share(shared)
+    store.create_share(nested)
+    inside = "/" + store.add_file(first, "inside.txt", 9130, 4)["id"]
+    outside = "/" + store.add_file("/", "outside.txt", 9131, 4)["id"]
+
+    def move(paths, destination, **options):
+        response = client.post(
+            "/api/v1/nodes/move",
+            json={"paths": paths, "destination": destination, **options},
+        )
+        return response.status_code, response.json().get("code")
+
+    asks = (409, "PUBLIC_EXPOSURE_CONFIRMATION_REQUIRED")
+    assert move([inside], second) == (200, None)
+    # Holders of the nested folder's own link would gain this file.
+    assert move([inside], nested) == asks
+    assert move([inside, outside], first) == asks
+    assert move([inside], private) == (200, None)
+    assert move([inside], shared) == asks
+    assert move([inside], shared, allow_public_exposure=True) == (200, None)
+
+
+def test_expired_and_direct_links_do_not_make_a_move_ask(app_client):
+    client, store, _, _ = app_client
+    login(client)
+    destination = "/" + store.create_folder("/", "Expired")["id"]
+    link = client.post(
+        "/api/v1/shares", json={"path": destination, "expires_in_days": 1}
+    ).json()
+    file = "/" + store.add_file("/", "file.txt", 9132, 4)["id"]
+    store.create_share(file)
+    body = {"paths": [file], "destination": destination}
+    assert client.post("/api/v1/nodes/move", json=body).status_code == 409
+    store.backend.db.shares.update_one(
+        {"_id": link["id"]}, {"$set": {"expires_at": "2020-01-01T00:00:00Z"}}
+    )
+    assert client.post("/api/v1/nodes/move", json=body).status_code == 200
+
+
+def test_owner_can_count_active_links_that_trash_would_revoke(app_client):
+    client, store, _, _ = app_client
+    folder = "/" + store.create_folder("/", "Folder")["id"]
+    child = "/" + store.add_file(folder, "child.txt", 9133, 4)["id"]
+    other = "/" + store.add_file("/", "other.txt", 9134, 4)["id"]
+    plain = "/" + store.add_file("/", "plain.txt", 9135, 4)["id"]
+
+    def count(*paths):
+        response = client.post("/api/v1/nodes/active-links", json={"paths": paths})
+        return response.status_code, response.json().get("active_links")
+
+    assert count(folder)[0] == 401
+    login(client)
+    store.create_share(folder)
+    assert client.post("/api/v1/download-links", json={"path": child}).is_success
+    store.create_share(other)
+    expired = client.post("/api/v1/shares", json={"path": folder}).json()
+    store.backend.db.shares.update_one(
+        {"_id": expired["id"]}, {"$set": {"expires_at": "2020-01-01T00:00:00Z"}}
+    )
+    assert count(folder) == (200, 2)
+    # A child selected together with its folder is one link, not two.
+    assert count(folder, folder + child, other) == (200, 3)
+    assert count(plain) == (200, 0)
+    # API clients can still trash without asking first.
+    trash = {"paths": [folder], "action": "trash"}
+    assert client.post("/api/v1/nodes/bulk", json=trash).status_code == 200
+    assert count(folder) == (200, 0)

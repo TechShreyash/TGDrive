@@ -87,6 +87,13 @@ export function fakeTransport(
             has_more: false,
             next_offset: null,
         })),
+        sharedSearch: vi.fn(async (): Promise<SearchResults> => ({
+            query: "",
+            items: [],
+            total: 0,
+            has_more: false,
+            next_offset: null,
+        })),
         markedPage: vi.fn(async () => ({
             items: [],
             next_cursor: null,

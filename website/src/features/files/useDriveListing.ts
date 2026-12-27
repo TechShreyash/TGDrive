@@ -7,7 +7,12 @@ import {
     useState,
     useSyncExternalStore,
 } from "react";
-import type { Directory, DriveItem, NodeType } from "../../shared/types";
+import {
+    isSharedPage,
+    type Directory,
+    type DriveItem,
+    type NodeType,
+} from "../../shared/types";
 import { MARKED_PAGE_SIZE } from "../../shared/api";
 import { sessionHint } from "../../shared/sessionHint";
 import {
@@ -258,7 +263,7 @@ export function useWorkspaceListing({
 
     const view = location.view;
     const currentPath = location.path;
-    const isPublic = currentPath.startsWith("/share_");
+    const isPublic = isSharedPage(currentPath, location.auth);
     const isSearch = currentPath.startsWith("/search_");
     const folderKey = view + currentPath + location.auth;
     // A type filter belongs to the folder it was chosen in.

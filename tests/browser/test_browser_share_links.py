@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import os
 import re
-from urllib.parse import urlparse
+from datetime import UTC, datetime, timedelta
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 
@@ -524,3 +525,302 @@ def test_long_share_lists_open_in_parts(server, desktop):
     expect(more).to_have_count(0)
     # The button is gone, so focus continues at the first added link.
     expect(rows.nth(100).locator(".share-name")).to_be_focused()
+
+
+def set_theme(page, theme):
+    page.evaluate(
+        """theme => {
+            localStorage.setItem('tgdrive.appearance', theme);
+            window.dispatchEvent(new CustomEvent(
+                'tgdrive:appearance-changed', {detail: theme}
+            ));
+        }""",
+        theme,
+    )
+    expect(page.locator("html")).to_have_attribute("data-theme", theme)
+
+
+def capture(page, name):
+    """The screen in both themes, on a laptop and on a phone."""
+    for width, height in ((1536, 695), (390, 844)):
+        page.set_viewport_size({"width": width, "height": height})
+        for theme in ("light", "dark"):
+            set_theme(page, theme)
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.screenshot(
+                path=ARTIFACTS / f"{name}-{theme}-{width}.png", animations="disabled"
+            )
+    set_theme(page, "light")
+    page.set_viewport_size({"width": 1440, "height": 960})
+
+
+def open_item_dialog(page, item, action):
+    page.locator(f'summary[aria-label="Actions for {item}"]').click()
+    page.get_by_role("button", name=action, exact=True).click()
+
+
+# Safari only accepts a clipboard write that starts while the click is handled.
+CLICK_ONLY_CLIPBOARD = """() => {
+    let clicking = false;
+    window.copied = [];
+    window.addEventListener("click", () => {
+        clicking = true;
+        setTimeout(() => { clicking = false; });
+    }, true);
+    const allowed = () => clicking
+        ? Promise.resolve()
+        : Promise.reject(new DOMException("Not during a click", "NotAllowedError"));
+    Object.defineProperty(navigator, "clipboard", {value: {
+        write: ([item]) => allowed().then(async () => {
+            const blob = await item.getType("text/plain");
+            window.copied.push(await blob.text());
+        }),
+        writeText: (text) => allowed().then(() => { window.copied.push(text); }),
+    }});
+}"""
+
+
+def test_download_links_have_their_own_tab(server, desktop):
+    context, page = desktop
+    context.grant_permissions(["clipboard-read", "clipboard-write"], origin=server.url)
+    login(page, server.url)
+    path = server.control()["seed"]["file"]
+    made = page.request.post(server.url + "/api/v1/download-links", data={"path": path})
+    download = made.json()
+    for label, item in (("Alex", path), ("Team", server.control()["seed"]["folder"])):
+        assert page.request.post(
+            server.url + "/api/v1/shares", data={"path": item, "label": label}
+        ).ok
+    page.goto(server.url + "/?view=shares")
+    shares = page.get_by_role("tab", name=re.compile("^Share Links"))
+    downloads = page.get_by_role("tab", name=re.compile("^Download Links"))
+    expect(shares).to_have_text(re.compile(r"Share Links\s*2"))
+    expect(downloads).to_have_text(re.compile(r"Download Links\s*1"))
+    rows = page.locator(".share-row")
+    expect(rows).to_have_count(2)
+    capture(page, "shared-links-share-tab")
+
+    shares.focus()
+    page.keyboard.press("ArrowRight")
+    expect(downloads).to_have_attribute("aria-selected", "true")
+    expect(rows).to_have_count(1)
+    expect(page.locator(".share-opens")).to_have_count(0)
+    expect(page.locator(".share-embed-copy")).to_have_count(0)
+    capture(page, "shared-links-download-tab")
+    rows.locator(".share-copy").click()
+    expect(rows.locator(".share-copy")).to_have_attribute(
+        "aria-label", re.compile("^Link copied")
+    )
+    copied = urlparse(page.evaluate("navigator.clipboard.readText()"))
+    assert f"{copied.scheme}://{copied.netloc}" == server.url
+    assert copied.path == "/file"
+    assert parse_qs(copied.query) == {
+        "path": ["/" + path.rsplit("/", 1)[-1]],
+        "auth": parse_qs(urlparse(download["url"]).query)["auth"],
+        "download": ["1"],
+    }
+
+    rows.get_by_role("button", name=re.compile("^Edit link")).click()
+    dialog = page.get_by_role("dialog", name="Edit download link", exact=True)
+    expect(dialog.get_by_label(re.compile("password", re.IGNORECASE))).to_have_count(0)
+    dialog.get_by_label("Link label", exact=True).fill("For the office")
+    dialog.get_by_role("button", name="Save changes", exact=True).click()
+    expect(dialog).to_have_count(0)
+    expect(rows).to_contain_text("For the office")
+    expect(downloads).to_have_text(re.compile(r"Download Links\s*1"))
+
+    # Searching in one tab still shows that the other one has the match.
+    search = page.get_by_role("searchbox", name="Search Shared Links", exact=True)
+    search.fill("alex")
+    expect(downloads).to_have_text(re.compile(r"Download Links\s*0"))
+    expect(shares).to_have_text(re.compile(r"Share Links\s*1"))
+    expect(
+        page.get_by_role("heading", name="No Matching Download Links")
+    ).to_be_visible()
+
+
+def test_download_link_dialog_shows_extends_and_adds_links(server, desktop):
+    context, page = desktop
+    context.grant_permissions(["clipboard-read", "clipboard-write"], origin=server.url)
+    login(page, server.url)
+    folder = server.control()["seed"]["folder"]
+    page.goto(server.url + "/?path=" + folder)
+    name = page.locator('.file-row[data-kind="file"]').first.get_attribute(
+        "data-item-id"
+    )
+    row = page.locator(f'[data-item-id="{name}"]')
+    row.locator('summary[aria-label^="Actions for "]').click()
+    page.get_by_role("button", name="Copy Download Link", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Copy Download Link", exact=True)
+    expect(dialog.get_by_role("button", name="1 day", exact=True)).to_have_attribute(
+        "aria-pressed", "true"
+    )
+    expect(dialog).not_to_contain_text("password-protected")
+    capture(page, "download-link-new")
+    dialog.get_by_role("button", name="7 days", exact=True).click()
+    dialog.get_by_role("button", name="Create and Copy Link", exact=True).click()
+    expect(dialog).to_contain_text("7 days left")
+    address = dialog.get_by_label("Download link", exact=True)
+    first = address.input_value()
+    assert first.startswith(server.url + "/file?")
+    assert page.evaluate("navigator.clipboard.readText()") == first
+    dialog.get_by_role("button", name="Close Dialog", exact=True).click()
+
+    # A protected link on a folder above also covers this file.
+    assert page.request.post(
+        server.url + "/api/v1/shares", data={"path": folder, "password": "secret"}
+    ).ok
+    row.locator('summary[aria-label^="Actions for "]').click()
+    page.get_by_role("button", name="Copy Download Link", exact=True).click()
+    expect(dialog).to_contain_text("7 days left")
+    expect(dialog).to_contain_text("does not ask for that password")
+    capture(page, "download-link-active")
+    dialog.get_by_role("button", name="Extend", exact=True).click()
+    expect(dialog.get_by_role("button", name="1 day", exact=True)).to_be_disabled()
+    expect(dialog.get_by_role("button", name="7 days", exact=True)).to_be_focused()
+    capture(page, "download-link-extend")
+    dialog.get_by_role("button", name="30 days", exact=True).click()
+    dialog.get_by_role("button", name="Extend Link", exact=True).click()
+    expect(dialog).to_contain_text("30 days left")
+    dialog.get_by_role("button", name="Copy Link", exact=True).click()
+    expect(address).to_have_value(first)
+
+    dialog.get_by_role("button", name="New Link", exact=True).click()
+    expect(dialog).to_contain_text("The current link keeps working.")
+    dialog.get_by_role("button", name="Create and Copy Link", exact=True).click()
+    expect(dialog).to_contain_text("24 hours left")
+    second = address.input_value()
+    assert second != first
+    assert page.evaluate("navigator.clipboard.readText()") == second
+    listed = page.request.get(server.url + "/api/v1/shares").json()["shares"]
+    downloads = [link for link in listed if link["kind"] == "download"]
+    lifetimes = sorted(
+        round(
+            (datetime.fromisoformat(link["expires_at"]) - datetime.now(UTC))
+            / timedelta(days=1)
+        )
+        for link in downloads
+    )
+    assert lifetimes == [1, 30]
+    for link in (first, second):
+        assert page.request.head(link).ok
+
+
+def test_links_copy_in_one_tap_when_only_the_click_may_write(server, desktop):
+    _, page = desktop
+    page.add_init_script(f"({CLICK_ONLY_CLIPBOARD})()")
+    login(page, server.url)
+    seed = server.control()["seed"]
+    # The answer always arrives well after the click has finished.
+    page.route(
+        re.compile(r"/api/v1/(shares/link|download-links)$"),
+        lambda route: (page.wait_for_timeout(150), route.continue_()),
+    )
+    for route, path in (
+        ("/api/v1/shares", seed["folder"]),
+        ("/api/v1/download-links", seed["file"]),
+    ):
+        assert page.request.post(server.url + route, data={"path": path}).ok
+    page.goto(server.url + "/?view=shares")
+    for button, expected in (
+        (".share-copy", "/share_"),
+        (".share-embed-copy", "/embed"),
+    ):
+        page.locator(button).click()
+        expect(page.locator(button)).to_have_attribute(
+            "aria-label", re.compile("copied")
+        )
+        assert expected in page.evaluate("decodeURIComponent(window.copied.at(-1))")
+    page.get_by_role("tab", name=re.compile("^Download Links")).click()
+    page.locator(".share-copy").click()
+    expect(page.locator(".share-copy")).to_have_attribute(
+        "aria-label", re.compile("^Link copied")
+    )
+    assert "download=1" in page.evaluate("window.copied.at(-1)")
+
+    page.goto(server.url)
+    page.get_by_role("button", name="Preview samples", exact=True).dblclick()
+    open_item_dialog(page, "sample.json", "Copy Download Link")
+    dialog = page.get_by_role("dialog", name="Copy Download Link", exact=True)
+    dialog.get_by_role("button", name="Create and Copy Link", exact=True).click()
+    expect(dialog.get_by_role("status")).to_have_text("Download link copied.")
+    assert (
+        page.evaluate("window.copied.at(-1)")
+        == dialog.get_by_label("Download link", exact=True).input_value()
+    )
+
+
+def test_a_failed_copy_shows_the_address_or_the_real_reason(server, desktop):
+    _, page = desktop
+    page.add_init_script(
+        "Object.defineProperty(navigator, 'clipboard', {get: () => undefined})"
+    )
+    login(page, server.url)
+    path = server.control()["seed"]["file"]
+    assert page.request.post(
+        server.url + "/api/v1/download-links", data={"path": path}
+    ).ok
+    page.goto(server.url + "/?view=shares")
+    page.get_by_role("tab", name=re.compile("^Download Links")).click()
+    copy = page.locator(".share-copy")
+    copy.click()
+    manual = page.get_by_role("dialog", name="Copy Download Link", exact=True)
+    expect(manual.get_by_label("Download Link", exact=True)).to_have_value(
+        re.compile(re.escape(server.url) + "/file.+download=1")
+    )
+    manual.get_by_role("button", name="Done", exact=True).click()
+    page.route(
+        "**/api/v1/shares/link",
+        lambda route: route.fulfill(status=409, json={"detail": "Drive is paused"}),
+    )
+    copy.click()
+    expect(page.locator(".toast-error")).to_contain_text("Drive is paused")
+    expect(manual).to_have_count(0)
+    expect(copy).to_have_attribute("aria-label", re.compile("^Copy link"))
+
+
+def test_trash_asks_only_when_it_would_revoke_active_links(server, desktop):
+    _, page = desktop
+    login(page, server.url)
+    seed = server.control()["seed"]
+    for route in ("/api/v1/shares", "/api/v1/download-links"):
+        assert page.request.post(server.url + route, data={"path": seed["file"]}).ok
+    trashed = []
+    page.on(
+        "request",
+        lambda request: (
+            trashed.append(request.post_data_json)
+            if request.url.endswith("/api/v1/nodes/bulk")
+            else None
+        ),
+    )
+    page.goto(server.url)
+    open_item_dialog(page, "資料", "Move to Trash")
+    dialog = page.get_by_role(
+        "dialog", name="Move to Trash and Revoke Links?", exact=True
+    )
+    expect(dialog).to_contain_text("“資料” and its contents have 2 active links.")
+    capture(page, "trash-warning")
+    dialog.get_by_role("button", name="Cancel", exact=True).click()
+    expect(dialog).to_have_count(0)
+    assert not trashed
+    expect(page.get_by_role("button", name="資料", exact=True)).to_be_visible()
+
+    # Cancelling keeps the selection for another action.
+    page.get_by_role("button", name="Select", exact=True).click()
+    page.get_by_role("checkbox", name="Select 資料", exact=True).check()
+    page.get_by_role("button", name="Trash", exact=True).click()
+    dialog.get_by_role("button", name="Cancel", exact=True).click()
+    expect(page.get_by_role("checkbox", name="Select 資料", exact=True)).to_be_checked()
+    page.get_by_role("button", name="Trash", exact=True).click()
+    dialog.get_by_role("button", name="Move to Trash", exact=True).click()
+    expect(dialog).to_have_count(0)
+    expect(page.locator(".toast")).to_contain_text("The links no longer work.")
+    expect(page.get_by_role("button", name="資料", exact=True)).to_have_count(0)
+    assert page.request.get(server.url + "/api/v1/shares").json()["shares"] == []
+
+    open_item_dialog(page, "Preview samples", "Move to Trash")
+    expect(page.locator(".toast")).to_contain_text("Moved to Trash.")
+    expect(page.locator(".toast")).not_to_contain_text("links")
+    expect(dialog).to_have_count(0)
+    assert len(trashed) == 2

@@ -98,7 +98,7 @@ export function useCatalogActions({
         async (
             type: "trash" | "restore" | "delete",
             targets: DriveItem[],
-            allowPublic = false,
+            confirmed = false,
         ) => {
             const removals = pendingRemovals.current;
             if (type !== "restore") {
@@ -107,11 +107,6 @@ export function useCatalogActions({
                 );
                 if (!targets.length) return;
                 targets.forEach((item) => removals.add(itemPath(item)));
-                notify(
-                    type === "delete"
-                        ? "Requesting deletion…"
-                        : "Moving to Trash…",
-                );
             }
             const updateMarkedSelection = () =>
                 markedVisit.key !== undefined &&
@@ -127,16 +122,53 @@ export function useCatalogActions({
                     reloadMetadata();
                 }
             };
+            const askFirst = (
+                dialog: ActionDialogState,
+                action: string,
+                retry: string,
+            ) => {
+                if (activeDialog.current)
+                    notify(
+                        `${action} needs confirmation. Close the open dialog and try ${retry}.`,
+                        true,
+                    );
+                else if (!isMarked || updateMarkedSelection())
+                    setDialog(dialog);
+                else
+                    notify(`${action} needs confirmation. Try ${retry}.`, true);
+            };
             let acceptedDeletion = false;
             const targetNames = new Map(
                 targets.map((item) => [itemPath(item), item.name]),
             );
             try {
                 const paths = targets.map(itemPath);
+                if (type === "trash" && !confirmed) {
+                    const { active_links: links } =
+                        await api.activeLinks(paths);
+                    if (links) {
+                        askFirst(
+                            { type: "trash", items: targets, links },
+                            "Move to Trash",
+                            "Move to Trash again",
+                        );
+                        return;
+                    }
+                }
+                if (type !== "restore")
+                    notify(
+                        type === "delete"
+                            ? "Requesting deletion…"
+                            : "Moving to Trash…",
+                    );
                 const response =
                     type === "delete"
                         ? await bulkDelete(paths)
-                        : await api.bulk(paths, type, allowPublic);
+                        : await api.bulk(
+                              paths,
+                              type,
+                              type === "restore" && confirmed,
+                          );
                 if (type === "delete") {
                     const accepted = new Set(
                         (response.results || [])
@@ -212,7 +244,9 @@ export function useCatalogActions({
                 }
                 if (type === "trash")
                     notify(
-                        "Moved to trash. Public access has been removed.",
+                        confirmed
+                            ? "Moved to Trash. The links no longer work."
+                            : "Moved to Trash.",
                         false,
                         {
                             label: "Undo",
@@ -228,21 +262,13 @@ export function useCatalogActions({
                 refreshAfterAction();
             } catch (error) {
                 if (type === "restore" && isPublicExposureError(error)) {
-                    if (!allowPublic) {
-                        if (activeDialog.current)
-                            notify(
-                                "Restore needs confirmation. Close the open dialog and try Restore again in Trash.",
-                                true,
-                            );
-                        else if (!isMarked || updateMarkedSelection())
-                            setDialog({ type: "restore", items: targets });
-                        else
-                            notify(
-                                "Restore needs confirmation. Try Restore again in Trash.",
-                                true,
-                            );
-                    }
-                } else if (!allowPublic) notify(errorMessage(error), true);
+                    if (!confirmed)
+                        askFirst(
+                            { type: "restore", items: targets },
+                            "Restore",
+                            "Restore again in Trash",
+                        );
+                } else if (!confirmed) notify(errorMessage(error), true);
                 if (
                     !isMarked ||
                     acceptedDeletion ||

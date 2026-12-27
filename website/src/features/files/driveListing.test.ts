@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { ApiError, type MarkedQuery, type MarkedView } from "../../shared/api";
-import type { NodePage, NodeQuery } from "../../shared/types";
+import type { NodePage, NodeQuery, SearchResults } from "../../shared/types";
 import {
     computeListingKeys,
     createDriveListing,
@@ -107,6 +107,120 @@ describe("DriveListing controller", () => {
         expect(listing.getSnapshot().search.capped).toBe(true);
         expect(onSearchOffsetReset).toHaveBeenCalledOnce();
         listing.dispose();
+    });
+
+    it("searches a shared folder with the link's credential and never the whole drive", async () => {
+        const sharedSearch = vi.fn(async (): Promise<SearchResults> => ({
+            query: "photo",
+            items: [makeItem("s-1", "photo.jpg")],
+            total: 1,
+            capped: true,
+            has_more: false,
+            next_offset: null,
+            share_home: "/above/shared",
+        }));
+        const transport = fakeTransport({ sharedSearch });
+        const listing = createDriveListing(transport);
+        listing.syncQuery(
+            baseQuery({
+                path: "/search_photo",
+                auth: "share-token",
+                authenticated: null,
+            }),
+        );
+        await vi.waitFor(() =>
+            expect(listing.getSnapshot().search.items).toHaveLength(1),
+        );
+        expect(sharedSearch).toHaveBeenCalledWith(
+            "photo",
+            0,
+            "name",
+            "share-token",
+            expect.any(AbortSignal),
+            "asc",
+        );
+        expect(transport.search).not.toHaveBeenCalled();
+        expect(listing.getSnapshot().search.capped).toBe(true);
+        expect(listing.getSnapshot().plainDirectory.share_home).toBe(
+            "/above/shared",
+        );
+        listing.dispose();
+    });
+
+    it("waits for a free place when visitor searches are busy", async () => {
+        vi.useFakeTimers();
+        try {
+            const sharedSearch = vi
+                .fn<DriveListingTransport["sharedSearch"]>()
+                .mockRejectedValueOnce(new ApiError("Search is busy.", 429))
+                .mockResolvedValue({
+                    query: "photo",
+                    items: [makeItem("s-1", "photo.jpg")],
+                    has_more: false,
+                    next_offset: null,
+                });
+            const listing = createDriveListing(fakeTransport({ sharedSearch }));
+            listing.syncQuery(
+                baseQuery({ path: "/search_photo", auth: "share-token" }),
+            );
+            await vi.advanceTimersByTimeAsync(0);
+            expect(listing.getSnapshot().loading).toBe(true);
+            expect(listing.getSnapshot().loadFailure).toBeNull();
+            await vi.advanceTimersByTimeAsync(1000);
+            expect(listing.getSnapshot().search.items).toHaveLength(1);
+
+            // It gives up after a few tries, and stops when the visitor moves on.
+            sharedSearch.mockReset();
+            sharedSearch.mockRejectedValue(
+                new ApiError("Search is busy.", 429),
+            );
+            listing.syncQuery(
+                baseQuery({ path: "/search_video", auth: "share-token" }),
+            );
+            await vi.advanceTimersByTimeAsync(10_000);
+            expect(sharedSearch).toHaveBeenCalledTimes(4);
+            expect(listing.getSnapshot().loadFailure?.message).toContain(
+                "busy",
+            );
+            sharedSearch.mockClear();
+            listing.syncQuery(
+                baseQuery({ path: "/search_music", auth: "share-token" }),
+            );
+            await vi.advanceTimersByTimeAsync(0);
+            listing.dispose();
+            await vi.advanceTimersByTimeAsync(10_000);
+            expect(sharedSearch).toHaveBeenCalledTimes(1);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it("reports a locked or dead link from a shared search like the folder does", async () => {
+        for (const [code, kind] of [
+            ["SHARE_PASSWORD_REQUIRED", "password"],
+            ["", "unavailable"],
+        ]) {
+            const onShareAuthFailure = vi.fn();
+            const listing = createDriveListing(
+                fakeTransport({
+                    sharedSearch: vi.fn(async () => {
+                        throw new ApiError("Invalid share link", 403, code);
+                    }),
+                }),
+                { onShareAuthFailure },
+            );
+            listing.syncQuery(
+                baseQuery({ path: "/search_photo", auth: "share-token" }),
+            );
+            await vi.waitFor(() =>
+                expect(onShareAuthFailure).toHaveBeenCalledWith(
+                    "share-token",
+                    kind,
+                    expect.any(String),
+                ),
+            );
+            listing.dispose();
+        }
     });
 
     it("pages Starred in server order, loads exact counts, and leaves visited pages intact on background refresh", async () => {

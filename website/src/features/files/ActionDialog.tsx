@@ -4,12 +4,14 @@ import ArchiveDialog, { type ArchiveDialogState } from "./ArchiveDialog";
 import {
     DeleteConfirmDialog,
     RestoreConfirmDialog,
+    TrashConfirmDialog,
 } from "./ConfirmItemDialogs";
 import DownloadLinkDialog from "./DownloadLinkDialog";
 import EmptyTrashDialog from "./EmptyTrashDialog";
 import ItemNameDialog from "./ItemNameDialog";
 import MoveDialog from "./MoveDialog";
 import PdfPasswordDialog from "./PdfPasswordDialog";
+import PreloadDialog from "./PreloadDialog";
 import RemoteImportDialog from "./RemoteImportDialog";
 import ShareDialog from "./ShareDialog";
 
@@ -25,6 +27,7 @@ export type ActionDialogState =
     | { type: "delete"; items: DriveItem[] }
     | { type: "restore"; items: DriveItem[] }
     | { type: "empty-trash" }
+    | { type: "trash"; items: DriveItem[]; links: number }
     | { type: "preview"; item: DriveItem }
     | { type: "download-link"; item: DriveItem }
     | { type: "prepare"; item: DriveItem };
@@ -41,6 +44,7 @@ export default function ActionDialog({
     onNotice,
     onDelete,
     onRestore,
+    onTrash,
 }: {
     dialog: Exclude<ActionDialogState, { type: "preview" }>;
     destination: string;
@@ -55,6 +59,7 @@ export default function ActionDialog({
     onNotice: (message: string, error?: boolean) => void;
     onDelete: (items: DriveItem[]) => void;
     onRestore: (items: DriveItem[]) => Promise<void>;
+    onTrash: (items: DriveItem[]) => Promise<void>;
 }) {
     if (dialog.type === "pdf-password")
         return (
@@ -73,10 +78,17 @@ export default function ActionDialog({
                 onNotice={onNotice}
             />
         );
-    if (dialog.type === "download-link" || dialog.type === "prepare")
+    if (dialog.type === "prepare")
+        return (
+            <PreloadDialog
+                item={dialog.item}
+                onClose={onClose}
+                onNotice={onNotice}
+            />
+        );
+    if (dialog.type === "download-link")
         return (
             <DownloadLinkDialog
-                type={dialog.type}
                 item={dialog.item}
                 onClose={onClose}
                 onChanged={onChanged}
@@ -100,6 +112,16 @@ export default function ActionDialog({
                 onClose={onClose}
                 onChanged={onChanged}
                 onRestore={onRestore}
+            />
+        );
+    if (dialog.type === "trash")
+        return (
+            <TrashConfirmDialog
+                items={dialog.items}
+                links={dialog.links}
+                onClose={onClose}
+                onChanged={onChanged}
+                onTrash={onTrash}
             />
         );
     if (dialog.type === "delete")

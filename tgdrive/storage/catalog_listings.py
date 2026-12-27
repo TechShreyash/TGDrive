@@ -9,7 +9,9 @@ import unicodedata
 from collections import Counter
 from collections.abc import Callable
 from contextlib import closing
-from itertools import batched
+from functools import partial
+from itertools import batched, dropwhile
+from operator import itemgetter
 from typing import Any, Literal, TypedDict
 
 from pymongo import ASCENDING, DESCENDING, UpdateOne
@@ -56,6 +58,26 @@ MAX_SEARCH_MATCHES = 1000
 # Matches inside trashed folders do not count. Skipping them stops after this
 # many queries, so one search stays bounded however much is in Trash.
 _SEARCH_ROUNDS = 10
+# A visitor's search asks for the contents of this many shared folders at once.
+_SHARED_FOLDER_BATCH = 5000
+_SEARCH_FIELDS = dict.fromkeys(
+    (
+        "name",
+        "name_key",
+        "kind",
+        "size",
+        "upload_date",
+        "parent_id",
+        "trashed",
+        "starred",
+        "part_count",
+        "tokens",
+        "natural_name",
+    ),
+    1,
+)
+# In no useful order, or by name.
+_SEARCH_ORDER = {False: [("_id", 1)], True: [("natural_name", 1), ("_id", 1)]}
 # Files inside trashed folders are skipped in batches of this size.
 _RECENT_BATCH = 1000
 
@@ -791,6 +813,37 @@ class CatalogListingsDomain:
             "next_cursor": following,
         }
 
+    def _shared_folder(self, share_token: str, share_unlock) -> list[dict[str, Any]]:
+        """Chain of the folder a link shares, if the link may be used right now."""
+        share = self._shares.active_share(share_token)
+        if share is None:
+            raise ShareDenied("Invalid share link")
+        chain = self._graph.ancestors(share["node_id"])
+        if is_hidden(chain) or chain[-1]["kind"] != "folder":
+            raise ShareDenied("Invalid share link")
+        self._shares.check_share_scope(chain, share, share_unlock)
+        return chain
+
+    def _folders_inside(self, home: str) -> list[str]:
+        """This folder and every visible one below it, one request per level."""
+        found = level = [home]
+        while level:
+            level = sorted(
+                row["_id"]
+                for batch in batched(level, _SHARED_FOLDER_BATCH, strict=False)
+                for row in self._session.find(
+                    "nodes",
+                    {
+                        "parent_id": {"$in": list(batch)},
+                        "trashed": False,
+                        "kind": "folder",
+                    },
+                    {"_id": 1},
+                )
+            )
+            found = found + level
+        return found
+
     def search_page(
         self,
         query: str,
@@ -800,7 +853,10 @@ class CatalogListingsDomain:
         sort: str = "name",
         order: str | None = None,
         include_trashed: bool = False,
+        share_token: str | None = None,
+        share_unlock=None,
     ) -> dict[str, Any]:
+        """Matches in the whole drive or, with a link, inside its shared folder."""
         if not isinstance(query, str):
             raise ValidationError("Search query must be a string")
         query = unicodedata.normalize("NFC", query).strip()
@@ -856,21 +912,30 @@ class CatalogListingsDomain:
         )
         direction = order or ("asc" if sort == "name" else "desc")
         with self._session.transaction(snapshot=True):
-            matching: dict[str, Any] = {"$and": clauses, "_id": {"$ne": ROOT_ID}}
-            if not include_trashed:
-                matching["trashed"] = False
-            candidates, chains, capped = self._search_matches(
-                matching, include_trashed=include_trashed
+            home_chain = (
+                None
+                if share_token is None
+                else self._shared_folder(share_token, share_unlock)
             )
+            home = home_chain[-1]["_id"] if home_chain else ROOT_ID
+            matching: dict[str, Any] = {"$and": clauses, "_id": {"$ne": ROOT_ID}}
+            if not include_trashed or home_chain is not None:
+                matching["trashed"] = False
+            # A link to the whole drive covers exactly what the owner's search does.
+            search = (
+                partial(self._search_matches, include_trashed=include_trashed)
+                if home == ROOT_ID
+                else partial(self._shared_matches, self._folders_inside(home))
+            )
+            candidates, chains, capped = search(matching)
             if capped:
                 # Matches arrive in no useful order, so the best one may be among
                 # those left out. Names that start with the query go first.
-                best, best_chains, _ = self._search_matches(
+                best, best_chains, _ = search(
                     matching
                     | {
                         "natural_name": {"$regex": "^" + re.escape(natural_name(query))}
                     },
-                    include_trashed=include_trashed,
                     by_name=True,
                 )
                 chains |= best_chains
@@ -922,13 +987,26 @@ class CatalogListingsDomain:
                 found.sort(key=lambda item: item[2], reverse=True)
             found.sort(key=lambda item: item[0])  # Folders first.
             items = []
-            for *_, node in found[offset : offset + limit]:
+            page = [node for *_, node in found[offset : offset + limit]]
+            chains |= self._graph.chains(
+                {node["parent_id"] for node in page} - chains.keys()
+            )
+            for node in page:
                 chain = chains[node["parent_id"]]
-                row = node_record(node, _join_path(chain_path(chain), node["_id"]))
-                row["parent_names"] = [item["name"] for item in chain[1:]]
+                row = self._listing_item(
+                    node,
+                    _join_path(chain_path(chain), node["_id"]),
+                    shared=home_chain is not None,
+                )
+                row["parent_names"] = [
+                    item["name"]
+                    # Folders above the shared one stay private.
+                    for item in dropwhile(lambda item: item["_id"] != home, chain)
+                    if item["_id"] != ROOT_ID
+                ]
                 items.append(row)
             more = len(found) > offset + limit
-            return {
+            result: dict[str, Any] = {
                 "items": items,
                 "query": query,
                 "has_more": more,
@@ -936,6 +1014,9 @@ class CatalogListingsDomain:
                 "total": len(found),
                 "capped": capped,
             }
+            if home_chain is not None:
+                result["share_home"] = chain_path(home_chain)
+            return result
 
     def _search_matches(
         self,
@@ -945,11 +1026,6 @@ class CatalogListingsDomain:
         by_name: bool = False,
     ) -> tuple[list[dict[str, Any]], dict[str, Chain], bool]:
         """Up to 1,000 visible matches, their folders, and whether more exist."""
-        fields = (
-            "name name_key kind size upload_date parent_id trashed starred "
-            "part_count tokens natural_name"
-        )
-        projection = dict.fromkeys(fields.split(), 1)
         size = MAX_SEARCH_MATCHES + 1
         found: list[dict[str, Any]] = []
         chains: dict[str, Chain] = {}
@@ -957,8 +1033,8 @@ class CatalogListingsDomain:
         query = dict(matching)
         for _ in range(_SEARCH_ROUNDS):
             batch = list(
-                self._session.find("nodes", query, projection)
-                .sort([*([("natural_name", 1)] if by_name else []), ("_id", 1)])
+                self._session.find("nodes", query, _SEARCH_FIELDS)
+                .sort(_SEARCH_ORDER[by_name])
                 .limit(size)
                 .batch_size(size)
             )
@@ -993,3 +1069,33 @@ class CatalogListingsDomain:
         else:
             return found[:MAX_SEARCH_MATCHES], chains, True
         return found[:MAX_SEARCH_MATCHES], chains, len(found) >= size
+
+    def _shared_matches(
+        self, folders: list[str], matching: dict[str, Any], *, by_name: bool = False
+    ) -> tuple[list[dict[str, Any]], dict[str, Chain], bool]:
+        """``_search_matches`` inside these folders only; the caller finds paths.
+
+        These folders alone decide how many requests this takes. Matches elsewhere
+        in the drive neither push out a shared one nor change how often it asks.
+        """
+        size = MAX_SEARCH_MATCHES + 1
+        order = _SEARCH_ORDER[by_name]
+        found: list[dict[str, Any]] = []
+        for batch in batched(folders, _SHARED_FOLDER_BATCH, strict=False):
+            found += (
+                self._session.find(
+                    "nodes",
+                    matching | {"parent_id": {"$in": list(batch)}},
+                    _SEARCH_FIELDS,
+                )
+                .sort(order)
+                .limit(size)
+                .batch_size(size)
+            )
+            if by_name:
+                # The first names overall may be in any of the folders.
+                found.sort(key=itemgetter(*(field for field, _ in order)))
+                del found[size:]
+            elif len(found) >= size:
+                break
+        return found[:MAX_SEARCH_MATCHES], {}, len(found) >= size

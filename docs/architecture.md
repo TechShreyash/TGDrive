@@ -1252,7 +1252,14 @@ is closed after completion or cancellation.
 See the [operator guide](backup-recovery.md#interruptions) for retry,
 credential replacement and key custody.
 
-### Shared-link identity and re-copying
+### Link kinds, identity and re-copying
+
+A link record stores whether it is a **Share Link** or a **Download Link**.
+Records from before v2.3 have no kind, so TGDrive works it out when it reads
+them: a link to a file, labelled exactly `Download link` and without a password,
+is a Download Link. Every other link is a Share Link. Editing a link stores its
+kind, so a later rename doesn't change it. No migration runs, and both kinds
+open at both addresses, so links already sent keep working.
 
 Shares resolve stable item IDs and current scope, so explicit links survive
 moves/renames. Owner listings include expired links; access and exposure warnings

@@ -348,8 +348,10 @@ export function PageHeading({
                 </div>
                 {isSearch && (
                     <p className="page-subtitle">
-                        Files and folders matching “{currentPath.slice(8)}”
-                        across your drive
+                        Files and folders matching “{currentPath.slice(8)}”{" "}
+                        {isPublic
+                            ? "in this shared folder"
+                            : "across your drive"}
                     </p>
                 )}
                 {view === "trash" && (
@@ -358,7 +360,7 @@ export function PageHeading({
                     </p>
                 )}
             </div>
-            {!isPublic && search.label && mobile && (
+            {search.label && mobile && (
                 <button
                     ref={search.triggerRef}
                     type="button"
@@ -371,7 +373,7 @@ export function PageHeading({
                     <Search size={19} aria-hidden="true" />
                 </button>
             )}
-            {!isPublic && search.label && (
+            {search.label && (
                 <form
                     id="page-search-form"
                     hidden={mobile && !search.expanded && !search.query}
@@ -427,7 +429,9 @@ export function PageHeading({
                     />
                     <span id="search-help" className="sr-only">
                         {view === "files"
-                            ? "Search names across your drive. Press Escape to return to the previous folder."
+                            ? isPublic
+                                ? "Search names in this shared folder. Press Escape to return to the previous folder."
+                                : "Search names across your drive. Press Escape to return to the previous folder."
                             : "Search this page. Press Escape to clear the search."}
                     </span>
                     {mobile && !search.query && (

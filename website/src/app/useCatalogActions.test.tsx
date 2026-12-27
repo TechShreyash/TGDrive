@@ -1,5 +1,12 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+    afterEach,
+    beforeEach,
+    expect,
+    it,
+    vi,
+    type MockInstance,
+} from "vitest";
 import { api, ApiError } from "../shared/api";
 import { itemPath, type DriveItem } from "../shared/types";
 import {
@@ -48,8 +55,13 @@ function actions(change: Partial<UseCatalogActionsOptions> = {}) {
     return value;
 }
 
+let activeLinks: MockInstance<typeof api.activeLinks>;
+
 beforeEach(() => {
     vi.clearAllMocks();
+    activeLinks = vi
+        .spyOn(api, "activeLinks")
+        .mockResolvedValue({ active_links: 0 });
 });
 afterEach(() => {
     vi.restoreAllMocks();
@@ -73,6 +85,46 @@ it("keeps the rows when Trash is refused", async () => {
     await expect(actions().action("trash", [file("a")])).rejects.toThrow();
     expect(listing.dropItems).not.toHaveBeenCalled();
     expect(notify).toHaveBeenLastCalledWith("Paused", true);
+});
+
+it("asks before Trash revokes active links and changes nothing until then", async () => {
+    const bulk = vi.spyOn(api, "bulk").mockResolvedValue({ results: [] });
+    activeLinks.mockResolvedValue({ active_links: 2 });
+    const setDialog = vi.fn();
+    const items = [file("a"), file("b")];
+    const { action } = actions({ setDialog });
+    await action("trash", items);
+    expect(activeLinks).toHaveBeenCalledWith(items.map(itemPath));
+    expect(setDialog).toHaveBeenCalledWith({ type: "trash", items, links: 2 });
+    expect(bulk).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
+    expect(listing.dropItems).not.toHaveBeenCalled();
+    expect(refreshed).not.toHaveBeenCalled();
+
+    // The confirmed request does not ask again.
+    await action("trash", items, true);
+    expect(activeLinks).toHaveBeenCalledOnce();
+    expect(bulk).toHaveBeenCalledWith(items.map(itemPath), "trash", false);
+    expect(notify.mock.lastCall?.[0]).toBe(
+        "Moved to Trash. The links no longer work.",
+    );
+});
+
+it("does not ask when no active link is affected", async () => {
+    const bulk = vi.spyOn(api, "bulk").mockResolvedValue({ results: [] });
+    const setDialog = vi.fn();
+    await actions({ setDialog }).action("trash", [file("a")]);
+    expect(setDialog).not.toHaveBeenCalled();
+    expect(bulk).toHaveBeenCalledOnce();
+    expect(notify.mock.lastCall?.[0]).toBe("Moved to Trash.");
+});
+
+it("keeps the items when their links cannot be checked", async () => {
+    const bulk = vi.spyOn(api, "bulk");
+    activeLinks.mockRejectedValue(new ApiError("Unavailable", 503));
+    await expect(actions().action("trash", [file("a")])).rejects.toThrow();
+    expect(bulk).not.toHaveBeenCalled();
+    expect(notify).toHaveBeenLastCalledWith("Unavailable", true);
 });
 
 it("offers Undo after Trash, which restores the same items", async () => {
