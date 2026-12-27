@@ -139,13 +139,21 @@ class Channel:
         ]
 
 
-def catalog(rows):
+def catalog(rows, deleted=()):
+    rows = [{"_id": index, **row} for index, row in enumerate(rows)]
+
     def aggregate(pipeline):
         assert "$sample" in pipeline[0]
         return iter(rows)
 
+    def distinct(key, query):
+        assert key == "_id"
+        return [item for item in query["_id"]["$in"] if item not in deleted]
+
     return SimpleNamespace(
-        db=SimpleNamespace(nodes=SimpleNamespace(aggregate=aggregate))
+        db=SimpleNamespace(
+            nodes=SimpleNamespace(aggregate=aggregate, distinct=distinct)
+        )
     )
 
 
@@ -173,6 +181,11 @@ async def test_daily_sample_reports_files_whose_messages_were_deleted(monkeypatc
         check._next = 0
         broken = SimpleNamespace(db=None)
         assert await check.run(pool, broken, CHANNEL) == notice
+        # The affected file was deleted while its messages were looked up.
+        check._next = 0
+        assert await check.run(pool, catalog(rows, deleted=[2]), CHANNEL) is None
+        check._next = 0
+        assert await check.run(pool, catalog(rows), CHANNEL) == notice
         check._next = 0
         client.missing.clear()
         assert await check.run(pool, catalog(rows), CHANNEL) is None
