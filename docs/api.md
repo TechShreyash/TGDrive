@@ -330,7 +330,8 @@ smaller of the upload limit and the original size plus 4 MiB.
 | ZIP creation | Stored entries, no recompression. Password-protected files use AES-256 |
 | Disk space | Shares `STAGING_BUDGET_BYTES` and `MIN_FREE_BYTES` with uploads; extraction needs the archive and its output together |
 | Entries | At most 1,000 files/folders, including implicit parent folders; applies to ZIP creation and extraction |
-| Paths | At most 64 components and 4,096 characters |
+| Paths | At most 64 components and 4,096 characters. [Name conversion](formats.md#archive-extraction) |
+| Early check | A ZIP of 8 MiB or more is refused from its directory alone, before the archive is downloaded from Telegram. This covers names, limits, unsupported compression and a missing password |
 | Metadata | 4 MiB manifest/job-plan bound; ZIP central directory at most 8 MiB, checked before allocating entry objects |
 | Concurrency | Two archive or PDF jobs at once, or one when **Concurrent transfers** is 1; separate from upload limits |
 | Failed files | Other extracted files continue. The job then reports how many were saved; **Retry** uploads the rest. Five failures in a row stop the job |

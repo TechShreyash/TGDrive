@@ -39,6 +39,11 @@ other encrypted archives, unsafe or duplicate paths, links, and empty regular
 files. Some RAR features and large dictionaries are unsupported. Docker
 includes libarchive, the reader used for extraction.
 
+Names in ZIPs from Windows and older programs are converted: backslashes become
+folders, spaces around a name are removed, and names that are not Unicode are read
+as Japanese (CP932) or Western (CP437) text. Drive names ignore case, so a second
+name that only differs in case gets ` (1)`.
+
 [Create or extract an archive](guides/files.md#create-zips-and-extract-archives) ·
 [Archive job limits](api.md#archive-jobs)
 
