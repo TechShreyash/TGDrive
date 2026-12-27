@@ -131,7 +131,7 @@ def test_pdf_chunk_failure_keeps_preview_controls_and_can_reload(
     primary.dblclick()
     dialog = preview_dialog(page)
     page.set_viewport_size({"width": 320, "height": 240})
-    retry = dialog.get_by_role("button", name="Try Again", exact=True)
+    retry = dialog.get_by_role("button", name="Try again", exact=True)
     expect(retry).to_be_in_viewport(ratio=1)
     # A reload ends device uploads, so it is offered only after another try.
     reload_viewer = dialog.get_by_role("button", name="Reload Viewer", exact=True)

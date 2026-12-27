@@ -65,6 +65,8 @@ export type PlaybackDeliveryStatus = "telegram-queue" | "telegram-busy";
 export type PlaybackWaitContext = {
     offline: boolean;
     delivery: PlaybackDeliveryStatus | null;
+    /** The server's advice about a video that Telegram no longer has. */
+    missing?: string | null;
     expectingVideo: boolean;
     positionSeconds?: number;
 };
@@ -224,17 +226,20 @@ export function playbackDeliveryStatus(status: {
 export function playbackWaitMessage({
     offline,
     delivery,
+    missing,
     buffer,
     bufferingWithoutError,
     position,
 }: {
     offline: boolean;
     delivery: PlaybackDeliveryStatus | null;
+    missing?: string | null;
     buffer: VideoBufferSnapshot | null;
     bufferingWithoutError: boolean;
     position?: number;
 }): string | null {
     if (offline) return "This browser is offline. Check your connection.";
+    if (missing) return missing;
     if (delivery === "telegram-busy")
         return "TGDrive’s Telegram download queue is full. Try again shortly.";
     if (delivery === "telegram-queue")

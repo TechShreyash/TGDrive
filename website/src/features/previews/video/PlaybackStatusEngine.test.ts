@@ -439,6 +439,14 @@ describe("PlaybackStatusEngine diagnostics and wait copy", () => {
             playbackWaitMessage({
                 ...wait,
                 position: 4,
+                missing: "Restore it from a backup.",
+                buffer: { ...buffer, httpFailure: 404 },
+            }),
+        ).toBe("Restore it from a backup.");
+        expect(
+            playbackWaitMessage({
+                ...wait,
+                position: 4,
                 delivery: "telegram-queue",
             }),
         ).toBe("Waiting for a Telegram download slot.");

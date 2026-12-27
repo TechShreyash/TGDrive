@@ -445,6 +445,7 @@ export class PlaybackStatusEngine {
         return playbackWaitMessage({
             offline: context.offline,
             delivery: context.delivery,
+            missing: context.missing,
             buffer: this.#transfer,
             bufferingWithoutError:
                 !this.#playbackError && context.expectingVideo,

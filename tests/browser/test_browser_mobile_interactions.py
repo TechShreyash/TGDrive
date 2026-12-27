@@ -475,7 +475,7 @@ def test_phone_preview_pdf_options_unsupported_and_retry_fit_viewport(
             ),
         )
         page.get_by_role("button", name="sample.json", exact=True).tap()
-        retry = page.get_by_role("button", name="Try Preview Again", exact=True)
+        retry = page.get_by_role("button", name="Try again", exact=True)
         expect(retry).to_be_in_viewport(ratio=1)
         expect(page.get_by_role("alert")).to_contain_text(
             "Temporary preview fixture failure."

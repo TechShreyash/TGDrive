@@ -9,8 +9,9 @@ import {
     PDF_RETRY_DELAYS_MS,
     PDF_WHOLE_FILE_BYTES,
     MAX_PDF_SOURCE_BYTES,
+    pdfFailureNotice,
     PdfRangeReader,
-    type PdfReadError,
+    PdfReadError,
 } from "./pdfRange";
 afterEach(() => {
     vi.unstubAllGlobals();
@@ -90,31 +91,88 @@ describe("bounded PDF byte ranges", () => {
         ]);
         reader.close();
     });
-    it.each([200, 401, 403, 404, 410])(
-        "rejects status %s and cancels its body",
+    it("rejects a whole-file answer and cancels its body", async () => {
+        const cancel = vi.fn();
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async () => new Response(new ReadableStream({ cancel }))),
+        );
+        const reader = new PdfRangeReader("/file", 4096);
+        await expect(reader.read(0, 32)).rejects.toThrow("byte-range");
+        expect(cancel).toHaveBeenCalledOnce();
+        reader.close();
+    });
+    it.each([401, 403, 404, 410])(
+        "reports the end of access with status %s, so the dialog can act on it",
         async (status) => {
-            const cancel = vi.fn();
-            vi.stubGlobal(
-                "fetch",
-                vi.fn(async () =>
-                    status === 404
-                        ? Response.json(
-                              { detail: "File not found" },
-                              { status },
-                          )
-                        : new Response(new ReadableStream({ cancel }), {
-                              status,
-                          }),
+            const fetcher = vi.fn(async () =>
+                Response.json(
+                    { detail: "Private", code: "SHARE_PASSWORD_REQUIRED" },
+                    { status },
                 ),
             );
+            vi.stubGlobal("fetch", fetcher);
             const reader = new PdfRangeReader("/file", 4096);
-            await expect(reader.read(0, 32)).rejects.toThrow(
-                status === 200 ? "byte-range" : "access has expired",
-            );
-            expect(cancel).toHaveBeenCalledTimes(status === 404 ? 0 : 1);
+            await expect(reader.read(0, 32)).rejects.toMatchObject({
+                failure: "access",
+                status,
+                code: "SHARE_PASSWORD_REQUIRED",
+                message: expect.stringContaining("access has expired"),
+            });
+            expect(fetcher).toHaveBeenCalledOnce();
             reader.close();
         },
     );
+    it("keeps the document while the owner restores a missing file", async () => {
+        const detail = "Restore it from a configured channel backup.";
+        let missing = true;
+        const fetcher = vi.fn(async (url: string, options: RequestInit) =>
+            missing
+                ? Response.json(
+                      { detail, code: "TELEGRAM_FILE_MISSING" },
+                      { status: 404 },
+                  )
+                : ranged()(url, options),
+        );
+        vi.stubGlobal("fetch", fetcher);
+        const trouble = vi.fn();
+        const reader = new PdfRangeReader("/file", 4096, { trouble });
+        const read = reader.read(0, 32);
+        await vi.waitFor(() =>
+            expect(trouble).toHaveBeenLastCalledWith(
+                expect.objectContaining({ message: detail }),
+            ),
+        );
+        expect(fetcher).toHaveBeenCalledOnce();
+        missing = false;
+        reader.retry();
+        expect((await read).byteLength).toBe(32);
+        expect(trouble).toHaveBeenLastCalledWith(null);
+        reader.close();
+    });
+    it("offers only actions that can help and never PDF.js wording", () => {
+        const damaged = new Error("Invalid PDF structure.");
+        damaged.name = "InvalidPDFException";
+        expect(pdfFailureNotice(damaged)).toEqual({
+            message: "This PDF is damaged and cannot be shown here.",
+            canRetry: false,
+            canDownload: true,
+        });
+        expect(
+            pdfFailureNotice(new TypeError("Failed to fetch worker")),
+        ).toMatchObject({
+            message: expect.not.stringContaining("fetch"),
+            canRetry: true,
+        });
+        expect(pdfFailureNotice(new PdfReadError("access"))).toMatchObject({
+            canRetry: false,
+            canDownload: false,
+        });
+        expect(pdfFailureNotice(new PdfReadError("changed"))).toMatchObject({
+            message: expect.stringContaining("reopen the preview"),
+            canRetry: false,
+        });
+    });
     it("rejects a changed source size", async () => {
         vi.stubGlobal("fetch", ranged(5000));
         const reader = new PdfRangeReader("/file", 4096);

@@ -87,6 +87,8 @@ def _record_request_error(status, error):
             code=error.code,
             retry_at=time.monotonic() + error.retry_after,
         )
+    elif isinstance(error, TelegramFileNotFound):
+        status["code"] = error.code
 
 
 class _LeasedStreamingResponse(StreamingResponse):
@@ -382,7 +384,7 @@ async def _prime_response(
             return queue_full_response(error)
         raise
     if request_status is not None:
-        request_status["phase"] = "receiving"
+        request_status.update(phase="receiving", started=True)
     return _LeasedStreamingResponse(
         _PrimedBody(iterator, first, authorize),
         release=release,

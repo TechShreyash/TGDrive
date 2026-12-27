@@ -10,7 +10,7 @@ import pytest
 from fastapi.responses import Response
 
 import tests.support.app_fixtures as fixtures
-from tgdrive.media.port import MediaQueueFull
+from tgdrive.media.port import MediaQueueFull, TelegramFileNotFound
 from tgdrive.web.media_streaming import _prime_response
 
 app_client = fixtures.app_client
@@ -66,6 +66,67 @@ def test_file_status_keeps_retry_guidance_scoped_to_authorized_file(
     assert status["phase"] is None and status["retry_after"] is None
     store.revoke_share(path)
     assert client.get("/api/v1/file-status", params=params).status_code == 403
+
+
+@pytest.mark.parametrize(
+    "endpoint,loader,name",
+    [
+        ("/file", "tgdrive.web.app.stream_telegram_file", "photo.png"),
+        ("/api/v1/preview", "tgdrive.web.app.describe_preview", "notes.txt"),
+        ("/api/v1/media", "tgdrive.web.app.describe_media", "photo.png"),
+        ("/api/v1/books", "tgdrive.media.archive_preview.parse_archive", "a.zip"),
+    ],
+)
+def test_file_missing_from_telegram_advises_owner_and_only_informs_visitor(
+    app_client, monkeypatch, endpoint, loader, name
+):
+    client, store, runtime, _ = app_client
+    runtime.pool = SimpleNamespace(queue_estimate=lambda _id: None)
+    path = "/" + store.add_file("/", name, 77, 5)["id"]
+    params = {"path": path, "request_id": "viewer"}
+    visitor = params | {"auth": store.create_share(path)}
+    fixtures.login(client)
+
+    async def missing(*_args, **_kwargs):
+        raise TelegramFileNotFound("Message 77 is gone")
+
+    monkeypatch.setattr(loader, missing)
+    answers = []
+    for query, expected in ((params, "Restore it from"), (visitor, "who shared it")):
+        response = client.get(endpoint, params=query)
+        assert response.status_code == 404
+        answer = response.json()
+        assert answer["code"] == "TELEGRAM_FILE_MISSING"
+        assert expected in answer["detail"]
+        assert "77" not in answer["detail"]
+        answers.append(answer)
+        if endpoint == "/file":
+            # An image or audio element cannot read the answer; its viewer asks here.
+            status = client.get("/api/v1/file-status", params=query).json()
+            assert status["phase"] == "error"
+            assert status["code"] == answer["code"]
+            assert status["detail"] == answer["detail"]
+            assert status["started"] is False
+    assert "channel" not in answers[1]["detail"]
+
+
+def test_file_status_tells_a_lost_connection_from_a_delivered_file(app_client):
+    client, store, runtime, settings = app_client
+    file = store.add_file("/", "image.png", 77, 5)
+    path = "/" + file["id"]
+    params = {"path": path, "auth": store.create_share(path), "request_id": "viewer"}
+    runtime.pool = SimpleNamespace(queue_estimate=lambda _id: None)
+
+    def started() -> bool:
+        return client.get("/api/v1/file-status", params=params).json()["started"]
+
+    assert started() is False
+    progress = client.app.state.file_requests.begin(
+        "viewer", (settings.storage_channel, 77, 5), ""
+    )
+    assert started() is False
+    progress.update(phase=None, started=True)
+    assert started() is True
 
 
 def test_file_status_reports_metadata_and_origin_admission_separately(app_client):
@@ -172,6 +233,7 @@ async def test_stream_overload_preserves_retry_status_before_and_after_headers(
         headers={},
         request_status=progress,
     )
+    assert progress.get("started", False) is after_headers
     if after_headers:
         assert progress["phase"] == "receiving"
 

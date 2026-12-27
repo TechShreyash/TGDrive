@@ -10,12 +10,19 @@ import { browserPlayerUrl, videoPosterUrl } from "./video/videoPoster";
 import { videoStoryboardUrl } from "./video/videoStoryboard";
 import "./Preview.css";
 import "./Reader.css";
+import { readPreviewJson, readSharedMediaError } from "./previewIO";
 import {
-    readBoundedResponse,
-    PreviewLimitError,
-    readSharedMediaError,
-} from "./previewIO";
-import { useCallback, useEffect, useRef, useState } from "react";
+    cannotDisplay,
+    mediaElementError,
+    previewFailure,
+} from "./previewFailure";
+import {
+    useCallback,
+    useEffect,
+    useRef,
+    useState,
+    type SyntheticEvent,
+} from "react";
 import {
     ArrowLeft,
     ChevronDown,
@@ -28,12 +35,7 @@ import {
     RefreshCw,
     X,
 } from "lucide-react";
-import {
-    api,
-    request,
-    errorMessage,
-    sessionExpiryHandler,
-} from "../../shared/api";
+import { api, request } from "../../shared/api";
 import {
     itemPath,
     fileUrl,
@@ -135,7 +137,8 @@ export function displayText(text: string, language?: string): string {
 }
 /* An optional diagnostic should only replace the viewer for an access failure. */
 function isShareAccessFailure(error: unknown) {
-    return publicMediaFailure(error).kind !== "retry";
+    const { kind } = publicMediaFailure(error);
+    return kind === "password" || kind === "unavailable";
 }
 
 /** Bound even an unexpectedly large proxy response; never interpret file text as markup. */
@@ -144,44 +147,14 @@ export async function loadPreview(
     auth: string,
     signal: AbortSignal,
 ): Promise<PreviewDescriptor> {
-    const expireSession = sessionExpiryHandler();
     const params = new URLSearchParams({ path });
     if (auth) params.set("auth", auth);
-    const response = await fetch("/api/v1/preview?" + params, {
-        credentials: "same-origin",
-        signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
-        headers: { Accept: "application/json" },
-    });
-    if (!auth) expireSession(response.status);
-    if (auth && !response.ok)
-        throw await readSharedMediaError(response, signal);
-    let content: string;
-    try {
-        content = new TextDecoder().decode(
-            await readBoundedResponse(response, 2 * 1024 * 1024, signal),
-        );
-    } catch (error) {
-        if (error instanceof PreviewLimitError)
-            throw new Error(
-                "This preview is too large to display. Download the original instead.",
-            );
-        throw error;
-    }
-    let data: PreviewDescriptor & { detail?: string };
-    try {
-        data = JSON.parse(content);
-    } catch {
-        throw new Error(
-            "The server returned an unreadable preview. Try Again.",
-        );
-    }
-    if (!response.ok) {
-        throw new Error(
-            typeof data?.detail === "string"
-                ? data.detail
-                : "This preview could not be loaded. Try Again.",
-        );
-    }
+    const data = (await readPreviewJson("/api/v1/preview?" + params, {
+        auth,
+        limit: 2 * 1024 * 1024,
+        timeoutMs: 30000,
+        signal,
+    })) as PreviewDescriptor | null;
     if (
         !data ||
         typeof data !== "object" ||
@@ -198,7 +171,7 @@ export async function loadPreview(
         (data.kind === "text" &&
             (typeof data.text !== "string" || data.text.length > 262144))
     )
-        throw new Error(
+        throw cannotDisplay(
             "The server returned an invalid preview. Download the original instead.",
         );
     return data;
@@ -400,10 +373,9 @@ export default function Preview({
     const [loading, setLoading] = useState(!nativeKind);
     const [attempt, setAttempt] = useState(0);
     const checkingUnlock = useRef(false);
-    const shareFailure =
-        auth && loadError ? publicMediaFailure(loadError) : null;
-    const linkUnavailable = shareFailure?.kind === "unavailable";
-    const accessBlocked = linkUnavailable || shareFailure?.kind === "password";
+    const failure = loadError ? previewFailure(loadError, auth) : null;
+    const linkUnavailable = failure?.kind === "unavailable";
+    const accessBlocked = linkUnavailable || failure?.kind === "password";
     const shareAttempt = auth ? attempt : 0;
     const [quality, setQuality] = useState("original");
     const sourceKey = JSON.stringify([path, auth, quality, attempt]);
@@ -448,13 +420,12 @@ export default function Preview({
     const [variants, setVariants] = useState<{ id: string; label: string }[]>(
         [],
     );
-    const [mediaFailure, setMediaFailure] = useState<
-        "checking" | "retrying" | "busy" | null
-    >(null);
+    const [mediaRetrying, setMediaRetrying] = useState(false);
+    const mediaNetworkFailed = useRef(false);
     const mediaRetries = useRef(0);
     useEffect(() => {
         mediaRetries.current = 0;
-        setMediaFailure(null);
+        setMediaRetrying(false);
     }, [path, auth, quality]);
     useEffect(() => {
         if (!failed || (kind !== "image" && kind !== "audio")) return;
@@ -468,32 +439,34 @@ export default function Preview({
             .then((status) => {
                 if (controller.signal.aborted) return;
                 setFileStatus(status);
-                if (status.code !== "TELEGRAM_QUEUE_FULL") {
-                    setMediaFailure(null);
+                const delay = previewRetryDelay(status, mediaRetries.current);
+                if (delay === null) {
+                    setLoadError(
+                        mediaElementError(status, mediaNetworkFailed.current),
+                    );
                     return;
                 }
-                const delay = previewRetryDelay(status, mediaRetries.current);
-                setMediaFailure(delay === null ? "busy" : "retrying");
-                if (delay === null) return;
+                setMediaRetrying(true);
                 mediaRetries.current++;
                 timer = setTimeout(() => {
                     setFailed(false);
-                    setMediaFailure(null);
+                    setMediaRetrying(false);
                     setAttempt((value) => value + 1);
                 }, delay);
             })
             .catch((error) => {
-                if (controller.signal.aborted) return;
-                if (auth && isShareAccessFailure(error)) setLoadError(error);
-                setMediaFailure(null);
+                if (!controller.signal.aborted) setLoadError(error);
             });
         return () => {
             controller.abort();
             clearTimeout(timer);
         };
     }, [failed, path, auth, kind, attempt]);
-    function mediaFailed() {
-        setMediaFailure("checking");
+    function mediaFailed(event: SyntheticEvent<HTMLElement>) {
+        const { currentTarget: media } = event;
+        mediaNetworkFailed.current =
+            media instanceof HTMLMediaElement &&
+            media.error?.code === MediaError.MEDIA_ERR_NETWORK;
         setFailed(true);
     }
     function retryPreview() {
@@ -501,17 +474,15 @@ export default function Preview({
             ?.querySelector<HTMLElement>(".preview-close, .preview-download")
             ?.focus({ preventScroll: true });
         mediaRetries.current = 0;
-        setMediaFailure(null);
+        setMediaRetrying(false);
         setFailed(false);
         setAttempt((value) => value + 1);
     }
     const retryAction = (
         <button className="secondary-button" onClick={retryPreview}>
-            <RefreshCw size={16} /> Try Preview Again
+            <RefreshCw size={16} aria-hidden="true" /> Try again
         </button>
     );
-    const mediaRetryPending =
-        mediaFailure === "checking" || mediaFailure === "retrying";
     const playback = useRef<{ time: number; playing: boolean } | null>(null);
     const placeholder = receiving ? imagePlaceholder(item, auth) : undefined;
     const src =
@@ -877,6 +848,7 @@ export default function Preview({
                                     value={quality}
                                     onChange={(event) => {
                                         setFailed(false);
+                                        setLoadError(null);
                                         setQuality(event.target.value);
                                     }}
                                 >
@@ -903,10 +875,7 @@ export default function Preview({
                             <ErrorBoundary
                                 resetKey={path + auth + attempt}
                                 fallback={() => (
-                                    <PreviewFeedback
-                                        title="Preview could not be shown"
-                                        action={retryAction}
-                                    >
+                                    <PreviewFeedback title="Preview Unavailable">
                                         <p role="alert">
                                             Something in this file stopped the
                                             preview. The file itself is not
@@ -916,7 +885,7 @@ export default function Preview({
                                     </PreviewFeedback>
                                 )}
                             >
-                                {shareFailure?.kind === "password" ? (
+                                {failure?.kind === "password" ? (
                                     <SharedUnlock
                                         auth={auth}
                                         embed={inFrame}
@@ -929,58 +898,40 @@ export default function Preview({
                                             retryPreview();
                                         }}
                                     />
-                                ) : loadError ? (
+                                ) : failure ? (
                                     <PreviewFeedback
                                         title={
                                             linkUnavailable
                                                 ? "Shared Item Unavailable"
-                                                : "Preview could not load"
+                                                : failure.kind === "retry"
+                                                  ? "Preview could not load"
+                                                  : "Preview Unavailable"
                                         }
                                         action={
-                                            linkUnavailable ? null : retryAction
+                                            failure.kind === "retry"
+                                                ? retryAction
+                                                : null
                                         }
                                     >
                                         <ErrorNotice
-                                            message={
-                                                shareFailure?.message ??
-                                                errorMessage(loadError)
-                                            }
+                                            message={failure.message}
                                         />
                                     </PreviewFeedback>
                                 ) : failed ? (
                                     <PreviewFeedback
                                         title={
                                             <>
-                                                {mediaRetryPending && (
-                                                    <Spinner />
-                                                )}
-                                                {mediaFailure === "checking"
-                                                    ? "Checking preview…"
-                                                    : mediaFailure
-                                                      ? "Telegram is busy"
-                                                      : "Preview Unavailable"}
+                                                <Spinner />{" "}
+                                                {mediaRetrying
+                                                    ? "Telegram is busy"
+                                                    : "Checking preview…"}
                                             </>
                                         }
-                                        action={
-                                            mediaRetryPending
-                                                ? null
-                                                : retryAction
-                                        }
                                     >
-                                        <p
-                                            role={
-                                                mediaFailure
-                                                    ? "status"
-                                                    : undefined
-                                            }
-                                        >
-                                            {mediaFailure === "checking"
-                                                ? "Checking whether Telegram is temporarily busy."
-                                                : mediaFailure === "retrying"
-                                                  ? "Waiting for Telegram capacity. This preview will retry automatically."
-                                                  : mediaFailure === "busy"
-                                                    ? "Telegram's waiting queue is full. Try again in a moment."
-                                                    : "This file could not be played or displayed by your browser. Download the original to open it on your device."}
+                                        <p role="status">
+                                            {mediaRetrying
+                                                ? "Waiting for Telegram capacity. This preview will retry automatically."
+                                                : "Checking whether Telegram is temporarily busy."}
                                         </p>
                                     </PreviewFeedback>
                                 ) : kind === "image" ? (
@@ -1117,7 +1068,7 @@ export default function Preview({
                                         key={path + auth}
                                         path={path}
                                         auth={auth}
-                                        onAccessFailure={setLoadError}
+                                        onFailure={setLoadError}
                                         onReceiving={setReceiving}
                                     />
                                 ) : pdf ? (
@@ -1127,11 +1078,13 @@ export default function Preview({
                                             progressMode ?? resolvedProgressMode
                                         }
                                         url={pdf}
+                                        shared={!!auth}
                                         name={item.name}
                                         size={
                                             descriptor?.size || item.size || 0
                                         }
                                         toolbarTarget={toolbarTarget}
+                                        onAccessFailure={setLoadError}
                                         onReceiving={setReceiving}
                                     />
                                 ) : (

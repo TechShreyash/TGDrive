@@ -235,10 +235,10 @@ def test_shared_pdf_rechecks_access_for_uncached_pages_after_revocation(
         ).ok
         dialog.locator(".pdf-scroll").evaluate("e => { e.scrollTop = e.scrollHeight; }")
         expect(dialog.get_by_role("alert")).to_contain_text(
-            "access has expired", timeout=15000
+            "Ask the owner for a new link.", timeout=15000
         )
         expect(
             dialog.get_by_role("link", name="Download Original", exact=True)
-        ).to_be_visible()
+        ).to_have_count(0)
     finally:
         public_context.close()

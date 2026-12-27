@@ -74,6 +74,23 @@ MAX_ACCESS_GRANTS = 512
 _UNKNOWN: Any = object()
 
 
+class StoredFileMissing(HTTPException):
+    """A file the catalog knows, but Telegram no longer has."""
+
+    def __init__(self, auth: str | None) -> None:
+        missing = TelegramFileNotFound
+        super().__init__(404, missing.visitor_detail if auth else missing.public_detail)
+
+
+async def _stored_file_missing(_request: Request, exc: Exception) -> JSONResponse:
+    assert isinstance(exc, StoredFileMissing)
+    return JSONResponse(
+        {"detail": exc.detail, "code": TelegramFileNotFound.code},
+        status_code=exc.status_code,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @dataclass
 class ZipPreviewState:
     """Bounded concurrency and cache state for ZIP/book previews."""
@@ -355,6 +372,7 @@ def build_file_delivery_router(
     *,
     hooks: FileDeliveryHooks | None = None,
 ) -> APIRouter:
+    app.add_exception_handler(StoredFileMissing, _stored_file_missing)
     router = APIRouter()
     context = service.context
     settings = context.settings
@@ -398,7 +416,7 @@ def build_file_delivery_router(
             )
         except TelegramFileNotFound as exc:
             await recheck()
-            raise HTTPException(404, exc.public_detail) from exc
+            raise StoredFileMissing(auth) from exc
         await recheck()
         return result
 
@@ -491,7 +509,7 @@ def build_file_delivery_router(
                     raise HTTPException(409, str(exc)) from exc
                 except TelegramFileNotFound as exc:
                     await authorize()
-                    raise HTTPException(404, exc.public_detail) from exc
+                    raise StoredFileMissing(auth) from exc
                 except HTTPException:
                     await authorize()
                     raise
@@ -773,7 +791,7 @@ def build_file_delivery_router(
             )
         except TelegramFileNotFound as exc:
             await recheck()
-            raise HTTPException(404, exc.public_detail) from exc
+            raise StoredFileMissing(auth) from exc
         await recheck()
         storyboard = current_storyboard(file_data)
         if storyboard is not None:
@@ -903,7 +921,7 @@ def build_file_delivery_router(
             if isinstance(exc, TelegramVariantNotFound):
                 raise HTTPException(404, "This media quality is unavailable") from exc
             if isinstance(exc, TelegramFileNotFound):
-                raise HTTPException(status_code=404, detail=exc.public_detail) from exc
+                raise StoredFileMissing(auth) from exc
             raise
 
     @router.get("/api/v1/file-status")
@@ -918,12 +936,15 @@ def build_file_delivery_router(
         _, data = await service.open_file(request, path, auth)
         pool = context.runtime(request).pool
         estimate = getattr(pool, "queue_estimate", None)
+        status = app.state.file_requests.status(
+            request_id,
+            (settings.storage_channel, data["message_id"], data["size"]),
+            estimate,
+        )
+        if status["code"] == TelegramFileNotFound.code:
+            status["detail"] = StoredFileMissing(auth).detail
         return JSONResponse(
-            app.state.file_requests.status(
-                request_id,
-                (settings.storage_channel, data["message_id"], data["size"]),
-                estimate,
-            ),
+            status,
             headers={"Cache-Control": "no-store"},
         )
 

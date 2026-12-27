@@ -993,6 +993,21 @@ Neither progress kind advances catalog revision or independently triggers a back
 Owner thumbnail summaries batch at most 128 visible IDs without media reads;
 public thumbnail views use scoped local progress, even with owner cookies.
 
+## Viewer failures
+
+Every viewer ends a failure in one of three ways, chosen in one place
+(`website/src/features/previews/previewFailure.ts`):
+
+| Outcome | Shown |
+| --- | --- |
+| Telegram or the connection is unavailable, or the file is missing from Telegram | The reason, **Try again** and **Download** |
+| This browser cannot show the file | The reason and **Download** |
+| Access ended, or a password is needed | The unavailable or unlock screen, without **Download** |
+
+An image or audio element does not say why it failed. Its viewer asks
+`/api/v1/file-status`, which knows whether Telegram failed and whether any bytes
+were ready to send. Only then can the browser be the reason.
+
 ## PDF and ZIP preview internals
 
 PDF.js retains a source buffer up to the [PDF file limit](formats.md#file-previews).
@@ -1008,8 +1023,10 @@ time does not close the document.
 A read that fails because the server is busy or the connection is lost goes on
 from its last received byte, after 1 and 3 seconds or the delay the server asks
 for (up to 30 seconds). Then it waits for **Try again** or for the browser to
-come online; PDF.js keeps the document and its drawn pages. Lost access and a
-changed file end the preview at once.
+come online; PDF.js keeps the document and its drawn pages. A file missing from
+Telegram waits for **Try again** in the same way. Lost access and a changed file
+end the preview at once. Reads are never cancelled because their page scrolled
+away: PDF.js waits for each one.
 
 PDF.js leaves out images above **40 megapixels** (**16** on touch devices), and
 the page says so. Canvas/page/text budgets also apply; these limits do not

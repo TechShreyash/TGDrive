@@ -1,5 +1,6 @@
-import { ApiError } from "../../shared/api";
+import { ApiError, sessionExpiryHandler } from "../../shared/api";
 import { publicMediaFailure } from "../shares/shareOutcome";
+import { connectionLost } from "./previewFailure";
 
 export class PreviewLimitError extends Error {}
 /** Read no more than limit bytes, releasing the request on every early exit. */
@@ -73,4 +74,58 @@ export async function readSharedMediaError(
         error.status,
         error.code,
     );
+}
+
+/** Read what a viewer shows. Every failure becomes a sentence for the reader. */
+export async function readPreviewJson(
+    url: string,
+    {
+        auth,
+        limit,
+        timeoutMs,
+        signal,
+    }: { auth: string; limit: number; timeoutMs: number; signal: AbortSignal },
+): Promise<unknown> {
+    const expireSession = sessionExpiryHandler();
+    let response: Response;
+    let content: Uint8Array;
+    try {
+        response = await fetch(url, {
+            credentials: "same-origin",
+            signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
+            headers: { Accept: "application/json" },
+        });
+        if (!auth) expireSession(response.status);
+        else if (!response.ok)
+            throw await readSharedMediaError(response, signal);
+        content = await readBoundedResponse(response, limit, signal);
+    } catch (error) {
+        signal.throwIfAborted();
+        if (error instanceof ApiError) throw error;
+        throw error instanceof PreviewLimitError
+            ? new ApiError(
+                  "This preview is too large to display. Download the original instead.",
+                  413,
+              )
+            : connectionLost();
+    }
+    let data: { detail?: unknown; code?: unknown } | null;
+    try {
+        data = JSON.parse(new TextDecoder().decode(content));
+    } catch {
+        // A proxy answers with a page while TGDrive restarts.
+        throw new ApiError(
+            "The server returned an unreadable preview. Try again.",
+            502,
+        );
+    }
+    if (!response.ok)
+        throw new ApiError(
+            typeof data?.detail === "string"
+                ? data.detail
+                : "This preview could not be loaded. Try again.",
+            response.status,
+            typeof data?.code === "string" ? data.code : "",
+        );
+    return data;
 }

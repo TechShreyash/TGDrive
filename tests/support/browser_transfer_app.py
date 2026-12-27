@@ -38,6 +38,7 @@ from tests.support.mongo_fixtures import new_store
 from tgdrive.core import encryption
 from tgdrive.core.config import Settings
 from tgdrive.core.security import SESSION_COOKIE
+from tgdrive.media.port import MediaQueueFull
 from tgdrive.media.preloading import PreloadManager
 from tgdrive.settings.management import ConnectionManager
 from tgdrive.settings.premium_login import PremiumLoginService
@@ -64,6 +65,8 @@ class FixtureClient:
         self.display_name = "TGDrive Refreshed Bot"
 
     is_connected = False
+    # What Telegram does with the next reads: "ok", "missing" or "busy".
+    outcome = "ok"
 
     def __init__(self, payloads: dict[int, bytes]) -> None:
         self.payloads = payloads
@@ -75,8 +78,10 @@ class FixtureClient:
         self.is_connected = False
 
     async def get_messages(self, channel: int, *, message_ids: int) -> Any:
+        if self.outcome == "busy":
+            raise MediaQueueFull(retry_after=1)
         content = self.payloads.get(message_ids)
-        if content is None:
+        if content is None or self.outcome == "missing":
             return None
         # Real immutable Telegram document identities exercise production pooled
         # RAM/disk reads. A size-only namespace bypasses that path entirely.
@@ -1327,6 +1332,14 @@ async def fail_deletion(request: Request, transfer_id: str) -> dict[str, str]:
     runtime.transfers.fail_deletions.add(transfer_id)
     runtime.transfers.release[transfer_id].set()
     return {"status": "ok"}
+
+
+@app.post("/__test__/telegram/{outcome}")
+async def set_telegram_outcome(outcome: str, request: Request):
+    _control(request)
+    # The class, because the pool may own several fixture bots.
+    FixtureClient.outcome = outcome
+    return {}
 
 
 @app.post("/__test__/pdf/large")

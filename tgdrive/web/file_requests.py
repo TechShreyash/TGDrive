@@ -15,6 +15,9 @@ class FileRequestProgress(TypedDict):
     phase: str | None
     code: str | None
     retry_at: float | None
+    # Whether TGDrive had bytes to send. A viewer that failed without any lost
+    # its connection; with them, the browser could not show the file.
+    started: bool
 
 
 class FileRequests:
@@ -33,6 +36,7 @@ class FileRequests:
             "phase": "checking_file",
             "code": None,
             "retry_at": None,
+            "started": False,
         }
         ranges[byte_range] = progress
         ranges.move_to_end(byte_range)
@@ -52,7 +56,7 @@ class FileRequests:
         queue = estimate(request_id) if ranges and callable(estimate) else None
         now = time.monotonic()
         retry_at = 0.0
-        code = None
+        code = error_code = None
         phases = set()
         for progress in ranges.values() if ranges else ():
             phase = progress["phase"]
@@ -62,6 +66,8 @@ class FileRequests:
                     retry_at, code = deadline, progress["code"]
             elif phase is not None:
                 phases.add(phase)
+                if phase == "error":
+                    error_code = progress["code"] or error_code
 
         phase = next(
             (
@@ -73,6 +79,8 @@ class FileRequests:
         )
         if retry_at:
             phase = "retry_wait"
+        elif phase == "error":
+            code = error_code
         elif (
             queue
             and queue.get("queued_operations")
@@ -86,4 +94,7 @@ class FileRequests:
             "phase": phase,
             "code": code,
             "retry_after": math.ceil(retry_at - now) if retry_at else None,
+            "started": any(progress["started"] for progress in ranges.values())
+            if ranges
+            else False,
         }

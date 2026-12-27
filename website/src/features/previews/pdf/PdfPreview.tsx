@@ -1,8 +1,10 @@
 import {
     checkPdfSize,
+    pdfFailureNotice,
     PdfRangeReader,
     PDF_RANGE_CHUNK_BYTES,
     PdfReadError,
+    type PdfFailureNotice,
 } from "./pdfRange";
 import { largestImagePixels, lostPageImage } from "./pdfImages";
 import {
@@ -45,7 +47,8 @@ import {
 } from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.mjs?worker&url";
 import { ErrorNotice, Spinner } from "../../../shared/components";
-import { errorMessage } from "../../../shared/api";
+import { ApiError, sessionExpiryHandler } from "../../../shared/api";
+import { cannotDisplay } from "../previewFailure";
 import PageJump from "../PageJump";
 import { useMediaQuery } from "@mantine/hooks";
 import {
@@ -76,21 +79,6 @@ const MAX_ZOOM = 5;
 const ZOOM_PRESETS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 // Below this width (or on touch) zoom and fit move into one options menu.
 const COMPACT_PDF_QUERY = "(max-width: 1100px), (pointer: coarse)";
-type PdfFailureNotice = {
-    message: string;
-    canRetry: boolean;
-    canDownload: boolean;
-};
-
-/** Offer only the actions that can help after this failure. */
-function failureNotice(error: unknown): PdfFailureNotice {
-    const failure = error instanceof PdfReadError ? error.failure : null;
-    return {
-        message: errorMessage(error),
-        canRetry: failure !== "access" && failure !== "changed",
-        canDownload: failure !== "access",
-    };
-}
 
 type PageSize = { width: number; height: number };
 type PageFrame = PageSize & { top: number };
@@ -104,9 +92,7 @@ function pageSize(page: PDFPageProxy): PageSize {
         width <= 0 ||
         height <= 0
     )
-        throw new Error(
-            "This PDF page has invalid dimensions. Download the original instead.",
-        );
+        throw cannotDisplay("This page has invalid dimensions.");
     return { width, height };
 }
 
@@ -283,7 +269,11 @@ function PdfPage({
             if (!cancelled) setImageLost(lost);
         })().catch((error) => {
             if (!cancelled) {
-                setError(errorMessage(error));
+                setError(
+                    error instanceof ApiError
+                        ? error.message
+                        : "This page could not be shown.",
+                );
                 setBusy(false);
             }
         });
@@ -376,17 +366,23 @@ export default function PdfPreview({
     fileId,
     progressMode,
     url,
+    shared,
     name,
     size,
     toolbarTarget,
+    onAccessFailure,
     onReceiving,
 }: {
     fileId: string;
     progressMode: ReaderProgressMode | null;
     url: string;
+    /** Whether a visitor reads this through a link. */
+    shared: boolean;
     name: string;
     size: number;
     toolbarTarget: HTMLElement | null;
+    /** A visitor's access ended. The preview dialog replaces this viewer. */
+    onAccessFailure: (error: unknown) => void;
     /** Whether a part of the file is still on its way. */
     onReceiving?: (receiving: boolean) => void;
 }) {
@@ -400,6 +396,8 @@ export default function PdfPreview({
     documentRef.current = document;
     const onReceivingRef = useRef(onReceiving);
     onReceivingRef.current = onReceiving;
+    const onAccessFailureRef = useRef(onAccessFailure);
+    onAccessFailureRef.current = onAccessFailure;
     const [sizes, setSizes] = useState<Map<number, PageSize>>(new Map());
     const [busy, setBusy] = useState(true);
     const [received, setReceived] = useState(0);
@@ -609,9 +607,14 @@ export default function PdfPreview({
         const controller = new AbortController();
         let task: PDFDocumentLoadingTask | undefined;
         let reader: PdfRangeReader | undefined;
+        const expireSession = sessionExpiryHandler();
         const fail = (error: unknown) => {
             if (controller.signal.aborted) return;
-            setError(failureNotice(error));
+            if (error instanceof PdfReadError && error.failure === "access") {
+                if (shared) onAccessFailureRef.current(error);
+                else expireSession(error.status);
+            }
+            setError(pdfFailureNotice(error));
             setReadProblem("");
             setBusy(false);
             setDocument(null);
@@ -635,7 +638,8 @@ export default function PdfPreview({
         setPasswordChallenge(null);
         setPassword("");
         providePassword.current = null;
-        cancelOpening.current = () => fail(new Error("PDF opening cancelled."));
+        cancelOpening.current = () =>
+            fail(new ApiError("PDF opening cancelled."));
         setDocument(null);
         setSizes(new Map());
         setZoom(null);
@@ -706,9 +710,7 @@ export default function PdfPreview({
             };
             const loaded = await task.promise;
             if (loaded.numPages > MAX_PDF_PAGES)
-                throw new Error(
-                    "PDF preview is limited to 10,000 pages. Download the original instead.",
-                );
+                throw cannotDisplay("PDF preview is limited to 10,000 pages.");
             const first = await loaded.getPage(1);
             if (controller.signal.aborted) return;
             setSizes(new Map([[1, pageSize(first)]]));
@@ -726,7 +728,7 @@ export default function PdfPreview({
                 .then(() => TextLayer.cleanup())
                 .catch(() => {});
         };
-    }, [url, size, attempt]);
+    }, [url, shared, size, attempt]);
 
     useEffect(() => {
         const retry = () => retryReads.current?.();

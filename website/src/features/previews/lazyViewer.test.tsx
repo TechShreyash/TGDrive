@@ -36,7 +36,7 @@ describe("viewers that load on first use", () => {
             <ViewerUnavailable offerReload={false} onRetry={onRetry} />,
         );
         expect(first).toContain("Viewer could not load");
-        expect(first).toContain("Try Again");
+        expect(first).toContain("Try again");
         expect(first).toContain("download the original");
         expect(first).not.toContain("Reload");
 

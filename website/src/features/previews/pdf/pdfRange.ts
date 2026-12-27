@@ -1,3 +1,6 @@
+import { ApiError } from "../../../shared/api";
+import { FILE_MISSING } from "../../shares/shareOutcome";
+import { CANNOT_DISPLAY, cannotDisplay } from "../previewFailure";
 import { readBoundedResponse } from "../previewIO";
 
 // PDF.js ChunkedStream allocates new Uint8Array(length), even in range mode.
@@ -31,10 +34,11 @@ const PROGRESS_STEP_BYTES = 256 * 1024;
  * - access: the file or the permission to read it is gone.
  * - changed: the file was replaced; its earlier pages do not match.
  * - unsupported: the server cannot send parts of a file.
+ * - missing: Telegram no longer has the file. The owner can restore it.
  * - busy, connection: worth trying again.
  */
 export type PdfReadFailure =
-    "access" | "changed" | "unsupported" | "busy" | "connection";
+    "access" | "changed" | "unsupported" | "missing" | "busy" | "connection";
 
 const FAILURE_MESSAGES: Record<PdfReadFailure, string> = {
     access: "This PDF is no longer available or access has expired. Close the preview and check the share link or sign in again.",
@@ -42,27 +46,71 @@ const FAILURE_MESSAGES: Record<PdfReadFailure, string> = {
         "This PDF changed while reading. Close and reopen the preview to read the new version.",
     unsupported:
         "PDF preview needs byte-range responses. Download the original; the server did not return the requested section.",
+    missing: "This PDF is missing from Telegram.",
     busy: "The server is busy, so part of this PDF could not load.",
     connection: "The connection was lost, so part of this PDF could not load.",
 };
 
-export class PdfReadError extends Error {
+export class PdfReadError extends ApiError {
+    readonly retryAfterMs: number;
     constructor(
         readonly failure: PdfReadFailure,
-        readonly retryAfterMs = 0,
+        {
+            retryAfterMs = 0,
+            status = 0,
+            code = "",
+            message = FAILURE_MESSAGES[failure],
+        }: {
+            retryAfterMs?: number;
+            status?: number;
+            code?: string;
+            message?: string;
+        } = {},
     ) {
-        super(FAILURE_MESSAGES[failure]);
+        super(message, status, code);
         this.name = "PdfReadError";
+        this.retryAfterMs = retryAfterMs;
     }
+}
+
+export type PdfFailureNotice = {
+    message: string;
+    canRetry: boolean;
+    canDownload: boolean;
+};
+
+/** Offer only the actions that can help after this failure. */
+export function pdfFailureNotice(error: unknown): PdfFailureNotice {
+    if (error instanceof PdfReadError)
+        return {
+            message: error.message,
+            canRetry: !["access", "changed"].includes(error.failure),
+            canDownload: error.failure !== "access",
+        };
+    // PDF.js words its own errors for developers.
+    if (error instanceof Error && error.name === "InvalidPDFException")
+        error = cannotDisplay("This PDF is damaged and cannot be shown here.");
+    return error instanceof ApiError
+        ? {
+              message: error.message,
+              canRetry: error.status !== CANNOT_DISPLAY,
+              canDownload: true,
+          }
+        : {
+              message:
+                  "This PDF could not open. Check your connection and try again.",
+              canRetry: true,
+              canDownload: true,
+          };
 }
 
 export function checkPdfSize(size: number): void {
     if (!Number.isSafeInteger(size) || size <= 0)
-        throw new Error(
+        throw cannotDisplay(
             "This PDF has an invalid size. Download the original instead.",
         );
     if (size > MAX_PDF_SOURCE_BYTES)
-        throw new Error(
+        throw cannotDisplay(
             "PDF preview supports files up to 256 MiB to protect browser memory. Download the original to read larger files.",
         );
 }
@@ -75,19 +123,24 @@ type Read = {
 };
 type OpeningPart = { begin: number; end: number; bytes: Promise<Uint8Array> };
 
-/** Tell a missing file from a proxy page shown while the server restarts. */
-async function isServerAnswer(
+/** TGDrive's own error, or null for a proxy page shown while it restarts. */
+async function serverAnswer(
     response: Response,
     signal: AbortSignal,
-): Promise<boolean> {
+): Promise<{ detail: string; code: string } | null> {
     try {
         const body = await readBoundedResponse(response, 4096, signal);
-        const data: { detail?: unknown } | null = JSON.parse(
+        const data: { detail?: unknown; code?: unknown } | null = JSON.parse(
             new TextDecoder().decode(body),
         );
-        return typeof data?.detail === "string";
+        return typeof data?.detail === "string"
+            ? {
+                  detail: data.detail,
+                  code: typeof data.code === "string" ? data.code : "",
+              }
+            : null;
     } catch {
-        return false;
+        return null;
     }
 }
 
@@ -219,7 +272,7 @@ export class PdfRangeReader {
                         if (
                             this.controller.signal.aborted ||
                             !(error instanceof PdfReadError) ||
-                            !isTemporary(error)
+                            !(isTemporary(error) || error.failure === "missing")
                         ) {
                             for (const part of parts) part.reject(error);
                             return;
@@ -379,21 +432,28 @@ export class PdfRangeReader {
     ): Promise<PdfReadError | null> {
         const { status, headers } = response;
         if (status !== 206) {
-            if ([401, 403, 410].includes(status))
-                return new PdfReadError("access");
-            if (status === 404)
-                return new PdfReadError(
-                    (await isServerAnswer(response, signal))
-                        ? "access"
-                        : "connection",
-                );
+            if ([401, 403, 404, 410].includes(status)) {
+                const answer = await serverAnswer(response, signal);
+                if (status === 404 && !answer)
+                    return new PdfReadError("connection");
+                const code = answer?.code;
+                return code === FILE_MISSING
+                    ? new PdfReadError("missing", {
+                          status,
+                          code,
+                          message: answer?.detail,
+                      })
+                    : new PdfReadError("access", { status, code });
+            }
             // Another file took this name, or it became shorter.
             if (status === 409 || status === 416)
                 return new PdfReadError("changed");
             if (status !== 408 && status !== 429 && status < 500)
                 return new PdfReadError("unsupported");
             const seconds = Number(headers.get("Retry-After"));
-            return new PdfReadError("busy", seconds > 0 ? seconds * 1000 : 0);
+            return new PdfReadError("busy", {
+                retryAfterMs: seconds > 0 ? seconds * 1000 : 0,
+            });
         }
         const etag = headers.get("ETag");
         if (this.etag === undefined) this.etag = etag;

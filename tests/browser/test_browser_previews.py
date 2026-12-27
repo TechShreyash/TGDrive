@@ -209,7 +209,7 @@ def test_preview_error_has_retry_and_keeps_download(
         lambda route: route.fulfill(
             status=503,
             content_type="application/json",
-            body='{"detail":"Preview temporarily unavailable. Try Again."}',
+            body='{"detail":"Preview temporarily unavailable. Try again."}',
         ),
     )
     page.get_by_role("button", name="reports.csv", exact=True).dblclick()
@@ -220,7 +220,7 @@ def test_preview_error_has_retry_and_keeps_download(
         page.get_by_role("link", name="Download Original", exact=True)
     ).to_be_visible()
     page.unroute("**/api/v1/preview?*")
-    page.get_by_role("button", name="Try Preview Again", exact=True).click()
+    page.get_by_role("button", name="Try again", exact=True).click()
     expect(page.get_by_role("dialog").locator("pre")).to_contain_text("name,value")
     page.get_by_role("button", name="Close Preview", exact=True).click()
     page.route(

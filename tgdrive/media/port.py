@@ -66,6 +66,12 @@ class TelegramFileNotFound(FileNotFoundError):
         "configured channel backup, or upload the original file again. "
         "Do not edit or delete messages in TGDrive's storage channel."
     )
+    # Someone with a link can neither restore the file nor needs to know where it is.
+    visitor_detail = (
+        "This file is unavailable right now. "
+        "Ask the person who shared it to restore it."
+    )
+    code = "TELEGRAM_FILE_MISSING"
 
 
 @dataclass(frozen=True, slots=True)

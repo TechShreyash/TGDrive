@@ -66,12 +66,20 @@ In a shared folder, you can move, find and open items.
 
 Open a file and choose **Download** in the viewer to get the original. For files without a preview, choose **Download File** from the details. [Supported previews](../formats.md#file-previews)
 
+If a file does not open, the viewer says why:
+
+- **Telegram or your connection is unavailable.** Choose **Try again**, or **Download**.
+- **Your browser or device can't show the file.** Choose **Download** and open it in another app.
+- **The file is missing from Telegram.** Restore it from a [channel backup](../backup-recovery.md), or upload it again. Visitors only see that the file is unavailable.
+- **A share link ended or needs a password.** Ask the owner for a new link, or enter the password.
+
 ### Read a PDF
 
 - **Jump to a page.** Enter its number and press **Enter**.
 - **Change the zoom.** Choose **Fit width** or **Fit page**. On a phone, tap the magnifier first.
 - **Open a locked PDF.** Enter its password when the viewer asks.
-- **Go on after a lost connection.** Choose **Try again**. Your page, zoom, and the pages already drawn stay.
+- **Go on after a lost connection.** TGDrive tries twice by itself. Then choose **Try again**. Your page, zoom, and the pages already drawn stay.
+- **The PDF changed while you read it.** Close the preview and open it again.
 - **See a missing scan.** A very large page image is left out, and the page says so. Choose **Download** to see it.
 
 To change password protection, choose **PDF password** from the file menu. TGDrive saves a new copy. If the old password was incorrect, use **Retry** in **Transfers**.

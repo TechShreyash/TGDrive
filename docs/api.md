@@ -426,7 +426,10 @@ new receipt for a missing file.
 
 Access is **Owner** or **Share**. Pass `path` and optional `auth` as for `/file`.
 An explicit share uses the link's permissions even in an owner session. Buffered
-previews and ZIP listings recheck access after preparing the response. Cached ZIP
+previews and ZIP listings recheck access after preparing the response. A stored
+file that is missing from Telegram returns `404 TELEGRAM_FILE_MISSING`; `detail`
+tells the owner how to restore it, and tells a visitor only that the file is
+unavailable. Cached ZIP
 listings, thumbnails and posters also require current access, including on
 conditional `304` responses. Revoked or expired links are denied. A changed share
 password requires a new unlock.
@@ -439,7 +442,7 @@ password requires a new unlock.
 | `GET /api/v1/thumbnail` | Cover JPEG up to 128 KiB | `204` none; `304` unchanged; `503 THUMBNAIL_BUSY` with `Retry-After: 5` |
 | `GET /api/v1/poster` | Stored video poster up to 1 MiB | `204` none; `304`; `503 POSTER_BUSY` with `Retry-After: 5` |
 | `GET /api/v1/storyboard` | One JPEG up to 1 MiB with up to 100 pictures from the whole video, for the seek bar and chapters | `X-Storyboard-*` headers give columns, rows, count, seconds between pictures and tile size (240 × 150). `204` none, also for a sheet in an older shape; `304`; `503 STORYBOARD_BUSY` with `Retry-After: 5` |
-| `GET /api/v1/file-status` | `request_id`: queue estimate, size, `phase`, `retry_after` | `TELEGRAM_QUEUE_FULL` matches a `503` from `/file` |
+| `GET /api/v1/file-status` | `request_id`: queue estimate, size, `phase`, `retry_after`, and `started` once TGDrive had bytes to send | `code` is `TELEGRAM_QUEUE_FULL` after a `503` from `/file`, or `TELEGRAM_FILE_MISSING` with `detail` after its `404` |
 | `GET /api/v1/settings/thumbnails/rebuild` | Owner: latest rebuild run | |
 | `POST /api/v1/settings/thumbnails/rebuild` | Owner: `{"confirmed": true}` starts a rebuild; optional `mode` is `missing_or_failed` (default) or `force` | `202`; reuses a running one |
 | `POST /api/v1/settings/thumbnails/rebuild/pause`, `POST /api/v1/settings/thumbnails/rebuild/resume` | Owner: pause the rebuild, or continue it | `503` when the media tools are unavailable |

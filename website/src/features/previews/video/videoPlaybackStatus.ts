@@ -6,6 +6,7 @@ import {
     useSyncExternalStore,
     type RefObject,
 } from "react";
+import { FILE_MISSING } from "../../shares/shareOutcome";
 import { watchFileRequestStatus } from "../fileRequestStatus";
 import {
     PlaybackStatusEngine,
@@ -54,6 +55,7 @@ export function usePlaybackStatus(
     const [offline, setOffline] = useState(() => navigator.onLine === false);
     const [statusSample, setStatusSample] =
         useState<PlaybackDeliveryStatus | null>(null);
+    const [missing, setMissing] = useState<string | null>(null);
 
     const stateRef = useRef(snapshot.state);
     stateRef.current = snapshot.state;
@@ -61,6 +63,8 @@ export function usePlaybackStatus(
     offlineRef.current = offline;
     const statusSampleRef = useRef(statusSample);
     statusSampleRef.current = statusSample;
+    const missingRef = useRef(missing);
+    missingRef.current = missing;
 
     const currentContext = useMemo(
         () =>
@@ -69,6 +73,7 @@ export function usePlaybackStatus(
                 return {
                     offline: offlineRef.current,
                     delivery: statusSampleRef.current,
+                    missing: missingRef.current,
                     expectingVideo:
                         phase === "buffering" &&
                         adapter?.isExpectingVideo(document.hidden) === true,
@@ -111,12 +116,18 @@ export function usePlaybackStatus(
     useEffect(() => {
         if (!statusUrl || !statusPolling) {
             setStatusSample(null);
+            setMissing(null);
             return;
         }
         return watchFileRequestStatus(
             statusUrl,
             (status) => {
                 setStatusSample(status ? playbackDeliveryStatus(status) : null);
+                setMissing(
+                    status?.code === FILE_MISSING
+                        ? (status.detail ?? null)
+                        : null,
+                );
             },
             2500,
         );
@@ -132,7 +143,7 @@ export function usePlaybackStatus(
 
     useEffect(() => {
         engine.syncExternalContext(currentContext());
-    }, [engine, offline, statusSample, currentContext]);
+    }, [engine, offline, statusSample, missing, currentContext]);
 
     const waitingActive = snapshot.state.phase !== "ready";
     useEffect(() => {

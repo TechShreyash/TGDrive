@@ -40,7 +40,7 @@ export function ViewerUnavailable({
                     }
                 >
                     <RefreshCw size={16} />{" "}
-                    {offerReload ? "Reload Viewer" : "Try Again"}
+                    {offerReload ? "Reload Viewer" : "Try again"}
                 </button>
             }
         >

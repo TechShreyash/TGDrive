@@ -14,6 +14,10 @@ export type FileRequestStatus = {
         | null;
     retry_after?: number | null;
     code?: string | null;
+    /** What to do about a file that Telegram no longer has. */
+    detail?: string;
+    /** Whether TGDrive had any bytes of the file to send. */
+    started?: boolean;
 };
 
 export function fileRequestStatusUrl(

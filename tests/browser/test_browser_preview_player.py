@@ -642,10 +642,8 @@ def test_image_preview_retries_busy_capacity_and_cancels_on_close(
     expect(dialog.get_by_role("status")).to_contain_text("will retry automatically")
     assert len(media_requests) == 2
     page.clock.run_for(3500)
-    expect(
-        dialog.get_by_role("button", name="Try Preview Again", exact=True)
-    ).to_be_visible()
-    expect(dialog.get_by_role("status")).to_contain_text("waiting queue is full")
+    expect(dialog.get_by_role("button", name="Try again", exact=True)).to_be_visible()
+    expect(dialog.get_by_role("alert")).to_contain_text("waiting queue is full")
     assert len(media_requests) == 3
     page.clock.run_for(10000)
     assert len(media_requests) == 3

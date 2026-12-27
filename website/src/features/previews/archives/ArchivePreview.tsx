@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { File, Folder, LockKeyhole, RefreshCw } from "lucide-react";
-import { errorMessage, sessionExpiryHandler } from "../../../shared/api";
-import { ErrorNotice, Spinner } from "../../../shared/components";
+import { File, Folder, LockKeyhole } from "lucide-react";
+import { Spinner } from "../../../shared/components";
 import { formatBytes } from "../../../shared/types";
-import { publicMediaFailure } from "../../shares/shareOutcome";
-import { readBoundedResponse, readSharedMediaError } from "../previewIO";
+import { cannotDisplay } from "../previewFailure";
+import { readPreviewJson } from "../previewIO";
 import "./ArchivePreview.css";
 
 export interface ArchiveEntry {
@@ -21,7 +20,9 @@ export function archiveEntries(value: unknown): ArchiveEntry[] {
         !Array.isArray(data.entries) ||
         data.entries.length > 10000
     )
-        throw new Error("This ZIP directory could not be read.");
+        throw cannotDisplay(
+            "The contents of this ZIP could not be read. Download it to open it on your device.",
+        );
     for (const entry of data.entries) {
         if (
             !entry ||
@@ -40,7 +41,9 @@ export function archiveEntries(value: unknown): ArchiveEntry[] {
             !Number.isSafeInteger(entry.size) ||
             entry.size < 0
         )
-            throw new Error("This ZIP contains an invalid directory entry.");
+            throw cannotDisplay(
+                "This ZIP contains an invalid directory entry. Download it to open it on your device.",
+            );
     }
     return data.entries as ArchiveEntry[];
 }
@@ -77,88 +80,47 @@ export function archiveFolder(
 export default function ArchivePreview({
     path,
     auth,
-    onAccessFailure,
+    onFailure,
     onReceiving,
 }: {
     path: string;
     auth: string;
-    onAccessFailure: (error: unknown) => void;
+    /** The preview dialog shows the failure and offers another try. */
+    onFailure: (error: unknown) => void;
     /** Whether the ZIP directory is still being read. */
     onReceiving?: (receiving: boolean) => void;
 }) {
     const [entries, setEntries] = useState<ArchiveEntry[] | null>(null);
     const [prefix, setPrefix] = useState("");
     const [page, setPage] = useState(0);
-    const [attempt, setAttempt] = useState(0);
-    const [error, setError] = useState("");
     const heading = useRef<HTMLHeadingElement>(null);
     useEffect(() => {
         const controller = new AbortController();
-        const expire = sessionExpiryHandler();
         const params = new URLSearchParams({ path });
         if (auth) params.set("auth", auth);
         setEntries(null);
-        setError("");
-        void (async () => {
-            const response = await fetch("/api/v1/books?" + params, {
-                credentials: "same-origin",
-                headers: { Accept: "application/json" },
-                signal: AbortSignal.any([
-                    controller.signal,
-                    AbortSignal.timeout(60000),
-                ]),
+        readPreviewJson("/api/v1/books?" + params, {
+            auth,
+            limit: 8 * 1024 * 1024,
+            timeoutMs: 60000,
+            signal: controller.signal,
+        })
+            .then((data) => {
+                const result = archiveEntries(data);
+                if (!controller.signal.aborted) setEntries(result);
+            })
+            .catch((error) => {
+                if (!controller.signal.aborted) onFailure(error);
             });
-            if (!auth) expire(response.status);
-            if (auth && !response.ok)
-                throw await readSharedMediaError(response, controller.signal);
-            const data = JSON.parse(
-                new TextDecoder().decode(
-                    await readBoundedResponse(
-                        response,
-                        8 * 1024 * 1024,
-                        controller.signal,
-                    ),
-                ),
-            );
-            if (!response.ok)
-                throw new Error(
-                    typeof data.detail === "string"
-                        ? data.detail
-                        : "This ZIP could not be read.",
-                );
-            const result = archiveEntries(data);
-            if (!controller.signal.aborted) setEntries(result);
-        })().catch((cause) => {
-            if (controller.signal.aborted) return;
-            if (!auth) {
-                setError(errorMessage(cause));
-                return;
-            }
-            const failure = publicMediaFailure(cause);
-            if (failure.kind === "retry") setError(failure.message);
-            else onAccessFailure(cause);
-        });
         return () => controller.abort();
-    }, [path, auth, attempt, onAccessFailure]);
-    const receiving = !entries && !error;
+    }, [path, auth, onFailure]);
+    const receiving = !entries;
     useEffect(() => onReceiving?.(receiving), [onReceiving, receiving]);
     function navigate(next: string) {
         setPrefix(next);
         setPage(0);
         heading.current?.focus({ preventScroll: true });
     }
-    if (error)
-        return (
-            <div className="archive-preview">
-                <ErrorNotice message={error} />
-                <button
-                    className="secondary-button"
-                    onClick={() => setAttempt(attempt + 1)}
-                >
-                    <RefreshCw size={16} aria-hidden="true" /> Try again
-                </button>
-            </div>
-        );
     if (!entries)
         return (
             <div className="preview-loading" role="status">
