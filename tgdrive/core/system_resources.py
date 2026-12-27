@@ -72,8 +72,12 @@ def cgroup_v1_directories(
     return None
 
 
-def _stream_cache_credit(directory: Path) -> int:
-    """Credit half of clean, unmapped, inactive file pages in the local v2 group."""
+def _file_cache_credits(directory: Path) -> tuple[int, int]:
+    """Clean, unmapped file pages in the local v2 group, which the kernel can drop.
+
+    Returns half of the inactive ones, a careful estimate for memory that TGDrive
+    keeps, and all of them for a program that the kernel makes room for.
+    """
     counters = {}
     for row in _text(directory / "memory.stat").splitlines():
         fields = row.split()
@@ -88,10 +92,11 @@ def _stream_cache_credit(directory: Path) -> int:
         "file_mapped",
     )
     if any(counters.get(key) is None for key in keys):
-        return 0
-    disk = min(counters["inactive_file"], counters["file"] - counters["shmem"])
+        return 0, 0
+    disk = counters["file"] - counters["shmem"]
     busy = counters["file_dirty"] + counters["file_writeback"] + counters["file_mapped"]
-    return max(0, disk - busy) // 2
+    inactive = min(counters["inactive_file"], disk)
+    return max(0, inactive - busy) // 2, max(0, disk - busy)
 
 
 def memory_snapshot(
@@ -188,7 +193,7 @@ def memory_snapshot(
         "limit_source": limit_source,
     }
     if stream_headroom:
-        stream_available = available
+        stream_available = helper_available = available
         if (
             available is not None
             and host_available is not None
@@ -198,13 +203,21 @@ def memory_snapshot(
             # Credit only pages in this process's group. A sibling's cache is
             # never needed to satisfy our budget. Every ancestor and host still
             # bounds the estimate, including any lower memory.high throttle.
-            credit = _stream_cache_credit(directories[0])
+            credit, droppable = _file_cache_credits(directories[0])
             stream_available = min(
                 host_available,
                 *(max(0, cap - use + min(credit, use)) for cap, use in limits),
             )
+            helper_available = min(
+                host_available,
+                *(max(0, cap - use + min(droppable, use)) for cap, use in limits),
+            )
+        elif legacy is not None and limits:
+            # A v1 group counts all its file pages as used, so this is unknown.
+            helper_available = None
         if stream_available is not None and high_headrooms:
             stream_available = min(stream_available, *high_headrooms)
+        result["helper_available_bytes"] = helper_available
         result["stream_available_bytes"] = stream_available
     return result
 
