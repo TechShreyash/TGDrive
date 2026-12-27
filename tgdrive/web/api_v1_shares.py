@@ -334,7 +334,7 @@ def build_shares_router(context: WebContext) -> APIRouter:
                 password_hash=password_hash,
             )
             fields = ("id", "path", "expires_at", "label", "password_required")
-            return {"auth": token} | {field: row[field] for field in fields}
+            return {"auth": token, **{field: row[field] for field in fields}}
 
         created = await asyncio.to_thread(create)
         # Never log the link token; the share ID identifies it.

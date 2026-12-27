@@ -25,7 +25,7 @@ class MergedBackend(FakeMongoBackend):
 
     def __init__(self) -> None:
         super().__init__()
-        self.db.name = "tgdrive"
+        vars(self.db)["name"] = "tgdrive"
         self.single_commands = True
         # Looked up late, so a test can count the calls.
         self.client.bulk_write = lambda *args, **options: self.bulk_write(

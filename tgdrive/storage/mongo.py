@@ -165,7 +165,7 @@ def for_settings(settings: Any) -> MongoBackend:
     )
 
 
-def _compression(uri: str) -> dict[str, str]:
+def _compression(uri: str) -> dict[str, Any]:
     """Compress a connection over the internet, unless MONGODB_URI decides.
 
     Compressing takes longer than sending on the same machine or network: it was
@@ -452,7 +452,7 @@ class MongoBackend:
 
     # -------------------------------------------------------------- writes
 
-    def write(self, collection, method, *args, **kwargs):
+    def write(self, collection, method, *args, **kwargs) -> Any:
         """Save one change, but only while this process owns the database.
 
         One command is enough for a single document outside the catalog when the
