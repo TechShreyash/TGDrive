@@ -1,5 +1,3 @@
-import Preview from "../previews/Preview";
-import type { ReaderProgressMode } from "../previews/ReaderProgress";
 import type { DriveItem } from "../../shared/types";
 import "./ActionDialog.css";
 import ArchiveDialog, { type ArchiveDialogState } from "./ArchiveDialog";
@@ -33,22 +31,24 @@ export default function ActionDialog({
     dialog,
     destination,
     destinationName = "My Files",
-    auth,
-    progressMode,
     onClose,
     onChanged,
+    onShared,
+    onFolderCreated,
     onMoveComplete,
     onNotice,
     onDelete,
     onRestore,
 }: {
-    dialog: ActionDialogState;
+    dialog: Exclude<ActionDialogState, { type: "preview" }>;
     destination: string;
     destinationName?: string;
-    auth: string;
-    progressMode?: ReaderProgressMode;
     onClose: () => void;
     onChanged: () => void;
+    /** A link was created or changed; the dialog stays open. */
+    onShared: () => void;
+    /** A folder was created as a move destination; the dialog stays open. */
+    onFolderCreated: () => void;
     onMoveComplete?: (skipped: string[]) => void;
     onNotice: (message: string, error?: boolean) => void;
     onDelete: (items: DriveItem[]) => void;
@@ -87,16 +87,8 @@ export default function ActionDialog({
                 items={dialog.items}
                 onClose={onClose}
                 onChanged={onChanged}
+                onFolderCreated={onFolderCreated}
                 onMoveComplete={onMoveComplete}
-            />
-        );
-    if (dialog.type === "preview")
-        return (
-            <Preview
-                item={dialog.item}
-                auth={auth}
-                progressMode={progressMode}
-                onClose={onClose}
             />
         );
     if (dialog.type === "restore")
@@ -121,6 +113,7 @@ export default function ActionDialog({
             <ShareDialog
                 item={dialog.item}
                 onClose={onClose}
+                onShared={onShared}
                 onNotice={onNotice}
             />
         );

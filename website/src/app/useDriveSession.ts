@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errorMessage } from "../shared/api";
+import { saveSessionHint } from "../shared/sessionHint";
 import { setTimezone, type View } from "../shared/types";
 import { transfers } from "../features/transfers/transfers";
+import { startSessionCheck } from "./sessionCheck";
 import { startStatusPolling } from "./statusPolling";
 
 export interface DriveConfig {
@@ -65,6 +67,11 @@ export function useDriveSession({
     onDemoFilesReadOnly,
 }: UseDriveSessionOptions) {
     const [authenticated, setAuthenticated] = useState<boolean | null>(null);
+    const [sessionError, setSessionError] = useState("");
+    const sessionCheck = useRef<ReturnType<typeof startSessionCheck> | null>(
+        null,
+    );
+    const [connectionLost, setConnectionLost] = useState(false);
     const [admissionPaused, setAdmissionPaused] = useState(false);
     const [telegramWarning, setTelegramWarning] =
         useState<TelegramWarning | null>(null);
@@ -89,7 +96,7 @@ export function useDriveSession({
             const value = await api.config();
             if (generation !== configGeneration.current) return;
             setConfig(value);
-            setTimezone(value.timezone || "Asia/Kolkata");
+            setTimezone(value.timezone || "");
             setConfigLoad("ready");
             setConfigReady(true);
         } catch (cause) {
@@ -143,27 +150,52 @@ export function useDriveSession({
     }, [isPublic, loadConfig]);
 
     useEffect(() => {
+        setSessionError("");
         if (isPublic) {
             setAuthenticated(false);
             return;
         }
-        void api
-            .session()
-            .then((result) => setAuthenticated(result.authenticated))
-            .catch(() => setAuthenticated(false));
+        const check = startSessionCheck((signedIn) => {
+            setSessionError("");
+            setAuthenticated(signedIn);
+        }, setSessionError);
+        sessionCheck.current = check;
+        return () => {
+            sessionCheck.current = null;
+            check.stop();
+        };
     }, [isPublic]);
+    const retrySession = useCallback(() => sessionCheck.current?.retry(), []);
 
     useEffect(() => {
+        if (authenticated !== null && !isPublic) saveSessionHint(authenticated);
+    }, [authenticated, isPublic]);
+
+    useEffect(() => {
+        setConnectionLost(false);
         if (authenticated !== true || isPublic) {
             setAdmissionPaused(false);
             setTelegramWarning(null);
             return;
         }
-        return startStatusPolling((status) => {
-            setAdmissionPaused(Boolean(status.admission_paused));
-            setTelegramWarning(deriveTelegramWarning(status));
-        });
-    }, [authenticated, isPublic]);
+        return startStatusPolling(
+            (status) => {
+                setAdmissionPaused(Boolean(status.admission_paused));
+                setTelegramWarning((current) => {
+                    const next = deriveTelegramWarning(status);
+                    return next?.detail === current?.detail &&
+                        next?.reconnecting === current?.reconnecting
+                        ? current
+                        : next;
+                });
+            },
+            (connected) => {
+                setConnectionLost(!connected);
+                // Files can have changed while the server was out of reach.
+                if (connected) onReload();
+            },
+        );
+    }, [authenticated, isPublic, onReload]);
 
     useEffect(() => {
         const saved = (event: Event) => {
@@ -219,6 +251,9 @@ export function useDriveSession({
 
     return {
         authenticated,
+        sessionError,
+        retrySession,
+        connectionLost,
         config,
         demoReadOnly,
         configLoad,

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { shareExpired, shareUrl } from "./SharesView";
+import { shareExpired, shareUrl } from "./shareLinks";
 
 afterEach(() => vi.unstubAllGlobals());
 

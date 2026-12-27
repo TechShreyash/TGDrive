@@ -23,11 +23,13 @@ export default function MoveDialog({
     items,
     onClose,
     onChanged,
+    onFolderCreated,
     onMoveComplete,
 }: {
     items: DriveItem[];
     onClose: () => void;
     onChanged: () => void;
+    onFolderCreated: () => void;
     onMoveComplete?: (skipped: string[]) => void;
 }) {
     const sameParent = items.every(
@@ -322,12 +324,13 @@ export default function MoveDialog({
                     parentPath={path}
                     disabled={busy || loading}
                     onPendingChange={setFolderPending}
-                    onCreated={(created) =>
+                    onCreated={(created) => {
                         selectDestination([
                             ...trail,
                             createdFolderCrumb(created),
-                        ])
-                    }
+                        ]);
+                        onFolderCreated();
+                    }}
                 />
             )}
             {!listingFailed && (

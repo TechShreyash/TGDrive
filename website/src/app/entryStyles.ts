@@ -1,0 +1,63 @@
+// Every stylesheet the first page needs, in cascade order. Pages that load on
+// demand keep their styles here: loading them later would move them after the
+// shared rules below and change which rule wins.
+import "../features/shares/SharedUnlock.css";
+import "../features/shares/SharesView.css";
+import "../features/performance/Performance.css";
+import "../features/performance/Preloads.css";
+import "../features/files/SortMenu.css";
+import "../features/files/FileBrowser.css";
+import "../features/previews/video/AdvancedVideo.css";
+import "../features/previews/Preview.css";
+import "../features/previews/Reader.css";
+import "../features/files/ActionDialog.css";
+import "../features/files/ArchiveDialog.css";
+import "../shared/InlineNewFolder.css";
+import "../features/transfers/TransferPanel.css";
+import "../features/transfers/TransferHistory.css";
+import "../features/transfers/FolderUpload.css";
+import "../features/transfers/DeletionNotice.css";
+import "../features/shares/EmbedView.css";
+// Only the Mantine components TGDrive uses, in the library's own order.
+// entryStyles.test.ts fails when a component's stylesheet is missing here.
+import "@mantine/core/styles/baseline.css";
+import "@mantine/core/styles/default-css-variables.css";
+import "@mantine/core/styles/global.css";
+import "@mantine/core/styles/UnstyledButton.css";
+import "@mantine/core/styles/VisuallyHidden.css";
+import "@mantine/core/styles/Paper.css";
+import "@mantine/core/styles/Overlay.css";
+import "@mantine/core/styles/Popover.css";
+import "@mantine/core/styles/Loader.css";
+import "@mantine/core/styles/ActionIcon.css";
+import "@mantine/core/styles/CloseButton.css";
+import "@mantine/core/styles/Group.css";
+import "@mantine/core/styles/Input.css";
+import "@mantine/core/styles/Alert.css";
+import "@mantine/core/styles/Text.css";
+import "@mantine/core/styles/Combobox.css";
+import "@mantine/core/styles/InlineInput.css";
+import "@mantine/core/styles/CheckboxCard.css";
+import "@mantine/core/styles/CheckboxIndicator.css";
+import "@mantine/core/styles/Checkbox.css";
+import "@mantine/core/styles/Button.css";
+import "@mantine/core/styles/Fieldset.css";
+import "@mantine/core/styles/NumberInput.css";
+import "@mantine/core/styles/PasswordInput.css";
+import "@mantine/core/styles/RadioCard.css";
+import "@mantine/core/styles/RadioIndicator.css";
+import "@mantine/core/styles/Radio.css";
+import "@mantine/core/styles/Tooltip.css";
+import "@mantine/core/styles/Stack.css";
+import "@mantine/core/styles/Switch.css";
+import "@mantine/core/styles/Title.css";
+import "./style.css";
+import "../shared/design-system.css";
+import "../shared/refresh.css";
+import "../shared/pages/monitor.css";
+import "../shared/pages/settings.css";
+import "../shared/pages/connections.css";
+import "../shared/pages/storage.css";
+import "../shared/pages/dialogs.css";
+import "../shared/pages/previews.css";
+import "../shared/pages/motion.css";
