@@ -6,8 +6,9 @@
 </picture>
 
 <a name="a-file-drive-for-your-private-telegram-channel"></a>
+<a name="a-file-drive-powered-by-telegram"></a>
 
-# A file drive powered by Telegram
+# TGDrive: a file drive powered by Telegram
 
 An open-source, self-hosted Google Drive alternative that stores files in your private Telegram channel.
 
