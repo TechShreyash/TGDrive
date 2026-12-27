@@ -97,12 +97,14 @@ class HelperMemory:
         background: bool = False,
         budgeted: bool = True,
         on_wait: Callable[[], Awaitable[Any]] | None = None,
+        check: Callable[[], None] | None = None,
     ) -> int:
         """Wait for room and return the granted bytes. The caller releases them.
 
         A small server grants less than ``need``. The program then gets a smaller
         limit, so an extreme file fails with a clear reason. Where the owner chose
         how many run at once, ``budgeted=False`` waits only for free memory.
+        ``check`` runs every two seconds and raises when nobody needs it any more.
         """
         loop = asyncio.get_running_loop()
         ticket = (background, next(self._arrivals))
@@ -126,6 +128,8 @@ class HelperMemory:
                     await report()
                     continue
                 await self._sleep()
+                if check is not None:
+                    check()
         finally:
             self._line.remove(ticket)
             self._wake()
@@ -143,9 +147,10 @@ class HelperMemory:
         background: bool = False,
         budgeted: bool = True,
         on_wait: Callable[[], Awaitable[Any]] | None = None,
+        check: Callable[[], None] | None = None,
     ) -> AsyncGenerator[int]:
         granted = await self.acquire(
-            need, background=background, budgeted=budgeted, on_wait=on_wait
+            need, background=background, budgeted=budgeted, on_wait=on_wait, check=check
         )
         try:
             yield granted

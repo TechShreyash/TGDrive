@@ -31,10 +31,18 @@ def job_memory(
     The caller sets the next phase when the wait is over.
     """
 
+    from tgdrive.transfers.manager import TransferCancelled
+
     async def waiting() -> None:
         await manager.registry.update(record.id, phase="waiting_for_memory")
 
-    return memory.reserve(need, background=True, budgeted=budgeted, on_wait=waiting)
+    def check() -> None:
+        if record.cancel_event.is_set():
+            raise TransferCancelled("Transfer cancelled")
+
+    return memory.reserve(
+        need, background=True, budgeted=budgeted, on_wait=waiting, check=check
+    )
 
 
 async def _drain(reader: asyncio.StreamReader | None) -> None:
