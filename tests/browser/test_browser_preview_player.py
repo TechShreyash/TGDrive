@@ -24,7 +24,10 @@ from tests.support.browser_fixtures import (
 from tests.support.browser_fixtures import browser as browser
 from tests.support.browser_fixtures import desktop as desktop
 from tests.support.browser_fixtures import server as server
-from tests.support.browser_helpers import assert_readable
+from tests.support.browser_helpers import (
+    assert_readable,
+    wait_for_opening_picture,
+)
 
 pytestmark = pytest.mark.e2e
 
@@ -441,7 +444,8 @@ def test_failed_video_offers_the_browser_player_only_where_it_can_help(
     page.get_by_role("button", name=name, exact=True).dblclick()
     dialog = preview_dialog(page)
     player = dialog.locator("movi-player")
-    page.wait_for_function("()=>document.querySelector('movi-player')?.duration>0")
+    # A player that is still opening reports itself ready afterwards.
+    wait_for_opening_picture(page)
     link = dialog.get_by_role("link", name="Open in browser player", exact=True)
     expect(link).to_have_count(0)
     player.evaluate("element=>element.dispatchEvent(new Event('error'))")
