@@ -6,7 +6,6 @@ import logging
 from collections.abc import Callable
 from urllib.parse import urlsplit
 
-from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException
 from starlette.formparsers import MultiPartException
 from starlette.requests import cookie_parser
@@ -321,12 +320,47 @@ class UploadGuardMiddleware:
                     raise
 
 
+def _security_headers(
+    *, secure: bool, embeddable: bool
+) -> tuple[tuple[bytes, bytes], ...]:
+    """Headers for every answer that does not set its own."""
+    frame_ancestors = "*" if embeddable else "'none'"
+    headers = {
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "no-referrer",
+        "permissions-policy": (
+            "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+        ),
+        "content-security-policy": (
+            "default-src 'self'; base-uri 'none'; object-src 'none'; "
+            f"frame-ancestors {frame_ancestors}; "
+            "form-action 'self'; "
+            "script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; "
+            "style-src 'self'; style-src-elem 'self'; "
+            "style-src-attr 'unsafe-inline'; "
+            "img-src 'self' data: blob:; media-src 'self' blob:; "
+            # Player frame conversion and local subtitle files use
+            # in-memory data/blob URLs. No remote origin is permitted.
+            "connect-src 'self' data: blob:"
+        ),
+    }
+    if not embeddable:
+        headers["x-frame-options"] = "DENY"
+    if secure:
+        headers["strict-transport-security"] = "max-age=31536000; includeSubDomains"
+    return tuple(
+        (name.encode("latin-1"), value.encode("latin-1"))
+        for name, value in headers.items()
+    )
+
+
 class SecurityHeadersMiddleware:
     """Set headers directly in ASGI without buffering streaming response bodies."""
 
     def __init__(self, app: ASGIApp, *, secure: bool) -> None:
         self.app = app
-        self.secure = secure
+        self._defaults = _security_headers(secure=secure, embeddable=False)
+        self._embed_defaults = _security_headers(secure=secure, embeddable=True)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -335,57 +369,38 @@ class SecurityHeadersMiddleware:
 
         async def with_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
-                message["headers"] = [
+                headers = [
                     (name, value)
                     for name, value in message.get("headers", [])
                     if name.lower() != b"alt-svc"
                 ]
-                headers = MutableHeaders(scope=message)
+                present = {name.lower() for name, _ in headers}
                 # Keep the established HTTPS route instead of advertising an
                 # alternative whose UDP path may be unavailable. The deployment
                 # edge must preserve this policy after proxy-generated headers.
-                headers["Alt-Svc"] = "clear"
-                headers.setdefault("X-Content-Type-Options", "nosniff")
+                headers.append((b"alt-svc", b"clear"))
                 embeddable = (
                     getattr(scope.get("route"), "path", None) == "/embed"
                     and message["status"] == 200
                 )
-                if not embeddable:
-                    headers.setdefault("X-Frame-Options", "DENY")
-                frame_ancestors = "*" if embeddable else "'none'"
-                headers.setdefault("Referrer-Policy", "no-referrer")
-                headers.setdefault(
-                    "Permissions-Policy",
-                    "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+                headers.extend(
+                    row
+                    for row in (self._embed_defaults if embeddable else self._defaults)
+                    if row[0] not in present
                 )
-                headers.setdefault(
-                    "Content-Security-Policy",
-                    "default-src 'self'; base-uri 'none'; object-src 'none'; "
-                    f"frame-ancestors {frame_ancestors}; "
-                    "form-action 'self'; "
-                    "script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; "
-                    "style-src 'self'; style-src-elem 'self'; "
-                    "style-src-attr 'unsafe-inline'; "
-                    "img-src 'self' data: blob:; media-src 'self' blob:; "
-                    # Player frame conversion and local subtitle files use
-                    # in-memory data/blob URLs. No remote origin is permitted.
-                    "connect-src 'self' data: blob:",
-                )
-                if self.secure:
-                    headers.setdefault(
-                        "Strict-Transport-Security",
-                        "max-age=31536000; includeSubDomains",
-                    )
                 path = scope.get("path", "")
-                if path.startswith("/api/") or (
+                if b"cache-control" in present:
+                    pass
+                elif path.startswith("/api/") or (
                     # During an update a page can ask for a file that this
                     # version does not have. Caches must not remember that.
                     path.startswith(("/assets/", "/static/"))
                     and message["status"] >= 400
                 ):
-                    headers.setdefault("Cache-Control", "no-store")
+                    headers.append((b"cache-control", b"no-store"))
                 elif path.startswith("/static/"):
-                    headers.setdefault("Cache-Control", "public, max-age=3600")
+                    headers.append((b"cache-control", b"public, max-age=3600"))
+                message["headers"] = headers
             await send(message)
 
         await self.app(scope, receive, with_headers)
