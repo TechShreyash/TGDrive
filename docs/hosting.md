@@ -19,18 +19,30 @@ and a Telegram bot and private channel.
 
 ## Choose a server size
 
-| Use | CPU | Memory | Disk |
-| --- | --- | --- | --- |
-| TGDrive for one person | 1 core | 2 GB | 20 GB SSD |
-| TGDrive and [MongoDB on the same server](setup.md#mongodb-on-the-same-server) | 2 cores | 4 GB | 40 GB SSD |
-| Many viewers, archives or large torrents | 4 cores | 8 GB | 80 GB SSD or more |
+| Server | Works well | Slower or limited |
+| --- | --- | --- |
+| **Small**: 1 core, 1 GB, 20 GB SSD. 512 MB is enough for TGDrive alone, with MongoDB on another server. | Browsing, uploads and downloads, and one or two videos at a time | Previews, archives and torrents run one at a time and wait for free memory. Previews of very large pictures are skipped, and very large archives can fail with a message. |
+| **Normal**: 2 cores, 4 GB, 40 GB SSD | Everything for one person or a family, with [MongoDB on the same server](setup.md#mongodb-on-the-same-server) | Dozens of new viewers at once, or many archives |
+| **Large**: 8 or more cores, 16 GB or more, 200 GB SSD or more | Many viewers, long import queues, large torrents | Telegram's limits for each account. [Add storage bots](setup.md#additional-bots-and-premium-accounts). |
 
-These are starting points, not measured limits. The app uses about 450 MB of memory
-when idle. Playback, archives and previews need more for a short time.
+These are starting points, not promises: test your own work.
 
-The Compose files stop TGDrive at 2 GB of memory, so that it cannot take the memory of
-other programs. Set `TGDRIVE_MEMORY_LIMIT` in `.env` to change this, for example `1g` on
-a small server or `4g` for large archives. A server without swap space should get some.
+**You do not need to tune anything.** TGDrive measures the CPU cores and memory that it
+may use, including container limits, and chooses its own sizes. The server log names them
+at startup, and **Performance → Tuning** shows them with what holds work back now.
+[Exact sizes](performance.md#sizes-for-your-server).
+
+Recommended settings:
+
+- **Small:** give the server 1 GB of swap space. Leave **Concurrent transfers** on
+  Automatic.
+- **Normal:** none.
+- **Large:** raise **Media disk cache** above 100 GiB if many people watch the same files.
+
+By default, TGDrive leaves about a third of the memory to MongoDB and other programs. To
+give it a fixed amount, set `TGDRIVE_MEMORY_LIMIT` in `.env`, for example `2g`, and repeat
+your `up -d` command. TGDrive then uses up to 90% of that amount. `MONGODB_MEMORY_LIMIT`
+does the same for the MongoDB container.
 
 The disk holds uploads and imports until Telegram has them, plus the cache. Your files
 themselves are in Telegram.
