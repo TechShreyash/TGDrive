@@ -439,8 +439,8 @@ progress. Choose sensible host-measured rates and keep cancellation available.
 
 ## Device upload receipts
 
-Browser uploads use sequential **8 MiB** resumable chunks. Live progress counts
-sent bytes; acknowledgement follows server write, checksum, synchronization and
+Browser uploads use **8 MiB** resumable chunks and send the next chunk while the
+server saves the previous one. Live progress counts sent bytes; acknowledgement follows server write, checksum, synchronization and
 MongoDB receipt commit. New files need no whole-device prehash; resumed files
 verify acknowledged chunks. Writes, hashing and receipt commits run off the HTTP
 event loop. Disconnect drains an active commit before releasing its lock.
@@ -452,8 +452,8 @@ route. See [transfer durability](architecture.md#transfer-pipeline).
 
 New receipts avoid redundant offset/snapshot requests. Payload slots are released
 after the last acknowledged chunk; at most two completion requests run separately
-so verification can overlap the next device file. Eligible batches rotate through
-slots. Slow disk, database commits, staging pressure and the uplink can still
+so verification can overlap the next device file. One upload selection finishes
+sending before the next one starts. Slow disk, database commits, staging pressure and the uplink can still
 limit intake. [Receipt admission and durable handoff](architecture.md#transfer-pipeline)
 describe the worker, storage-reservation and commit boundaries.
 
@@ -465,11 +465,11 @@ requests; upload sending, completion and retry keep their own schedules.
 
 | Check | Work in progress | Healthy idle tab | Healthy idle hidden tab |
 | --- | --- | --- | --- |
-| Transfer jobs | 1.5 seconds | 30 seconds | 60 seconds |
+| Transfer jobs | 1.5 seconds, 5 seconds in a hidden tab | 30 seconds | 60 seconds |
 | Server readiness | 5 seconds | 30 seconds | 60 seconds |
 
-Active jobs, deletions, receipts and remote-request recovery retain fast checks
-in hidden tabs. Readiness stays fast during a known connection issue/admission
+Active jobs, deletions, receipts and remote-request recovery are checked every
+5 seconds in hidden tabs. Readiness stays fast during a known connection issue/admission
 pause. Returning to the tab refreshes promptly; simultaneous focus/visibility
 events share a request. Explicit actions do not wait for the idle interval.
 Browser throttling and network latency can delay updates.

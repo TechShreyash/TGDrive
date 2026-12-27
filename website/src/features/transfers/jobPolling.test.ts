@@ -357,7 +357,7 @@ describe("adaptive jobs polling", () => {
     });
 
     it.each(["upload", "delete"])(
-        "keeps active %s work at 1.5 seconds even hidden, then slows after completion",
+        "checks active %s work every 5 seconds while hidden, then slows after completion",
         async (kind) => {
             const job: Job = {
                 id: "active",
@@ -374,14 +374,14 @@ describe("adaptive jobs polling", () => {
             manager.setEnabled(true);
             await flush();
             expect(manager.hasActiveWork()).toBe(true);
-            await vi.advanceTimersByTimeAsync(1499);
+            await vi.advanceTimersByTimeAsync(4999);
             expect(requestJobs).toHaveBeenCalledTimes(1);
             await vi.advanceTimersByTimeAsync(1);
             expect(requestJobs).toHaveBeenCalledTimes(2);
             requestJobs.mockResolvedValue({
                 jobs: [{ ...job, status: "completed", phase: "completed" }],
             });
-            await vi.advanceTimersByTimeAsync(1500);
+            await vi.advanceTimersByTimeAsync(5000);
             expect(manager.hasActiveWork()).toBe(false);
             expect(requestJobs).toHaveBeenCalledTimes(3);
             await vi.advanceTimersByTimeAsync(59999);
@@ -390,6 +390,33 @@ describe("adaptive jobs polling", () => {
             expect(requestJobs).toHaveBeenCalledTimes(4);
         },
     );
+
+    it("reports a lost connection once for the panel, after three failed checks", async () => {
+        requestJobs.mockResolvedValueOnce({
+            jobs: [
+                {
+                    id: "active",
+                    status: "running",
+                    phase: "uploading",
+                    current: 0,
+                    total: 4,
+                },
+            ],
+        });
+        const manager = managerForTest();
+        manager.setEnabled(true);
+        await flush();
+        requestJobs.mockRejectedValue(new Error("Offline"));
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(requestJobs).toHaveBeenCalledTimes(3);
+        expect(manager.connectionNotice).toBe("");
+        await vi.advanceTimersByTimeAsync(1500);
+        expect(manager.connectionNotice).toContain("not answering");
+        expect(manager.snapshot()[0]?.error).toBeUndefined();
+        requestJobs.mockResolvedValue({ jobs: [] });
+        await vi.advanceTimersByTimeAsync(1500);
+        expect(manager.connectionNotice).toBe("");
+    });
 
     it("does not postpone an active poll when focus and visibility change shortly before it", async () => {
         requestJobs.mockResolvedValue({
@@ -479,7 +506,7 @@ describe("adaptive jobs polling", () => {
         manager.setEnabled(true);
         await flush();
         expect(manager.hasActiveWork()).toBe(true);
-        await vi.advanceTimersByTimeAsync(1500);
+        await vi.advanceTimersByTimeAsync(5000);
         expect(requestJobs).toHaveBeenCalledTimes(2);
         expect(recovery).toHaveBeenCalledTimes(1);
     });
