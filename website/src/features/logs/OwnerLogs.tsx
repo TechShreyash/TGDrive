@@ -6,12 +6,15 @@ import {
     TextInput,
 } from "@mantine/core";
 import {
+    ChevronDown,
     CircleCheck,
     CircleMinus,
     CircleX,
     Copy,
     RefreshCw,
+    ScrollText,
     Search,
+    TriangleAlert,
 } from "lucide-react";
 import { useCallback, useId, useMemo, useRef, useState } from "react";
 import { errorMessage, request } from "../../shared/api";
@@ -22,21 +25,16 @@ import {
     Spinner,
     ToastNotice,
 } from "../../shared/components";
-import { formatTimestamp, getTimezone } from "../../shared/types";
+import { getTimezone } from "../../shared/types";
+import {
+    eventFacts,
+    eventTitle,
+    isProblem,
+    searchText,
+    technicalDetails,
+    type LogEvent,
+} from "./logEvent";
 import "./OwnerLogs.css";
-
-interface LogEvent {
-    event_id: string;
-    at: number;
-    area: string;
-    outcome: "Failed" | "Completed" | "Cancelled";
-    filename?: string | null;
-    code?: string | null;
-    next_step?: string | null;
-    connection_position?: number | null;
-    summary: string | null;
-    support_text: string;
-}
 
 interface LogSnapshot {
     events: LogEvent[];
@@ -49,14 +47,113 @@ const RETENTION_MS = 30 * DAY_MS;
 const REFRESH_MS = 60000;
 const outcomeIcons = {
     Failed: CircleX,
+    Warning: TriangleAlert,
     Completed: CircleCheck,
     Cancelled: CircleMinus,
 };
 
-function connectionLabel(event: LogEvent): string | null {
-    return event.connection_position == null
-        ? null
-        : "Saved connection " + event.connection_position;
+function LogRow({
+    event,
+    time,
+    onCopy,
+}: {
+    event: LogEvent;
+    time: string;
+    onCopy: (details: string) => void;
+}) {
+    const [open, setOpen] = useState(false);
+    const id = useId();
+    const Icon = outcomeIcons[event.outcome];
+    const title = eventTitle(event);
+    const summary = event.summary === title ? null : event.summary;
+    const facts = eventFacts(event);
+    const problem = isProblem(event);
+    const nextStep =
+        event.next_step &&
+        event.next_step.charAt(0).toUpperCase() + event.next_step.slice(1);
+    return (
+        <div className="owner-logs-row" data-outcome={event.outcome}>
+            <span className="owner-logs-outcome">
+                <Icon size={14} aria-hidden="true" />
+                {event.outcome}
+            </span>
+            <div className="owner-logs-event">
+                <strong className="owner-logs-title" id={id + "title"}>
+                    {title}
+                </strong>
+                {summary && problem && (
+                    <p className="owner-logs-reason">{summary}</p>
+                )}
+                {nextStep && <p className="owner-logs-next-step">{nextStep}</p>}
+                <ul className="owner-logs-facts" role="list">
+                    {title !== event.area && (
+                        <li className="owner-logs-area">{event.area}</li>
+                    )}
+                    {summary && !problem && <li>{summary}</li>}
+                    {facts.map((fact) => (
+                        <li key={fact}>{fact}</li>
+                    ))}
+                </ul>
+            </div>
+            <time
+                id={id + "time"}
+                dateTime={new Date(event.at * 1000).toISOString()}
+            >
+                {time}
+            </time>
+            <Button
+                className="owner-logs-toggle"
+                variant="subtle"
+                size="compact-sm"
+                rightSection={<ChevronDown size={16} aria-hidden="true" />}
+                aria-expanded={open}
+                aria-controls={id + "details"}
+                aria-describedby={id + "title " + id + "time"}
+                onClick={() => setOpen((current) => !current)}
+            >
+                Details
+            </Button>
+            <div
+                className="owner-logs-details"
+                id={id + "details"}
+                hidden={!open}
+            >
+                {open && (
+                    <>
+                        <dl>
+                            {technicalDetails(event).map(([label, value]) => (
+                                <div key={label}>
+                                    <dt>{label}</dt>
+                                    <dd>{value}</dd>
+                                </div>
+                            ))}
+                        </dl>
+                        {event.support_text && (
+                            <div className="owner-logs-support">
+                                <Button
+                                    variant="default"
+                                    size="compact-sm"
+                                    leftSection={
+                                        <Copy size={16} aria-hidden="true" />
+                                    }
+                                    aria-describedby={
+                                        id + "title " + id + "time"
+                                    }
+                                    onClick={() => onCopy(event.support_text!)}
+                                >
+                                    Copy Support Details
+                                </Button>
+                                <span>
+                                    For a public report. Leaves out names,
+                                    links, accounts and the job ID.
+                                </span>
+                            </div>
+                        )}
+                    </>
+                )}
+            </div>
+        </div>
+    );
 }
 
 export default function OwnerLogs({
@@ -71,10 +168,9 @@ export default function OwnerLogs({
     const [query, setQuery] = useState("");
     const [area, setArea] = useState("");
     const [days, setDays] = useState("");
-    const [failedOnly, setFailedOnly] = useState(false);
+    const [problemsOnly, setProblemsOnly] = useState(false);
     const [limit, setLimit] = useState(PAGE_SIZE);
     const searchInput = useRef<HTMLInputElement>(null);
-    const eventIdPrefix = useId();
     const [manualCopy, setManualCopy] = useState("");
     const [copied, setCopied] = useState<{
         message: string;
@@ -131,7 +227,7 @@ export default function OwnerLogs({
         .sort();
     const cutoff = days ? now - Number(days) * DAY_MS : 0;
     const term = query.trim().toLowerCase();
-    const filtering = Boolean(term || area || days || failedOnly);
+    const filtering = Boolean(term || area || days || problemsOnly);
     const timeZone = getTimezone();
     const dayFormat = useMemo(
         () =>
@@ -151,53 +247,28 @@ export default function OwnerLogs({
     const filtered = events.filter(
         (event) =>
             (!area || event.area === area) &&
-            (!failedOnly || event.outcome === "Failed") &&
+            (!problemsOnly || isProblem(event)) &&
             event.at * 1000 >= cutoff &&
-            (!term ||
-                [
-                    event.area,
-                    event.filename,
-                    event.outcome,
-                    event.code,
-                    event.summary,
-                    connectionLabel(event),
-                    event.next_step,
-                ]
-                    .join(" ")
-                    .toLowerCase()
-                    .includes(term)),
+            (!term || searchText(event).includes(term)),
     );
 
     return (
         <div className="owner-logs" aria-busy={loading}>
             <div className="owner-logs-toolbar">
-                <div className="owner-logs-search">
-                    <TextInput
-                        ref={searchInput}
-                        classNames={{ input: "owner-logs-search-input" }}
-                        label="Search logs"
-                        type="search"
-                        placeholder="Filename or message"
-                        leftSection={<Search size={16} aria-hidden="true" />}
-                        value={query}
-                        onChange={(event) => {
-                            setQuery(event.currentTarget.value);
-                            setLimit(PAGE_SIZE);
-                        }}
-                    />
-                    <Button
-                        variant="default"
-                        leftSection={<RefreshCw size={16} aria-hidden="true" />}
-                        disabled={loading}
-                        onClick={() => {
-                            setLoading(true);
-                            setError("");
-                            setReload((current) => current + 1);
-                        }}
-                    >
-                        Refresh
-                    </Button>
-                </div>
+                <TextInput
+                    ref={searchInput}
+                    className="owner-logs-search"
+                    classNames={{ input: "owner-logs-search-input" }}
+                    label="Search logs"
+                    type="search"
+                    placeholder="Filename or message"
+                    leftSection={<Search size={16} aria-hidden="true" />}
+                    value={query}
+                    onChange={(event) => {
+                        setQuery(event.currentTarget.value);
+                        setLimit(PAGE_SIZE);
+                    }}
+                />
                 <NativeSelect
                     label="Area"
                     data={[
@@ -224,36 +295,32 @@ export default function OwnerLogs({
                         setLimit(PAGE_SIZE);
                     }}
                 />
+                <Checkbox
+                    className="owner-logs-problems"
+                    label="Problems only"
+                    checked={problemsOnly}
+                    onChange={(event) => {
+                        setProblemsOnly(event.currentTarget.checked);
+                        setLimit(PAGE_SIZE);
+                    }}
+                />
+                <Button
+                    className="owner-logs-refresh"
+                    variant="default"
+                    leftSection={<RefreshCw size={16} aria-hidden="true" />}
+                    disabled={loading}
+                    onClick={() => {
+                        setLoading(true);
+                        setError("");
+                        setReload((current) => current + 1);
+                    }}
+                >
+                    Refresh
+                </Button>
             </div>
             <div className="owner-logs-summary">
-                <div className="owner-logs-options">
-                    <Checkbox
-                        label="Failures only"
-                        classNames={{ label: "owner-logs-failures-label" }}
-                        checked={failedOnly}
-                        onChange={(event) => {
-                            setFailedOnly(event.currentTarget.checked);
-                            setLimit(PAGE_SIZE);
-                        }}
-                    />
-                    {filtering && (
-                        <Button
-                            variant="subtle"
-                            onClick={() => {
-                                setQuery("");
-                                setArea("");
-                                setDays("");
-                                setFailedOnly(false);
-                                setLimit(PAGE_SIZE);
-                                searchInput.current?.focus();
-                            }}
-                        >
-                            Clear filters
-                        </Button>
-                    )}
-                </div>
-                {snapshot && (
-                    <div className="owner-logs-range">
+                <div>
+                    {snapshot && (
                         <span role="status">
                             {filtering
                                 ? filtered.length +
@@ -263,27 +330,53 @@ export default function OwnerLogs({
                                 : events.length +
                                   (events.length === 1 ? " event" : " events")}
                         </span>
-                        {oldestEvent != null && (
-                            <span>
-                                Oldest available event{" "}
-                                {dayFormat.format(oldestEvent * 1000)}
-                            </span>
-                        )}
-                    </div>
+                    )}
+                    {filtering && (
+                        <Button
+                            variant="subtle"
+                            size="compact-sm"
+                            onClick={() => {
+                                setQuery("");
+                                setArea("");
+                                setDays("");
+                                setProblemsOnly(false);
+                                setLimit(PAGE_SIZE);
+                                searchInput.current?.focus();
+                            }}
+                        >
+                            Clear filters
+                        </Button>
+                    )}
+                </div>
+                {oldestEvent != null && (
+                    <span>
+                        Oldest available event{" "}
+                        {dayFormat.format(oldestEvent * 1000)}
+                    </span>
                 )}
             </div>
             <ErrorNotice message={error} />
             {loading && !snapshot && (
                 <p role="status" className="owner-logs-empty">
-                    <Spinner /> Loading logs…
+                    <Spinner />
+                    <span>Loading logs…</span>
                 </p>
             )}
             {snapshot && !filtered.length && (
-                <p role="status" className="owner-logs-empty">
-                    {events.length
-                        ? "No events match these filters."
-                        : "No events have been recorded yet."}
-                </p>
+                <div role="status" className="owner-logs-empty">
+                    <ScrollText size={24} aria-hidden="true" />
+                    <strong>
+                        {events.length
+                            ? "No events match these filters."
+                            : "No events have been recorded yet."}
+                    </strong>
+                    <span>
+                        {events.length
+                            ? "Choose other filters, or clear them to see every event."
+                            : "Uploads, imports, backups and problems appear here. " +
+                              "Events stay for up to 30 days."}
+                    </span>
+                </div>
             )}
             {filtered.length > 0 && (
                 <ol
@@ -292,106 +385,22 @@ export default function OwnerLogs({
                     aria-label="Recent events"
                 >
                     {filtered.slice(0, limit).map((event, index) => {
-                        const timestamp = event.at * 1000;
-                        const day = dayFormat.format(timestamp);
-                        const previous = index
-                            ? filtered[index - 1]
-                            : undefined;
-                        const previousDay = previous
-                            ? dayFormat.format(previous.at * 1000)
-                            : "";
-                        const Icon = outcomeIcons[event.outcome];
-                        const title =
-                            event.filename || event.summary || event.area;
-                        const id = eventIdPrefix + event.event_id;
-                        const titleId = id + "-title";
-                        const timeId = id + "-time";
-                        const connectionId = id + "-connection";
-                        const connection = connectionLabel(event);
-                        const nextStep =
-                            event.next_step &&
-                            event.next_step.charAt(0).toUpperCase() +
-                                event.next_step.slice(1);
+                        const day = dayFormat.format(event.at * 1000);
+                        const newer = filtered[index - 1];
+                        const previous =
+                            newer && dayFormat.format(newer.at * 1000);
                         return (
                             <li key={event.event_id}>
-                                {day !== previousDay && (
+                                {day !== previous && (
                                     <h2 className="owner-logs-day">{day}</h2>
                                 )}
-                                <div
-                                    className="owner-logs-row"
-                                    data-outcome={event.outcome}
-                                >
-                                    <span className="owner-logs-marker">
-                                        <Icon size={18} aria-hidden="true" />
-                                    </span>
-                                    <div className="owner-logs-event">
-                                        <strong
-                                            className="owner-logs-filename"
-                                            id={titleId}
-                                        >
-                                            {title}
-                                        </strong>
-                                        <div className="owner-logs-event-meta">
-                                            <span className="owner-logs-outcome">
-                                                {event.outcome}
-                                            </span>
-                                            {title !== event.area && (
-                                                <span>{event.area}</span>
-                                            )}
-                                            {connection && (
-                                                <span id={connectionId}>
-                                                    {connection}
-                                                </span>
-                                            )}
-                                        </div>
-                                        {event.summary &&
-                                            event.summary !== title && (
-                                                <p>{event.summary}</p>
-                                            )}
-                                        {nextStep && (
-                                            <p className="owner-logs-next-step">
-                                                {nextStep}
-                                            </p>
-                                        )}
-                                    </div>
-                                    <div className="owner-logs-row-details">
-                                        <time
-                                            id={timeId}
-                                            dateTime={new Date(
-                                                timestamp,
-                                            ).toISOString()}
-                                            title={formatTimestamp(event.at)}
-                                        >
-                                            {timeFormat.format(timestamp)}
-                                        </time>
-                                        {event.support_text && (
-                                            <Button
-                                                variant="subtle"
-                                                size="compact-sm"
-                                                leftSection={
-                                                    <Copy
-                                                        size={16}
-                                                        aria-hidden="true"
-                                                    />
-                                                }
-                                                aria-describedby={[
-                                                    titleId,
-                                                    connection && connectionId,
-                                                    timeId,
-                                                ]
-                                                    .filter(Boolean)
-                                                    .join(" ")}
-                                                onClick={() =>
-                                                    void copySupportDetails(
-                                                        event.support_text,
-                                                    )
-                                                }
-                                            >
-                                                Copy Support Details
-                                            </Button>
-                                        )}
-                                    </div>
-                                </div>
+                                <LogRow
+                                    event={event}
+                                    time={timeFormat.format(event.at * 1000)}
+                                    onCopy={(text) =>
+                                        void copySupportDetails(text)
+                                    }
+                                />
                             </li>
                         );
                     })}

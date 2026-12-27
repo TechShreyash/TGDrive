@@ -26,7 +26,11 @@ Preloading uses disk and bandwidth on the server. Cache entries can be evicted. 
 
 ## Read logs
 
-1. Open **Logs** and search or filter for the operation that failed.
-2. Choose **Copy Support Details** to include the time, outcome, and next action in a report. The copied text omits filenames, paths, URLs, and credentials.
+1. Open **Logs**. Search, choose an area or a date, or select **Problems only**.
+2. Read what happened, why it failed, and what to do next in the row.
+3. Choose **Details** for technical data, such as the error code, the account, and the job ID. The job ID also appears in the container log.
+4. Choose **Copy Support Details** there for a public report. The copied text omits names, paths, links, accounts, the job ID, and credentials.
+
+Logs also show starts and stops, database outages, Telegram account problems, backups, and refused sign-ins. The files of one folder upload share one row. TGDrive keeps events for up to 30 days, or less when the 256 KiB log file is full.
 
 [Read container logs](../operations.md#read-useful-logs)
