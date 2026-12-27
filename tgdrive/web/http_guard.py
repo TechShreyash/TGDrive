@@ -373,7 +373,12 @@ class SecurityHeadersMiddleware:
                         "max-age=31536000; includeSubDomains",
                     )
                 path = scope.get("path", "")
-                if path.startswith("/api/"):
+                if path.startswith("/api/") or (
+                    # During an update a page can ask for a file that this
+                    # version does not have. Caches must not remember that.
+                    path.startswith(("/assets/", "/static/"))
+                    and message["status"] >= 400
+                ):
                     headers.setdefault("Cache-Control", "no-store")
                 elif path.startswith("/static/"):
                     headers.setdefault("Cache-Control", "public, max-age=3600")

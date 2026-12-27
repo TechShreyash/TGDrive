@@ -70,6 +70,11 @@ from tgdrive.transfers.remote import RemoteError, RemoteTooLarge, UnsafeRemoteUR
 from tgdrive.transfers.tasks import TransferNotFound
 from tgdrive.web.admission import enforce_route_admission
 from tgdrive.web.api_v1 import register_routes_with_context
+from tgdrive.web.compression import (
+    ASSET_CACHE,
+    CompressedStaticFiles,
+    JsonCompressionMiddleware,
+)
 from tgdrive.web.context import AppWebContext
 from tgdrive.web.demo_access import session_access
 from tgdrive.web.file_delivery import (
@@ -755,12 +760,15 @@ def create_app(
     if (WEBSITE_DIR / "dist" / "assets").exists():
         app.mount(
             "/assets",
-            StaticFiles(directory=WEBSITE_DIR / "dist" / "assets"),
+            # Vite puts a content hash in every name, so a file never changes.
+            CompressedStaticFiles(
+                directory=WEBSITE_DIR / "dist" / "assets", cache_control=ASSET_CACHE
+            ),
             name="assets",
         )
     app.mount(
         "/static",
-        StaticFiles(directory=STATIC_DIR, check_dir=True),
+        CompressedStaticFiles(directory=STATIC_DIR, check_dir=True),
         name="static",
     )
     notices = WEBSITE_DIR / "dist" / "third-party"
@@ -799,6 +807,7 @@ def create_app(
     )
     app.add_middleware(SameOriginMiddleware)
     app.add_middleware(ApiBodyGuardMiddleware, sessions=sessions)
+    app.add_middleware(JsonCompressionMiddleware)
     app.add_middleware(ServiceGateMiddleware, gate=gate)
     app.add_middleware(SecurityHeadersMiddleware, secure=settings.cookie_secure)
     return app
