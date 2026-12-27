@@ -32,35 +32,45 @@ class StoredMessageCheck:
                 files = await asyncio.to_thread(sample_files, mongo)
                 if not files:
                     return self.notice
-                wanted = sorted(set().union(*files))
+                wanted = sorted(set().union(*files.values()))
                 async with pool.lease() as client:
                     found = await client.get_messages(channel, message_ids=wanted)
+                missing = {
+                    identity
+                    for identity, message in zip(wanted, found, strict=True)
+                    if message is None or getattr(message, "empty", False)
+                }
+                damaged = [
+                    identity
+                    for identity, messages in files.items()
+                    if not missing.isdisjoint(messages)
+                ]
+                if damaged:
+                    # A file deleted during the lookup is not damaged.
+                    damaged = await asyncio.to_thread(
+                        mongo.db.nodes.distinct, "_id", {"_id": {"$in": damaged}}
+                    )
         except Exception as error:
             logger.debug("Stored message check skipped: %s", type(error).__name__)
             return self.notice
-        missing = {
-            identity
-            for identity, message in zip(wanted, found, strict=True)
-            if message is None or getattr(message, "empty", False)
-        }
-        damaged = sum(not missing.isdisjoint(messages) for messages in files)
         self.notice = (
-            f"{damaged} of {len(files)} checked files are missing from the storage "
-            "channel. Do not clear or replace the channel. Restore the files from "
-            "Backups, or upload them again. This check runs once a day."
+            f"{len(damaged)} of {len(files)} checked files are missing from the "
+            "storage channel. Do not clear or replace the channel. Restore these "
+            "files from a confirmed independent copy, or upload them again. This "
+            "check runs once a day."
             if damaged
             else None
         )
         if damaged:
             logger.warning(
                 "Storage channel is missing messages of %d of %d checked files",
-                damaged,
+                len(damaged),
                 len(files),
             )
         return self.notice
 
 
-def sample_files(mongo: Any) -> list[set[int]]:
+def sample_files(mongo: Any) -> dict[Any, set[int]]:
     """Message IDs of random stored files, together at most one request."""
     rows = mongo.db.nodes.aggregate(
         [
@@ -68,7 +78,7 @@ def sample_files(mongo: Any) -> list[set[int]]:
             {"$project": {"kind": 1, "message_id": 1, "parts.message_id": 1}},
         ]
     )
-    files: list[set[int]] = []
+    files: dict[Any, set[int]] = {}
     total = 0
     for row in rows:
         if row.get("kind") != "file":
@@ -78,5 +88,5 @@ def sample_files(mongo: Any) -> list[set[int]]:
         total += len(messages)
         if total > MESSAGES_PER_CHECK:
             break
-        files.append(messages)
+        files[row["_id"]] = messages
     return files
