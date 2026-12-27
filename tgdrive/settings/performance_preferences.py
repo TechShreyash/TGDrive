@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from tgdrive.core.concurrency import journalled
+from tgdrive.core.workers import write_thread
 from tgdrive.settings.managed_settings import SettingsProblem
 
 
@@ -325,7 +326,7 @@ class PerformanceSettings:
             @journalled
             async def commit_and_apply():
                 try:
-                    await asyncio.to_thread(self._write, value)
+                    await write_thread(self._write, value)
                 except SettingsProblem:
                     raise
                 except ValueError:
@@ -340,7 +341,7 @@ class PerformanceSettings:
                 except Exception:
                     restored = True
                     try:
-                        await asyncio.to_thread(self._write, self.value)
+                        await write_thread(self._write, self.value)
                         await self._apply(self.value)
                     except Exception:
                         restored = False

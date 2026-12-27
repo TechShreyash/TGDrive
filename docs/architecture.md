@@ -57,6 +57,12 @@ Selected thumbnail and preload catalog rechecks share a process-local pacer to
 reduce competition with browsing. This is not a global database-operation cap
 or a reservation of capacity for owner requests.
 
+Blocking work runs in three separate groups of threads: 32 for database reads,
+disk and other short work, 4 for job and settings writes, and 2 for password
+hashing. Only one catalog write runs at a time, so waiting writes stay in
+their own group and do not hold up reads. MongoDB allows 40 connections to match.
+Threads and connections start only when they are needed.
+
 Run **one installation and one FastAPI worker per drive**. Background work runs
 inside that process without Redis or a separate task broker. Accepted server
 jobs continue without the browser while TGDrive stays running. Here, **durable**
@@ -73,7 +79,7 @@ modules from their owning package; package initializers do not load services.
 
 | Package | Responsibility |
 | --- | --- |
-| `core/` | Configuration, lifecycle (`DriveAdmission`), concurrency (`SingleFlight`, `ResizableSemaphore`, `owned_worker`), security, errors and deployment policy |
+| `core/` | Configuration, lifecycle (`DriveAdmission`), concurrency (`SingleFlight`, `ResizableSemaphore`, `owned_worker`), worker threads (`workers.py`), security, errors and deployment policy |
 | `web/` | Application factory, route admission (`admission.py`), HTTP routes (`api_v1.py`, `reader_progress.py`, `transfer_api.py`, `media_streaming.py`, `thumbnail_api.py`, `file_requests.py`), schemas, guards and share links |
 | `storage/` | Catalog facade (`mongo_store.py`), fenced `CatalogSession`, `PortableCatalog`, schema/domain collaborators (`catalog_*.py`), `reader_progress.py` and file-part records |
 | `telegram/` | Client pools, origin admission (`origin_admission.py`), channel state, account identity and bot commands/mode |

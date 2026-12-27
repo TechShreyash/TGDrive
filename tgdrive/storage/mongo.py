@@ -88,7 +88,7 @@ class MongoBackend:
                 connectTimeoutMS=5000,
                 socketTimeoutMS=10000,
                 timeoutMS=15000,
-                maxPoolSize=12,
+                maxPoolSize=40,  # Every worker thread and the heartbeat.
                 minPoolSize=0,
                 retryWrites=True,
                 retryReads=True,

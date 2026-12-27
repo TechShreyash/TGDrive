@@ -43,6 +43,12 @@ from tgdrive.core.security import (
     demo_admin_session_key,
     verify_password,
 )
+from tgdrive.core.workers import (
+    close_worker_pools,
+    hash_thread,
+    install_default_pool,
+    write_thread,
+)
 from tgdrive.media.port import MediaQueueFull
 from tgdrive.media.posters import load_poster, load_storyboard
 from tgdrive.media.previews import describe_media, describe_preview
@@ -303,6 +309,7 @@ def create_app(
                             "Could not checkpoint performance history on shutdown"
                         )
 
+        install_default_pool()
         try:
             await _app.state.thumbnail_repair.start()
             await app_runtime.start()
@@ -326,6 +333,7 @@ def create_app(
                 await close(sampler)
         finally:
             sessions.close()
+            await owned_worker(close_worker_pools)
 
     app = FastAPI(
         title="TGDrive",
@@ -606,10 +614,10 @@ def create_app(
                 },
             )
         async with login_lock:
-            valid = await asyncio.to_thread(verify_password, payload.password, expected)
+            valid = await hash_thread(verify_password, payload.password, expected)
             demo_admin = False
             if not valid and demo_password_hash is not None:
-                demo_admin = await asyncio.to_thread(
+                demo_admin = await hash_thread(
                     verify_password, payload.password, demo_password_hash
                 )
                 valid = demo_admin
@@ -623,7 +631,7 @@ def create_app(
         response = JSONResponse({"status": "ok"})
         response.set_cookie(
             SESSION_COOKIE,
-            await asyncio.to_thread(
+            await write_thread(
                 sessions.create,
                 demo_admin=demo_admin,
                 recovery_shell=drive_admission(
@@ -642,7 +650,7 @@ def create_app(
     async def logout(request: Request) -> JSONResponse:
         # Invalid cookies must not turn this public route into database work.
         if _is_admin(request):
-            await asyncio.to_thread(sessions.revoke, request.cookies[SESSION_COOKIE])
+            await write_thread(sessions.revoke, request.cookies[SESSION_COOKIE])
         response = JSONResponse({"status": "ok"})
         response.delete_cookie(
             SESSION_COOKIE,

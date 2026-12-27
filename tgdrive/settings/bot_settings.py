@@ -14,6 +14,7 @@ from tgdrive.core.errors import (
     NotFoundError,
     TrashedItemError,
 )
+from tgdrive.core.workers import write_thread
 from tgdrive.settings.managed_settings import SettingsProblem
 from tgdrive.storage.store import _normalize_path
 
@@ -157,7 +158,7 @@ class BotSettings:
             @journalled
             async def commit():
                 try:
-                    await asyncio.to_thread(self._write, value)
+                    await write_thread(self._write, value)
                 except Exception:
                     raise SettingsProblem(
                         "Could not save the bot upload folder. Try again.", status=503
@@ -196,7 +197,7 @@ class BotSettings:
                 nonlocal path, label
                 if path is None:
                     try:
-                        folder = await asyncio.to_thread(
+                        folder = await write_thread(
                             self.runtime.store.create_folder, "/", DEFAULT_FOLDER_NAME
                         )
                         path = f"/{folder['id']}"
@@ -205,7 +206,7 @@ class BotSettings:
                 if self.value.folder_path is None:
                     value = self.value.model_copy(update={"folder_path": path})
                     try:
-                        await asyncio.to_thread(self._write, value)
+                        await write_thread(self._write, value)
                     except Exception:
                         raise SettingsProblem(
                             "Could not save the bot upload folder.", status=503
