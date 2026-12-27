@@ -688,33 +688,70 @@ async def test_bulk_backup_failure_preserves_each_item_and_retry_hides_it(
         manager.store.close()
 
 
+def trashed_files(store, *names: str) -> list[str]:
+    paths = [
+        "/" + store.add_file("/", name, message, 1)["id"]
+        for message, name in enumerate(names, start=77)
+    ]
+    store.set_trashed_many(paths, True)
+    return paths
+
+
 async def test_bulk_acceptance_failure_keeps_accepted_deletions_running(
     tmp_path, monkeypatch
 ):
     manager = manager_for(tmp_path, ClientPool([Telegram()]))
-    item = manager.store.add_file("/", "accepted.bin", 77, 1)
-    path = "/" + item["id"]
-    manager.store.set_trashed(path, True)
-    begin = manager.store.begin_deletion
+    store = manager.store
+    paths = trashed_files(store, "accepted.bin", "second.bin", "third.bin")
+    register = manager._register_deletion
 
-    def fail_later(selected, **kwargs):
-        if selected == "/later":
-            raise RuntimeError("catalog write unavailable")
-        return begin(selected, **kwargs)
+    async def fail_later(intent, **kwargs):
+        if manager.registry.list():
+            raise RuntimeError("job write unavailable")
+        return await register(intent, **kwargs)
 
-    monkeypatch.setattr(manager.store, "begin_deletion", fail_later)
+    monkeypatch.setattr(manager, "_register_deletion", fail_later)
     try:
         with pytest.raises(
-            PartialDeletionError, match="catalog write unavailable"
+            PartialDeletionError, match="job write unavailable"
         ) as raised:
-            await manager.start_deletions([path, "/later"])
+            await manager.start_deletions(paths)
         job = manager.registry.list()[0]
         assert raised.value.accepted == [job]
         assert job.task is not None
         await job.task
         assert job.status is TransferStatus.COMPLETED
+        # The failed one can be retried; the last one was never started at all.
+        assert {row["path"]: row["state"] for row in store.pending_deletions()} == {
+            paths[1]: "failed"
+        }
+        assert {"/" + identity for identity in store.list_trash()} == set(paths[1:])
+        store.set_trashed(paths[2], False)
+        store.set_trashed(paths[2], True)
+        monkeypatch.undo()
+        for retry in await manager.start_deletions(paths[1:]):
+            assert retry.task is not None
+            await retry.task
+            assert retry.status is TransferStatus.COMPLETED
+        assert store.pending_deletions() == [] and store.list_trash() == {}
+    finally:
+        await manager.close()
+        manager.registry.close()
+        manager.store.close()
+
+
+async def test_bulk_deletion_records_all_of_a_selection_or_nothing(tmp_path):
+    manager = manager_for(tmp_path, ClientPool([Telegram()]))
+    (path,) = trashed_files(manager.store, "first.bin")
+    visible = "/" + manager.store.add_file("/", "visible.bin", 99, 1)["id"]
+    try:
+        for other in ("/missing", visible):
+            with pytest.raises(PartialDeletionError) as raised:
+                await manager.start_deletions([path, other])
+            assert raised.value.accepted == []
         assert manager.store.pending_deletions() == []
-        assert manager.store.list_trash() == {}
+        assert manager.registry.list() == []
+        assert set(manager.store.list_trash()) == {path[1:]}
     finally:
         await manager.close()
         manager.registry.close()
@@ -725,12 +762,7 @@ async def test_bulk_deletion_reports_no_accepted_items_on_first_failure(tmp_path
     registry = registry_for(tmp_path / "jobs", max_entries=1)
     manager = manager_for(tmp_path, ClientPool([Telegram()]), registry=registry)
     await registry.create("queued")
-    paths = []
-    for name, message in (("first.bin", 77), ("second.bin", 78)):
-        item = manager.store.add_file("/", name, message, 1)
-        path = "/" + item["id"]
-        manager.store.set_trashed(path, True)
-        paths.append(path)
+    paths = trashed_files(manager.store, "first.bin", "second.bin")
     try:
         with pytest.raises(
             PartialDeletionError, match="too many active transfers"
