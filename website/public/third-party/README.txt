@@ -63,13 +63,27 @@ Inter Variable 4.1
 Project: https://rsms.me/inter/
 Font source: https://rsms.me/inter/font-files/InterVariable.woff2
 License: https://raw.githubusercontent.com/rsms/inter/v4.1/LICENSE.txt
-Local asset: /static/fonts/InterVariable.woff2
-Font bytes: 352240
-SHA-256: 693b77d4f32ee9b8bfc995589b5fad5e99adf2832738661f5402f9978429a8e3
+Source bytes: 352240
+Source SHA-256: 693b77d4f32ee9b8bfc995589b5fad5e99adf2832738661f5402f9978429a8e3
 License bytes: 4380
 License SHA-256: 262481e844521b326f5ecd053e59b98c8b2da78c8ee1bdbb6e8174305e54935a
 
-The regular variable WOFF2 is bundled unchanged under SIL OFL 1.1.
+The regular variable WOFF2 is bundled in four parts under SIL OFL 1.1, so that a
+browser downloads only the alphabet it needs. The letters are unchanged. Each part
+in /static/fonts/ was made with fontTools 4.65.0 and Brotli 1.2.0:
+
+  pyftsubset InterVariable.woff2 --unicodes=RANGE --flavor=woff2 \
+    --name-IDs='*' --no-recalc-timestamp --output-file=PART
+
+  inter-latin.woff2  U+0100-024F
+    7a4bc7a77bd44323673a306925c7d2ef9d300307175b0c972a4293f0d1f99ff5
+  inter-latin-more.woff2  U+0250-036F,U+1D00-1EFF
+    dfe27f87f08feba08943b76e54fd9a6abe4a1947ec491945659e6603699366d9
+  inter-greek.woff2  U+0370-03FF,U+1F00-1FFF
+    803bc3385dc0a3c81d875bb0be0692c14f737a910f7f6aefff94b7f46a8e7394
+  inter-cyrillic.woff2  U+0400-052F
+    25ea06fdfe282a8c57b4fbfaf929a8dae1fbb5ab81287792ea0de7137d6d8baf
+
 Inter-OFL-1.1.txt preserves the copyright notice and complete license.
 Runtime font requests stay on this TGDrive origin; no font CDN is contacted.
 

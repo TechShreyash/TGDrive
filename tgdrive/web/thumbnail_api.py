@@ -8,6 +8,7 @@ from fastapi import Depends, HTTPException
 from pydantic import BaseModel, ConfigDict
 
 from tgdrive.media.port import MediaUnavailableError
+from tgdrive.media.preview_retry import PreviewRetry
 from tgdrive.media.thumbnail_rebuild import ThumbnailRebuild
 
 
@@ -22,6 +23,7 @@ def register_thumbnail_routes(app, settings, require_admin):
         settings, lambda: app.state.runtime, app.state.thumbnails
     )
     app.state.thumbnail_rebuild = manager
+    app.state.preview_retry = PreviewRetry(settings, lambda: app.state.runtime, manager)
     dependencies = [Depends(require_admin)]
 
     @app.get("/api/v1/settings/thumbnails/rebuild", dependencies=dependencies)
