@@ -443,12 +443,18 @@ All routes are **Owner**.
 
 | Method and route | Purpose | Notes and errors |
 | --- | --- | --- |
-| `GET /api/v1/jobs` | All retained jobs, including finished ones and `history_cleared` markers | |
+| `GET /api/v1/jobs` | All retained jobs, including finished ones and `history_cleared` markers | Optional `since`; see below |
 | `GET /api/v1/jobs/{job_id}` | One job | `404` |
 | `POST /api/v1/jobs/{job_id}/cancel` | Cancel | May stay `cancelling` while Telegram work settles |
 | `POST /api/v1/jobs/{job_id}/retry` | Retry with the same operation identity | `409` for invalid transitions or browser uploads, URL or torrent imports, and archive or PDF password jobs interrupted by restart |
 | `POST /api/v1/jobs/{job_id}/review-bot-intake` | Owner confirms review of an uncertain temporary copy | Offered as `bot_intake_review_required` on the job. Jobs awaiting cleanup expose `bot_intake_cleanup_pending`. A saved import keeps its completed status and phase. Repeating confirmation is safe. `409` if the copy is known or dispatch is still active |
 | `POST /api/v1/jobs/{job_id}/torrent-files` | `{"files": [indexes]}`: choose torrent files | `422` for empty, duplicate or out-of-range indexes |
+
+`GET /api/v1/jobs` returns `{jobs, revision, removed, complete}`. Pass `revision` back
+as `since` to get only the jobs that are unfinished or changed after it. Then
+`complete` is `false`, `jobs` replaces the jobs with the same IDs, and `removed` lists
+IDs that moved to history. When `complete` is `true`, `jobs` is the whole list. This
+is also the answer to an unknown or old `since` value, for example after a restart.
 
 A job has `id`, `kind` (`upload`, `remote`, `delete`, `archive`, `extract`, …),
 `status` (`queued`, `running`, `cancelling`, `completed`, `error`, `cancelled`),
@@ -679,7 +685,8 @@ folder import can be partly filled. User steps:
 
 Errors usually carry `detail` and sometimes a stable `code`, such as
 `PUBLIC_EXPOSURE_CONFIRMATION_REQUIRED`, `FOLDER_TREE_CONFLICT`,
-`UPLOAD_OFFSET_CHANGED`, `BACKUP_PENDING` or `RECOVERY_REQUIRED`. Match on codes,
+`UPLOAD_OFFSET_CHANGED`, `TRANSFER_LIMIT_REACHED`, `BACKUP_PENDING` or
+`RECOVERY_REQUIRED`. Match on codes,
 not on message text.
 
 Settings failures use `{detail, code}` with their stated HTTP status, including
@@ -696,7 +703,7 @@ Settings failures use `{detail, code}` with their stated HTTP status, including
 | 413 | Too large | Use a smaller file or chunk |
 | 415 | Wrong chunk content type | Send `application/octet-stream` |
 | 422 | Invalid fields or empty file | Fix the request |
-| 429 | Login throttle or concurrent password-verification limit | Wait for `Retry-After` |
+| 429 | Login throttle, concurrent password-verification limit or too many unfinished transfers | Wait for `Retry-After` |
 | 502 | Remote source failed | Retry later |
 | 503 | Not ready or queue full | Wait for `Retry-After` |
 | 507 | Not enough staging space | Free space or wait |

@@ -74,3 +74,25 @@ async def test_request_capacity_is_bounded_without_evicting_active_work() -> Non
     with pytest.raises(RuntimeError, match="Too many transfer requests"):
         starts.cancel("f" * 24)
     assert starts.get("e" * 24) is entry
+
+
+async def test_finished_requests_expire_and_make_room(monkeypatch) -> None:
+    from tgdrive.transfers.tasks import TransferStatus
+    from tgdrive.web import request_ids
+
+    now = 1_798_000_000.0
+    monkeypatch.setattr(request_ids.time, "time", lambda: now)
+    registry = TransferRegistry()
+    starts = TransferStarts(ttl_seconds=60, max_entries=2)
+    done, _ = starts.claim("g" * 24, ("remote",))
+    record = await registry.create("saving")
+    starts.bind(done, record)
+    await registry.update(record.id, status=TransferStatus.COMPLETED)
+    failed, _ = starts.claim("h" * 24, ("remote",))
+    starts.fail(failed, "offline")
+    with pytest.raises(RuntimeError, match="Too many transfer requests"):
+        starts.claim("i" * 24, ("remote",))
+    now += 61
+    assert starts.claim("i" * 24, ("remote",))[1]
+    with pytest.raises(RequestIdNotFound):
+        starts.get("g" * 24)

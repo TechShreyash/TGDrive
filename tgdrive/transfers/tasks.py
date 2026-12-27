@@ -62,6 +62,7 @@ _PRUNE_INTERVAL_SECONDS = 60.0
 _SETTLE_RETRY_SECONDS = 5.0
 _SETTLE_RETRY_LIMIT_SECONDS = 300.0
 _CLEANUP_TRIES = 10
+_REMOVED_REMEMBERED = 5000
 
 _BYTE_PHASES = frozenset(
     {
@@ -153,6 +154,15 @@ def upload_effects(plan):
 # Backward-compatible aliases for callers importing transfer-task internals.
 _journalled = journalled
 _owned_worker = owned_worker
+
+
+@dataclass(frozen=True, slots=True)
+class JobChanges:
+    records: list[TransferRecord]
+    removed: tuple[str, ...]
+    cursor: str
+    # False when jobs were left out because they did not change.
+    complete: bool
 
 
 class TransferCapacityError(RuntimeError):
@@ -391,15 +401,6 @@ class TransferRecord:
         )
 
     @property
-    def remote_import_kind(self) -> str | None:
-        lc = self.lifecycle
-        if isinstance(lc, UrlImport):
-            return "remote"
-        if isinstance(lc, WorkspaceJob) and lc.workspace_kind == "torrent":
-            return "torrent"
-        return None
-
-    @property
     def staged_upload(self) -> bool:
         """An upload whose bytes are complete on this server, so it can repeat."""
         if self.ordinary_upload:
@@ -410,6 +411,15 @@ class TransferRecord:
         return isinstance(lc, WorkspaceJob) and (
             lc.parent_id is not None or lc.archive_ready
         )
+
+    @property
+    def remote_import_kind(self) -> str | None:
+        lc = self.lifecycle
+        if isinstance(lc, UrlImport):
+            return "remote"
+        if isinstance(lc, WorkspaceJob) and lc.workspace_kind == "torrent":
+            return "torrent"
+        return None
 
     @property
     def bot_import(self) -> bool:
@@ -872,7 +882,11 @@ class TransferRegistry:
         self._durable: dict[str, dict[str, Any]] = {}
         self._durable_context: dict[str, dict[str, Any]] = {}
         self._untyped_rows: set[str] = set()
+        # Lets a client ask only for what changed. A restart starts a new sequence.
+        self._epoch = secrets.token_hex(4)
         self._revision = 0
+        self._removed: deque[tuple[int, str]] = deque()
+        self._removed_before = 0
         self._logged: dict[str, tuple[TransferStatus, str, bool, float, bool]] = {}
         from tgdrive.transfers.recovery import TransferRecovery
 
@@ -1233,6 +1247,40 @@ class TransferRegistry:
         self._revision += 1
         record._changed_at = self._revision
 
+    def _note_removed(self, identity: str) -> None:
+        self._revision += 1
+        self._removed.append((self._revision, identity))
+        if len(self._removed) > _REMOVED_REMEMBERED:
+            self._removed_before, _ = self._removed.popleft()
+
+    def changes(
+        self,
+        cursor: str = "",
+        *,
+        include: Callable[[TransferRecord], bool] = lambda _record: False,
+    ) -> JobChanges:
+        """Unfinished jobs, and finished ones that changed after ``cursor``.
+
+        ``include`` adds finished jobs that did not change themselves. Without a
+        cursor from this process that is recent enough, this is every job.
+        """
+        records = self.list()
+        current = f"{self._epoch}-{self._revision}"
+        epoch, _, number = cursor.partition("-")
+        since = int(number) if number.isascii() and number.isdecimal() else -1
+        if epoch != self._epoch or not self._removed_before <= since <= self._revision:
+            return JobChanges(records, (), current, complete=True)
+        return JobChanges(
+            [
+                record
+                for record in records
+                if not record.terminal or record._changed_at > since or include(record)
+            ],
+            tuple(identity for revision, identity in self._removed if revision > since),
+            current,
+            complete=False,
+        )
+
     @staticmethod
     def _log_snapshot(
         record: TransferRecord,
@@ -1504,6 +1552,7 @@ class TransferRegistry:
             for record in records:
                 identity = record.id
                 del self._records[identity]
+                self._note_removed(identity)
                 self._durable.pop(identity, None)
                 self._durable_context.pop(identity, None)
                 self._logged.pop(identity, None)

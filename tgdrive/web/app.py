@@ -60,7 +60,7 @@ from tgdrive.telegram.client_pool import (
 from tgdrive.telegram.connection_errors import TelegramConnectionError
 from tgdrive.transfers.manager import BackupPending, TransferManager
 from tgdrive.transfers.remote import RemoteError, RemoteTooLarge, UnsafeRemoteURL
-from tgdrive.transfers.tasks import TransferNotFound
+from tgdrive.transfers.tasks import TransferCapacityError, TransferNotFound
 from tgdrive.web.admission import enforce_route_admission
 from tgdrive.web.api_v1 import register_routes_with_context
 from tgdrive.web.context import AppWebContext
@@ -486,6 +486,16 @@ def create_app(
         _request: Request, exc: RequestCapacityError
     ) -> JSONResponse:
         return _json_error(str(exc), 503)
+
+    @app.exception_handler(TransferCapacityError)
+    async def transfer_limit_reached(
+        _request: Request, exc: TransferCapacityError
+    ) -> JSONResponse:
+        return JSONResponse(
+            {"status": str(exc), "detail": str(exc), "code": exc.code},
+            status_code=429,
+            headers={"Retry-After": str(exc.retry_after)},
+        )
 
     @app.exception_handler(RequestValidationError)
     async def request_validation_handler(
