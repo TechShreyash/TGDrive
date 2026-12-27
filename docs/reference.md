@@ -410,6 +410,7 @@ With the default private-network policy, IP literals and every DNS/redirect
 destination must be globally routable. Shared/CGNAT addresses (`100.64.0.0/10`),
 IPv6 site-local addresses and IPv4-mapped versions of blocked addresses are
 rejected alongside private, loopback, link-local, multicast and reserved ranges.
+Public-looking addresses that only a cloud platform answers are rejected too.
 
 </details>
 

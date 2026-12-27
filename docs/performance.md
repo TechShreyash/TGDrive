@@ -372,6 +372,11 @@ source slot is released while waiting. Received bytes and their storage are kept
 the source identifies its version and the wait is at most **10 minutes**. Otherwise
 both are released and the next attempt starts from the beginning. A partial file is
 never sent to Telegram. Cancellation interrupts the wait.
+Imports identify themselves as TGDrive with its version and never share cookies. A
+file is named after the entered link when a redirect ends in a name without an
+extension. If a source compresses a file with gzip anyway, TGDrive decodes it within
+the size limit; a file that is itself gzip is saved as received.
+
 There is no overall time limit: a source that sends no new bytes for
 `REMOTE_READ_TIMEOUT` (120 seconds) counts as stalled and is retried. Source
 retries continue while the server runs. A server restart ends unfinished imports.
@@ -405,7 +410,8 @@ The total operation timeout includes queuing and slow reception.
 
 Full-speed intake has no intentional bandwidth cap or per-chunk database
 transaction. Reads and receive buffers are up to **1 MiB**; waiting reads are up to
-**16 KiB**. Blocking writes and free-space checks run in workers. Parallel range
+**16 KiB**. Blocking writes and free-space checks run in four worker threads of their
+own, so a slow disk does not delay other work. Parallel range
 responses have a shared **16-response** bound in addition to the source-job bound.
 Live written-byte counters reduce unwritten reservations without scanning receipts
 for every chunk; storage is checked when claims grow and before disk writes.

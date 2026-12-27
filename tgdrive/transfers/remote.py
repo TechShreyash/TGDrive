@@ -12,10 +12,13 @@ import re
 import socket
 import tempfile
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from email.message import Message
+from functools import partial as bind
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
@@ -24,6 +27,7 @@ import aiohttp
 from aiohttp.abc import AbstractResolver, ResolveResult
 from aiohttp.resolver import DefaultResolver
 
+from tgdrive import __version__
 from tgdrive.core.concurrency import await_owned
 from tgdrive.storage.capacity import (
     measure_capacity,
@@ -43,6 +47,13 @@ REMOTE_MAX_ATTEMPTS = 4
 RETRY_PROGRESS_BYTES = 1024 * 1024
 # A longer wait gives up the received bytes and the storage they use.
 KEEP_PARTIAL_SECONDS = 600.0
+# The longest name that Linux filesystems accept, in bytes.
+MAX_STAGED_NAME_BYTES = 255
+USER_AGENT = f"Mozilla/5.0 (compatible; TGDrive/{__version__})"
+# Slow disk writes wait here instead of in the pool that serves pages.
+DISK_THREADS = 4
+# Public-looking addresses that a cloud platform answers only from inside.
+_PLATFORM_ADDRESSES = frozenset({"168.63.129.16"})
 logger = logging.getLogger(__name__)
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _CONTENT_RANGE_RE = re.compile(r"^bytes\s+\d+-\d+/(\d+|\*)$", re.IGNORECASE)
@@ -211,6 +222,7 @@ def address_is_forbidden(address: str) -> bool:
         # Shared address space (100.64.0.0/10) is neither private nor reserved
         # in ipaddress, but can reach internal services and cloud metadata.
         not ip.is_global
+        or str(ip) in _PLATFORM_ADDRESSES
         or ip.is_loopback
         or ip.is_private
         or ip.is_link_local
@@ -273,6 +285,26 @@ class ValidatingResolver(AbstractResolver):
             await result
 
 
+def shorten_name(name: str, limit: int, *, length: Callable[[str], int] = len) -> str:
+    """Cut a name's stem to fit ``limit``, keeping an ordinary extension."""
+    if length(name) <= limit:
+        return name
+    stem, dot, extension = name.rpartition(".")
+    extension = dot + extension
+    if not stem or length(extension) > min(limit - 1, 20):
+        stem, extension = name, ""
+    while stem and length(stem + extension) > limit:
+        stem = stem[:-1]
+    return stem.rstrip(". ") + extension
+
+
+def staged_name(name: str) -> str:
+    """A name for the staged copy. The job keeps the complete name."""
+    return shorten_name(
+        name, MAX_STAGED_NAME_BYTES, length=lambda text: len(os.fsencode(text))
+    )
+
+
 def safe_filename(
     content_disposition: str | None,
     url: str,
@@ -304,8 +336,7 @@ def safe_filename(
 
     if max_length <= 0:
         raise ValueError("max_length must be positive")
-    candidate = candidate[:max_length].rstrip(". ")
-    return candidate or fallback
+    return shorten_name(candidate, max_length).rstrip(". ") or fallback
 
 
 @dataclass(slots=True)
@@ -393,6 +424,11 @@ class RemoteClient:
         self._owns_resolver = resolver is None
         self._closed = False
         self._session_lock = asyncio.Lock()
+        # One import's own session, so that imports never share cookies.
+        self._import_session: ContextVar[HTTPSessionLike | None] = ContextVar(
+            "remote_import_session", default=None
+        )
+        self._disk = ThreadPoolExecutor(DISK_THREADS, "tgdrive-staging")
         from tgdrive.transfers.remote_ranges import RangePolicy
 
         self.range_policy = range_policy or RangePolicy()
@@ -436,7 +472,7 @@ class RemoteClient:
         """Inspect headers without downloading a response body."""
 
         try:
-            async with asyncio.timeout(self.timeouts.total):
+            async with self._own_session(), asyncio.timeout(self.timeouts.total):
                 return await self._inspect(url, cancel_event=cancel_event)
         except TimeoutError as error:
             raise RemoteTimeout("remote inspection timed out") from error
@@ -468,7 +504,7 @@ class RemoteClient:
         source = _Source(parallel=not single_threaded)
         capacity_token = self._capacity_check.set(check_capacity)
         try:
-            async with asyncio.timeout(self.timeouts.total):
+            async with self._own_session(), asyncio.timeout(self.timeouts.total):
                 if retry_not_before:
                     await self._wait_for_retry(
                         max(0, retry_not_before - time.time()), cancel_event
@@ -584,17 +620,15 @@ class RemoteClient:
                     final_url,
                     retry_after=self._header(response.headers, "Retry-After"),
                 )
-            self._require_identity_encoding(response.headers)
-            size = self._declared_size(response.status, response.headers)
-            self._enforce_size(size)
             content_type = self._header(response.headers, "Content-Type")
+            name = self._source_name(response.headers, url, final_url)
+            size = self._declared_size(response.status, response.headers)
+            if self._body_is_encoded(response.headers, name):
+                size = None
+            self._enforce_size(size)
             return RemoteFileInfo(
                 url=final_url,
-                filename=safe_filename(
-                    self._header(response.headers, "Content-Disposition"),
-                    final_url,
-                    content_type,
-                ),
+                filename=name,
                 size=size,
                 content_type=(content_type.split(";", 1)[0] if content_type else None),
                 etag=self._header(response.headers, "ETag"),
@@ -616,11 +650,11 @@ class RemoteClient:
     ) -> DownloadResult:
         from tgdrive.transfers.remote_ranges import download_ranges
 
-        response = None
+        response = content = None
         partial = source.partial
         try:
             if partial is None:
-                response, partial = await self._open_source(
+                response, content, partial = await self._open_source(
                     url,
                     output_dir,
                     source,
@@ -657,7 +691,7 @@ class RemoteClient:
                         initial=response,
                     )
                     break
-                chunk = await self._read_chunk(response.content, cancel_event)
+                chunk = await self._read_chunk(content, cancel_event)
                 if not chunk:
                     break
                 self._enforce_size(partial.written + len(chunk), max_bytes)
@@ -678,7 +712,7 @@ class RemoteClient:
                 )
 
             partial.file.close()
-            final_path = output_dir / partial.name
+            final_path = output_dir / staged_name(partial.name)
             await self._disk_io(
                 self._publish_temp, partial.path, final_path, overwrite=overwrite
             )
@@ -704,8 +738,9 @@ class RemoteClient:
         cancel_event: asyncio.Event | None,
         progress: ProgressCallback | None,
         max_bytes: int,
-    ) -> tuple[Any, PartialFile]:
-        """Start a full response and its empty staged file."""
+    ) -> tuple[Any, Any, PartialFile]:
+        """Start a full response, its readable body and its empty staged file."""
+        from tgdrive.transfers.remote_encoding import GzipBody
         from tgdrive.transfers.remote_partial import PartialFile, SourceVersion
 
         response, final_url = await self._request_following_redirects(
@@ -722,19 +757,21 @@ class RemoteClient:
                     final_url,
                     retry_after=self._header(headers, "Retry-After"),
                 )
-            self._require_identity_encoding(headers)
-            size = self._declared_size(response.status, headers)
-            self._enforce_size(size, max_bytes)
             content_type = self._header(headers, "Content-Type")
-            name = safe_filename(
-                None
-                if filename is not None
-                else self._header(headers, "Content-Disposition"),
-                final_url if filename is None else filename,
-                content_type,
+            name = (
+                self._source_name(headers, url, final_url)
+                if filename is None
+                else safe_filename(None, filename, content_type)
             )
+            size = self._declared_size(response.status, headers)
+            version = SourceVersion.from_headers(headers) if source.ranges else None
+            content = response.content
+            if self._body_is_encoded(headers, name):
+                # The stated size counts the compressed bytes.
+                content, size = GzipBody(content), None
+            self._enforce_size(size, max_bytes)
             output_dir = await self._disk_io(self._prepare_output_dir, output_dir)
-            if (output_dir / name).exists() and not overwrite:
+            if (output_dir / staged_name(name)).exists() and not overwrite:
                 raise RemoteDestinationExists(f"destination {name!r} already exists")
 
             # The journal owner admits storage before temp-file checks or body
@@ -746,7 +783,7 @@ class RemoteClient:
             await self._disk_io(self._check_output_capacity, output_dir, 4096)
             file = tempfile.NamedTemporaryFile(  # noqa: SIM115
                 mode="wb",
-                prefix=f".{name}.",
+                prefix=".download-",
                 suffix=".part",
                 dir=output_dir,
                 delete=False,
@@ -757,11 +794,11 @@ class RemoteClient:
                 name=name,
                 url=final_url,
                 size=size,
-                version=SourceVersion.from_headers(headers) if source.ranges else None,
+                version=version,
                 content_type=content_type.split(";", 1)[0] if content_type else None,
             )
             opened = True
-            return response, partial
+            return response, content, partial
         finally:
             if not opened:
                 await self._release_response(response)
@@ -849,7 +886,36 @@ class RemoteClient:
             )
         )
 
+    def _new_session(
+        self, connector: aiohttp.BaseConnector, *, owner: bool = True
+    ) -> aiohttp.ClientSession:
+        return aiohttp.ClientSession(
+            connector=connector,
+            connector_owner=owner,
+            timeout=self.timeouts.to_aiohttp(),
+            auto_decompress=False,
+            trust_env=False,
+            read_bufsize=self.chunk_size,
+            headers={"User-Agent": USER_AGENT},
+        )
+
+    @asynccontextmanager
+    async def _own_session(self) -> AsyncIterator[None]:
+        """Give one import empty cookies on the shared, validating connector."""
+        shared = await self._get_session()
+        if not isinstance(shared, aiohttp.ClientSession) or shared.connector is None:
+            yield
+            return
+        async with self._new_session(shared.connector, owner=False) as session:
+            token = self._import_session.set(session)
+            try:
+                yield
+            finally:
+                self._import_session.reset(token)
+
     async def _get_session(self) -> HTTPSessionLike:
+        if (own_session := self._import_session.get()) is not None:
+            return own_session
         async with self._session_lock:
             if self._closed:
                 raise RemoteError("remote client is closed")
@@ -862,21 +928,12 @@ class RemoteClient:
             if self._session is not None:
                 return self._session
 
-            timeout = self.timeouts.to_aiohttp()
             if self._session_factory is not None:
-                value = self._session_factory(resolver, timeout)
+                value = self._session_factory(resolver, self.timeouts.to_aiohttp())
                 self._session = await value if inspect.isawaitable(value) else value
             else:
-                connector = aiohttp.TCPConnector(
-                    resolver=resolver,
-                    use_dns_cache=False,
-                )
-                self._session = aiohttp.ClientSession(
-                    connector=connector,
-                    timeout=timeout,
-                    auto_decompress=False,
-                    trust_env=False,
-                    read_bufsize=self.chunk_size,
+                self._session = self._new_session(
+                    aiohttp.TCPConnector(resolver=resolver, use_dns_cache=False)
                 )
             return self._session
 
@@ -920,7 +977,9 @@ class RemoteClient:
             await capacity_check(len(args[1]))
         # Cancelling an await does not stop its thread. Drain the write before
         # any worker/file cleanup can close or reuse its descriptor.
-        worker = asyncio.create_task(asyncio.to_thread(operation, *args, **kwargs))
+        worker = asyncio.get_running_loop().run_in_executor(
+            self._disk, bind(operation, *args, **kwargs)
+        )
         return await await_owned(worker, cancel_on_exception=True)
 
     async def _read_chunk(
@@ -1028,10 +1087,26 @@ class RemoteClient:
         return None
 
     @classmethod
-    def _require_identity_encoding(cls, headers: Mapping[str, str]) -> None:
-        encoding = cls._header(headers, "Content-Encoding")
-        if encoding and encoding.strip().lower() != "identity":
+    def _source_name(cls, headers: Mapping[str, str], url: str, final_url: str) -> str:
+        from tgdrive.transfers.remote_encoding import naming_url
+
+        return safe_filename(
+            cls._header(headers, "Content-Disposition"),
+            naming_url(url, final_url),
+            cls._header(headers, "Content-Type"),
+        )
+
+    @classmethod
+    def _body_is_encoded(cls, headers: Mapping[str, str], name: str) -> bool:
+        """Whether the body must be decoded to get the file the source describes."""
+        from tgdrive.transfers.remote_encoding import stored_as_gzip
+
+        encoding = (cls._header(headers, "Content-Encoding") or "").strip().lower()
+        if encoding in {"", "identity"}:
+            return False
+        if encoding not in {"gzip", "x-gzip"}:
             raise RemoteProtocolError("remote ignored identity content encoding")
+        return not stored_as_gzip(name, cls._header(headers, "Content-Type"))
 
     @staticmethod
     def _header(headers: Mapping[str, str], name: str) -> str | None:
