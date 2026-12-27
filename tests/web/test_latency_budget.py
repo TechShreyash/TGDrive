@@ -1,0 +1,219 @@
+"""Limit how many MongoDB commands one request may send.
+
+Each command waits for a full trip to the database. With 60 ms of distance, ten extra
+commands make a page 600 ms slower. Tests next to the database cannot notice that, so
+this file counts commands instead of measuring time.
+
+The limits are the counts at the time of writing, not a goal. To lower one, read
+several documents in one query, reuse a value the request already has, or skip a
+transaction for a single write. Then set the limit to the new count in the same change.
+A failure prints every command. Raise a limit only on purpose.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator
+from contextlib import closing
+from pathlib import Path
+from threading import Lock, current_thread
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+from httpx2 import Response
+from pymongo import monitoring
+
+from tests.storage.test_mongodb import isolated_backend, pytestmark
+from tests.support.app_fixtures import FakeRuntime, login, make_settings
+from tests.support.mongo_fixtures import register_test_backend
+from tests.transfers.test_multipart_transfers import Account, Ledger
+from tgdrive.recovery.mongo_backup import MongoProtection
+from tgdrive.replication.replica import ChannelReplica
+from tgdrive.settings.management import ConnectionManager
+from tgdrive.storage import mongo
+from tgdrive.storage.mongo_store import MongoStore
+from tgdrive.telegram.client_pool import ClientPool
+from tgdrive.transfers.manager import TransferManager
+from tgdrive.transfers.remote import RemoteClient
+from tgdrive.transfers.tasks import TransferRegistry, TransferStatus
+from tgdrive.transfers.uploads import ResumableUploads
+from tgdrive.web.app import create_app
+
+__all__ = ["pytestmark"]
+
+
+class SentCommands(monitoring.CommandListener):
+    """Record command names, including the commits that go to the admin database."""
+
+    def __init__(self) -> None:
+        self.names: list[str] = []
+        self._lock = Lock()
+
+    def started(self, event: monitoring.CommandStartedEvent) -> None:
+        if current_thread().name == "mongodb-owner":
+            return  # The ownership renewal every 15 seconds belongs to no request.
+        with self._lock:
+            self.names.append(event.command_name)
+
+    def succeeded(self, event: monitoring.CommandSucceededEvent) -> None:
+        pass
+
+    def failed(self, event: monitoring.CommandFailedEvent) -> None:
+        pass
+
+
+class Drive:
+    def __init__(
+        self,
+        client: TestClient,
+        store: MongoStore,
+        manager: TransferManager,
+        commands: SentCommands,
+    ) -> None:
+        self.client, self.store, self.manager = client, store, manager
+        self.commands = commands
+
+    def file(self, name: str) -> str:
+        return "/" + self.store.add_file("/", name, 100 + len(name), 3)["id"]
+
+    def folder(self, name: str) -> str:
+        return "/" + self.store.create_folder("/", name)["id"]
+
+    def assert_within(self, limit: int, action: Callable[[], object]) -> None:
+        self.commands.names.clear()
+        action()
+        sent = list(self.commands.names)
+        assert 0 < len(sent) <= limit, f"{len(sent)} commands, limit {limit}: {sent}"
+
+
+@pytest.fixture
+def drive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Drive]:
+    commands = SentCommands()
+    mongo_client = mongo.MongoClient
+
+    def monitored_client(*args: Any, **kwargs: Any) -> Any:
+        return mongo_client(*args, event_listeners=[commands], **kwargs)
+
+    monkeypatch.setattr(mongo, "MongoClient", monitored_client)
+    settings = make_settings(tmp_path).model_copy(update={"min_free_bytes": 0})
+    with (
+        isolated_backend(settings.resolved_data_dir) as backend,
+        closing(
+            MongoStore.create(backend, storage_channel=settings.storage_channel)
+        ) as store,
+    ):
+        register_test_backend(monkeypatch, settings, backend)
+        account = Account("budget-bot", Ledger())
+        runtime: Any = FakeRuntime(store)
+        runtime.mongo = backend
+        runtime.pool = ClientPool([account])
+        runtime.transfers = manager = TransferManager(
+            settings=settings,
+            pool=runtime.pool,
+            store=store,
+            registry=TransferRegistry(mongo=backend.db.jobs, mongo_backend=backend),
+            remote=RemoteClient(),
+        )
+        manager.uploads = ResumableUploads(settings, manager)
+        history = manager.registry._history_index
+        assert history is not None
+        history.ensure_indexes()
+        while not history.rebuild_step():
+            pass
+        runtime.connection_manager = ConnectionManager(settings, runtime)
+        runtime.replica = ChannelReplica(settings, runtime)
+        runtime.backup = MongoProtection(settings, runtime.pool, backend)
+        runtime.backup.replica = runtime.replica
+        app = create_app(settings, runtime=runtime)
+        with TestClient(app, base_url="https://testserver") as client:
+            login(client)
+            assert client.portal is not None
+            client.portal.call(runtime.pool.start)
+            try:
+                yield Drive(client, store, manager, commands)
+            finally:
+                client.portal.call(manager.close)
+                client.portal.call(runtime.pool.stop)
+
+
+def expect(response: Response, status: int = 200) -> Response:
+    assert response.status_code == status, response.text
+    return response
+
+
+@pytest.mark.parametrize(
+    ("path", "limit"),
+    [
+        ("/healthz", 1),
+        ("/api/v1/nodes?limit=200", 3),
+        ("/api/v1/recent", 2),
+        ("/api/v1/status", 2),
+        ("/api/v1/transfers/history", 2),
+        ("/api/v1/settings", 3),
+        ("/api/v1/replica", 3),
+        ("/api/v1/performance", 2),
+    ],
+)
+def test_page_requests_stay_within_their_database_budget(
+    drive: Drive, path: str, limit: int
+) -> None:
+    drive.file("notes.txt")
+    expect(drive.client.get(path))  # Fill the caches first.
+    drive.assert_within(limit, lambda: expect(drive.client.get(path)))
+
+
+def test_changes_stay_within_their_database_budget(drive: Drive) -> None:
+    item, other = drive.file("notes.txt"), drive.file("other.txt")
+    folder = drive.folder("Papers")
+
+    def post(route: str, body: dict[str, object]) -> Callable[[], object]:
+        return lambda: expect(drive.client.post("/api/v1/" + route, json=body))
+
+    post("nodes/rename", {"path": other, "name": "renamed.txt"})()  # Fill the caches.
+
+    drive.assert_within(8, post("folders", {"path": "/", "name": "Pictures"}))
+    drive.assert_within(8, post("nodes/rename", {"path": item, "name": "new.txt"}))
+    drive.assert_within(
+        13, post("nodes/move", {"paths": [item], "destination": folder})
+    )
+    moved = folder + item
+    drive.assert_within(10, post("nodes/bulk", {"paths": [moved], "action": "trash"}))
+    drive.assert_within(15, post("nodes/bulk", {"paths": [moved], "action": "restore"}))
+
+
+def test_small_upload_stays_within_its_database_budget(drive: Drive) -> None:
+    def upload(name: str) -> None:
+        content = name.encode().ljust(20 * 1024, b".")
+        created = expect(
+            drive.client.post(
+                "/api/v1/uploads",
+                json={"name": name, "parent_id": "/", "total_size": len(content)},
+            ),
+            201,
+        )
+        target = f"/api/v1/uploads/{created.json()['id']}"
+        expect(
+            drive.client.patch(
+                target,
+                content=content,
+                headers={
+                    "Content-Type": "application/octet-stream",
+                    "Upload-Offset": "0",
+                },
+            ),
+            204,
+        )
+        job_id = expect(drive.client.post(target + "/complete"), 202).json()["id"]
+        job = drive.manager.registry.get(job_id)
+        assert job is not None and job.task is not None
+
+        async def finish() -> None:
+            assert job.task is not None
+            await job.task
+
+        assert drive.client.portal is not None
+        drive.client.portal.call(finish)
+        assert job.status is TransferStatus.COMPLETED, job.as_dict()
+
+    upload("first.bin")  # Fill the caches.
+    drive.assert_within(91, lambda: upload("second.bin"))

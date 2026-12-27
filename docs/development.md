@@ -310,6 +310,10 @@ primary, then passes `TGDRIVE_MONGO_TESTS=1` and `TGDRIVE_TEST_MONGODB_URI` to t
 command. It removes the container, volumes and network on exit. Startup failures
 print the container state and recent MongoDB logs before cleanup.
 
+`tests/web/test_latency_budget.py` limits how many database commands a page, a change
+and a small upload may send. Each command costs one trip to the database. When you make
+a request cheaper, lower its limit in the same change.
+
 To use a replica set you manage separately, set both variables for the test
 command. Use a dedicated test URI. Tests use only explicitly configured test
 URIs and create randomly named `tgdrive_test_` databases for cleanup.
