@@ -460,9 +460,9 @@ class StagedSnapshotStore:
                     status=409,
                 ) from None
             raise SettingsProblem(
-                "ENCRYPTION_KEY cannot authenticate this recovery file. Use the "
-                "original deployment key. A file from TGDrive 2.2 opens with its "
-                "own recovery key instead. Nothing was changed.",
+                "ENCRYPTION_KEY cannot authenticate this recovery file; nothing was "
+                "changed. Use the original deployment key. A file from TGDrive 2.2 "
+                "opens with its own recovery key instead.",
                 code="BACKUP_KEY_MISMATCH",
                 status=409,
             ) from None

@@ -12,6 +12,7 @@ import pytest
 
 from tests.media.test_telegram_cache import message as native_message
 from tests.support.media_fixtures import build_parts
+from tests.support.mongo_fixtures import commit_unseen_change
 from tests.transfers.test_archives import (
     dispose,
     finish,
@@ -130,6 +131,7 @@ async def test_source_changed_during_a_multipart_read_stops_the_archive(
                             nodes=[item["id"]],
                         )
                     )
+                    commit_unseen_change(manager.store)
             return await original(identity, **kwargs)
 
         monkeypatch.setattr(manager.registry, "update", update)
