@@ -121,15 +121,8 @@ async def test_source_changed_during_a_multipart_read_stops_the_archive(
                 if change == "trash":
                     manager.store.set_trashed(path, True)
                 else:
-                    session = manager.store._catalog_session
-                    session.run(
-                        lambda: session.change(
-                            "nodes",
-                            "update_one",
-                            {"_id": item["id"]},
-                            {"$set": {"sha256": "0" * 64}},
-                            nodes=[item["id"]],
-                        )
+                    manager.store.db.nodes.update_one(
+                        {"_id": item["id"]}, {"$set": {"sha256": "0" * 64}}
                     )
                     commit_unseen_change(manager.store)
             return await original(identity, **kwargs)
