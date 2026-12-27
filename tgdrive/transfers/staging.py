@@ -151,7 +151,21 @@ def capture_staging(manager, *, receipts=None, exclude=None) -> StagingSnapshot:
             if item["state"] == "receiving":
                 remaining += max(0, item["total_size"] - item["offset"])
     registry = getattr(manager, "registry", None)
-    jobs = registry.staging_records() if registry is not None else ()
+    jobs = (
+        [
+            job
+            for job in registry.staging_records()
+            # Finished jobs stay listed for an hour. Without a claim they must not
+            # cost a disk read for every block of every transfer.
+            if not getattr(job, "staging_released", False)
+            and any(
+                job.context.get(key)
+                for key in ("staging_size", "local_path", "staging_directory")
+            )
+        ]
+        if registry is not None
+        else ()
+    )
     lifecycles = {job.id: job.lifecycle for job in jobs}
     owners = {
         job.id

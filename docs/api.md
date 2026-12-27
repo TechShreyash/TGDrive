@@ -347,11 +347,11 @@ and reconciliation are in [the transfer pipeline](architecture.md#from-a-browser
 
 | Method and route | Purpose | Notes and errors |
 | --- | --- | --- |
-| `POST /api/v1/uploads` | `name`, `parent_id`, `total_size`, optional `folder_upload`: create a receipt | `201`; `413` too large; `507` no staging space |
+| `POST /api/v1/uploads` | `name`, `parent_id`, `total_size`, optional `folder_upload`: create a receipt | `201`; `413` too large; `429 TRANSFER_LIMIT_REACHED` too many unfinished transfers; `507` no staging space |
 | `GET /api/v1/uploads/{upload_id}` | Current receipt with chunk checksums | `410` for an expired or interrupted receipt |
 | `HEAD /api/v1/uploads/{upload_id}` | `Upload-Offset`, `Upload-Length` headers | An interrupted receipt returns `410` with `Upload-Error: UPLOAD_INTERRUPTED` |
 | `PATCH /api/v1/uploads/{upload_id}` | Raw `application/octet-stream` chunk with `Upload-Offset` | `204`; `409 UPLOAD_OFFSET_CHANGED`; `413` chunk above 8 MiB; `415` wrong content type; `422` invalid offset/chunk; empty `499` on a disconnected chunk body |
-| `POST /api/v1/uploads/{upload_id}/complete` | Hand the file to a server job | `202 {id, job}`; repeats return the same job |
+| `POST /api/v1/uploads/{upload_id}/complete` | Hand the file to a server job | `202 {id, job}`; repeats return the same job. `409` if the folder is unavailable; `429 TRANSFER_LIMIT_REACHED` keeps the received bytes |
 | `POST /api/v1/uploads/{upload_id}/cancel` | Cancel the receipt | |
 
 For a prepared folder upload, use the preparation's `client_request_id` as
@@ -366,10 +366,12 @@ and wait for each acknowledgment. After a lost response, read the offset with
 `GET` or `HEAD` before resending. Call `complete` only when the offset equals
 `total_size`, then poll the job. Receipts expire after
 `UPLOAD_SESSION_TTL_SECONDS` without new chunks (default 24 hours). Simultaneous
-chunk receivers wait for the receive-work bound; receipt count is not a `429`
-quota. Staging admission can still reject new work.
+chunk receivers wait for the receive-work bound. TGDrive tracks at most 1,000
+unfinished transfers, counting open receipts. Above that, a new receipt and every
+other new transfer return `429` with `Retry-After`. Failed transfers do not count.
+Staging admission can still reject new work.
 
-A disconnect while receiving a chunk leaves its durable offset unchanged. The
+A disconnect while receiving a chunk leaves its offset unchanged. The
 `499` response may not reach the disconnected client; reconnect and query the
 offset before resending, following the lost-response procedure above.
 A server restart ends unfinished receipts. Reading, writing or completing an

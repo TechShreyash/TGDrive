@@ -56,7 +56,7 @@ or replaces all of them, in the background after confirmation. See [rebuild prog
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| Concurrent transfers | 2 | Live limit (`1–8`, seeded from `MAX_CONCURRENT_TRANSFERS`) for simultaneous URL full-speed downloads, torrent imports, uploads, and chunk receivers. Applies immediately without restarting while pressure scaling stays active. |
+| Concurrent transfers | 2 | Live limit (`1–8`, seeded from `MAX_CONCURRENT_TRANSFERS`) for simultaneous URL full-speed downloads, torrent imports and uploads; twice as many upload chunks (at most 8) can arrive at once. Applies immediately without restarting while pressure scaling stays active. |
 | File split size | 2000 MiB | TGDrive's maximum document size for every account. Choose 1–2000 (0 also uses 2000). Uploads with a saved plan keep their document sizes. |
 
 | Resource control | Auto | When to change it |

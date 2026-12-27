@@ -848,14 +848,14 @@ async def test_hash_thread_is_drained_and_stage_cleanup_distinguishes_shutdown(
         await asyncio.sleep(0)
         assert source.exists()
         assert not finished.is_set()
-        assert manager._semaphore._value == 1
+        assert manager._hash_slots._value == 1
         release.set()
         if shutdown is not None:
             await shutdown
         assert record.task is not None
         await asyncio.gather(record.task, return_exceptions=True)
         assert finished.is_set()
-        assert manager._semaphore._value == 2
+        assert manager._hash_slots._value == 2
         assert ledger.messages == {}
         if user_cancel:
             assert record.status == TransferStatus.CANCELLED
@@ -867,6 +867,44 @@ async def test_hash_thread_is_drained_and_stage_cleanup_distinguishes_shutdown(
         release.set()
         if shutdown is not None:
             await shutdown
+        await dispose(manager)
+
+
+async def test_archive_work_does_not_hold_up_the_checksum_of_an_upload(tmp_path):
+    manager, _ledger = await manager_for(tmp_path)
+    # ZIP, extract and PDF jobs keep this limit while they download and compress.
+    async with manager._semaphore, manager._semaphore:
+        record = await manager.enqueue_upload(
+            staged(manager, b"abc"), "/", "small.bin", 3
+        )
+        assert record.task is not None
+        await asyncio.wait_for(asyncio.shield(record.task), 5)
+    assert record.status == TransferStatus.COMPLETED
+    await dispose(manager)
+
+
+async def test_cancel_ends_a_provider_wait_before_anything_was_sent(tmp_path):
+    manager, ledger = await manager_for(tmp_path)
+    source = staged(manager, b"abc")
+    for account in ("bot-one", "bot-two"):
+        await manager.pool.defer_client(account, 0)
+
+    async def flooded(*_args, **_kwargs):
+        raise FloodWaitError(request=None, capture=600)
+
+    for slot in manager.pool._slots:
+        slot.client.send_staged = flooded
+    record = await manager.enqueue_upload(source, "/", "small.bin", 3)
+    try:
+        async with asyncio.timeout(5):
+            while record.phase != "retry_wait":  # noqa: ASYNC110
+                await asyncio.sleep(0.005)
+            await manager.cancel_job(record.id)
+            assert record.task is not None
+            await record.task
+        assert record.status == TransferStatus.CANCELLED
+        assert not source.exists() and not ledger.messages
+    finally:
         await dispose(manager)
 
 

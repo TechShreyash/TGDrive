@@ -1,4 +1,9 @@
-"""Durable browser receipts with bounded staging and verified resumable chunks."""
+"""Browser uploads: bounded staging and resumable chunks, verified before use.
+
+A receipt is saved when it opens, about once a minute while bytes arrive, and when
+it ends. Offsets and checksums live in memory: a restart always ends an unfinished
+upload, so a saved offset would never be resumed.
+"""
 
 from __future__ import annotations
 
@@ -12,23 +17,32 @@ import re
 import secrets
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager, nullcontext, suppress
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
 from weakref import WeakValueDictionary
 
+from pymongo.errors import PyMongoError
+
 from tgdrive.core.concurrency import ResizableSemaphore, journalled, owned_worker
-from tgdrive.core.errors import DriveError
+from tgdrive.core.errors import (
+    DriveError,
+    NotDirectoryError,
+    NotFoundError,
+    TrashedItemError,
+    ValidationError,
+)
 from tgdrive.core.security import safe_name
+from tgdrive.storage.mongo import DatabaseUnavailable
 from tgdrive.storage.store import (
     FolderUploadDestinationError,
     folder_upload_at_destination,
 )
 from tgdrive.transfers.staging import (
     StorageUnavailable,
+    capture_staging,
     check_staging_capacity,
     reserve_staging,
-    staging_usage,
 )
 from tgdrive.transfers.tasks import UPLOAD_RESTART_ERROR, TransferRecord
 from tgdrive.web.schemas import FolderUploadMetadata
@@ -40,6 +54,25 @@ CHUNK_SIZE = 8 * 1024 * 1024
 _ACTIVE = {"receiving", "queued", "cancelling"}
 _SETTLED = {"finished", "cancelled", "failed"}
 _ID = re.compile(r"[0-9a-f]{32}")
+_SAVE_SECONDS = 60.0
+# Checking a large file reads all of it. This limit is separate from the one for
+# receiving bytes, so a check never holds up another upload's chunks.
+_VERIFY_LIMIT = 2
+_DATABASE_ERRORS = (DriveError, PyMongoError, DatabaseUnavailable)
+_FOLDER_ERRORS = (
+    NotFoundError,
+    NotDirectoryError,
+    TrashedItemError,
+    ValidationError,
+)
+_FOLDER_UNAVAILABLE = (
+    "The destination folder is unavailable. Restore it or cancel this upload."
+)
+
+
+def chunk_receiver_limit(max_concurrent_transfers: int) -> int:
+    """How many chunks may arrive at once; each one holds CHUNK_SIZE in memory."""
+    return min(8, 2 * max_concurrent_transfers)
 
 
 class UploadError(ValueError):
@@ -65,7 +98,9 @@ class ResumableUploads:
         self._mongo = backend.db.receipts
         self._items: dict[str, dict[str, Any]] = {}
         self._terminal_expiry: dict[str, float] = {}
-        self._uncertain_chunks: set[str] = set()
+        self._saved_at: dict[str, float] = {}
+        # Ended receipts whose last save failed. The next new upload saves them.
+        self._unsaved: set[str] = set()
         for row in self._mongo.find({}):
             self._items[row["_id"]] = row["data"]
             if "purge_at" in row:
@@ -73,7 +108,8 @@ class ResumableUploads:
         # Held contexts and waiting tasks own locks; idle entries retain no lock.
         self.locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self.slots = ResizableSemaphore(settings.max_concurrent_transfers)
-        self._creation_lock = asyncio.Lock()
+        self._verifying = ResizableSemaphore(_VERIFY_LIMIT)
+        self._reconcile_lock = asyncio.Lock()
         self._pending: dict[str, dict[str, Any]] = {}
         self._reconcile_finished()
         self._interrupted_on_open = {
@@ -204,6 +240,7 @@ class ResumableUploads:
                     continue
             del self._items[upload_id]
             del self._terminal_expiry[upload_id]
+            self._saved_at.pop(upload_id, None)
 
     def _save(self, item: dict[str, Any]) -> None:
         from datetime import UTC, datetime
@@ -221,6 +258,8 @@ class ResumableUploads:
             self._terminal_expiry[item["id"]] = document["purge_at"].timestamp()
         else:
             self._terminal_expiry.pop(item["id"], None)
+        self._saved_at[item["id"]] = time.monotonic()
+        self._unsaved.discard(item["id"])
         self._items[item["id"]] = copy.deepcopy(item)
 
     def _existing_job(self, upload_id: str) -> Any | None:
@@ -265,10 +304,7 @@ class ResumableUploads:
                 directory_id=item.get("parent_node_id"),
             )
         except DriveError as exc:
-            raise UploadError(
-                "The destination folder is unavailable. "
-                "Restore it or cancel this upload."
-            ) from exc
+            raise UploadError(_FOLDER_UNAVAILABLE) from exc
         item.update(parent_node_id=binding["id"], parent_id=binding["path"])
         if folder_upload := item.get("folder_upload"):
             item["folder_upload"] = folder_upload_at_destination(
@@ -276,24 +312,33 @@ class ResumableUploads:
             )
         return binding["path"]
 
-    def _refresh_chunk(self, upload_id: str) -> dict[str, Any]:
-        if upload_id in self._uncertain_chunks:
-            # Fence the read so it follows any unresolved transaction from the
-            # previous chunk before a retry can truncate the staging file.
-            row = self._mongo_backend.write(self._mongo, "find_one", {"_id": upload_id})
-            if row is None:
-                raise UploadError("Upload session not found", 404)
-            self._items[upload_id] = row["data"]
-            self._uncertain_chunks.discard(upload_id)
-        return self.get_unchecked(upload_id)
+    def _open_item(self, upload_id: str) -> dict[str, Any]:
+        """A receipt that can still take bytes or be completed."""
+        item = self.get_unchecked(upload_id)
+        if item["state"] == "failed" or upload_id in self._interrupted_on_open:
+            raise UploadError(UPLOAD_RESTART_ERROR, 410, code="UPLOAD_INTERRUPTED")
+        return item
+
+    def _expired(self, item: dict[str, Any]) -> bool:
+        return (
+            item["state"] == "receiving"
+            and item["expires_at"] <= time.time()
+            and self._existing_job(item["id"]) is None
+        )
+
+    async def _active_item(self, upload_id: str) -> dict[str, Any]:
+        """Read a receipt from memory; the caller holds its lock."""
+        item = self._open_item(upload_id)
+        if self._expired(item):
+            await owned_worker(self._cancel_receiving, item)
+            raise UploadError("Upload session expired. Select the file again.", 410)
+        return item
 
     def get(self, upload_id: str) -> dict[str, Any]:
         # Server callers hold the receipt lock through any expiry cleanup.
-        item = self._refresh_chunk(upload_id)
-        if item["state"] == "failed" or upload_id in self._interrupted_on_open:
-            raise UploadError(UPLOAD_RESTART_ERROR, 410, code="UPLOAD_INTERRUPTED")
+        item = self._open_item(upload_id)
         # Inspection remains available when a folder is trashed/deleted, so owners
-        # can cancel the receipt; active chunks/complete enforce the binding below.
+        # can cancel the receipt; complete and the catalog enforce the binding.
         with suppress(UploadError):
             self._destination(item)
         if item["state"] == "receiving" and item["expires_at"] <= time.time():
@@ -416,20 +461,7 @@ class ResumableUploads:
             raise UploadError(str(error), error.status) from error
         upload_id = item["id"]
         path = self.root / (upload_id + ".part")
-        descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        try:
-            try:
-                os.fsync(descriptor)
-            finally:
-                os.close(descriptor)
-            directory = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
-        except BaseException:
-            path.unlink(missing_ok=True)
-            raise
+        os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
         try:
             self._save(item)
         except BaseException:
@@ -442,7 +474,17 @@ class ResumableUploads:
             "Device receipt opened id=%s bytes=%s", upload_id, item["total_size"]
         )
 
+    async def _save_ended(self) -> None:
+        """Save the end of receipts whose earlier save failed."""
+        for upload_id in tuple(self._unsaved):
+            item = self._items.get(upload_id)
+            if item is None:
+                self._unsaved.discard(upload_id)
+                continue
+            await owned_worker(self._save, copy.deepcopy(item))
+
     async def _reconcile_for_creation(self) -> None:
+        await self._save_ended()
         for snapshot in self.reservations():
             upload_id = snapshot["id"]
             if upload_id in self._pending:
@@ -452,10 +494,7 @@ class ResumableUploads:
                 # An active append/complete/cancel owns this receipt's state.
                 continue
             async with lock:
-                if upload_id in self._uncertain_chunks:
-                    item = await owned_worker(self._refresh_chunk, upload_id)
-                else:
-                    item = self.get_unchecked(upload_id)
+                item = self.get_unchecked(upload_id)
                 record = self._existing_job(upload_id)
                 state = item["state"]
                 if record is not None and str(record.status) in {
@@ -495,34 +534,33 @@ class ResumableUploads:
         *,
         folder_upload: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        async with self._creation_lock:
+        # Refuse before the browser sends any bytes, not after all of them.
+        self.manager.registry.require_room(
+            waiting=sum(item["state"] == "receiving" for item in self.reservations())
+        )
+        async with self._reconcile_lock:
             await self._reconcile_for_creation()
-            item = await _worker(
-                self._prepare,
-                name,
-                parent_id,
-                total_size,
-                copy.deepcopy(folder_upload),
+        item = await _worker(
+            self._prepare,
+            name,
+            parent_id,
+            total_size,
+            copy.deepcopy(folder_upload),
+        )
+        with self._reserve(item) as remaining:
+            await owned_worker(
+                lambda: self._open_receipt(item, outstanding_bytes=remaining)
             )
-            with self._reserve(item) as remaining:
-                await owned_worker(
-                    lambda: self._open_receipt(item, outstanding_bytes=remaining)
-                )
-            return item
+        return item
 
     async def append(
         self, upload_id: str, offset: int, body: bytes | bytearray
     ) -> dict[str, Any]:
-        background = getattr(self.manager, "background_slot", nullcontext)
-        async with (
-            background(),
-            self.slots,
-            self.locks.setdefault(upload_id, asyncio.Lock()),
-        ):
-            item = await owned_worker(self.get, upload_id)
+        """Store the next chunk. Receiving never waits for uploads to Telegram."""
+        async with self.slots, self.locks.setdefault(upload_id, asyncio.Lock()):
+            item = await self._active_item(upload_id)
             if item["state"] != "receiving":
                 raise UploadError("This upload no longer accepts chunks")
-            await owned_worker(self._destination, item)
             if type(offset) is not int or offset != item["offset"]:
                 raise UploadError(
                     "Upload offset changed. Read the current offset and resume.",
@@ -540,11 +578,10 @@ class ResumableUploads:
                 )
             path = self.root / (upload_id + ".part")
             # Capture live journals on the event loop; the disk worker receives
-            # only immutable future-byte totals, excluding this receipt.
-            remaining = staging_usage(self.manager, receipts=self, exclude=upload_id)[1]
-            required = max(0, item["total_size"] - offset)
+            # only an immutable copy, excluding this receipt.
+            claims = capture_staging(self.manager, receipts=self, exclude=upload_id)
 
-            def preflight() -> None:
+            def write() -> str:
                 if not path.exists() or path.stat().st_size < offset:
                     raise UploadError(
                         "Staged bytes are missing. Cancel and select the file again."
@@ -553,70 +590,23 @@ class ResumableUploads:
                     check_staging_capacity(
                         self.settings,
                         self.root,
-                        required,
-                        outstanding_bytes=remaining,
+                        item["total_size"] - offset,
+                        outstanding_bytes=claims.measure()[1],
                     )
                 except StorageUnavailable as error:
                     raise UploadError(str(error), error.status) from error
-
-            await owned_worker(preflight)
-
-            def commit(checksum: str) -> None:
-                chunk = {"offset": offset, "size": len(body), "sha256": checksum}
-                updated = {
-                    "offset": offset + len(body),
-                    "expires_at": time.time()
-                    + self.settings.upload_session_ttl_seconds,
-                    "parent_id": item["parent_id"],
-                    "parent_node_id": item["parent_node_id"],
-                }
-                if "folder_upload" in item:
-                    updated["folder_upload"] = item["folder_upload"]
-                self._uncertain_chunks.add(upload_id)
-                result = self._mongo_backend.write(
-                    self._mongo,
-                    "update_one",
-                    {
-                        "_id": upload_id,
-                        "data.state": "receiving",
-                        "data.offset": offset,
-                    },
-                    {
-                        "$set": {
-                            f"data.{key}": value for key, value in updated.items()
-                        },
-                        "$push": {"data.checksums": chunk},
-                    },
-                )
-                if not result.matched_count:
-                    raise UploadError(
-                        "Upload offset changed. Read the current offset and resume.",
-                        code="UPLOAD_OFFSET_CHANGED",
-                    )
-                item["checksums"].append(chunk)
-                item.update(updated)
-                self._items[upload_id] = copy.deepcopy(item)
-                self._uncertain_chunks.discard(upload_id)
-
-            def write() -> str:
                 with path.open("r+b") as handle:
+                    # Drop bytes that an earlier, failed write left behind.
                     handle.truncate(offset)
                     handle.seek(offset)
                     handle.write(body)
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                checksum = hashlib.sha256(body).hexdigest()
-                # A majority transaction can take several network round
-                # trips. Keep it off the HTTP event loop, but in the same
-                # owned worker as the fsync so disconnects still drain it.
-                commit(checksum)
-                return checksum
+                return hashlib.sha256(body).hexdigest()
 
             work = asyncio.get_running_loop().run_in_executor(None, write)
             cancelled = False
             while True:
                 try:
-                    await asyncio.shield(work)
+                    checksum = await asyncio.shield(work)
                     break
                 except OSError as exc:
                     if exc.errno in {errno.ENOSPC, errno.EDQUOT}:
@@ -628,12 +618,34 @@ class ResumableUploads:
                     raise
                 except asyncio.CancelledError:
                     # Repeated disconnect/shutdown cancellation still cannot
-                    # release this lock while an OS write or its durable cloud
-                    # receipt commit is in progress.
+                    # release this lock while an OS write is in progress.
                     cancelled = True
+            item["checksums"].append(
+                {"offset": offset, "size": len(body), "sha256": checksum}
+            )
+            item["offset"] = offset + len(body)
+            item["expires_at"] = time.time() + self.settings.upload_session_ttl_seconds
+            self._items[upload_id] = item
             if cancelled:
                 raise asyncio.CancelledError
-            return item
+            await self._save_occasionally(item)
+            return copy.deepcopy(item)
+
+    async def _save_occasionally(self, item: dict[str, Any]) -> None:
+        """Keep the saved progress of a long upload roughly current."""
+        now = time.monotonic()
+        if now - self._saved_at.get(item["id"], 0.0) < _SAVE_SECONDS:
+            return
+        self._saved_at[item["id"]] = now
+        try:
+            await owned_worker(self._save, item)
+        except _DATABASE_ERRORS as exc:
+            # The bytes are staged and counted. The next save includes them.
+            logger.warning(
+                "Could not save upload progress id=%s reason=%s",
+                item["id"],
+                type(exc).__name__,
+            )
 
     @staticmethod
     def _verify(item: dict[str, Any], path: Path) -> None:
@@ -664,26 +676,21 @@ class ResumableUploads:
     @journalled
     async def complete(self, upload_id: str) -> Any:
         started = time.monotonic()
-        background = getattr(self.manager, "background_slot", nullcontext)
-        async with background(), self.locks.setdefault(upload_id, asyncio.Lock()):
-            item = await owned_worker(self.get, upload_id)
+        async with self.locks.setdefault(upload_id, asyncio.Lock()):
+            item = await self._active_item(upload_id)
             if item["state"] in {"cancelled", "cancelling"}:
                 raise UploadError("Upload was cancelled")
             existing = self._existing_job(upload_id)
             if existing is not None:
                 if item["state"] == "receiving":
-                    item["state"] = "queued"
-                    await owned_worker(self._save, item)
+                    self._items[upload_id]["state"] = "queued"
                 return existing
             if item["state"] == "finished":
                 raise UploadError("Completed upload history expired", 410)
             if item["offset"] != item["total_size"]:
                 raise UploadError("Upload is incomplete")
-            await owned_worker(self._destination, item)
             verification_started = time.monotonic()
-            verification = asyncio.get_running_loop().run_in_executor(
-                None, self._verify, item, self.path(upload_id)
-            )
+            verification = asyncio.create_task(self._verify_staged(item))
             cancelled = False
             while True:
                 try:
@@ -703,27 +710,33 @@ class ResumableUploads:
                     )
                     raise
             verification_seconds = time.monotonic() - verification_started
-            # A folder may move while disk verification yields. Resolve its UUID
-            # immediately before enqueue, rather than reusing the old ancestry.
-            destination = await owned_worker(self._destination, item)
-            record = await self.manager.enqueue_upload(
-                self.path(upload_id),
-                destination,
-                item["name"],
-                item["total_size"],
-                transfer_id=upload_id,
-                destination_id=item["parent_node_id"],
-                **(
-                    {"folder_upload": copy.deepcopy(item["folder_upload"])}
-                    if item.get("folder_upload") is not None
-                    else {}
-                ),
-            )
-            item["parent_id"] = record.context["destination"]
+            # From here the job owns the bytes. This is not saved: after a restart,
+            # the saved job proves that the receipt was handed over.
+            self._items[upload_id]["state"] = "queued"
+            try:
+                record = await self.manager.enqueue_upload(
+                    self.path(upload_id),
+                    item["parent_id"],
+                    item["name"],
+                    item["total_size"],
+                    transfer_id=upload_id,
+                    destination_id=item["parent_node_id"],
+                    **(
+                        {"folder_upload": copy.deepcopy(item["folder_upload"])}
+                        if item.get("folder_upload") is not None
+                        else {}
+                    ),
+                )
+            except BaseException as exc:
+                if self._existing_job(upload_id) is None:
+                    self._items[upload_id]["state"] = "receiving"
+                if isinstance(exc, _FOLDER_ERRORS):
+                    raise UploadError(_FOLDER_UNAVAILABLE) from exc
+                raise
+            accepted = {"parent_id": record.context["destination"]}
             if "folder_upload" in item:
-                item["folder_upload"] = record.context["folder_upload"]
-            item["state"] = "queued"
-            await owned_worker(self._save, item)
+                accepted["folder_upload"] = record.context["folder_upload"]
+            self._items[upload_id].update(accepted)
             logger.info(
                 "Device upload accepted id=%s job_id=%s bytes=%s "
                 "receipt_age_seconds=%s "
@@ -743,6 +756,10 @@ class ResumableUploads:
                 raise asyncio.CancelledError
             return record
 
+    async def _verify_staged(self, item: dict[str, Any]) -> None:
+        async with self._verifying:
+            await _worker(self._verify, item, self.path(item["id"]))
+
     def _cancel_receiving(self, item: dict[str, Any]) -> None:
         (self.root / (item["id"] + ".part")).unlink(missing_ok=True)
         item["state"] = "cancelled"
@@ -750,7 +767,7 @@ class ResumableUploads:
 
     async def cancel(self, upload_id: str) -> dict[str, Any]:
         async with self.locks.setdefault(upload_id, asyncio.Lock()):
-            item = await owned_worker(self._refresh_chunk, upload_id)
+            item = self.get_unchecked(upload_id)
             if item["state"] in _SETTLED or upload_id in self._interrupted_on_open:
                 return item
             if item["state"] == "receiving" and self._existing_job(upload_id) is None:
@@ -762,13 +779,19 @@ class ResumableUploads:
                 # The manager checks committed metadata before mutating the
                 # receipt or job; a protected file must never enter cleanup.
                 record = await cancel(upload_id)
-                item["state"] = (
-                    "cancelled" if str(record.status) == "cancelled" else "cancelling"
-                )
-                await owned_worker(self._save, item)
+                # The job may have released its receipt during the call above.
+                item = self.get_unchecked(upload_id)
+                if item["state"] not in _SETTLED:
+                    if str(record.status) == "cancelled":
+                        item["state"] = "cancelled"
+                        await owned_worker(self._save, item)
+                    else:
+                        item["state"] = "cancelling"
+                        self._items[upload_id] = copy.deepcopy(item)
             return item
 
     def release(self, upload_id: str) -> None:
+        """End a receipt whose job no longer needs its staged bytes."""
         try:
             item = self.get_unchecked(upload_id)
         except UploadError as exc:
@@ -780,4 +803,15 @@ class ResumableUploads:
         item["state"] = (
             "cancelled" if item["state"] in {"cancelled", "cancelling"} else "finished"
         )
-        self._save(item)
+        self._items[upload_id] = copy.deepcopy(item)
+        self._unsaved.add(upload_id)
+        try:
+            self._save(item)
+        except _DATABASE_ERRORS as exc:
+            # The file is stored or removed already. This must not fail its job.
+            logger.warning(
+                "Could not save the end of an upload receipt id=%s reason=%s; "
+                "TGDrive will try again with the next upload",
+                upload_id,
+                type(exc).__name__,
+            )

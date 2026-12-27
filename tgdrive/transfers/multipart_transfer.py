@@ -17,6 +17,12 @@ from telethon.errors import FloodPremiumWaitError, FloodWaitError, RPCError
 
 from tgdrive.core import encryption
 from tgdrive.core.concurrency import await_owned, owned_worker
+from tgdrive.core.errors import (
+    NotDirectoryError,
+    NotFoundError,
+    TrashedItemError,
+    ValidationError,
+)
 from tgdrive.media.port import MediaQueueFull
 from tgdrive.storage.file_parts import (
     MAX_POSTER_BYTES,
@@ -28,6 +34,8 @@ from tgdrive.storage.file_parts import (
     validate_sha256,
     validate_storyboard_meta,
 )
+from tgdrive.storage.mongo import DatabaseUnavailable
+from tgdrive.storage.store import ROOT_ID
 from tgdrive.telegram.client_pool import ClientPoolNotRunning, NoClientAvailable
 from tgdrive.telegram.connection_errors import TelegramConnectionError
 from tgdrive.transfers.bandwidth import payload_timeout
@@ -51,6 +59,14 @@ from tgdrive.transfers.tasks import (
 
 # Optional previews may hold back an otherwise stored file for about this long.
 SIDECAR_RETRY_SECONDS = 60
+# A job that waited longer than this checks its folder before it sends any bytes.
+DESTINATION_RECHECK_SECONDS = 60
+_DESTINATION_ERRORS = (
+    NotFoundError,
+    NotDirectoryError,
+    TrashedItemError,
+    ValidationError,
+)
 
 
 def upload_image_paths(path):
@@ -262,6 +278,13 @@ def _validate_plan(plan: Any, size: int, checksum: Any) -> None:
 
 
 async def upload_multipart(manager, record, local_path, destination, file_name, size):
+    """Send one staged file to Telegram and add it to the catalog.
+
+    A restart never resumes a device upload, so the job is saved only where the
+    outside world changes: before each message is published, after each part of a
+    file with several parts, and when the file is finished. Everything between is
+    published to Transfers from memory and travels with the next save.
+    """
     context = record.context
     context.update(
         kind="upload",
@@ -270,14 +293,26 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
         name=file_name,
         size=size,
     )
-    await manager.registry.persist(record)
+    registry = manager.registry
+
+    def check_journal():
+        # A save that failed put the last saved state back. Work that still holds
+        # the old state must stop, and the whole job is tried again.
+        if record.context is not context:
+            raise DatabaseUnavailable("The upload journal changed; retry the transfer")
 
     async def persist():
-        if record.context is not context:
-            raise TransferError("The upload journal changed; retry the transfer")
-        await manager.registry.persist(record)
-        if record.context is not context:
-            raise TransferError("The upload journal changed; retry the transfer")
+        check_journal()
+        await registry.persist(record)
+        check_journal()
+
+    async def pause(seconds, *, sent):
+        """Wait, but let a cancellation end it while nothing was published."""
+        if sent:
+            await asyncio.sleep(seconds)
+        else:
+            with suppress(TimeoutError):
+                await asyncio.wait_for(record.cancel_event.wait(), seconds)
 
     cleanup = False
     try:
@@ -291,7 +326,8 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
             await _worker(manager._check_upload_allowed)
         else:
             await manager._verify_lineage(record)
-        destination = await manager._check_destination_or_cancel(record, destination)
+        if time.time() - record.created_at > DESTINATION_RECHECK_SECONDS:
+            await manager._check_destination_or_cancel(record, destination)
         if "multipart_plan" not in context:
             if record.cancel_event.is_set():
                 raise TransferCancelled("Transfer cancelled")
@@ -302,10 +338,13 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
             requested = configured * 1024**2 if configured else bot_limit
             maximum = bot_limit
             part_size = min(maximum, requested)
-            await manager.registry.update(
-                record.id, phase="verifying", status=TransferStatus.RUNNING
+            await registry.update(
+                record.id,
+                phase="verifying",
+                status=TransferStatus.RUNNING,
+                save=False,
             )
-            async with manager._semaphore:
+            async with manager._hash_slots:
                 checksum, parts = await _fingerprint_owned(
                     local_path,
                     size,
@@ -320,7 +359,6 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
                 kind="bot",
                 parts=parts,
             )
-            await persist()
         plan = context["multipart_plan"]
         _validate_plan(plan, size, context.get("sha256"))
         parts = plan["parts"]
@@ -430,17 +468,17 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
             await manager.pool.defer_channel(context["channel_retry_at"])
         in_flight = {}
         active_parts = set()
-        await manager.registry.update(
+        await registry.update(
             record.id,
             phase="queued",
             status=TransferStatus.QUEUED,
             current=sum(p["size"] for p in parts if p.get("confirmed")),
             total=size,
+            save=False,
         )
 
         async def report(waiting_phase=None):
-            if record.context is not context:
-                raise TransferError("The upload journal changed; retry the transfer")
+            check_journal()
             current = sum(p["size"] for p in parts if p.get("confirmed"))
             current += sum(in_flight.values())
             phase = "finalizing" if current >= size else "uploading"
@@ -460,7 +498,7 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
                     context["retry_at"] = deadline
             else:
                 context.pop("retry_at", None)
-            await manager.registry.update(
+            await registry.update(
                 record.id,
                 phase=phase,
                 status=(
@@ -470,9 +508,8 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
                 ),
                 current=min(size, current),
                 total=size,
+                save=False,
             )
-            if record.context is not context:
-                raise TransferError("The upload journal changed; retry the transfer")
 
         async def upload_part(
             part, *, sidecar=False, sidecar_path=None, sidecar_name=""
@@ -486,7 +523,9 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
                 remaining = part.get("retry_at", 0) - time.time()
                 if remaining > 0:
                     await report(waiting_phase="retry_wait")
-                    await asyncio.sleep(remaining)
+                    await pause(remaining, sent=part.get("send_started"))
+                    if record.cancel_event.is_set() and not part.get("send_started"):
+                        return
                 try:
                     async with (
                         manager.pool.lease(
@@ -498,13 +537,12 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
                             priority="preload",
                         ) as client,
                     ):
-                        await manager.registry.update(record.id, error=None)
+                        await registry.update(record.id, error=None, save=False)
                         if part.get("sender") is None:
                             part["sender"] = client.name
                             if not sidecar and part["index"] == 0:
                                 context["sender"] = client.name
                                 context["random_id"] = part["random_id"]
-                            await persist()
                         if record.cancel_event.is_set() and not part.get(
                             "send_started"
                         ):
@@ -542,6 +580,9 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
                                     raise TransferCancelled("Transfer cancelled")
                                 part["send_started"] = True
                                 context["send_started"] = True
+                                # The account, request identity and part plan must
+                                # be saved before Telegram can publish the message:
+                                # repeating them is what prevents a duplicate.
                                 await persist()
 
                             async def progress(current, total):
@@ -613,7 +654,6 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
                         part["message_id"] = message.id
                         if not sidecar and part["index"] == 0:
                             context["remote_message_id"] = message.id
-                        await persist()
                         if record.cancel_event.is_set() or context.get(
                             "cancel_requested"
                         ):
@@ -630,7 +670,10 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
                         part.pop("retry_at", None)
                         in_flight.pop(part["index"], None)
                         active_parts.discard(part["index"])
-                        await persist()
+                        if len(parts) > 1 and not sidecar:
+                            # A retry must not send the finished parts of a large
+                            # file again. One part is saved with the finished job.
+                            await persist()
                         await report()
                         return
                 except TransferCancelled:
@@ -661,7 +704,6 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
                         part.pop("retry_at", None)
                         if part["index"] == 0:
                             context.pop("sender", None)
-                        await persist()
                         capacity = await manager.pool.media_capacity(allow_users=True)
                         if capacity:
                             continue
@@ -672,13 +714,14 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
                     if record.cancel_event.is_set() and not part.get("send_started"):
                         return
                     await report(waiting_phase="waiting_for_telegram")
-                    await manager.registry.update(
+                    await registry.update(
                         record.id,
                         error="Waiting for Telegram; retrying automatically. "
                         "Open Connections and Refresh to check the account and "
                         "storage-channel access.",
+                        save=False,
                     )
-                    await asyncio.sleep(1)
+                    await pause(1, sent=part.get("send_started"))
 
         cursor = 0
 
@@ -768,7 +811,6 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
                         **(plan.get("preview_failures") or {}),
                         **failures,
                     }
-                await persist()
             if storyboard_task is not None:
                 try:
                     sb_status, sb_bytes, sb_meta = await storyboard_task
@@ -801,12 +843,10 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
                         ),
                     }
                 plan["storyboard_checked"] = True
-                await persist()
         finally:
             if storyboard_task is not None and not storyboard_task.done():
                 storyboard_task.cancel()
                 await asyncio.gather(storyboard_task, return_exceptions=True)
-        destination = await manager._check_destination_or_cancel(record, destination)
         sidecar_results: dict[str, dict[str, Any]] = {}
         failures_map: dict[str, str] = dict(plan.get("preview_failures") or {})
         retry_until: float | None = None
@@ -863,14 +903,18 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
                 plan.pop(kind, None)
                 failures_map[kind] = "upload_failed"
                 plan["preview_failures"] = failures_map
-                await persist()
                 continue
             if sidecar.get("confirmed"):
                 sidecar_results[kind] = sidecar
-        if record.cancel_event.is_set() or context.get("cancel_requested"):
+
+        async def finish_cancellation():
+            nonlocal cleanup
             await _cleanup_parts(manager, record, upload_effects(plan))
             cleanup = True
             raise TransferCancelled("Transfer cancelled")
+
+        if record.cancel_event.is_set() or context.get("cancel_requested"):
+            await finish_cancellation()
         if not all(p.get("confirmed") for p in parts):
             raise TransferError("Telegram has not confirmed every file part")
         manifest = [
@@ -906,23 +950,32 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
         }
         if failures_map:
             sidecar_fields["preview_failures"] = failures_map
-        # No await between catalog commit and its durable recovery marker.
-        await asyncio.to_thread(
-            manager.store.add_file,
-            destination,
-            file_name,
-            manifest[0]["message_id"],
-            size,
-            operation_id=record.id,
-            keep_both=True,
-            parts=manifest,
-            sha256=context["sha256"],
-            **sidecar_fields,
-        )
-        context["remote_message_id"] = manifest[0]["message_id"]
+        # The folder can move while bytes travel; its identity stays the same.
+        folder = context.get("destination_id")
+        if folder is not None:
+            destination = "/" if folder == ROOT_ID else "/" + folder
+        try:
+            # The operation row in this transaction proves that the file exists, so
+            # a restart needs no separate marker in the job.
+            await asyncio.to_thread(
+                manager.store.add_file,
+                destination,
+                file_name,
+                manifest[0]["message_id"],
+                size,
+                operation_id=record.id,
+                keep_both=True,
+                parts=manifest,
+                sha256=context["sha256"],
+                **sidecar_fields,
+            )
+        except _DESTINATION_ERRORS:
+            await manager._check_destination_or_cancel(record, destination)
+            if record.cancel_event.is_set():
+                await finish_cancellation()
+            raise
         context["metadata_committed"] = True
         context["catalog_revision"] = manager.store.revision
-        await persist()
         cache_dir = preview_cache_dir(manager.settings.resolved_cache_dir)
         for kind, sidecar_path, maximum in (
             ("thumbnail", thumbnail_path, MAX_BYTES),
@@ -946,8 +999,7 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
                         min_free_bytes=manager.settings.min_free_bytes,
                         outstanding_bytes=staging_usage(manager)[1],
                     )
-        await manager._protect_committed_upload(record, size)
-        cleanup = True
+        await manager._finish_committed_upload(record, local_path, size)
     except asyncio.CancelledError:
         # User cancellation before any message effect may safely release local bytes.
         # Startup settles interrupted uploads after their writers have stopped.
@@ -967,11 +1019,7 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
         cleanup = True
     finally:
         if cleanup:
-            await asyncio.to_thread(local_path.unlink, missing_ok=True)
-            await asyncio.to_thread(discard_upload_images, local_path)
-            uploads = getattr(manager, "uploads", None)
-            if uploads is not None:
-                await asyncio.to_thread(uploads.release, record.id)
+            await manager._release_upload(record, local_path)
 
 
 async def _cleanup_parts(manager, record, parts):
