@@ -88,7 +88,7 @@ modules from their owning package; package initializers do not load services.
 | `settings/` | Managed preferences, `ConnectionVerifier` connection management and Premium login |
 | `recovery/` | Complete database backups, staged snapshots and website archive restore |
 | `replication/` | V2-only independent channel copies, metadata-only journal and recovery activation |
-| `observability/` | Resource metrics, traffic, history and performance endpoints (including staging/disk stats) |
+| `observability/` | Resource metrics, traffic, history, performance endpoints (including staging/disk stats) and time spent in the database, locks, threads and event loop (`server_timings.py`) |
 
 Frontend canonical seams live in `website/src/`: `app/location.ts` (URL/history sync),
 `shared/usePolledResource.ts` and `shared/useFreshnessClock.ts`, `features/files/driveListing.ts`

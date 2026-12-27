@@ -24,6 +24,8 @@ from pymongo.errors import DuplicateKeyError, PyMongoError
 from pymongo.read_concern import ReadConcern
 from pymongo.write_concern import WriteConcern
 
+from tgdrive.observability.server_timings import MeasuredWriteLock
+
 
 class _IntegerDecoder(TypeDecoder):
     @property
@@ -113,7 +115,7 @@ class MongoBackend:
                 "Check MONGODB_URI and MONGODB_DATABASE."
             ) from None
         self._settings_lock = threading.RLock()
-        self._write_lock = threading.RLock()
+        self._write_lock = MeasuredWriteLock()
         self.deletion_lock = threading.Lock()
         self._writes_paused = False
         self._settings_cached = False

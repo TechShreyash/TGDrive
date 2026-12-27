@@ -25,6 +25,7 @@ from tgdrive.core.concurrency import (
 from tgdrive.core.config import Settings
 from tgdrive.media.media_reader import MediaReadCache, set_media_cache_for
 from tgdrive.observability.owner_logs import OwnerLogs
+from tgdrive.observability.server_timings import measure_round_trip, warn_about_distance
 from tgdrive.recovery.backup import RecoveryConflict
 from tgdrive.recovery.mongo_backup import MongoProtection
 from tgdrive.settings.bot_settings import get_bot_settings
@@ -211,6 +212,9 @@ class Runtime:
         self.transfers: TransferManager | None = None
         self.bot_mode: BotMode | None = None
         self.ready = False
+        self.database_round_trip: float | None = None
+        # An update of the container deletes the data directory.
+        self.temporary_data = False
         self.recovery_only = False
         self.archive_restore_restart_required = False
         self._activation_unavailable: ActivationError | None = None
@@ -275,6 +279,8 @@ class Runtime:
             self._watch_ownership()
             logger.info("Checking MongoDB transaction support and write permissions")
             await _worker(self.mongo.transaction, self.mongo.fence)
+            self.database_round_trip = await _worker(measure_round_trip, self.mongo)
+            warn_about_distance(self.database_round_trip)
 
             self.replica = ChannelReplica(self.settings, self)
             if not await self._open_catalog():

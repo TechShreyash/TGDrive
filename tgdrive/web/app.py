@@ -339,8 +339,10 @@ def create_app(
                     ),
                     name="tgdrive-performance-sampler",
                 )
+                _app.state.event_loop.start()
                 yield
             finally:
+                _app.state.event_loop.stop()
                 await close(sampler)
         finally:
             sessions.close()
@@ -792,9 +794,16 @@ def create_app(
     app.add_middleware(
         FileBandwidthMiddleware, bandwidth=getattr(app_runtime, "bandwidth", None)
     )
+    from tgdrive.observability.server_timings import (
+        EventLoopMonitor,
+        RequestTimingMiddleware,
+        RouteTimings,
+    )
     from tgdrive.observability.traffic import TrafficCounters, TrafficMiddleware
 
     app.state.traffic = TrafficCounters()
+    app.state.route_timings = RouteTimings()
+    app.state.event_loop = EventLoopMonitor()
     app.state.file_requests = FileRequests()
     from tgdrive.observability.telemetry_history import TelemetryHistory
 
@@ -808,6 +817,7 @@ def create_app(
     app.add_middleware(SameOriginMiddleware)
     app.add_middleware(ApiBodyGuardMiddleware, sessions=sessions)
     app.add_middleware(JsonCompressionMiddleware)
+    app.add_middleware(RequestTimingMiddleware, routes=app.state.route_timings)
     app.add_middleware(ServiceGateMiddleware, gate=gate)
     app.add_middleware(SecurityHeadersMiddleware, secure=settings.cookie_secure)
     return app
