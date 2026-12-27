@@ -10,7 +10,8 @@ import pytest
 
 from tests.support.mongo_fixtures import register_test_backend
 from tests.transfers.test_resumable_uploads import make
-from tgdrive.transfers.staging import staging_usage
+from tgdrive.transfers import staging
+from tgdrive.transfers.staging import remaining_staging, staging_usage
 from tgdrive.transfers.tasks import TransferStatus
 from tgdrive.transfers.uploads import UploadError
 
@@ -688,3 +689,69 @@ async def test_admitted_url_waits_cancellably_if_capacity_disappears_before_writ
         await manager.remote.close()
         await pool.stop()
         store.close()
+
+
+async def test_caches_share_one_reading_of_the_space_that_uploads_need(
+    tmp_path, monkeypatch
+):
+    uploads, manager = make(tmp_path, upload_limit=1000, staging_budget_bytes=1000)
+    manager.uploads = uploads
+    now = [100.0]
+    monkeypatch.setattr(staging.time, "monotonic", lambda: now[0])
+    measured = []
+    usage = staging.staging_usage
+
+    def counted(*args, **options):
+        measured.append(now[0])
+        return usage(*args, **options)
+
+    monkeypatch.setattr(staging, "staging_usage", counted)
+    assert [remaining_staging(manager) for _ in range(100)] == [0] * 100
+    assert len(measured) == 1
+    # An accepted upload is never missing from the next answer.
+    item = uploads.create("a", "/", 80)
+    measured.clear()
+    assert [remaining_staging(manager) for _ in range(100)] == [80] * 100
+    assert len(measured) == 1
+    # A released claim is noticed later; until then caches leave too much room.
+    await uploads.cancel(item["id"])
+    assert remaining_staging(manager) == 80
+    now[0] += staging.STAGING_READING_SECONDS
+    assert remaining_staging(manager) == 0
+
+
+async def test_uploads_and_streams_that_start_together_never_overbook_the_disk(
+    tmp_path, monkeypatch
+):
+    uploads, manager = make(
+        tmp_path, upload_limit=100, staging_budget_bytes=10_000, min_free_bytes=20
+    )
+    manager.uploads = uploads
+    monkeypatch.setattr(
+        "tgdrive.storage.capacity.shutil.disk_usage",
+        lambda path: SimpleNamespace(total=1024**5, used=0, free=20 + 3 * 80 + 79),
+    )
+    leaves_room_for = []
+
+    async def stream():
+        for _ in range(20):
+            leaves_room_for.append(
+                (remaining_staging(manager), staging_usage(manager)[1])
+            )
+            await asyncio.sleep(0)
+
+    async def upload(index):
+        await asyncio.sleep(0)
+        return uploads.create(f"{index}", "/", 80)
+
+    results = await asyncio.gather(
+        *(stream() for _ in range(20)),
+        *(upload(index) for index in range(30)),
+        return_exceptions=True,
+    )
+    accepted = [item for item in results if isinstance(item, dict)]
+    refused = [item for item in results if isinstance(item, UploadError)]
+    assert (len(accepted), len(refused)) == (3, 27)
+    assert all(error.status == 507 for error in refused)
+    assert all(shared >= exact for shared, exact in leaves_room_for)
+    assert leaves_room_for[-1] == (240, 240)
