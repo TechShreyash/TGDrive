@@ -23,6 +23,7 @@ from tgdrive.recovery.recovery_file import (
     decode_recovery_file as decode_bundle,
 )
 from tgdrive.recovery.staged_snapshot import is_missing_message
+from tgdrive.replication import replica as replica_module
 from tgdrive.replication.replica import ChannelReplica
 from tgdrive.replication.replica_state import files_in, parts_in
 from tgdrive.replication.replica_transport import ReplicaTransportError
@@ -570,6 +571,63 @@ def forget_backup_channel(replica):
     for name in ("config", "restore_point", "status", "backup_file"):
         replica.journal.set(name, None if name == "backup_file" else {})
     replica.runtime.mongo.db.replica_copies.delete_many({})
+
+
+@pytest.mark.asyncio
+async def test_copy_that_disappeared_later_is_found_and_copied_again(
+    tmp_path, monkeypatch
+):
+    """Backups trust confirmed copies, so a slow check looks at them again."""
+    _, store, remote, replica, config = setup(tmp_path, multipart=True)
+    monkeypatch.setattr(replica_module, "COPIES_PER_CHECK", 1)
+    try:
+        await replica._sync(config)
+        copies = {
+            row["message_id"]: row["_id"]
+            for row in replica.journal.copies(
+                f"{store.drive_id}:{replica.settings.storage_channel}:{BACKUP}:"
+            )
+        }
+        lost = max(copies)
+        del remote.messages[BACKUP, lost]
+        remote.calls.clear()
+        # The first backup checked one copy. The hourly check takes the next one.
+        assert not replica.status()["recopy"]
+        replica.update(checked_at=0)
+        await replica._sync(config)
+        status = replica.status()
+        assert status["recopy"] and "gone from the backup" in str(status["report"])
+        assert not [call for call in remote.calls if call[0] == "copy"]
+
+        assert replica._due()
+        await replica._sync(config)
+        assert len([call for call in remote.calls if call[0] == "copy"]) == 1
+        bundle = remote_bundle(remote, replica)
+        for node in files_in(bundle["replica_catalog"]):
+            for part in parts_in(node):
+                assert (BACKUP, part["message_id"]) in remote.messages
+        assert not replica.status()["recopy"]
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_finished_check_of_copies_rests_for_a_week(tmp_path, monkeypatch):
+    _, store, remote, replica, config = setup(tmp_path)
+    try:
+        await replica._sync(config)
+        assert [call for call in remote.calls if call[0] == "check"]
+        remote.calls.clear()
+        replica.update(checked_at=0)
+        await replica._sync(config)
+        assert not [call for call in remote.calls if call[0] == "check"]
+        saved = replica.journal.get("copy_check")
+        replica.journal.set("copy_check", saved | {"finished_at": 1.0})
+        replica.update(checked_at=0)
+        await replica._sync(config)
+        assert [call for call in remote.calls if call[0] == "check"]
+    finally:
+        await dispose(replica, store)
 
 
 @pytest.mark.asyncio

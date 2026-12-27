@@ -14,11 +14,12 @@ from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
+from itertools import batched
 
 from tgdrive.core.concurrency import journalled, owned_worker
 from tgdrive.recovery.backup import BackupError
 from tgdrive.recovery.data_volume import data_directory_warning
-from tgdrive.recovery.missing_files import FILES_KEPT
+from tgdrive.recovery.missing_files import FILES_KEPT, READ_BATCH
 from tgdrive.recovery.schedule import (
     LOOK_INTERVAL_SECONDS,
     ChangeSchedule,
@@ -31,7 +32,7 @@ from tgdrive.replication.replica_activation import (
     is_legacy_inline_candidate,
 )
 from tgdrive.replication.replica_recovery import ReplicaRecovery
-from tgdrive.replication.replica_state import ReplicaJournal
+from tgdrive.replication.replica_state import ReplicaJournal, new_send_id
 from tgdrive.replication.staged_snapshot_store import (
     CopyMapping,
     StagedSnapshotStore,
@@ -42,6 +43,9 @@ _worker = owned_worker
 _CopyMapping = CopyMapping
 
 HEALTH_CHECK_INTERVAL_SECONDS = 60 * 60
+# Older copies are looked at in small steps, all of them about once a week.
+COPIES_PER_CHECK = 2000
+COPY_CHECK_ROUND_SECONDS = 7 * 24 * 60 * 60
 MISSING_FILES_SHOWN = 20
 _WAITING_PHASES = frozenset(
     {"paused", "disabled", "error", "ready_to_activate", "restart_required"}
@@ -664,7 +668,7 @@ class ChannelReplica:
         store = getattr(self.runtime, "store", None)
         if not saved["config"].get("enabled") or store is None:
             return False
-        if saved["job"] or error or phase != "protected":
+        if saved["job"] or error or phase != "protected" or state.get("recopy"):
             return True
         checked_at = state.get("checked_at", 0)
         if not 0 <= moment - checked_at < HEALTH_CHECK_INTERVAL_SECONDS:
@@ -1106,6 +1110,8 @@ class ChannelReplica:
         return ids
 
     async def _sync(self, config, *, force_check=False, force_snapshot=False):
+        from tgdrive.replication.replica_transport import ReplicaTransportError
+
         self._check_resources()
         store = self.runtime.store
         saved = await _worker(
@@ -1133,6 +1139,7 @@ class ChannelReplica:
             and state.get("protected_revision") == store.revision
             and bool(point.get("backup_message_id"))
             and not force_snapshot
+            and not state.get("recopy")
             and not self._refresh_due(state)
         )
         if (
@@ -1218,6 +1225,11 @@ class ChannelReplica:
             )
             self._request_pacer.reset()
             await _worker(self._discard_staged, job)
+            try:
+                await self._check_saved_copies(transport, config["channel"])
+            except ReplicaTransportError as error:
+                # The restore point is confirmed. The next check continues here.
+                logger.info("Check of older copies postponed: %s", error.code)
         finally:
             if copy_mapping is not None:
                 await _worker(copy_mapping.close)
@@ -1248,6 +1260,7 @@ class ChannelReplica:
                         "current_file": "",
                         "error": None,
                         "failures": 0,
+                        "recopy": False,
                         "checked_at": time.time(),
                     },
                     "report": self._with_report(
@@ -1281,10 +1294,55 @@ class ChannelReplica:
                     code="REPLICA_PIN_CHANGED",
                     status=409,
                 )
+            await self._check_saved_copies(transport, config["channel"])
             await _worker(self.update, error=None, failures=0, checked_at=time.time())
             self._request_pacer.reset()
         finally:
             await transport.close()
+
+    async def _check_saved_copies(self, transport, channel):
+        """Look at some older copies in the backup channel, a few every hour.
+
+        A backup trusts copies that it confirmed before. One that is gone since
+        then loses its confirmation here, and the next backup copies it again.
+        """
+        drive_id = self.runtime.store.drive_id
+        prefix = f"{drive_id}:{self.settings.storage_channel}:{channel}:"
+        saved = await _worker(self.journal.get, "copy_check") or {}
+        if saved.get("prefix") != prefix:
+            saved = {}
+        if time.time() - saved.get("finished_at", 0) < COPY_CHECK_ROUND_SECONDS:
+            return
+        rows = await _worker(
+            self.journal.copies_after, prefix, saved.get("after"), COPIES_PER_CHECK
+        )
+        lost = {}
+        for group in batched(rows, READ_BATCH, strict=False):
+            if await self._stopped():
+                return
+            documents = {row["message_id"]: row["size"] for row in group}
+            unusable = await transport.unusable_documents(channel, [*documents.items()])
+            lost |= {
+                row["_id"]: new_send_id()
+                for row in group
+                if row["message_id"] in unusable
+            }
+        progress: dict[str, object] = {"prefix": prefix}
+        if len(rows) < COPIES_PER_CHECK:
+            progress["finished_at"] = time.time()
+        else:
+            progress["after"] = rows[-1]["_id"]
+        if lost:
+            # First, so that a stop in between only repeats the check.
+            await _worker(self.update, recopy=True)
+            await _worker(self.journal.renew_intents, lost)
+            await _worker(
+                self.report,
+                "warning",
+                f"{len(lost)} saved cop{'ies are' if len(lost) > 1 else 'y is'} gone "
+                "from the backup channel. The next backup copies the files again.",
+            )
+        await _worker(self.journal.set, "copy_check", progress)
 
     def _save_candidate(self, candidate, *, completed_recovery=None):
         return self._recovery.save_candidate(
