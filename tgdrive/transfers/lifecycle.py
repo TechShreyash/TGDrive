@@ -27,6 +27,7 @@ _COMMON_DEFAULT_SKIP_FALSE = frozenset(
         "archive_extracted",
         "select_files",
         "torrent_downloaded",
+        "source_stalled",
         "single_threaded",
         "bot_copy_deleted",
         "deletion_cleanup_started",
