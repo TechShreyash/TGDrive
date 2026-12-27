@@ -321,7 +321,7 @@ class UploadGuardMiddleware:
                     raise
 
 
-def _security_headers(
+def security_headers(
     *, secure: bool, embeddable: bool
 ) -> tuple[tuple[bytes, bytes], ...]:
     """Headers for every answer that does not set its own."""
@@ -364,8 +364,8 @@ class SecurityHeadersMiddleware:
 
     def __init__(self, app: ASGIApp, *, secure: bool) -> None:
         self.app = app
-        self._defaults = _security_headers(secure=secure, embeddable=False)
-        self._embed_defaults = _security_headers(secure=secure, embeddable=True)
+        self._defaults = security_headers(secure=secure, embeddable=False)
+        self._embed_defaults = security_headers(secure=secure, embeddable=True)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":

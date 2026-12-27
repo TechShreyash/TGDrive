@@ -13,7 +13,12 @@ from typing import Annotated, Any, cast
 from argon2 import PasswordHasher
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+)
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError as SettingsValidationError
 
@@ -92,6 +97,7 @@ from tgdrive.web.http_guard import (
     SameOriginMiddleware,
     SecurityHeadersMiddleware,
     UploadGuardMiddleware,
+    security_headers,
 )
 from tgdrive.web.legacy_api import build_legacy_router
 from tgdrive.web.media_streaming import queue_full_response, stream_telegram_file
@@ -543,6 +549,22 @@ def create_app(
         # SecretStr values stay hidden; avoid echoing rejected input as well.
         message = "; ".join(error["msg"] for error in exc.errors())
         return _json_error(message or "Invalid request", 422)
+
+    error_headers = {
+        name.decode(): value.decode()
+        for name, value in security_headers(
+            secure=settings.cookie_secure, embeddable=False
+        )
+    }
+
+    @app.exception_handler(Exception)
+    async def unexpected_error(_request: Request, _error: Exception) -> Response:
+        # Starlette sends this outside the middleware that adds these headers.
+        return PlainTextResponse(
+            "Internal Server Error",
+            500,
+            headers=error_headers | {"Cache-Control": "no-store"},
+        )
 
     index_page = InterfacePage(WEBSITE_DIR / "dist" / "index.html")
 
