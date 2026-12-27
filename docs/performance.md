@@ -471,9 +471,10 @@ requests; upload sending, completion and retry keep their own schedules.
 Active jobs, deletions, receipts and remote-request recovery retain fast checks
 in hidden tabs. During a known connection issue or admission pause, readiness is
 checked every 5 seconds in a visible tab. The Backups page and the rest of the
-interface share one readiness reading. Returning to the tab refreshes promptly; simultaneous focus/visibility
-events share a request. Explicit actions do not wait for the idle interval.
-Browser throttling and network latency can delay updates.
+interface share one readiness reading. Returning to the tab refreshes promptly;
+simultaneous focus/visibility events share a request. Explicit actions do not
+wait for the idle interval. Browser throttling and network latency can delay
+updates.
 
 When the server cannot be reached, the page keeps its files on screen and shows
 **Reconnecting…** after two failed checks. Checks and list refreshes then wait 3
