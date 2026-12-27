@@ -386,6 +386,10 @@ Login password resets do not change `ENCRYPTION_KEY` or affect backups.
    through Coolify. Sign in, check **Connections**, and download a known
    original. [Confirm a new backup](backup-recovery.md#how-backups-work).
 
+**Before a rollback, wait until Transfers shows no unfinished upload.** This version
+continues accepted uploads after a restart. An older one marks them as failed and
+deletes the received bytes, so you would have to upload those files again.
+
 For a rollback within a compatible database format, stop the current app and
 redeploy the recorded image digest or source revision using its own Compose
 files. Check that you can sign in, open the expected files, and download a
