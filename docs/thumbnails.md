@@ -151,3 +151,6 @@ Exact cache sizes, render deadlines, and decoder limits are in
 
 Docker includes FFmpeg and Poppler's `pdftoppm`; no host installation is needed.
 Keep the deployment image updated. Resource limits are not an OS security sandbox.
+On Linux, the renderers cannot read the server's environment or memory, which hold
+the encryption key. They run as the same user, so they can still read files that
+user can read.

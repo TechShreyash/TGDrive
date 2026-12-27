@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import ctypes
 import ipaddress
 import logging
 import os
@@ -39,7 +41,19 @@ def trusted_proxy_ips() -> str:
     return ",".join(sorted(trusted))
 
 
+def hide_process_secrets() -> None:
+    """Keep other programs of this user, such as FFmpeg, out of this process.
+
+    The environment and memory hold the encryption key and database address. The
+    setting ends at exec, so the programs TGDrive starts are not affected.
+    """
+    pr_set_dumpable = 4
+    with contextlib.suppress(OSError, AttributeError):  # Linux only.
+        ctypes.CDLL(None).prctl(pr_set_dumpable, 0, 0, 0, 0)
+
+
 def main() -> None:
+    hide_process_secrets()
     uvicorn.run(
         "tgdrive.web.app:create_app",
         factory=True,
