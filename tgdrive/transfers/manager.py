@@ -189,6 +189,8 @@ class TransferManager:
         self._archive_slots = ResizableSemaphore(sizing.archive_slots(settings))
         self._hash_slots = ResizableSemaphore(sizing.current().checksums)
         self._pending_staging: dict[str, int] = {}
+        # When remaining_staging must measure again, and what it last measured.
+        self._staging_reading: tuple[float, int] | None = None
         self._bot_receipt_locks: WeakValueDictionary[str, asyncio.Lock] = (
             WeakValueDictionary()
         )

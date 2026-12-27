@@ -167,9 +167,11 @@ export function useDriveSession({
     }, [isPublic]);
     const retrySession = useCallback(() => sessionCheck.current?.retry(), []);
 
+    // During storage recovery the server refuses every listing.
+    const canListFiles = authenticated && !config.recovery_only;
     useEffect(() => {
-        if (authenticated !== null && !isPublic) saveSessionHint(authenticated);
-    }, [authenticated, isPublic]);
+        if (canListFiles !== null && !isPublic) saveSessionHint(canListFiles);
+    }, [canListFiles, isPublic]);
 
     useEffect(() => {
         setConnectionLost(false);

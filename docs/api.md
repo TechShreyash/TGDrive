@@ -115,7 +115,7 @@ additional response fields. See [Architecture](architecture.md) and
 | `POST /api/logout` | Cookie | Revokes the session and clears the cookie | |
 | `GET /api/v1/session` | Public | `{"authenticated": bool}` plus demo permission fields | `no-store` |
 | `GET /api/v1/status` | Owner | Connections, capacity, catalog revision, latest backup, client health, `telegram_issues`, `temporary_data` | `temporary_data` is `true` when the data directory is not on a mounted volume, so an update of the container deletes it. Does not query Telegram backup history |
-| `POST /api/v1/backup` | Owner | Requests an immediate backup or retries pending publication | `409` during recovery or while independent protection is paused; `503` if it can't be confirmed |
+| `POST /api/v1/backup` | Owner | Requests an immediate backup or retries pending publication | `200` when confirmed; `202` when it still runs after 25 seconds, and `recovery` in the status shows the result; another request follows the same backup. `409` during recovery or while independent protection is paused; `503` if it can't be confirmed |
 | `GET /health/live` | Public | `200` when HTTP answers | Used by the Docker health check, so an outage of Telegram or MongoDB does not hide the app |
 | `GET /health/ready` | Public | `200` when MongoDB, drive admission and Telegram are ready | `503` when unavailable or recovery is required. Use this one for monitoring |
 | `GET /healthz` | Public | `200` when the server can show its pages. It does not check MongoDB or Telegram, so an outage never hides the pages that explain it | `status` is `starting` while the drive opens and `recovery` while it needs recovery. While it is `starting`, API routes and `/file` answer `503` with code `STARTING` and `Retry-After` |
@@ -135,12 +135,12 @@ verification are in [architecture](architecture.md#independent-backup-pacing-and
 
 | Method and route | Purpose | Notes and errors |
 | --- | --- | --- |
-| `GET /api/v1/replica` | Configuration, phase, revisions, progress, retry guidance and any recovery candidate | In recovery mode, the backup_discovery_unconfirmed flag means the startup channel check could establish neither a clean setup nor a recovery candidate. See error.detail for the reason. Never returns tokens or the key |
+| `GET /api/v1/replica` | Configuration, phase, revisions, progress, retry guidance and any recovery candidate | In recovery mode, the backup_discovery_unconfirmed flag means the startup channel check could establish neither a clean setup nor a recovery candidate. See error.detail for the reason. `missing_files` lists files whose Telegram messages are gone, `uncopied_files` those the newest restore point has no copy of: `count` is exact, `files` has the first 20 (`id`, `name`, `reason`). `restore_test` is the weekly test of the pinned backup. `data_directory_warning` is set when an update would delete `DATA_DIR`. Never returns tokens or the key |
 | `POST /api/v1/replica/configure` | `channel_id`, `bot_token`, `independent_accounts: true`: set up a backup channel | Needs a separate private channel and bot |
 | `POST /api/v1/replica/action` | `action`: `sync`, `pause`, `resume`, `retry` or `disable` | |
 | `GET /api/v1/replica/file` | Download a locally retained confirmed or unverified `tgdrive-backup.tgdb` | `404` if no local archive is eligible or it disappears before opening; `409` for symlinks, unsafe permissions/file types, other unsafe opens or selected-file hash mismatch; denied in demo mode |
-| `GET /api/v1/replica/report` | Secret-free status report | May still contain private names and IDs |
-| `POST /api/v1/replica/import` | Raw `application/octet-stream` recovery bytes; optional `X-TGDrive-Source-Channel`, `X-TGDrive-Bot-Token` | Returns a candidate; does not activate. `413` above 2000 MiB encrypted; `415` wrong content type; `422 RECOVERY_FILE_INVALID` for malformed metadata; `507` HTTP staging failure. Resource, recognized legacy and authentication failures use structured `409` codes. Disabled in demo mode |
+| `GET /api/v1/replica/report` | Secret-free status report with up to 1,000 names of missing files | May still contain private names and IDs |
+| `POST /api/v1/replica/import` | Raw `application/octet-stream` recovery bytes; optional `X-TGDrive-Source-Channel`, `X-TGDrive-Bot-Token`, and `X-TGDrive-Recovery-Key` (64 hex characters) for a backup from 2.0, 2.1 or 2.2 | Returns a candidate; does not activate. `413` above 2000 MiB encrypted; `415` wrong content type; `422 RECOVERY_FILE_INVALID` for malformed metadata; `507` HTTP staging failure. Resource, recognized legacy and authentication failures use structured `409` codes. Disabled in demo mode |
 | `POST /api/v1/replica/restore` | Restore the backup found in the storage channel at startup | Restart when asked. Disabled in demo mode |
 | `POST /api/v1/replica/recover` | Three steps: `source_channel` + `bot_token` to inspect; `target_channel` + `target_bot_token` + `confirm_channel` (optional `catalog_only`) to copy; `activate: true` + `confirm_channel` to switch | Wrong confirmation or an incomplete candidate can't activate |
 | `POST /api/v1/start-new` | `confirm: "START NEW"` and `password`; in-place reset is unavailable | A valid request returns `409 START_NEW_UNAVAILABLE` without erasing the drive; `403` wrong password or demo mode; `422` invalid confirmation. [Fresh-drive procedure](backup-recovery.md#start-a-new-drive) |
@@ -151,6 +151,17 @@ Telegram confirmation. `recovery.independent_backup` reports `enabled`, `phase`,
 when disabled, its evidence fields are null. Current confirmation requires a
 protected phase, valid confirmation date, no error and a protected revision at
 least as new as the metadata revision. Pending/error states remain significant.
+
+`recovery.summary` answers what could be restored if MongoDB were lost now. It
+covers both kinds of backup:
+
+| Field | Meaning |
+| --- | --- |
+| `restore_point_at`, `restore_point_revision` | The newest confirmed backup in Telegram, or `null` and `0` |
+| `unprotected_changes` | Catalog changes since then |
+| `late` | Changes have waited for more than twice the backup interval |
+| `restore_test` | The last weekly test: `checked_at`, `ok`, `revision`, `files`, `error` |
+| `error`, `needs_attention` | The current problem, and whether the owner should look |
 
 The status endpoint's `backup` list is latest-first and may be empty.
 With independent protection enabled, retained main-channel history is separate
@@ -232,6 +243,11 @@ Folders sort first. File rows include `part_count` but never message IDs or
 checksums. A file with a stored thumbnail also has `thumbnail_version`, an opaque
 value that changes with it.
 
+In the folder, search, Recent and Starred listings for the owner, an item that an
+active link covers has `shared: {"by", "expires_at"}`. `by` is `link` when the item
+has its own link and `folder` when only a folder above it has one. `expires_at` is
+when the last of these links ends, or `null` for never. Other items have no `shared`.
+
 Search ranks up to 1,000 visible matches. If more names match, `capped` is true and
 names that start with the query are always among the ranked ones. Items in Trash or
 inside a trashed folder do not count towards this limit.
@@ -288,7 +304,7 @@ All routes are **Owner**. Field meanings and limits are in
 | --- | --- | --- |
 | `GET /api/v1/settings/performance` | Owner preferences, revision, defaults, `auto_resource_limits` and `auto_free_space_reserve`; excludes managed live resource values | Live managed values are under `/api/v1/performance` → `tuning` |
 | `PATCH /api/v1/settings/performance` | `timezone`, `auto_preload`, `max_concurrent_transfers` (`1–64`, or `null` for automatic), `upload_split_mib`, `cache_ttl_seconds` and nullable `cache_disk_limit_bytes`, `cache_memory_limit_bytes`, `staging_limit_bytes`, `stream_memory_limit_bytes`, `protected_free_bytes`, `upload_limit_bytes_per_second`, `download_limit_bytes_per_second` ([bounds](reference.md#performance-and-cache-settings)) | Optional revision in `If-Match`; stale edits return `409`. Managed keys (including `max_file_size`, `staging_budget_bytes`, `min_free_bytes`) and unknown fields return `422` |
-| `GET /api/v1/performance` | Live accounts, queues, `traffic`, `server`, `drive`/`database` readings, `management_stats`, `tuning`, `diagnosis` and [`timings`](performance.md#find-out-what-is-slow) | Optional `include` returns only the named sections (`bandwidth`, `cache`, `database`, `diagnosis`, `drive`, `management_stats`, `server`, `telegram`, `timings`, `traffic`, `tuning`; comma-separated, `422` for others). Optional `history_since` (Unix seconds) returns only newer live samples. `database` is up to a minute old. Live samples reset on restart; includes staging reservation and disk capacity statistics (`management_stats`); recorded history/totals use the history route. `tuning` also holds the measured `server`, the chosen `sizes`, memory for `helpers` and `torrents`, and `limited_by`: what holds work back now (`cpu`, `memory`, `helpers`, `stream_memory`, `telegram`, `transfers`, `speed_limit`) |
+| `GET /api/v1/performance` | Live accounts, queues, `traffic`, `server`, `drive`/`database` readings, `management_stats`, `tuning`, `diagnosis` and [`timings`](performance.md#find-out-what-is-slow) | Optional `include` returns only the named sections (`bandwidth`, `cache`, `database`, `diagnosis`, `drive`, `management_stats`, `server`, `telegram`, `timings`, `traffic`, `tuning`; comma-separated, `422` for others). `cache_usage` is `cache` without its list of files. Optional `history_since` (Unix seconds) returns only newer live samples. `database` is up to a minute old. Live samples reset on restart; includes staging reservation and disk capacity statistics (`management_stats`); recorded history/totals use the history route. `tuning` also holds the measured `server`, the chosen `sizes`, memory for `helpers` and `torrents`, and `limited_by`: what holds work back now (`cpu`, `memory`, `helpers`, `stream_memory`, `telegram`, `transfers`, `speed_limit`) |
 | `GET /api/v1/performance/history` | `start`, `end` (Unix seconds, within 31 days): up to 360 bins plus lifetime `totals` | `422` bad range; `503` storage unavailable. Don't add the totals together |
 | `GET /api/v1/preloads` | Cached files, coverage as `[start, end)` intervals and jobs | |
 | `POST /api/v1/preloads` | `{"path"}`: preload a file | Rejected if it can't fit RAM or disk cache |
@@ -357,12 +373,24 @@ and reconciliation are in [the transfer pipeline](architecture.md#from-a-browser
 
 | Method and route | Purpose | Notes and errors |
 | --- | --- | --- |
-| `POST /api/v1/uploads` | `name`, `parent_id`, `total_size`, optional `folder_upload`: create a receipt | `201`; `413` too large; `429 TRANSFER_LIMIT_REACHED` too many unfinished transfers; `507` no staging space |
+| `POST /api/v1/uploads` | `name`, `parent_id`, `total_size`, optional `folder_upload`, `client_request_id` and `replaces_upload_id`: create a receipt | `201`; `409 UPLOAD_REQUEST_CONFLICT`; `413` too large; `429 TRANSFER_LIMIT_REACHED` too many unfinished transfers; `507` no staging space |
 | `GET /api/v1/uploads/{upload_id}` | Current receipt with chunk checksums | `410` for an expired or interrupted receipt |
 | `HEAD /api/v1/uploads/{upload_id}` | `Upload-Offset`, `Upload-Length` headers | An interrupted receipt returns `410` with `Upload-Error: UPLOAD_INTERRUPTED` |
 | `PATCH /api/v1/uploads/{upload_id}` | Raw `application/octet-stream` chunk with `Upload-Offset` | `204`; `409 UPLOAD_OFFSET_CHANGED`; `413` chunk above 8 MiB; `415` wrong content type; `422` invalid offset/chunk; empty `499` on a disconnected chunk body |
 | `POST /api/v1/uploads/{upload_id}/complete` | Hand the file to a server job | `202 {id, job}`; repeats return the same job. `409` if the folder is unavailable; `429 TRANSFER_LIMIT_REACHED` keeps the received bytes |
 | `POST /api/v1/uploads/{upload_id}/cancel` | Cancel the receipt | |
+
+When a creation gets no reply, send it again with the same `client_request_id`
+(16–128 letters, digits, `-` or `_`). TGDrive then returns the receipt that the
+first request opened, with its current offset. This works for the same sign-in, as
+long as TGDrive remembers the receipt. A cancelled, expired or interrupted receipt is
+replaced by a new one. The same ID with another name, size or destination returns
+`409 UPLOAD_REQUEST_CONFLICT`.
+
+`replaces_upload_id` names the upload of the same file that a restart ended. Once the
+new upload has all its bytes and is a job, the failed job becomes `cancelled` with
+the phase `replaced` and the new ID in `replaced_by`. In a folder upload the old job
+is hidden instead. A failed job with another name, size or destination does not change.
 
 For a prepared folder upload, use the preparation's `client_request_id` as
 `folder_upload.id` and its root and child paths for `folder_upload.root_path`
@@ -464,9 +492,17 @@ All routes are **Owner**.
 | `GET /api/v1/jobs` | All retained jobs, including finished ones and `history_cleared` markers | Optional `since`; see below |
 | `GET /api/v1/jobs/{job_id}` | One job | `404` |
 | `POST /api/v1/jobs/{job_id}/cancel` | Cancel | May stay `cancelling` while Telegram work settles |
+| `POST /api/v1/jobs/cancel` | `{"ids": [...]}`: cancel up to 1,000 jobs, or receipts without a job | One result per ID; see below. `422` for an empty or longer list |
 | `POST /api/v1/jobs/{job_id}/retry` | Retry with the same operation identity | `409` for invalid transitions, and for jobs that a restart ended with `interrupted_upload_recovery: "start_again"` |
 | `POST /api/v1/jobs/{job_id}/review-bot-intake` | Owner confirms review of an uncertain temporary copy | Offered as `bot_intake_review_required` on the job. Jobs awaiting cleanup expose `bot_intake_cleanup_pending`. A saved import keeps its completed status and phase. Repeating confirmation is safe. `409` if the copy is known or dispatch is still active |
 | `POST /api/v1/jobs/{job_id}/torrent-files` | `{"files": [indexes]}`: choose torrent files | `422` for empty, duplicate or out-of-range indexes |
+
+`POST /api/v1/jobs/cancel` returns `200` with `{results}`. An accepted item is
+`{id, status: 200, job}`, where `job` is `null` for a receipt that had no job. A refused
+item is `{id, status, code, error}` with the HTTP status that its own request would have,
+such as `404 TRANSFER_NOT_FOUND`, `409 BACKUP_PENDING` or `503 DATABASE_UNAVAILABLE`.
+`503 CANCELLATION_PENDING` means that the item is still busy; send it again. One refused
+item does not stop the others.
 
 `GET /api/v1/jobs` returns `{jobs, revision, removed, complete}`. Pass `revision` back
 as `since` to get only the jobs that are unfinished or changed after it. Then

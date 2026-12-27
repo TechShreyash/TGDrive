@@ -381,6 +381,67 @@ def test_new_job_reads_history_once_and_only_an_old_row_needs_a_transaction():
     assert backend.db.runtime.find_one({"_id": HISTORY_INDEX})["total_tasks"] == 1
 
 
+def interrupted_row(identity, folder=None):
+    row = finished_row(identity, folder=folder)
+    row["status"] = "error"
+    row["summary"] |= {
+        "status": "error",
+        "phase": "interrupted",
+        "kind": "upload",
+        "name": "one.bin",
+        "total": 3,
+        "destination": "/old-parent/target",
+        "error": "Start again",
+        "interrupted_upload_recovery": "start_again",
+    }
+    return row
+
+
+def test_an_archived_interrupted_upload_is_marked_when_it_is_sent_again():
+    backend = FakeMongoBackend()
+    index = TaskHistoryIndex(backend, backend.db.jobs)
+    backend.db.runtime.insert_one(
+        {"_id": HISTORY_INDEX, "generation": "g", "ready": True, "total_tasks": 0}
+    )
+    rows = [
+        interrupted_row("single"),
+        interrupted_row("member", folder="Photos"),
+        finished_row("done", folder="Photos"),
+    ]
+    for row in rows:
+        backend.db.jobs.insert_one({"_id": row["_id"], "data": {}})
+    index.archive(rows)
+
+    def job(**changes):
+        return rows[0]["summary"] | {"id": "new", "status": "queued"} | changes
+
+    def page(status):
+        found = cast(Any, index.numbered([], HistoryQuery(status=status)))
+        return found["total_tasks"], [row["id"] for row in found["jobs"]]
+
+    for other in (job(name="two.bin"), job(total=4), job(destination="/other")):
+        assert not index.mark_replaced("single", other)
+    assert not index.mark_replaced("member", job())  # Not part of this folder.
+    assert not index.mark_replaced("done", job())
+    assert not index.mark_replaced("missing", job())
+    assert page("error")[0] == 2
+
+    # The folder that receives the file can have moved in the meantime.
+    assert index.mark_replaced("single", job(destination="/new-parent/target"))
+    summary = backend.db.jobs.find_one({"_id": "single"})["summary"]
+    assert (summary["status"], summary["phase"]) == ("cancelled", "replaced")
+    assert summary["replaced_by"] == "new"
+    assert "interrupted_upload_recovery" not in summary
+    assert page("cancelled") == (1, ["single"])
+
+    folder = rows[1]["summary"]["folder_upload"]
+    assert index.mark_replaced("member", job(folder_upload=folder))
+    assert page("error") == (0, [])
+    assert page("completed") == (1, ["done"])
+    assert page("all")[0] == 2
+    assert not index.mark_replaced("single", job())
+
+
 def test_finished_history_uses_the_saved_total():
     backend = FakeMongoBackend()
     index = TaskHistoryIndex(backend, backend.db.jobs)

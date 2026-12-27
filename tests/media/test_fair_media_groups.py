@@ -127,6 +127,52 @@ async def test_scratch_round_robin_limits_many_connections_to_one_group_turn():
             scratch.release()
 
 
+async def test_a_freed_block_wakes_only_the_viewer_whose_turn_it_is(monkeypatch):
+    scratch = _ScratchBudget(2 * BLOCK)
+    assert scratch.try_acquire() and scratch.try_acquire()
+    wakes = []
+    first = scratch._first
+
+    def counted():
+        wakes.append(scratch.waiters)
+        return first()
+
+    monkeypatch.setattr(scratch, "_first", counted)
+    viewers = [
+        asyncio.create_task(grouped(str(index), scratch.acquire)) for index in range(50)
+    ]
+    try:
+        await wait_until(lambda: scratch.waiters == 50)
+        for served in range(1, 51):
+            wakes.clear()
+            scratch.release()
+            await wait_until(lambda served=served: scratch.waiters == 50 - served)
+            for _ in range(5):
+                await asyncio.sleep(0)
+            assert len(wakes) <= 4
+        await asyncio.gather(*viewers)
+        assert scratch.used == 2
+    finally:
+        for task in viewers:
+            task.cancel()
+        await asyncio.gather(*viewers, return_exceptions=True)
+
+
+async def test_space_freed_for_a_viewer_who_left_goes_to_the_next_one():
+    scratch = _ScratchBudget(2 * BLOCK)
+    assert scratch.try_acquire() and scratch.try_acquire()
+    gone = asyncio.create_task(grouped("a", scratch.acquire))
+    await wait_until(lambda: scratch.waiters == 1)
+    following = asyncio.create_task(grouped("b", scratch.acquire))
+    await wait_until(lambda: scratch.waiters == 2)
+    scratch.release()  # Wakes the first viewer, who leaves in the same moment.
+    gone.cancel()
+    async with asyncio.timeout(2):
+        await following
+    assert gone.cancelled()
+    assert scratch.used == 2 and not scratch._heads
+
+
 @pytest.mark.asyncio
 async def test_cached_byte_quanta_rotate_groups_and_preserve_live_cancel_accounting():
     now = [0.0]

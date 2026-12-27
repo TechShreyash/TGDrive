@@ -398,9 +398,8 @@ representative original.
 To return to v2.2 after the schema upgrade, stop v2.3 and restore the pre-upgrade
 archive with its original recovery key in a separate empty database using
 [tagged v2.2.0](https://github.com/TechShreyash/TGDrive/blob/v2.2.0/docs/backup-recovery.md).
-Keep the upgraded database available for inspection. Use the
-[legacy recovery route](backup-recovery.md#upgrade-or-restore-an-older-drive)
-for the detailed sequence.
+Keep the upgraded database available for inspection. v2.2 cannot open a backup
+made by v2.3.
 
 ### Upgrade from 2.2 or earlier
 
@@ -435,7 +434,7 @@ after a partial migration or remove the recorded copy name to bypass the error.
 
 Use the [rollback procedure](#upgrade-and-rollback) to run v2.2 again after
 upgrading. To recover from an archive instead of migrating a surviving
-database, [match the archive to its restore version](backup-recovery.md#upgrade-or-restore-an-older-drive).
+database, [open it with its original key](backup-recovery.md#upgrade-or-restore-an-older-drive).
 
 ## Troubleshooting
 

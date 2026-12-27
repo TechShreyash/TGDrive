@@ -8,6 +8,7 @@ import logging
 import secrets
 import threading
 from collections import Counter
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from itertools import batched
 from typing import Any
@@ -32,7 +33,12 @@ from tgdrive.storage.catalog_common import (
 )
 from tgdrive.storage.catalog_session import CatalogSession, Statement
 from tgdrive.storage.portable_catalog import validate_share_password_hash
-from tgdrive.storage.store import _SHARE_UNSET, _share_label, _validate_timestamp
+from tgdrive.storage.store import (
+    _SHARE_UNSET,
+    ROOT_ID,
+    _share_label,
+    _validate_timestamp,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +48,8 @@ SHARE_OPEN_RETRY_WINDOW = timedelta(days=1)
 SHARE_OPEN_SAVE_SECONDS = 10
 # Opens beyond this between two saves are not counted.
 MAX_UNSAVED_OPENS = 1000
+# With more links than this, each listing looks up only its own items.
+MAX_REMEMBERED_LINKS = 10_000
 
 
 class ShareDenied(PermissionError):
@@ -239,6 +247,54 @@ class CatalogShareDomain:
                     {"expires_at": 1},
                 )
             )
+
+    def mark_shared(self, items: Iterable[dict[str, Any]]) -> None:
+        """Add ``shared`` to every listed item that an active link covers."""
+        covering = [
+            (item, [item["id"], ROOT_ID, *filter(None, item["path"].split("/"))])
+            for item in items
+        ]
+        links = self._links({identity for _, ids in covering for identity in ids})
+        now = _store_mod._utc_now()
+        for item, identities in covering:
+            ends = {
+                identity: links[identity]
+                for identity in identities
+                if identity in links and ((end := links[identity]) is None or end > now)
+            }
+            if ends:
+                known = [end for end in ends.values() if end is not None]
+                item["shared"] = {
+                    "by": "link" if item["id"] in ends else "folder",
+                    "expires_at": max(known) if len(known) == len(ends) else None,
+                }
+
+    def _links(self, identities: set[str]) -> dict[str, str | None]:
+        """When the last link of each item ends; None is never. Has expired ones."""
+        if not identities:
+            return {}
+        with self._session.transaction():
+            version = self._session.version()
+            cache = self._session.cache()
+            if cache is not None and (known := cache.links()) is not None:
+                return known
+            whole = (
+                cache is not None
+                and self._session.db.shares.estimated_document_count()
+                <= MAX_REMEMBERED_LINKS
+            )
+            links: dict[str, str | None] = {}
+            for row in self._session.find(
+                "shares",
+                {} if whole else {"node_id": {"$in": sorted(identities)}},
+                {"node_id": 1, "expires_at": 1},
+            ):
+                node, end = row["node_id"], row["expires_at"]
+                earlier = links.get(node, "")
+                links[node] = None if None in (end, earlier) else max(end, earlier)
+            if whole and cache is not None:
+                cache.remember(version, links=links)
+            return links
 
     def list_shares_page(
         self,
@@ -488,6 +544,7 @@ class CatalogShareDomain:
                         for share, count in counts.items()
                     ),
                 ],
+                listed=False,
             )
 
         try:

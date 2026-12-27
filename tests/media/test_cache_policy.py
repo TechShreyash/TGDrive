@@ -211,6 +211,7 @@ async def test_inventory_survives_restart_and_tracks_demand_bytes(tmp_path):
         assert row["id"] == file_id and row["name"] == "friend.mp4"
         assert row["disk_ranges"] == row["ready_ranges"] == [[0, 3]]
         assert row["complete"] and row["ready_bytes"] == 3
+        assert state["file_counts"] == {"ready": 1, "partial": 0}
         assert (tmp_path / "inventory.json").stat().st_mode & 0o777 == 0o600
     finally:
         await restarted.close()

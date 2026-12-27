@@ -506,6 +506,17 @@ async def test_failed_backup_shows_its_real_reason(drive, monkeypatch, error, sh
     assert shown in detail and "private" not in detail
 
 
+async def test_shutdown_ends_a_backup_that_outlived_its_request(drive):
+    waiting = asyncio.Event()
+
+    async def requested():
+        await waiting.wait()
+
+    drive.service.running = task = asyncio.create_task(requested())
+    await drive.service.stop(drive.store)
+    assert task.cancelled() and drive.service.running is None
+
+
 async def test_list_of_local_files_is_read_from_the_database_once(drive):
     service, store = drive.service, drive.store
     assert await service.snapshot_now(store)

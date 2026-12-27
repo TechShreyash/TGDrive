@@ -733,7 +733,6 @@ class ReplicaRecovery:
             },
         )
         replica.start()
-        replica._wake.set()
         return await worker(replica.status)
 
     async def recover_copy(self, recovery) -> None:

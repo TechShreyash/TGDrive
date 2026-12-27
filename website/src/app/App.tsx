@@ -1096,7 +1096,7 @@ export default function App() {
                             listing={listingViewModel}
                             header={pageHeading}
                             auth={location.auth}
-                            shareRefreshKey={String(metadataRefresh)}
+                            refreshKey={String(metadataRefresh)}
                             progressMode={isPublic ? "share" : progressMode}
                             thumbnailsPaused={dialog?.type === "preview"}
                             refreshing={listingRefreshAction.refreshing}
@@ -1343,7 +1343,7 @@ export default function App() {
                             }
                             onClose={closeDialog}
                             onChanged={() => onDialogChanged(dialog)}
-                            onShared={invalidateMetadata}
+                            onShared={reload}
                             onFolderCreated={reloadAfterChange}
                             onMoveComplete={
                                 view === "starred"

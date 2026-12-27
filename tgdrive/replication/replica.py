@@ -498,13 +498,14 @@ class ChannelReplica:
                 + "Initial synchronization scheduled.",
             )
             self.start()
-            self._wake.set()
         finally:
             await transport.close()
             await _worker(self._discard_staged, previous)
         return await _worker(self.status)
 
     def start(self):
+        """Run the backup loop, or make it look for work right away."""
+        self._wake.set()
         if self._task is None or self._task.done():
             self._task = asyncio.create_task(
                 self._loop(), name="independent-channel-backup"
@@ -577,7 +578,6 @@ class ChannelReplica:
 
             await _worker(resume_state)
             self.start()
-            self._wake.set()
         else:
             raise SettingsProblem("Unknown backup action")
         return await _worker(self.status)
@@ -1310,7 +1310,9 @@ class ChannelReplica:
         prefix = f"{drive_id}:{self.settings.storage_channel}:{channel}:"
         saved = await _worker(self.journal.get, "copy_check") or {}
         if saved.get("prefix") != prefix:
-            saved = {}
+            # The copies are new here and were confirmed one by one just now.
+            saved = {"prefix": prefix, "finished_at": time.time()}
+            await _worker(self.journal.set, "copy_check", saved)
         if time.time() - saved.get("finished_at", 0) < COPY_CHECK_ROUND_SECONDS:
             return
         rows = await _worker(

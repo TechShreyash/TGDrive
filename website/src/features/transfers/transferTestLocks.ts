@@ -67,6 +67,8 @@ export function createTestTransferApi(
         clearTransferHistory:
             overrides.clearTransferHistory ?? (async () => ({ cleared: 0 })),
         cancelJob: overrides.cancelJob ?? unexpected("cancelJob"),
+        cancelTransfers:
+            overrides.cancelTransfers ?? unexpected("cancelTransfers"),
         retryJob: overrides.retryJob ?? unexpected("retryJob"),
         reviewBotIntake:
             overrides.reviewBotIntake ?? unexpected("reviewBotIntake"),

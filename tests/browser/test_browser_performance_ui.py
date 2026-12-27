@@ -642,7 +642,7 @@ def test_performance_views_keep_layout_and_measured_activity(
             cpu_scope="cgroup",
             memory_bytes=(128 + index) * 1024**2,
         )
-    page.route("**/api/v1/performance", lambda route: route.fulfill(json=snapshot))
+    page.route("**/api/v1/performance*", lambda route: route.fulfill(json=snapshot))
     page.goto(server.url + "/?view=performance")
     overview = page.get_by_role("tabpanel", name="Overview", exact=True)
     expect(page.get_by_role("tab", name="Overview", exact=True)).to_have_attribute(
@@ -897,7 +897,7 @@ def test_showcase_tuning_reports_effective_values_and_retains_stale_reading(
             payload["tuning"] = None
         route.fulfill(json=payload)
 
-    page.route("**/api/v1/performance", report)
+    page.route("**/api/v1/performance*", report)
     page.clock.fast_forward(6000)
     expect(tuning).to_contain_text("Last applied values")
     expect(tuning).to_contain_text("6 GiB")
@@ -929,7 +929,7 @@ def test_performance_missing_and_stale_samples_never_become_zero(
         snapshot["server"]["network"].update(
             sent_bytes_per_second=0, received_bytes_per_second=0
         )
-    page.route("**/api/v1/performance", lambda route: route.fulfill(json=snapshot))
+    page.route("**/api/v1/performance*", lambda route: route.fulfill(json=snapshot))
     page.goto(server.url + "/?view=performance")
     expected = (
         ["0 Mbps", "0 Mbps"] if state == "zero" else ["Unavailable", "Unavailable"]
@@ -966,7 +966,7 @@ def test_performance_failed_poll_preserves_context_and_recovers(server, desktop)
             route.fulfill(json=snapshot)
 
     page.clock.install()
-    page.route("**/api/v1/performance", respond)
+    page.route("**/api/v1/performance*", respond)
     page.goto(server.url + "/?view=performance")
     expect(page.locator(".network-readings dd")).to_have_text(["16 Mbps", "8 Mbps"])
     fail = True
@@ -1012,11 +1012,11 @@ def test_performance_history_loads_without_a_live_snapshot(server, desktop):
     login(page, server.url)
     recorded = recorded_history(measured_snapshot(page, server))
     pending = []
-    page.route("**/api/v1/performance", lambda route: pending.append(route))
+    page.route("**/api/v1/performance*", lambda route: pending.append(route))
     page.route(
         "**/api/v1/performance/history?*", lambda route: route.fulfill(json=recorded)
     )
-    with page.expect_request("**/api/v1/performance"):
+    with page.expect_request("**/api/v1/performance*"):
         page.goto(server.url + "/?view=performance")
 
     try:
@@ -1068,7 +1068,7 @@ def test_performance_staging_reads_from_performance_without_settings_polling(
         "**/api/v1/settings",
         lambda route: (settings_calls.append(route.request.url), route.continue_()),
     )
-    page.route("**/api/v1/performance", performance)
+    page.route("**/api/v1/performance*", performance)
     page.goto(server.url + "/?view=performance")
     expect(page.locator("#performance").get_by_role("alert").first).to_contain_text(
         "Snapshot unavailable"
@@ -1084,7 +1084,7 @@ def test_performance_staging_reads_from_performance_without_settings_polling(
     assert not settings_calls
 
     fail_initial = False
-    with page.expect_response(lambda r: r.url.endswith("/api/v1/performance")):
+    with page.expect_response(lambda r: "/api/v1/performance?" in r.url):
         page.clock.fast_forward(5_100)
     expect(reservations).to_contain_text("2 GiB / 8 GiB")
     expect(headroom).to_contain_text("25 GiB")
@@ -1092,7 +1092,7 @@ def test_performance_staging_reads_from_performance_without_settings_polling(
 
     try:
         refreshing = True
-        with page.expect_request("**/api/v1/performance"):
+        with page.expect_request("**/api/v1/performance*"):
             page.clock.fast_forward(5_100)
         expect(reservations).to_contain_text("2 GiB / 8 GiB")
         page.clock.fast_forward(10_100)
@@ -1128,7 +1128,7 @@ def test_performance_live_readings_expire_independently_of_chart_history(
     page.route(
         "**/api/v1/performance/history?*", lambda route: route.fulfill(json=recorded)
     )
-    page.route("**/api/v1/performance", performance)
+    page.route("**/api/v1/performance*", performance)
     page.goto(server.url + "/?view=performance")
     library = page.get_by_role("region", name="TGDrive library")
     rates = page.locator(".network-readings dd")
@@ -1145,7 +1145,7 @@ def test_performance_live_readings_expire_independently_of_chart_history(
 
     try:
         polling = True
-        with page.expect_request("**/api/v1/performance"):
+        with page.expect_request("**/api/v1/performance*"):
             page.clock.fast_forward(5_100)
         expect(library).to_contain_text("Library figures unavailable")
         expect(rates).to_have_text(["16 Mbps", "8 Mbps"])
@@ -1197,7 +1197,7 @@ def test_performance_poll_waits_for_the_pending_snapshot(server, desktop):
             route.fulfill(json=snapshot)
 
     page.clock.install()
-    page.route("**/api/v1/performance", respond)
+    page.route("**/api/v1/performance*", respond)
     page.goto(server.url + "/?view=performance")
     expect(page.locator(".network-readings dd").first).to_have_text("16 Mbps")
     network = page.locator(".performance-network-chart")
@@ -1209,9 +1209,7 @@ def test_performance_poll_waits_for_the_pending_snapshot(server, desktop):
     workspace = page.locator(".workspace")
     scroll_top = workspace.evaluate("node => node.scrollTop")
     selected_range = page.get_by_label("Time range", exact=True).input_value()
-    with page.expect_request(
-        lambda request: request.url.endswith("/api/v1/performance")
-    ):
+    with page.expect_request(lambda request: "/api/v1/performance?" in request.url):
         page.clock.fast_forward(5100)
     page.clock.fast_forward(10_000)
     assert calls == 2 and len(held) == 1
@@ -1392,7 +1390,7 @@ def test_intentional_speed_wait_is_separate_from_network_failure(server, desktop
         "scope": "managed_file_payload",
     }
     snapshot["diagnosis"]["constraints"] = []
-    page.route("**/api/v1/performance", lambda route: route.fulfill(json=snapshot))
+    page.route("**/api/v1/performance*", lambda route: route.fulfill(json=snapshot))
     page.goto(server.url + "/?view=performance")
     waiting = page.get_by_role("region", name="Current waits", exact=True)
     expect(waiting).to_contain_text("Server uploads waiting at <0.01 Mbps")
@@ -1411,7 +1409,7 @@ def test_overview_shows_stream_waits_but_omits_idle_cooldowns(server, desktop):
     snapshot["telegram"]["queued"] = 0
     snapshot["telegram"]["accounts"][0]["cooldown_seconds"] = 3
     snapshot["diagnosis"]["constraints"] = []
-    page.route("**/api/v1/performance", lambda route: route.fulfill(json=snapshot))
+    page.route("**/api/v1/performance*", lambda route: route.fulfill(json=snapshot))
     page.goto(server.url + "/?view=performance")
     waiting = page.get_by_role("region", name="Current waits", exact=True)
     expect(waiting).to_contain_text("No service waits observed.")
@@ -1441,7 +1439,7 @@ def test_resource_long_unknown_value_is_contained_at_320(server, desktop):
     snapshot["resource_summary"]["storage"]["data"]["backing"].update(
         configured=False, available=False
     )
-    page.route("**/api/v1/performance", lambda route: route.fulfill(json=snapshot))
+    page.route("**/api/v1/performance*", lambda route: route.fulfill(json=snapshot))
     page.goto(server.url + "/?view=performance")
     page.get_by_role("tab", name="Server resources", exact=True).click()
     value = page.get_by_text("Not configured", exact=True)
@@ -1492,7 +1490,7 @@ def test_isolated_network_samples_are_visible_without_bridging_gaps(
             "network_interface": "eth0",
         },
     ]
-    page.route("**/api/v1/performance", lambda route: route.fulfill(json=snapshot))
+    page.route("**/api/v1/performance*", lambda route: route.fulfill(json=snapshot))
     page.goto(server.url + "/?view=performance")
     chart = page.locator(".performance-network-chart .performance-chart-plot > svg")
     points = chart.locator(
@@ -1536,7 +1534,7 @@ def test_primary_storage_uses_verified_envelope_not_virtual_filesystem(
         free_bytes=100 * 1024**3,
         headroom_bytes=45 * 1024**3,
     )
-    page.route("**/api/v1/performance", lambda route: route.fulfill(json=snapshot))
+    page.route("**/api/v1/performance*", lambda route: route.fulfill(json=snapshot))
     page.goto(server.url + "/?view=performance")
     page.get_by_role("tab", name="Server resources", exact=True).click()
     primary = page.locator('[data-storage="effective"]')
@@ -1619,7 +1617,7 @@ def test_upload_headroom_respects_staging_capacity_sources(
         "**/api/v1/settings",
         lambda route: (settings_calls.append(route.request.url), route.continue_()),
     )
-    page.route("**/api/v1/performance", lambda route: route.fulfill(json=snapshot))
+    page.route("**/api/v1/performance*", lambda route: route.fulfill(json=snapshot))
     page.goto(server.url + "/?view=performance")
     page.get_by_role("tab", name="Server resources", exact=True).click()
 
@@ -1681,7 +1679,7 @@ def test_upload_headroom_refresh_preserves_reservation_timestamp_on_failure(
             route.fulfill(json=snapshot)
 
     page.clock.install()
-    page.route("**/api/v1/performance", performance)
+    page.route("**/api/v1/performance*", performance)
     page.goto(server.url + "/?view=performance")
     page.get_by_role("tab", name="Server resources", exact=True).click()
 
@@ -1724,7 +1722,7 @@ def test_upload_headroom_refresh_preserves_reservation_timestamp_on_failure(
         snapshot["management_stats"].pop("disk_capacity", None)
         snapshot["management_stats"]["staging_reserved_bytes"] = None
     refreshed = True
-    with page.expect_response(lambda r: r.url.endswith("/api/v1/performance")):
+    with page.expect_response(lambda r: "/api/v1/performance?" in r.url):
         page.clock.fast_forward(5100)
     expect(staging).to_contain_text("Upload reservation readings are unavailable.")
     expect(reservation_time).to_have_text(previous_time)
@@ -1799,7 +1797,7 @@ def test_upload_headroom_expires_with_refresh_pending(
             route.fulfill(json=snapshot)
 
     page.clock.install()
-    page.route("**/api/v1/performance", performance)
+    page.route("**/api/v1/performance*", performance)
     page.goto(server.url + "/?view=performance")
     page.get_by_role("tab", name="Server resources", exact=True).click()
     staging = page.get_by_role("region", name="Temporary upload storage")
@@ -1819,7 +1817,7 @@ def test_upload_headroom_expires_with_refresh_pending(
 
     try:
         refreshing = True
-        with page.expect_request("**/api/v1/performance"):
+        with page.expect_request("**/api/v1/performance*"):
             page.clock.fast_forward(5100)
         expect(headroom).to_have_text("18 GiB")
         details = page.get_by_role("region", name="Filesystem measurement details")
@@ -1880,7 +1878,7 @@ def test_live_speed_headlines_are_compact_without_rounding_to_false_zero(
         sent_bytes_per_second=11_702.375,
         received_bytes_per_second=1_024,
     )
-    page.route("**/api/v1/performance", lambda route: route.fulfill(json=snapshot))
+    page.route("**/api/v1/performance*", lambda route: route.fulfill(json=snapshot))
     page.goto(server.url + "/?view=performance")
     expect(page.locator(".network-readings dd")).to_have_text(
         ["0.09 Mbps", "<0.01 Mbps"]
@@ -1899,7 +1897,7 @@ def test_memory_scope_does_not_invent_a_container_limit(server, desktop, scope):
         available_bytes=3 * 1024**3 if scope == "host" else None,
     )
     snapshot["server"]["memory"].update(cgroup_current=None, cgroup_limit=None)
-    page.route("**/api/v1/performance", lambda route: route.fulfill(json=snapshot))
+    page.route("**/api/v1/performance*", lambda route: route.fulfill(json=snapshot))
     page.goto(server.url + "/?view=performance")
     memory = page.locator('[data-metric="memory_bytes"]')
     title = "Visible system RAM" if scope == "host" else "Server memory"
@@ -1928,7 +1926,7 @@ def test_effective_memory_budget_is_not_a_container_hard_limit(server, desktop):
         limit_source="proc_meminfo",
         available_bytes=3 * 1024**3,
     )
-    page.route("**/api/v1/performance", lambda route: route.fulfill(json=snapshot))
+    page.route("**/api/v1/performance*", lambda route: route.fulfill(json=snapshot))
     page.goto(server.url + "/?view=performance")
     memory = page.locator('[data-metric="memory_bytes"]')
     expect(memory.locator('[title="Current reading"]')).not_to_contain_text("8 GiB")
@@ -1993,7 +1991,7 @@ def test_overview_library_and_server_resources_are_separate(
         staging_reserved_bytes=1024**2,
         staging_budget_bytes=8 * 1024**2,
     )
-    page.route("**/api/v1/performance", lambda route: route.fulfill(json=snapshot))
+    page.route("**/api/v1/performance*", lambda route: route.fulfill(json=snapshot))
     page.goto(server.url + "/?view=performance")
     expect(files.locator("dt")).to_have_text(
         ["Stored in Telegram", "Files", "Folders", "Files in Trash"]
@@ -2043,7 +2041,7 @@ def test_management_statistics_do_not_poll_settings_from_performance(server, des
         "**/api/v1/settings",
         lambda route: (settings_calls.append(route.request.url), route.continue_()),
     )
-    page.route("**/api/v1/performance", lambda route: route.fulfill(json=snapshot))
+    page.route("**/api/v1/performance*", lambda route: route.fulfill(json=snapshot))
     page.goto(server.url + "/?view=performance")
     expect(page.get_by_role("tab", name="Overview", exact=True)).to_be_visible()
     files = (
@@ -2062,17 +2060,13 @@ def test_management_statistics_do_not_poll_settings_from_performance(server, des
     snapshot["management_stats"].update(
         staging_reserved_bytes=2 * 1024**2, staging_budget_bytes=8 * 1024**2
     )
-    with page.expect_response(
-        lambda response: response.url.endswith("/api/v1/performance")
-    ):
+    with page.expect_response(lambda response: "/api/v1/performance?" in response.url):
         page.clock.fast_forward(5100)
     expect(staging).to_contain_text("2 MiB / 8 MiB")
     assert not settings_calls
     snapshot["drive"]["files"] = 23
     page.get_by_role("tab", name="Overview", exact=True).click()
-    with page.expect_response(
-        lambda response: response.url.endswith("/api/v1/performance")
-    ):
+    with page.expect_response(lambda response: "/api/v1/performance?" in response.url):
         page.clock.fast_forward(5100)
     expect(files).to_have_text("23")
     assert not settings_calls
@@ -2098,7 +2092,7 @@ def test_failed_custom_history_range_does_not_retry_automatically(server, deskto
         route.fulfill(status=503, json={"detail": "History store unavailable"})
 
     page.clock.install()
-    page.route("**/api/v1/performance", lambda route: route.fulfill(json=snapshot))
+    page.route("**/api/v1/performance*", lambda route: route.fulfill(json=snapshot))
     page.route("**/api/v1/performance/history?*", fail_history)
     page.goto(server.url + "/?view=performance")
     page.get_by_label("Time range", exact=True).select_option("custom")

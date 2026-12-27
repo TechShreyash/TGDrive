@@ -215,7 +215,7 @@ def test_breadcrumbs_come_with_the_listing_and_obsolete_requests_cancel(
 
 
 @pytest.mark.parametrize("removal", ["revoke", "partial-trash"])
-def test_upload_refreshes_skip_shares_but_metadata_changes_refresh_badges(
+def test_share_badges_follow_the_listing_without_loading_the_links(
     server: Server, desktop: tuple[Any, Any], removal: str
 ) -> None:
     _, page = desktop
@@ -242,7 +242,6 @@ def test_upload_refreshes_skip_shares_but_metadata_changes_refresh_badges(
     expect(dialog.get_by_label("Share Link", exact=True)).to_be_focused()
     dialog.get_by_role("button", name="Done", exact=True).click()
     expect(page.get_by_title("Shared by Link", exact=True)).to_have_count(1)
-    before = len(shares)
     for _ in range(3):
         with page.expect_response(lambda response: is_listing(response.request)):
             page.evaluate("window.dispatchEvent(new Event('tgdrive:files-changed'))")
@@ -250,19 +249,13 @@ def test_upload_refreshes_skip_shares_but_metadata_changes_refresh_badges(
           await new Promise(resolve => requestAnimationFrame(
             () => requestAnimationFrame(resolve)));
         }""")
-    assert len(shares) == before
     expect(page.get_by_title("Shared by Link", exact=True)).to_have_count(1)
 
     page.get_by_label("Actions for 資料", exact=True).click()
     page.get_by_role("button", name="Rename", exact=True).click()
     dialog = page.get_by_role("dialog", name="Rename", exact=True)
     dialog.get_by_label("Name", exact=True).fill("Renamed shared folder")
-    with page.expect_response(
-        lambda response: (
-            response.request.method == "GET"
-            and response.url.split("?", 1)[0].endswith("/api/v1/shares")
-        )
-    ):
+    with page.expect_response(lambda response: is_listing(response.request)):
         dialog.get_by_role("button", name="Save Name", exact=True).click()
     folder = page.get_by_role("button", name="Renamed shared folder", exact=True)
     expect(folder).to_be_visible()
@@ -277,16 +270,13 @@ def test_upload_refreshes_skip_shares_but_metadata_changes_refresh_badges(
 
         page.route("**/api/v1/nodes/bulk", partial_trash)
         page.get_by_label("Actions for Renamed shared folder", exact=True).click()
-        with page.expect_response(
-            lambda response: (
-                response.request.method == "GET"
-                and response.url.split("?", 1)[0].endswith("/api/v1/shares")
-            )
-        ):
+        with page.expect_response(lambda response: is_listing(response.request)):
             page.get_by_role("button", name="Move to Trash", exact=True).click()
         expect(folder).to_have_count(0)
         expect(page.get_by_title("Shared by Link", exact=True)).to_have_count(0)
+        assert not shares
         return
+    assert not shares
     page.get_by_role("link", name="Shared Links", exact=True).click()
     page.get_by_role(
         "button", name="Revoke Link for Renamed shared folder", exact=True

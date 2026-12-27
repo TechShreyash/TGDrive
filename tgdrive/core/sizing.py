@@ -66,6 +66,7 @@ class Sizes:
     io_threads: int  # Database reads, small files and other waiting.
     write_threads: int  # Catalog writes; the database takes one at a time.
     hash_threads: int  # Password checks.
+    cpu_threads: int  # Decryption and checksums; with one core they need no thread.
     disk_threads: int  # For each of: cached media, staged reads, import writes.
     malloc_arenas: int  # Heaps of the C library; each keeps some freed memory.
     # Work at the same time.
@@ -132,6 +133,7 @@ def choose(server: Server) -> Sizes:
     hash_threads = _between(
         1, cores, min(16, max(1, memory // GIB), max(1, tasks // 32))
     )
+    cpu_threads = _between(1, cores, min(32, max(1, tasks // 32)))
     disk_threads = _between(4, 2 * cores, min(32, max(4, tasks // 16)))
     transfers = _between(2, cores, 32)
     chunk_receivers = _between(2, memory // (256 * MIB), 128)
@@ -140,7 +142,8 @@ def choose(server: Server) -> Sizes:
     usable = int(memory * (SHARED_SHARE if server.memory_shared else OWN_SHARE))
     app = (
         APP_BYTES
-        + (io_threads + write_threads + hash_threads + 3 * disk_threads) * THREAD_BYTES
+        + (io_threads + write_threads + hash_threads + cpu_threads + 3 * disk_threads)
+        * THREAD_BYTES
         + hash_threads * HASH_BYTES
         + transfers * TRANSFER_BYTES
         + min(2 * transfers, chunk_receivers) * CHUNK_BYTES
@@ -163,6 +166,7 @@ def choose(server: Server) -> Sizes:
         io_threads=io_threads,
         write_threads=write_threads,
         hash_threads=hash_threads,
+        cpu_threads=cpu_threads,
         disk_threads=disk_threads,
         malloc_arenas=_between(2, cores, 8),
         transfers=transfers,

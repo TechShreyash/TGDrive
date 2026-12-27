@@ -41,6 +41,7 @@ def test_everything_at_once_fits_the_memory_that_tgdrive_may_use(name):
     assert sizes.planned_bytes <= memory * share
 
     threads = sizes.io_threads + sizes.write_threads + sizes.hash_threads
+    threads += sizes.cpu_threads
     separate = (
         sizing.APP_BYTES
         + (threads + 3 * sizes.disk_threads) * sizing.THREAD_BYTES
@@ -68,6 +69,7 @@ def test_everything_at_once_fits_the_memory_that_tgdrive_may_use(name):
             {
                 "io_threads": 16,
                 "hash_threads": 1,
+                "cpu_threads": 1,
                 "transfers": 2,
                 "chunk_receivers": 2,
                 "checksums": 1,
@@ -85,6 +87,7 @@ def test_everything_at_once_fits_the_memory_that_tgdrive_may_use(name):
                 "io_threads": 32,
                 "write_threads": 4,
                 "hash_threads": 2,
+                "cpu_threads": 2,
                 "disk_threads": 4,
                 "transfers": 2,
                 "checksums": 2,
@@ -103,6 +106,7 @@ def test_everything_at_once_fits_the_memory_that_tgdrive_may_use(name):
             {
                 "io_threads": 96,
                 "hash_threads": 16,
+                "cpu_threads": 32,
                 "transfers": 32,
                 "checksums": 16,
                 "previews": 16,
@@ -134,7 +138,8 @@ def test_the_documented_sizes_are_the_chosen_ones():
 
     servers = [choose(server) for server in (SMALL, NORMAL, LARGE)]
     expected = [
-        ["io_threads", "hash_threads", "disk_threads", "database_connections"],
+        ["io_threads", "hash_threads", "cpu_threads", "disk_threads"],
+        ["database_connections"],
         ["transfers", "chunks", "checksums", "previews", "archive_jobs"],
         ["preload_jobs", "range_connections", "media_queue"],
         ["cache_bytes", "stream_bytes", "helper_bytes", "torrent_bytes"],
@@ -179,6 +184,7 @@ def test_a_container_limit_below_the_host_decides():
 def test_a_task_limit_leaves_room_for_helper_programs():
     sizes = choose(Server(32, 128 * GIB, max_tasks=256))
     pools = sizes.io_threads + sizes.write_threads + 3 * sizes.disk_threads
+    pools += sizes.cpu_threads
     # Every password check starts four threads of its own.
     assert pools + 5 * sizes.hash_threads < 200
 

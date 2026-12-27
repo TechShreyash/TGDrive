@@ -317,7 +317,7 @@ For lost drive data, follow [backup recovery](backup-recovery.md).
 | `MONGODB_URI_FILE` | Unset | Path to a text file with the MongoDB address, for Docker secrets. Read only when `MONGODB_URI` is empty. Startup waits up to 30 seconds for a missing, empty or unreadable file, then stops. The address is never logged or saved in backups. |
 | `ENCRYPTION_KEY` | Required, secret | 64 hex characters. Protects new encrypted Telegram documents (AES-256-CTR); current backup-file keys derive from it. Never stored in MongoDB, backups or logs. The drive remembers a fingerprint; startup stops if the key differs. [Coverage and exceptions](#stored-file-encryption). |
 | `MONGODB_DATABASE` | tgdrive | 1–63 ASCII letters/digits, underscores or hyphens; dedicated to one drive. |
-| `MONGODB_BACKUP_SECONDS` | 1 day (`86400`) | Integer, at least 60: seconds between successful automatic standalone safety copies, including unchanged catalogs. Manual backup requests an immediate point or retries pending publication; recovery or paused independent protection can block it. Check the confirmed-backup date and errors. Separate standalone publication pauses while independent channel protection is enabled. |
+| `MONGODB_BACKUP_SECONDS` | 1 day (`86400`) | Integer, at least 60: a backup is made after this many seconds even when nothing changed. Changes are backed up earlier: about 10 minutes after they stop, at most about once an hour. Manual backup requests an immediate point or retries pending publication; recovery or paused independent protection can block it. Check the confirmed-backup date and errors. While independent channel protection works, its backups replace the separate ones. |
 | `DATA_DIR` | data | Persistent generated keys, Telegram sessions, helper locks, recovery/activation state and media cache. MongoDB holds the live catalog and durable job/receipt records. |
 | `CACHE_DIR` | cache | Persistent unfinished upload payloads and encrypted temporary database backup files. Keep unfinished bytes. |
 | `LOG_LEVEL` | INFO | DEBUG, INFO, WARNING, ERROR or CRITICAL. |
@@ -570,9 +570,10 @@ not scan for malware. See
 | Key check | MongoDB `settings._id = "encryption"` holds an HMAC fingerprint, never the key. New drives and the schema-4 upgrader write it; a different key or a missing record after upgrade stops startup. |
 | Integrity | Complete-part reads verify a stored plaintext SHA-256 when available; partial reads check document identity/size but have no authenticated block tag. AES-CTR does not authenticate ranges. |
 
-The media cache keeps fetched Telegram bytes: ciphertext for encrypted documents,
-plaintext for legacy/plain documents. Decryption happens per read. Local upload
-staging and parser/preview output can contain plaintext; these
+The media cache on disk keeps fetched Telegram bytes: ciphertext for encrypted
+documents, plaintext for legacy/plain documents. The cache in RAM keeps decrypted
+blocks, so several viewers share one decryption; they are never written to disk.
+Local upload staging and parser/preview output can contain plaintext; these
 are not encrypted by `ENCRYPTION_KEY`. Cached preview images are encrypted with it,
 because they can stay on disk after their file is deleted. The host process holds the key and is a
 trusted party. HTTPS protects browser delivery; it does not remove that trust.

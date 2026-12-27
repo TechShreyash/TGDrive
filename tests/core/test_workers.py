@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import dataclasses
 import threading
 
 import pytest
 
 from tgdrive.core import sizing, workers
-from tgdrive.core.concurrency import owned_write
+from tgdrive.core.concurrency import owned_cpu, owned_write
 from tgdrive.core.timings import RecentTimings
 from tgdrive.storage.mongo import MongoBackend
 
@@ -67,6 +68,71 @@ async def test_waiting_writers_and_hashing_leave_reads_free():
         release.set()
         assert all(await asyncio.gather(*waiting))
     assert workers.worker_pools_snapshot()["write"]["waiting"] == 0
+
+
+@pytest.fixture
+def cpu_threads(monkeypatch):
+    def configure(threads):
+        sizes = dataclasses.replace(SIZES, cpu_threads=threads)
+        monkeypatch.setattr(sizing, "_sizes", sizes)
+
+    return configure
+
+
+async def test_byte_work_leaves_the_event_loop_only_when_that_pays(cpu_threads):
+    here = threading.get_ident()
+    large = workers.CPU_THREAD_BYTES
+    cpu_threads(1)
+    assert await owned_cpu(large, threading.get_ident) == here
+    cpu_threads(2)
+    assert await owned_cpu(large - 1, threading.get_ident) == here
+    assert "cpu" not in workers.worker_pools_snapshot()
+    assert await owned_cpu(large, threading.get_ident) != here
+    assert workers.worker_pools_snapshot()["cpu"]["threads"] == 2
+
+
+async def test_cancelled_byte_work_is_dropped_in_the_queue_and_drained_in_a_thread(
+    cpu_threads,
+):
+    cpu_threads(2)
+    size = workers.CPU_THREAD_BYTES
+    entered, release = threading.Barrier(3), threading.Event()
+    done = []
+
+    def work(name):
+        entered.wait(5)
+        assert release.wait(5)
+        done.append(name)
+
+    running = [asyncio.create_task(owned_cpu(size, work, index)) for index in range(2)]
+    try:
+        await asyncio.to_thread(entered.wait, 5)
+        queued = asyncio.create_task(owned_cpu(size, done.append, "queued"))
+        await asyncio.sleep(0)
+        assert workers.worker_pools_snapshot()["cpu"]["waiting"] == 1
+        queued.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(queued, 2)
+        assert workers.worker_pools_snapshot()["cpu"]["waiting"] == 0
+        for _ in range(2):
+            running[0].cancel()
+            await asyncio.sleep(0.01)
+        assert not running[0].done()
+    finally:
+        release.set()
+    results = await asyncio.gather(*running, return_exceptions=True)
+    assert isinstance(results[0], asyncio.CancelledError) and results[1] is None
+    assert sorted(done) == [0, 1]
+
+
+async def test_errors_of_byte_work_reach_the_caller(cpu_threads):
+    def fail():
+        raise ValueError("damaged")
+
+    for threads in (1, 2):
+        cpu_threads(threads)
+        with pytest.raises(ValueError, match="damaged"):
+            await owned_cpu(workers.CPU_THREAD_BYTES, fail)
 
 
 async def test_write_pool_keeps_context_errors_and_cancelled_work_straight():
