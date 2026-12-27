@@ -89,13 +89,17 @@ export function applyPage(
     };
 }
 
-/** Load the first rows, or reload as many as `previous` had contiguously. */
+/** The first rows to load so that `page` arrives with them when it is near. */
+export function firstRows(page: number): number {
+    const end = (page + 1) * PAGE_SIZE;
+    return end <= MAX_LIMIT ? Math.max(FIRST_LIMIT, end) : FIRST_LIMIT;
+}
+
+/** Load the first `target` rows in order. */
 export async function loadPrefix(
-    previous: FolderPages,
     fetch: FetchPage,
-    first = FIRST_LIMIT,
+    target = FIRST_LIMIT,
 ): Promise<FolderPages> {
-    const target = Math.max(previous.loaded, first);
     let state = emptyFolderPages;
     let request: PageRequest | null = {
         offset: 0,
@@ -112,6 +116,11 @@ export async function loadPrefix(
                 : null;
     }
     return state;
+}
+
+/** Continue the loaded prefix towards the end of the folder. */
+export function nextRequest(state: FolderPages): PageRequest | null {
+    return state.cursor ? { cursor: state.cursor, limit: MAX_LIMIT } : null;
 }
 
 /** Drop rows (such as deleted items); later rows move up into their places. */

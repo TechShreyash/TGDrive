@@ -257,32 +257,82 @@ export function formatBytes(value: number | undefined): string {
         ["B", "KB", "MB", "GB", "TB"][exponent]
     );
 }
-let instanceTimezone = "Asia/Kolkata";
+/** The browser's own timezone, used until the server names the drive's. */
+function browserTimezone(): string {
+    try {
+        return new Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+    } catch {
+        return "UTC";
+    }
+}
+let instanceTimezone = browserTimezone();
+let timezoneConfirmed = false;
+const timezoneListeners = new Set<() => void>();
+// Building an Intl formatter costs far more than using one, and every file row
+// formats a date. The cache lasts until the drive's timezone changes.
+const dateFormats = new Map<string, Intl.DateTimeFormat>();
+/** A shared formatter in the drive's timezone. `key` must name the options. */
+export function dateFormat(
+    key: string,
+    options: Intl.DateTimeFormatOptions,
+    locale?: string,
+): Intl.DateTimeFormat {
+    let format = dateFormats.get(key);
+    if (!format) {
+        format = new Intl.DateTimeFormat(locale, {
+            ...options,
+            timeZone: instanceTimezone,
+        });
+        dateFormats.set(key, format);
+    }
+    return format;
+}
 export function getTimezone(): string {
     return instanceTimezone;
 }
+/** Whether the server has named the timezone that dates are entered in. */
+export function timezoneReady(): boolean {
+    return timezoneConfirmed;
+}
+export function subscribeTimezone(listener: () => void): () => void {
+    timezoneListeners.add(listener);
+    return () => timezoneListeners.delete(listener);
+}
 export function setTimezone(value: string) {
+    let next = browserTimezone();
+    let confirmed = false;
     try {
         new Intl.DateTimeFormat(undefined, { timeZone: value });
-        instanceTimezone = value;
+        if (value) {
+            next = value;
+            confirmed = true;
+        }
     } catch {
-        instanceTimezone = "Asia/Kolkata";
+        // The browser does not know this zone; keep showing local dates.
     }
+    if (next === instanceTimezone && confirmed === timezoneConfirmed) return;
+    instanceTimezone = next;
+    timezoneConfirmed = confirmed;
+    dateFormats.clear();
+    for (const listener of timezoneListeners) listener();
 }
 function instanceDateTimeText(date: Date): string {
     const parts = Object.fromEntries(
-        new Intl.DateTimeFormat("en", {
-            timeZone: instanceTimezone,
-            calendar: "iso8601",
-            numberingSystem: "latn",
-            year: "numeric",
-            month: "2-digit",
-            day: "2-digit",
-            hour: "2-digit",
-            minute: "2-digit",
-            second: "2-digit",
-            hourCycle: "h23",
-        })
+        dateFormat(
+            "input",
+            {
+                calendar: "iso8601",
+                numberingSystem: "latn",
+                year: "numeric",
+                month: "2-digit",
+                day: "2-digit",
+                hour: "2-digit",
+                minute: "2-digit",
+                second: "2-digit",
+                hourCycle: "h23",
+            },
+            "en",
+        )
             .formatToParts(date)
             .map(({ type, value }) => [type, value]),
     );
@@ -334,18 +384,11 @@ export function formatTimestamp(
     if (!value) return "—";
     const date = new Date(typeof value === "number" ? value * 1000 : value);
     if (Number.isNaN(date.getTime())) return "—";
-    const offset = new Intl.DateTimeFormat("en", {
-        timeZone: instanceTimezone,
-        timeZoneName: "longOffset",
-    })
+    const offset = dateFormat("offset", { timeZoneName: "longOffset" }, "en")
         .formatToParts(date)
         .find((part) => part.type === "timeZoneName")!
         .value.replace(/^GMT/, "UTC");
-    return new Intl.DateTimeFormat(undefined, {
-        dateStyle: "medium",
-        timeStyle: "long",
-        timeZone: instanceTimezone,
-    })
+    return dateFormat("timestamp", { dateStyle: "medium", timeStyle: "long" })
         .formatToParts(date)
         .map((part) => (part.type === "timeZoneName" ? offset : part.value))
         .join("");
@@ -355,10 +398,7 @@ export function formatDate(value: string | number | null | undefined): string {
     const date = new Date(typeof value === "number" ? value * 1000 : value);
     return Number.isNaN(date.getTime())
         ? "—"
-        : new Intl.DateTimeFormat(undefined, {
-              dateStyle: "medium",
-              timeZone: instanceTimezone,
-          }).format(date);
+        : dateFormat("date", { dateStyle: "medium" }).format(date);
 }
 export function formatShortDate(
     value: string | number | null | undefined,
@@ -366,17 +406,16 @@ export function formatShortDate(
     if (!value) return "";
     const date = new Date(typeof value === "number" ? value * 1000 : value);
     if (Number.isNaN(date.getTime())) return "";
-    const year = (when: Date) =>
-        new Intl.DateTimeFormat("en", {
-            year: "numeric",
-            timeZone: instanceTimezone,
-        }).format(when);
-    return new Intl.DateTimeFormat(undefined, {
-        month: "short",
-        day: "numeric",
-        ...(year(date) === year(new Date()) ? {} : { year: "numeric" }),
-        timeZone: instanceTimezone,
-    }).format(date);
+    const year = dateFormat("year", { year: "numeric" }, "en");
+    return (
+        year.format(date) === year.format(new Date())
+            ? dateFormat("day", { month: "short", day: "numeric" })
+            : dateFormat("day-year", {
+                  month: "short",
+                  day: "numeric",
+                  year: "numeric",
+              })
+    ).format(date);
 }
 const mediaRequests = new Map<string, string>();
 export function mediaRequestId(path: string, auth = ""): string {

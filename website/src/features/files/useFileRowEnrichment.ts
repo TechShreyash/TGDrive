@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../../shared/api";
 import { fileKind } from "../../shared/components";
 import { itemPath, type DriveItem, type Share } from "../../shared/types";
-import { shareExpired } from "../shares/SharesView";
+import { shareExpired } from "../shares/shareLinks";
 import type { ReaderProgressMode } from "../previews/ReaderProgress";
 import {
     loadServerVideoPositions,
@@ -67,9 +67,9 @@ export function useFileRowEnrichment({
             .then((result) => {
                 if (!ignore) setActiveShares(result.shares);
             })
-            .catch(() => {
-                if (!ignore) setActiveShares([]);
-            });
+            // Keep the labels already shown: a public file must not look
+            // private because one check failed.
+            .catch(() => {});
         return () => {
             ignore = true;
         };

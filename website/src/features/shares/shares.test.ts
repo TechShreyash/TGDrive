@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { shareExpired, shareUrl } from "./SharesView";
+import { api, ApiError } from "../../shared/api";
+import type { Share } from "../../shared/types";
+import { makeItem } from "../files/listingTestHarness";
+import { shareExpired, shareUrl } from "./shareLinks";
+import { currentShareLocation } from "./SharesView";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -43,5 +47,43 @@ describe("shared link expiry", () => {
             shareExpired({ ...base, expires_at: "2020-01-01T00:00:00Z" }),
         ).toBe(true);
         expect(shareExpired({ ...base, expires_at: null })).toBe(false);
+    });
+});
+
+describe("finding a shared item in its folder", () => {
+    const share: Share = {
+        id: "link",
+        node_id: "file",
+        folder_path: "/work",
+        path: "/work/file",
+        created_at: "2026-01-01T00:00:00Z",
+        expires_at: null,
+    };
+    const signal = new AbortController().signal;
+    afterEach(() => vi.restoreAllMocks());
+
+    it("asks for the one item while it is still there", async () => {
+        const nodes = vi.spyOn(api, "nodes").mockResolvedValue({
+            items: [makeItem("file")],
+            total: 1,
+            offset: 0,
+            next_cursor: null,
+        });
+        const shares = vi.spyOn(api, "shares");
+        await expect(currentShareLocation(share, signal)).resolves.toBe(share);
+        expect(nodes).toHaveBeenCalledWith(
+            { parent_id: "/work", around: "file", limit: 1 },
+            signal,
+        );
+        expect(shares).not.toHaveBeenCalled();
+    });
+
+    it("reads the shares again when the item has moved", async () => {
+        const moved = { ...share, folder_path: "/archive" };
+        vi.spyOn(api, "nodes").mockRejectedValue(
+            new ApiError("Not found", 404),
+        );
+        vi.spyOn(api, "shares").mockResolvedValue({ shares: [moved] });
+        await expect(currentShareLocation(share, signal)).resolves.toBe(moved);
     });
 });

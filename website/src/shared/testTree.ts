@@ -17,8 +17,8 @@ export function findButton(
 ): ReactElement<ButtonProps> | undefined {
     for (const child of Children.toArray(node)) {
         if (!isValidElement<ButtonProps>(child)) continue;
-        if (child.type === "button" && child.props["aria-label"] === label)
-            return child;
+        const name = child.props["aria-label"] ?? child.props.children;
+        if (child.type === "button" && name === label) return child;
         const nested = findButton(child.props.children, label);
         if (nested) return nested;
     }

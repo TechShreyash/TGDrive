@@ -509,15 +509,30 @@ requests; upload sending, completion and retry keep their own schedules.
 | Server readiness | 5 seconds | 30 seconds | 60 seconds |
 
 Active jobs, deletions, receipts and remote-request recovery retain fast checks
-in hidden tabs. Readiness stays fast during a known connection issue/admission
-pause. Returning to the tab refreshes promptly; simultaneous focus/visibility
-events share a request. Explicit actions do not wait for the idle interval.
-Browser throttling and network latency can delay updates.
+in hidden tabs. During a known connection issue or admission pause, readiness is
+checked every 5 seconds in a visible tab. The Backups page and the rest of the
+interface share one readiness reading. Returning to the tab refreshes promptly;
+simultaneous focus/visibility events share a request. Explicit actions do not
+wait for the idle interval. Browser throttling and network latency can delay
+updates.
+
+When the server cannot be reached, the page keeps its files on screen and shows
+**Reconnecting…** after two failed checks. Checks and list refreshes then wait 3
+seconds, doubling up to 60 seconds, and resume at once when the browser is back
+online.
 
 Job replies retain final records/history-clearing notices for reconciliation.
 Work started elsewhere may take the idle interval to appear, but the server
 checks admission on submission. Accepted server jobs continue without the page;
 device sending still needs it. [Transfer stages](architecture.md#transfer-pipeline).
+
+### Remembered folders
+
+The browser keeps the last **20** listings in memory. Opening one again, or going
+Back to it, shows its rows at once and then checks them with the server. Resting
+the pointer or the keyboard focus on a folder for 100 ms loads it ahead of time.
+Any change to your files and signing out clear these listings. A refresh loads
+the first rows and the open page; other pages load again when you visit them.
 
 ### Navigation during uploads
 
@@ -528,8 +543,8 @@ saves its changed recovery record synchronously. Migration, history retention
 and cross-tab history reconciliation use the full recovery path when needed.
 
 Receipt completions share a **1.5-second minimum jobs-request start cadence**;
-explicit refresh and retry actions remain immediate. Breadcrumbs reuse the
-current listing and known folder names, and cancel obsolete ancestor requests.
+explicit refresh and retry actions remain immediate. Breadcrumbs come with the
+listing. Until it arrives, the page shows the folder names it already knows.
 Upload-driven listing refreshes reuse share badges; metadata changes and manual
 refresh invalidate them.
 

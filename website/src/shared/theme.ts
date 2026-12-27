@@ -1,6 +1,8 @@
 export type ThemePreference = "light" | "dark" | "system";
 export const THEME_STORAGE_KEY = "tgdrive.appearance";
 export const THEME_CHANGE_EVENT = "tgdrive:appearance-changed";
+/** The page background (--canvas), also used for the browser's own bars. */
+export const THEME_COLORS = { light: "#f2f5fa", dark: "#11161e" } as const;
 
 export function resolveTheme(preference: ThemePreference, darkDevice: boolean) {
     return preference === "system"
@@ -41,7 +43,7 @@ export function applyThemePreference(preference: ThemePreference) {
     document.documentElement.style.colorScheme = theme;
     document
         .querySelector('meta[name="theme-color"]')
-        ?.setAttribute("content", theme === "dark" ? "#101114" : "#f5f6f8");
+        ?.setAttribute("content", THEME_COLORS[theme]);
 }
 export function initializeTheme() {
     applyThemePreference(readThemePreference());

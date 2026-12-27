@@ -490,3 +490,37 @@ def test_share_mutation_supersedes_pending_manual_refresh(
         for route in held:
             route.fulfill(json=snapshot)
         page.unroute_all(behavior="ignoreErrors")
+
+
+def test_long_share_lists_open_in_parts(server, desktop):
+    _, page = desktop
+    login(page, server.url)
+    shares = [
+        {
+            "id": f"link-{index:03}",
+            "node_id": f"file-{index:03}",
+            "path": f"/file-{index:03}",
+            "folder_path": "/",
+            "folder_label": "My Files",
+            "name": f"Report {index:03}.txt",
+            "type": "file",
+            "created_at": "2026-01-01T00:00:00Z",
+            "expires_at": None,
+            "copyable": True,
+            "open_count": 0,
+        }
+        for index in range(1, 151)
+    ]
+    page.route(
+        "**/api/v1/shares?*",
+        lambda route: route.fulfill(json={"shares": shares, "next_cursor": None}),
+    )
+    page.goto(server.url + "/?view=shares")
+    rows = page.locator(".share-row")
+    expect(rows).to_have_count(100)
+    more = page.get_by_role("button", name="Show more links", exact=True)
+    more.press("Enter")
+    expect(rows).to_have_count(150)
+    expect(more).to_have_count(0)
+    # The button is gone, so focus continues at the first added link.
+    expect(rows.nth(100).locator(".share-name")).to_be_focused()

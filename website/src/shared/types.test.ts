@@ -3,10 +3,14 @@ import {
     dateTimeInputToISO,
     formatByteProgress,
     formatBytes,
+    formatDate,
     formatDateTimeInput,
+    formatShortDate,
     formatTimestamp,
     getTimezone,
     setTimezone,
+    subscribeTimezone,
+    timezoneReady,
 } from "./types";
 
 describe("timestamp UTC offsets", () => {
@@ -46,6 +50,52 @@ describe("timestamp UTC offsets", () => {
             expect(formatDateTimeInput(instant)).toBe(local);
         },
     );
+});
+
+describe("date formatters", () => {
+    const originalZone = getTimezone();
+    afterEach(() => setTimezone(originalZone));
+
+    it("reuses formatters for every row and rebuilds them for a new timezone", () => {
+        setTimezone("UTC");
+        const instant = "2026-01-15T22:00:00Z";
+        const utc = [
+            formatDate(instant),
+            formatShortDate(instant),
+            formatTimestamp(instant),
+        ];
+        const constructor = vi.spyOn(Intl, "DateTimeFormat");
+        try {
+            for (let row = 0; row < 100; row++) {
+                expect(formatDate(instant)).toBe(utc[0]);
+                expect(formatShortDate(instant)).toBe(utc[1]);
+                expect(formatTimestamp(instant)).toBe(utc[2]);
+            }
+            expect(constructor).not.toHaveBeenCalled();
+        } finally {
+            constructor.mockRestore();
+        }
+        setTimezone("Asia/Kolkata");
+        expect(formatDate(instant)).not.toBe(utc[0]);
+        expect(formatTimestamp(instant)).toContain("UTC+05:30");
+    });
+
+    it("uses the browser's timezone until the server names one", () => {
+        const local = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+        setTimezone("UTC");
+        const changed = vi.fn();
+        const unsubscribe = subscribeTimezone(changed);
+        for (const unusable of ["", "Not/AZone"]) {
+            setTimezone(unusable);
+            expect(getTimezone()).toBe(local);
+            expect(timezoneReady()).toBe(false);
+        }
+        expect(changed).toHaveBeenCalledTimes(1);
+        setTimezone("Asia/Kathmandu");
+        expect(timezoneReady()).toBe(true);
+        expect(changed).toHaveBeenCalledTimes(2);
+        unsubscribe();
+    });
 });
 
 describe("byte formatting", () => {

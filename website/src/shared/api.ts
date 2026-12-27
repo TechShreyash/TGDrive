@@ -359,11 +359,11 @@ export const api = {
         ),
     markedPage: (
         view: MarkedView,
-        query: MarkedQuery & { cursor?: string },
+        query: MarkedQuery & { cursor?: string; limit?: number },
         signal?: AbortSignal,
     ) =>
         request<Pick<NodePage, "items" | "next_cursor"> & { revision: number }>(
-            `/api/v1/${view}?${nodeParams({ ...query, limit: MARKED_PAGE_SIZE })}`,
+            `/api/v1/${view}?${nodeParams({ ...query, limit: query.limit ?? MARKED_PAGE_SIZE })}`,
             undefined,
             { signal },
         ),
@@ -432,18 +432,21 @@ export const api = {
         sessionGeneration++;
         return result;
     },
-    nodes: (query: NodeQuery, signal?: AbortSignal) =>
+    /** `quiet` requests run ahead of need, so a refusal must not sign out. */
+    nodes: (query: NodeQuery, signal?: AbortSignal, quiet = false) =>
         request<NodePage>("/api/v1/nodes?" + nodeParams(query), undefined, {
             signal,
+            notifySessionExpiry: !quiet,
         }),
     recent: (
         query: { type?: NodeType; cursor?: string; limit: 25 | 50 | 100 },
         signal?: AbortSignal,
+        quiet = false,
     ) =>
         request<Pick<NodePage, "items" | "next_cursor">>(
             "/api/v1/recent?" + nodeParams(query),
             undefined,
-            { signal },
+            { signal, notifySessionExpiry: !quiet },
         ),
     sharedNodes: (query: NodeQuery, auth: string, signal?: AbortSignal) => {
         if (!auth)

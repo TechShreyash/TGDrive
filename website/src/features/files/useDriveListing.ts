@@ -9,6 +9,7 @@ import {
 } from "react";
 import type { Directory, DriveItem, NodeType } from "../../shared/types";
 import { MARKED_PAGE_SIZE } from "../../shared/api";
+import { sessionHint } from "../../shared/sessionHint";
 import {
     browserLocation,
     listingPosition,
@@ -54,12 +55,16 @@ export interface ListingPagination {
     onPrevious: () => void;
     onNext: () => void;
     onPage?: (page: number) => void;
+    /** Load the rest of the folder and return every row. */
+    onLoadAll?: () => Promise<DriveItem[] | null>;
 }
 
 export interface ListingViewModel {
     listingKey: string;
     selectionKey: string;
     selectionReset?: number;
+    /** Matches items that just left; see DriveListingSnapshot. */
+    removed?: ((item: DriveItem) => boolean) | null;
     folderKey: string;
     directory: Directory;
     rows: (DriveItem | undefined)[];
@@ -86,6 +91,8 @@ export interface ListingViewModel {
     pageRestore: { page: number };
     onReturnFocus?: () => void;
     onItemFocus: (id: string) => void;
+    /** The pointer or the keyboard is on a folder that may open next. */
+    onFolderIntent?: (folder: DriveItem) => void;
     pagination: ListingPagination;
 }
 
@@ -153,7 +160,8 @@ export function useDriveListing(
         highlightId,
         historicalItem,
     } = query;
-    useEffect(() => {
+    // Before paint, so that a folder opened from memory never shows a skeleton.
+    useLayoutEffect(() => {
         controller.syncQuery({
             view,
             path,
@@ -336,6 +344,34 @@ export function useWorkspaceListing({
         },
     );
 
+    // Opening the drive starts its first listing together with the session
+    // check. The server still decides: signed out, this request is refused.
+    const latestQuery = useRef(listingQuery);
+    useLayoutEffect(() => {
+        latestQuery.current = listingQuery;
+    });
+    const checkingSession = authenticated === null && !isPublic;
+    useEffect(() => {
+        if (checkingSession && sessionHint())
+            listing.prefetch({ ...latestQuery.current, authenticated: true });
+    }, [checkingSession, listing]);
+
+    const onFolderIntent = useCallback(
+        (folder: DriveItem) =>
+            listing.prefetch({
+                ...latestQuery.current,
+                view: "files",
+                path: "/" + folder.id,
+                auth: "",
+                scopedQuery: "",
+                folderFilter: "all",
+                savedPage: 0,
+                highlightId: "",
+                historicalItem: "",
+            }),
+        [listing],
+    );
+
     const {
         displayedKey,
         loading,
@@ -346,6 +382,7 @@ export function useWorkspaceListing({
         marked,
         search,
         selectionReset,
+        removed,
     } = listingSnapshot;
     const { listingPending, changingType, changingSort, keepListing } =
         deriveListingTransition(displayedKey, initialListingKeys);
@@ -455,6 +492,8 @@ export function useWorkspaceListing({
         },
         [listing],
     );
+
+    const loadAll = useCallback(() => listing.loadAll(), [listing]);
 
     const highlightLookup = useRef("");
     useLayoutEffect(() => {
@@ -672,6 +711,7 @@ export function useWorkspaceListing({
             onPrevious: () => {},
             onNext: () => {},
             onPage: keepListing ? undefined : ensurePage,
+            onLoadAll: keepListing || localTypeRows ? undefined : loadAll,
         };
     }, [
         changingSort,
@@ -681,6 +721,7 @@ export function useWorkspaceListing({
         keepListing,
         listing,
         listingPending,
+        loadAll,
         localTypeRows,
         marked,
         pageError,
@@ -708,6 +749,7 @@ export function useWorkspaceListing({
         listingKey,
         selectionKey: markedSelectionKey ?? listingKey,
         selectionReset: isMarked ? selectionReset : undefined,
+        removed,
         folderKey,
         directory,
         rows,
@@ -738,6 +780,8 @@ export function useWorkspaceListing({
         pageRestore: location.position,
         onReturnFocus,
         onItemFocus,
+        onFolderIntent:
+            isPublic || view === "trash" ? undefined : onFolderIntent,
         pagination,
     };
 

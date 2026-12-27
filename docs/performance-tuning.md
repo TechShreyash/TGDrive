@@ -92,7 +92,7 @@ the stored size in Telegram, and Trash totals. The catalog inventory has its
 own sample. Open Trash to review deleted items.
 **Tuning** shows applied rules, links to the relevant settings, and
 **All-time totals** when recorded history is available.
-Hover or tap a chart to inspect a sample. With keyboard focus on a chart, use Left or Right to step between samples, Home or End to jump and Escape to clear. Rolling history updates every minute. A custom range keeps its selected dates.
+Hover or tap a chart to inspect a sample. With keyboard focus on a chart, use Left or Right to step between samples, Home or End to jump and Escape to clear. Rolling history updates every minute while **Overview** is open. A custom range keeps its selected dates.
 Current transfer counts update separately through the live transfer view.
 Memory and cache details, applied limits, and totals appear directly in their
 sections. Use the info button beside a chart title for its measurement scope.

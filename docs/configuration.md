@@ -131,6 +131,8 @@ The default is **Asia/Kolkata (UTC+05:30)**. Use a valid timezone name such as
 `Europe/London` or `UTC`, then choose **Save changes**. A live **Current time** preview shows the entered
 timezone before you save. This controls displayed
 dates and share expiry across the installation; stored timestamps remain UTC.
+Until the browser has loaded this setting, dates use the browser's own timezone
+and a custom share expiry cannot be entered.
 
 ## Deployment-only settings
 
