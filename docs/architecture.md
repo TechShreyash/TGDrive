@@ -231,6 +231,17 @@ and [performance controls](performance.md#upload-pipeline-and-smaller-splits).
   eligible accounts; dispatched uploads keep durable identities and report repair
   errors. Verified channel repair can re-enable live clients; save replacement
   credentials through Connections to reconfigure the running pool.
+- An account that could not connect, or lost its channel access, is tried again
+  after one minute, then at doubling waits up to one hour. A FloodWait on signing
+  in is waited out first.
+- A FloodWait on sending a message pauses sending through every account. It does
+  not pause the reporting account's downloads.
+- An upload that waited **5 seconds** for an account takes turns with needed reads,
+  so constant read-ahead cannot hold it back. Open previews still go first.
+- Messages start one second apart across the channel. With several healthy bots
+  the gap shrinks by a fifth after every ten messages, down to a quarter second
+  and never below one message per second per bot. A FloodWait doubles the gap, up
+  to four seconds, and keeps it above the gap that caused the wait for an hour.
 
 </details>
 
@@ -831,7 +842,8 @@ verifies the saved image's size and SHA-256. A fresh player gives its optional p
 the opening frame for large or unknown-size media. A file up to 4 MiB can
 use a midpoint frame within the initial range.
 Preview publication follows the original parts, with a **15-second attempt
-window** per image. Transfer byte progress counts the original file, so it can
+window** per image. Waiting for a free account or send slot does not count, for up
+to five minutes; a longer FloodWait skips the image at once. Transfer byte progress counts the original file, so it can
 remain at 100% while preview publication and metadata protection finish. A send
 that may have reached Telegram repeats with the same random ID, for up to
 **60 seconds** across the file's previews. After that the file is committed

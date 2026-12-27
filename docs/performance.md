@@ -70,8 +70,9 @@ measured, the current retained-cache budget is retained. Cache/staging byte-budg
 reductions apply immediately; growth uses 10% hysteresis. Transient stream buffers
 use the separate adaptive rule described below. The governor does not sample
 MongoDB latency. Per-account request
-schedulers separately reduce effective rate/concurrency after FloodWait and
-recover toward their configured ceilings after successful requests. Cache and
+schedulers separately halve effective rate/concurrency after a FloodWait and
+recover by half of the current value after every 32 successful requests, up to
+their configured ceilings. Cache and
 staging updates preserve that cooldown/recovery state.
 
 <details>
@@ -323,6 +324,7 @@ request lanes. Shared cache fills still fetch each block once for subscribers.
 Uploads hold an operation slot for a Telegram document part. If configured upload
 concurrency fills every combined media slot, downloads must wait for a part to
 finish; the default one upload and three combined operations leave read capacity.
+An upload that waited 5 seconds for a slot takes turns with needed reads.
 Background thumbnail source metadata does not reserve a payload slot while its
 pooled reader waits for one, including with a one-operation account limit.
 
