@@ -45,6 +45,7 @@ from tgdrive.transfers.worker_process import (
     cancel_worker_tasks,
     start_worker,
     stop_worker,
+    yielding,
 )
 
 BLOCK = 1024**2
@@ -959,9 +960,7 @@ async def _decode_archive(manager, record, source, directory, *, password=None):
     if os.environ.get("LIBARCHIVE"):
         environment["LIBARCHIVE"] = os.environ["LIBARCHIVE"]
     process = await start_worker(
-        sys.executable,
-        "-m",
-        "tgdrive.transfers.archive_worker",
+        *yielding(sys.executable, "-m", "tgdrive.transfers.archive_worker"),
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,

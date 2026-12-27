@@ -990,6 +990,13 @@ export function fromJob(job: Job, previousKind?: string): Partial<Transfer> {
             phase = "Downloading from torrent peers";
         else if (job.phase === "torrent_uploading")
             phase = "Importing files to Telegram";
+        else if (job.phase === "source_retry_wait" && job.source_stalled) {
+            const seconds = (job.retry_at || 0) - Date.now() / 1000;
+            phase =
+                "No peers are sending data · trying again in " +
+                Math.max(1, Math.ceil(seconds / 60)) +
+                " min";
+        }
         if (job.torrent_files && job.phase === "torrent_uploading")
             phase +=
                 " · " +

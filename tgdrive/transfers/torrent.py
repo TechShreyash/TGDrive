@@ -21,7 +21,8 @@ from collections.abc import Awaitable, Callable, Iterable
 from concurrent.futures import Executor, ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from typing import Any
 from urllib.parse import parse_qs, quote, urlsplit, urlunsplit
 
 import aiohttp
@@ -30,8 +31,13 @@ from tgdrive.core.concurrency import journalled, owned_worker
 from tgdrive.core.errors import InvalidNameError
 from tgdrive.storage.capacity import measure_capacity, require_headroom
 from tgdrive.storage.store import _normalize_name
-from tgdrive.transfers.remote import RemoteClient, address_is_forbidden
+from tgdrive.transfers.remote import (
+    MAX_STAGED_NAME_BYTES,
+    RemoteClient,
+    address_is_forbidden,
+)
 from tgdrive.transfers.torrent_proxy import LoopbackValidatingProxy
+from tgdrive.transfers.worker_process import yielding
 
 # Serialized input and decoded allocation have separate bounds.
 MAX_METADATA_BYTES = 256 * 1024 * 1024
@@ -47,11 +53,26 @@ MAX_PATH_COMPONENTS = 64_000
 MAX_TRACKERS = 32
 MAX_WEB_SEEDS = 32
 MAX_URL_BYTES = 2048
-METADATA_TIMEOUT = 120
+METADATA_TIMEOUT = 300
 TRACKER_LOOKUP_SECONDS = 10
 STALL_TIMEOUT = 300
 TORRENT_MAX_ATTEMPTS = 4
+METADATA_MAX_ATTEMPTS = 2
+ENGINE_MEMORY_BYTES = 1024 * 1024 * 1024
+MAX_PEER_TABLE_BYTES = 1024 * 1024
+# Peers get this much while downloading, unless the owner sets an upload limit.
+DEFAULT_PEER_UPLOAD_BYTES = 2 * 1024 * 1024
+PEER_PORTS = "49152-65535"
+_STATUS_FIELDS = [
+    "status",
+    "completedLength",
+    "verifiedLength",
+    "totalLength",
+    "errorCode",
+]
 _METADATA_DIRECTORY = ".tgdrive-torrent"
+# Torrent names cannot end in a period, so no torrent can use this folder.
+_LONG_NAMES_DIRECTORY = "tgdrive-long-names."
 _PACKAGE_ROOT = str(Path(__file__).resolve().parents[2])
 _worker = owned_worker
 
@@ -66,6 +87,14 @@ class TorrentCancelled(TorrentError):
 
 class TorrentTransportError(TorrentError):
     """A known transport interruption may retry without changing the source."""
+
+
+class TorrentMetadataTimeout(TorrentTransportError):
+    """No peer sent the metadata of a magnet link in time."""
+
+
+class TorrentStalled(TorrentError):
+    """No peer sends data now. Received pieces stay valid for a later attempt."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -202,6 +231,16 @@ def _name(value) -> str:
         raise TorrentError(
             "Torrent contains an unsafe or unsupported file name."
         ) from None
+
+
+def staged_path(path: str) -> PurePosixPath:
+    """Where a torrent file is staged; names too long for the disk are replaced."""
+    parts = PurePosixPath(path)
+    if all(len(os.fsencode(part)) <= MAX_STAGED_NAME_BYTES for part in parts.parts):
+        return parts
+    suffix = parts.suffix if len(os.fsencode(parts.suffix)) <= 20 else ""
+    name = hashlib.sha256(path.encode()).hexdigest() + suffix
+    return PurePosixPath(_LONG_NAMES_DIRECTORY, name)
 
 
 def _manifest(metadata: dict) -> TorrentManifest:
@@ -487,12 +526,55 @@ def lock_torrent_workspace(directory: Path):
         os.close(descriptor)
 
 
+def _copy_peer_table(source: Path, target: Path) -> None:
+    """Share known peers between torrents. Without the file, discovery is slower."""
+    with contextlib.suppress(OSError):
+        descriptor = os.open(source, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(descriptor, "rb") as stored:
+            details = os.fstat(descriptor)
+            if (
+                not stat.S_ISREG(details.st_mode)
+                or not 0 < details.st_size <= MAX_PEER_TABLE_BYTES
+            ):
+                return
+            data = stored.read(MAX_PEER_TABLE_BYTES)
+        temporary = target.with_name(f".{target.name}.{secrets.token_hex(8)}")
+        try:
+            temporary.write_bytes(data)
+            os.replace(temporary, target)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def _peer_ports(port: int | None) -> str:
+    """Use the owner's port while it is free; another torrent may hold it."""
+    if port is None:
+        return PEER_PORTS
+    try:
+        for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
+            with socket.socket(type=kind) as probe:
+                if kind == socket.SOCK_STREAM:
+                    probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                probe.bind(("", port))
+    except OSError:
+        return PEER_PORTS
+    return str(port)
+
+
 class _Aria2:
     def __init__(
-        self, directory: Path, *, workspace: Path | None = None, bandwidth=None
+        self,
+        directory: Path,
+        *,
+        workspace: Path | None = None,
+        bandwidth=None,
+        port: int | None = None,
     ):
         self.directory = directory
         self.workspace = workspace if workspace is not None else directory
+        self.port = port
+        # Shared by all torrents, beside their workspaces.
+        self.peer_table = self.workspace.parent / "dht.dat"
         self.secret = secrets.token_urlsafe(32)
         self.process = None
         self.session = None
@@ -537,15 +619,29 @@ class _Aria2:
 
     @journalled
     async def _start_process(self, executable: str, port: int) -> None:
-        # The subprocess retains the lock if TGDrive itself exits abruptly.
-        clean_env = {
-            key: value
-            for key, value in os.environ.items()
-            if key.lower() not in {"http_proxy", "https_proxy", "all_proxy", "no_proxy"}
+        # The engine reads data from strangers, so it gets none of TGDrive's settings.
+        environment = {
+            "PATH": os.defpath,
+            "LANG": "C.UTF-8",
+            "HOME": str(self.directory),
+            **{
+                key: os.environ[key]
+                for key in ("SSL_CERT_FILE", "SSL_CERT_DIR")
+                if key in os.environ
+            },
         }
+        prlimit = shutil.which("prlimit")
+        limits = (
+            (prlimit, f"--as={ENGINE_MEMORY_BYTES}", "--core=0", "--")
+            if prlimit
+            else ()
+        )
+        peer_ports = _peer_ports(self.port)
+        await _worker(_copy_peer_table, self.peer_table, self.directory / "dht.dat")
+        # The subprocess retains the lock if TGDrive itself exits abruptly.
         with lock_torrent_workspace(self.workspace) as workspace_fd:
             self.process = await asyncio.create_subprocess_exec(
-                executable,
+                *yielding(*limits, executable),
                 "--no-conf=true",
                 "--no-netrc=true",
                 f"--stop-with-process={os.getpid()}",
@@ -570,8 +666,12 @@ class _Aria2:
                 "--disable-ipv6=true",
                 "--dht-entry-point=router.bittorrent.com:6881",
                 f"--dht-file-path={self.directory / 'dht.dat'}",
-                "--listen-port=49152-65535",
-                "--dht-listen-port=49152-65535",
+                f"--listen-port={peer_ports}",
+                f"--dht-listen-port={peer_ports}",
+                f"--max-overall-upload-limit={DEFAULT_PEER_UPLOAD_BYTES}",
+                "--max-connection-per-server=4",
+                "--split=8",
+                "--min-split-size=4M",
                 "--bt-exclude-tracker=*",
                 *(
                     (
@@ -591,7 +691,7 @@ class _Aria2:
                 "--download-result=hide",
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
-                env=clean_env,
+                env=environment,
                 pass_fds=(workspace_fd,),
             )
 
@@ -604,7 +704,7 @@ class _Aria2:
 
     async def set_bandwidth(self, upload, download):
         expected = {
-            "max-overall-upload-limit": str(upload or 0),
+            "max-overall-upload-limit": str(upload or DEFAULT_PEER_UPLOAD_BYTES),
             "max-overall-download-limit": str(download or 0),
         }
         await self.call("changeGlobalOption", expected)
@@ -625,6 +725,7 @@ class _Aria2:
                 with contextlib.suppress(ProcessLookupError):
                     self.process.kill()
                 await self.process.wait()
+            await _worker(_copy_peer_table, self.directory / "dht.dat", self.peer_table)
         if self.session is not None:
             await self.session.close()
         proxy, self.proxy = self.proxy, None
@@ -669,7 +770,7 @@ class _Aria2:
         current = -1
         changed = time.monotonic()
         while True:
-            state = await self.call("tellStatus", gid)
+            state = await self.call("tellStatus", gid, _STATUS_FIELDS)
             # On retry aria2c first re-hashes the pieces already on disk; it
             # reports them as verified, not completed, so progress would drop
             # to zero and look like a fresh download.
@@ -687,13 +788,15 @@ class _Aria2:
             if state["status"] == "error" and state.get("errorCode") in {"2", "6"}:
                 # aria2 errorCode uses its documented timeout/network exit codes.
                 raise TorrentTransportError("Torrent transport was interrupted.")
+            # aria2 reports code 7 when --bt-stop-timeout ends the download first.
+            stopped = state["status"] == "error" and state.get("errorCode") == "7"
+            if stopped or time.monotonic() - changed > STALL_TIMEOUT:
+                raise TorrentStalled(
+                    "Torrent made no progress for 5 minutes. Check peers and retry."
+                )
             if state["status"] in {"error", "removed"}:
                 raise TorrentError(
                     "Torrent download failed. Check available peers and retry."
-                )
-            if time.monotonic() - changed > STALL_TIMEOUT:
-                raise TorrentError(
-                    "Torrent made no progress for 5 minutes. Check peers and retry."
                 )
             await asyncio.sleep(1)
 
@@ -757,11 +860,13 @@ async def _parse_metadata(source, sanitized):
     }
     launch = asyncio.create_task(
         asyncio.create_subprocess_exec(
-            sys.executable,
-            "-m",
-            "tgdrive.transfers.torrent_worker",
-            str(source),
-            str(sanitized),
+            *yielding(
+                sys.executable,
+                "-m",
+                "tgdrive.transfers.torrent_worker",
+                str(source),
+                str(sanitized),
+            ),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
             env=environment,
@@ -854,6 +959,7 @@ async def download_torrent(
     progress: Callable[[int, int | None], Awaitable[None]],
     admit: Callable[[TorrentManifest], Awaitable[list[int] | None]],
     check_capacity: Callable[[int], Awaitable[None]] | None = None,
+    port: int | None = None,
 ) -> TorrentManifest:
     """Validate metadata and reserve staging before any payload is downloaded.
 
@@ -863,7 +969,7 @@ async def download_torrent(
     if cancel_event.is_set():
         raise TorrentCancelled("Torrent import cancelled.")
     worker = asyncio.create_task(
-        _download(source, output_dir, remote, progress, admit, check_capacity)
+        _download(source, output_dir, remote, progress, admit, check_capacity, port)
     )
     cancelled = asyncio.create_task(cancel_event.wait())
     try:
@@ -875,7 +981,7 @@ async def download_torrent(
         await _stop_download(worker, cancelled)
 
 
-async def _download(source, output_dir, remote, progress, admit, check_capacity):
+async def _download(source, output_dir, remote, progress, admit, check_capacity, port):
     validate_source(source)
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -912,6 +1018,7 @@ async def _download(source, output_dir, remote, progress, admit, check_capacity)
             metadata_dir,
             workspace=output_dir,
             bandwidth=getattr(remote, "bandwidth", None),
+            **({} if port is None else {"port": port}),
         ) as engine:
             magnet_web_seeds: list[str] = []
             if cached.exists():
@@ -931,9 +1038,9 @@ async def _download(source, output_dir, remote, progress, admit, check_capacity)
                 try:
                     async with asyncio.timeout(METADATA_TIMEOUT):
                         await engine.wait(gid)
-                except TimeoutError:
-                    raise TorrentError(
-                        "No torrent metadata arrived within 2 minutes. "
+                except TimeoutError, TorrentStalled:
+                    raise TorrentMetadataTimeout(
+                        "No torrent metadata arrived within 5 minutes. "
                         "Check peers and retry."
                     ) from None
                 sources = await _worker(lambda: list(metadata_dir.glob("*.torrent")))
@@ -990,8 +1097,6 @@ async def _download(source, output_dir, remote, progress, admit, check_capacity)
                     saved_path = Path(saved.name)
                     try:
                         saved.write(cached_metadata)
-                        saved.flush()
-                        os.fsync(saved.fileno())
                     except BaseException:
                         saved_path.unlink(missing_ok=True)
                         raise
@@ -1009,7 +1114,17 @@ async def _download(source, output_dir, remote, progress, admit, check_capacity)
                 wanted = [manifest.files[i] for i in sorted(selected)]
             else:
                 wanted = list(manifest.files)
-            options = {"select-file": ",".join(str(item.index + 1) for item in wanted)}
+            options: dict[str, Any] = {
+                "select-file": ",".join(str(item.index + 1) for item in wanted)
+            }
+            # aria2 also creates neighbours that share a piece with a wanted file.
+            renamed = [
+                f"{item.index + 1}={staged_path(item.path)}"
+                for item in manifest.files
+                if staged_path(item.path) != PurePosixPath(item.path)
+            ]
+            if renamed:
+                options["index-out"] = renamed
             gid = await engine.call(
                 "addTorrent",
                 base64.b64encode(sanitized).decode(),
@@ -1026,7 +1141,8 @@ async def _download(source, output_dir, remote, progress, admit, check_capacity)
             actual = await engine.call("getFiles", gid)
             if any(
                 item.index >= len(actual)
-                or actual[item.index]["path"] != str((output_dir / item.path).resolve())
+                or actual[item.index]["path"]
+                != str((output_dir / staged_path(item.path)).resolve())
                 or int(actual[item.index]["length"]) != item.size
                 for item in manifest.files
             ):
@@ -1034,7 +1150,7 @@ async def _download(source, output_dir, remote, progress, admit, check_capacity)
                     "The downloader changed torrent paths; import stopped safely."
                 )
             for item in manifest.files:
-                path = output_dir / item.path
+                path = output_dir / staged_path(item.path)
                 if any(part.is_symlink() for part in (path, *path.parents)):
                     raise TorrentError(
                         "Torrent staging contains an unsafe symbolic link."
@@ -1048,7 +1164,7 @@ async def _download(source, output_dir, remote, progress, admit, check_capacity)
 
             await engine.wait(gid, progress=received)
             for item in wanted:
-                path = output_dir / item.path
+                path = output_dir / staged_path(item.path)
                 if (
                     path.is_symlink()
                     or not path.is_file()

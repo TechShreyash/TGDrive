@@ -108,6 +108,7 @@ class WorkspaceJob(_LifecycleBase):
     torrent_completed: list[int] | None = None
     source_attempt: int | None = None
     source_retry_at: float | None = None
+    source_stalled: bool = False
 
 
 @dataclass(frozen=True, slots=True)

@@ -72,6 +72,6 @@ Use a `magnet:?` link or a public HTTP(S) download link to a `.torrent` file. Lo
 
 ![The torrent file picker with two files selected and a third file unchecked](../assets/guides/torrent-files.jpg)
 
-You can close the tab after the download starts. Keep TGDrive running. If there are no peers, try again when peers are online or use another source. Use **Retry** if offered. After a server restart, check **My Files**, then reimport anything missing.
+You can close the tab after the download starts. Keep TGDrive running. If no peer sends data, TGDrive waits and tries again for up to 24 hours without new data. After that, try again when peers are online or use another source. Use **Retry** if offered. After a server restart, check **My Files**, then reimport anything missing.
 
 Peers may see your server's IP and receive pieces during the transfer. Import content you have the right to use. [Torrent limits](../api.md#torrent-imports)

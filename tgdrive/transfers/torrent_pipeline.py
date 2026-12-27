@@ -5,15 +5,20 @@ from __future__ import annotations
 import asyncio
 import stat
 import time
+from collections.abc import Iterable
 from contextlib import suppress
 from functools import partial
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from tgdrive.core.concurrency import journalled, owned_worker
 from tgdrive.telegram.client_pool import current_upload_limit
 from tgdrive.transfers.remote import RemoteCancelled, RemoteTooLarge
-from tgdrive.transfers.staging import check_staging, reserve_staging
+from tgdrive.transfers.staging import (
+    StorageUnavailable,
+    check_staging,
+    reserve_staging,
+)
 from tgdrive.transfers.tasks import TransferRecord, TransferStatus
 
 if TYPE_CHECKING:
@@ -22,8 +27,51 @@ if TYPE_CHECKING:
 _worker = owned_worker
 
 
+# Seconds to wait after each stall in a row; the last one repeats.
+STALL_WAITS = (300, 900, 3600)
+STALL_GIVE_UP_SECONDS = 24 * 3600
+
+
 class AwaitingFileChoice(Exception):
     """A torrent paused after metadata until the owner chooses its files."""
+
+
+def _allocated_bytes(directory: Path, files: list[dict[str, Any]]) -> int:
+    """Bytes that the staged pieces of these files already use on disk."""
+    from tgdrive.transfers.manager import TransferError
+    from tgdrive.transfers.torrent import staged_path
+
+    root = directory.resolve()
+    written = 0
+    for file in files:
+        relative = staged_path(file["path"])
+        path = directory / relative
+        if (
+            relative.is_absolute()
+            or ".." in relative.parts
+            or path.resolve() != root / relative
+        ):
+            raise TransferError("Torrent staging path is unsafe")
+        try:
+            info = path.stat(follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            raise TransferError("Torrent staging file is unsafe")
+        blocks = getattr(info, "st_blocks", None)
+        allocated = info.st_size if blocks is None else blocks * 512
+        written += min(file["size"], allocated)
+    return written
+
+
+def _chosen_indexes(context: dict[str, Any]) -> Iterable[int]:
+    files = context["torrent_manifest"]["files"]
+    return context.get("torrent_selection") or range(len(files))
+
+
+def _chosen_files(context: dict[str, Any]) -> list[dict[str, Any]]:
+    files = context["torrent_manifest"]["files"]
+    return [files[index] for index in _chosen_indexes(context)]
 
 
 @journalled
@@ -67,15 +115,21 @@ async def run_torrent_pipeline(
 ) -> None:
     from tgdrive.transfers.manager import TransferCancelled, TransferError
     from tgdrive.transfers.torrent import (
+        METADATA_MAX_ATTEMPTS,
         TORRENT_MAX_ATTEMPTS,
         TorrentCancelled,
+        TorrentMetadataTimeout,
+        TorrentStalled,
         TorrentTransportError,
         download_torrent,
+        staged_path,
     )
 
     context = record.context
     directory = manager.cache_dir / "torrents" / record.id
     context["staging_directory"] = str(directory)
+    port = getattr(manager.settings, "torrent_port", None)
+    peer_port = {} if port is None else {"port": port}
     try:
         destination = await manager._check_destination_or_cancel(
             record, context["destination"]
@@ -89,7 +143,8 @@ async def run_torrent_pipeline(
         )
         if not context.get("torrent_downloaded"):
             limit = await current_upload_limit(manager.settings, manager.pool)
-            retained_written = 0
+            retained_written = received = stalls = 0
+            received_at = time.time()
 
             async def admit(manifest):
                 nonlocal retained_written
@@ -125,30 +180,11 @@ async def run_torrent_pipeline(
                     raise RemoteTooLarge(limit)
                 chosen_size = sum(file.size for file in chosen)
 
-                def allocated_payload_bytes():
-                    root = directory.resolve()
-                    written = 0
-                    for file in chosen:
-                        relative = PurePosixPath(file.path)
-                        path = directory / relative
-                        if (
-                            relative.is_absolute()
-                            or ".." in relative.parts
-                            or path.resolve() != root / relative
-                        ):
-                            raise TransferError("Torrent staging path is unsafe")
-                        try:
-                            info = path.stat(follow_symlinks=False)
-                        except FileNotFoundError:
-                            continue
-                        if not stat.S_ISREG(info.st_mode):
-                            raise TransferError("Torrent staging file is unsafe")
-                        blocks = getattr(info, "st_blocks", None)
-                        allocated = info.st_size if blocks is None else blocks * 512
-                        written += min(file.size, allocated)
-                    return written
-
-                retained_written = await asyncio.to_thread(allocated_payload_bytes)
+                retained_written = await asyncio.to_thread(
+                    _allocated_bytes,
+                    directory,
+                    [dict(path=file.path, size=file.size) for file in chosen],
+                )
                 reserve_staging(
                     manager.settings,
                     manager,
@@ -171,6 +207,9 @@ async def run_torrent_pipeline(
                 return selection
 
             async def progress(current, total):
+                nonlocal received, received_at, stalls
+                if current > received:
+                    received, received_at, stalls = current, time.time(), 0
                 # Hash verification can report zero while retained bytes
                 # occupy disk.
                 context["staging_written"] = max(retained_written, current)
@@ -200,6 +239,7 @@ async def run_torrent_pipeline(
                     )
                     await manager.remote._wait_for_retry(remaining, record.cancel_event)
                 context.pop("source_retry_at", None)
+                context.pop("source_stalled", None)
                 try:
                     async with manager._torrent_slots, manager.background_slot():
                         if record.cancel_event.is_set():
@@ -219,25 +259,50 @@ async def run_torrent_pipeline(
                             check_capacity=lambda required: manager._check_capacity(
                                 directory, required
                             ),
+                            **peer_port,
                         )
                     break
-                except TorrentTransportError:
+                except TorrentTransportError as error:
                     attempt = context.get("source_attempt", 1)
-                    if attempt >= TORRENT_MAX_ATTEMPTS:
+                    if attempt >= (
+                        METADATA_MAX_ATTEMPTS
+                        if isinstance(error, TorrentMetadataTimeout)
+                        else TORRENT_MAX_ATTEMPTS
+                    ):
                         raise
                     context.update(
                         source_attempt=attempt + 1,
                         source_retry_at=time.time() + 15 * 2 ** (attempt - 1),
                     )
-                    await manager.registry.update(
-                        record.id,
-                        status=TransferStatus.QUEUED,
-                        phase="source_retry_wait",
+                except (TorrentStalled, StorageUnavailable) as error:
+                    if isinstance(error, StorageUnavailable) and not stalls:
+                        raise
+                    if time.time() - received_at >= STALL_GIVE_UP_SECONDS:
+                        raise TransferError(
+                            "No peer sent new data for 24 hours. "
+                            "Check the source and retry."
+                        ) from error
+                    # Another job can use the slot and the space not yet written.
+                    written = await asyncio.to_thread(
+                        _allocated_bytes, directory, _chosen_files(context)
                     )
+                    context.update(
+                        staging_size=written,
+                        staging_written=written,
+                        source_stalled=True,
+                        source_retry_at=time.time()
+                        + STALL_WAITS[min(stalls, len(STALL_WAITS) - 1)],
+                    )
+                    stalls += 1
+                await manager.registry.update(
+                    record.id,
+                    status=TransferStatus.QUEUED,
+                    phase="source_retry_wait",
+                )
             context["torrent_downloaded"] = True
             await manager.registry.persist(record)
         manifest = context["torrent_manifest"]
-        indexes = context.get("torrent_selection") or range(len(manifest["files"]))
+        indexes = _chosen_indexes(context)
         files = {index: manifest["files"][index] for index in indexes}
         selected_size = sum(file["size"] for file in files.values())
         if manifest["is_folder"]:
@@ -288,7 +353,7 @@ async def run_torrent_pipeline(
                 else destination,
                 name=path.name,
                 size=file["size"],
-                local_path=directory / path,
+                local_path=directory / staged_path(file["path"]),
             )
 
         done = set(completed)
