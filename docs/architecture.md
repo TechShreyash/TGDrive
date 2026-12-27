@@ -511,6 +511,13 @@ produce a warning without hiding valid transfers. This metadata does not contain
 the original device files; clearing browser storage or losing staged bytes can
 still require selecting the originals again.
 
+The rows are in `localStorage`. From 3,000 saved values on, further rows go to
+IndexedDB (`largeRecoveryStorage.ts`), because `localStorage` ends at about 7,000
+uploads. The page keeps a copy of those rows in memory and saves them in the
+background. A Web Lock is granted only after the newest row was read, and released only
+after all changes were saved. Without a working IndexedDB, rows stay in `localStorage`
+until it is full, and a warning tells you to keep the tab open.
+
 Device senders hold a per-transfer Web Lock through receipt handoff. When browser
 recovery storage is available, a waiting tab reloads saved ownership before
 sending, so it reuses an accepted receipt or job instead of creating another.

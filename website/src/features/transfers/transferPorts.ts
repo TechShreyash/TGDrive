@@ -1,4 +1,5 @@
 import { api } from "../../shared/api";
+import { IndexedRows, LargeRecoveryStorage } from "./largeRecoveryStorage";
 import type {
     CancelledTransfer,
     FolderUploadMetadata,
@@ -6,6 +7,9 @@ import type {
     JobChanges,
     UploadSnapshot,
 } from "../../shared/types";
+
+/** Every unfinished or recent transfer of this browser has its own saved row. */
+export const RECOVERY_PREFIX = "tgdrive.uploads.v2:";
 
 export type UploadCancelSnapshot = Partial<UploadSnapshot> & { state?: string };
 
@@ -68,17 +72,25 @@ export interface DeviceLockPort {
     watchTab?(id: string): Promise<{ closed: Promise<void> } | undefined>;
 }
 
+export type SavedRows = [key: string, value: string | null][];
+
 export interface RecoveryStoragePort {
     readonly length: number;
     key(index: number): string | null;
     getItem(key: string): string | null;
     setItem(key: string, value: string): void;
     removeItem(key: string): void;
+    /** Finds the rows that cannot be read at once, and reports other tabs' rows. */
+    load?(changed: (changes: SavedRows) => void): Promise<void>;
+    /** Gets the newest saved row, right after its Web Lock was granted. */
+    refresh?(key: string): Promise<void>;
+    /** Ends when this tab's changes are saved, before a Web Lock is released. */
+    saved?(): Promise<void>;
 }
 
 export const defaultTransferApiPort: TransferApiPort = api;
 
-export const defaultRecoveryStoragePort: RecoveryStoragePort = {
+const localRecoveryStorage: RecoveryStoragePort = {
     get length() {
         return localStorage.length;
     },
@@ -87,6 +99,16 @@ export const defaultRecoveryStoragePort: RecoveryStoragePort = {
     setItem: (key, value) => localStorage.setItem(key, value),
     removeItem: (key) => localStorage.removeItem(key),
 };
+
+export function browserRecoveryStorage(): RecoveryStoragePort {
+    return globalThis.indexedDB
+        ? new LargeRecoveryStorage(
+              localRecoveryStorage,
+              new IndexedRows(),
+              RECOVERY_PREFIX,
+          )
+        : localRecoveryStorage;
+}
 
 const tabLock = (id: string) => "tgdrive.upload-tab:" + id;
 

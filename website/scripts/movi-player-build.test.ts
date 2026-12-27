@@ -10,9 +10,13 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { normalizePath } from "vite";
+import { normalizePath, parseAst } from "vite";
 import { moviPlayerBuild } from "./movi-player-build.ts";
 import { patchMoviSource, VERSION } from "./patch-movi-player.js";
+import {
+    installVideoOpening,
+    openVideoEarly,
+} from "../src/features/previews/video/videoOpening.ts";
 
 vi.mock("./patch-movi-player.js", async (importOriginal) => {
     const actual =
@@ -97,11 +101,187 @@ describe("reviewed Movi build transform", () => {
         expect(patched).not.toBe(historical);
         expect(production.map).toBeNull();
     });
+    it("leaves out the libraries for segmented streams and nothing else", () => {
+        expect(patched.length).toBeLessThan(0.55 * installed.length);
+        expect(patched).not.toMatch(/shaka\.Player"|dashjs = /);
+        const declared = (code: string) =>
+            new Set(
+                parseAst(code).body.flatMap((node) =>
+                    node.type === "ClassDeclaration" ||
+                    node.type === "FunctionDeclaration"
+                        ? [node.id!.name]
+                        : node.type === "VariableDeclaration"
+                          ? node.declarations.flatMap((item) =>
+                                item.id.type === "Identifier"
+                                    ? [item.id.name]
+                                    : [],
+                            )
+                          : [],
+                ),
+            );
+        const kept = declared(patched);
+        const dropped = [...declared(installed)].filter(
+            (name) => !kept.has(name),
+        );
+        // All of them belong to dash.js; Shaka Player was one expression.
+        expect(dropped.sort()).toEqual(
+            "De Fe Ge Me Re ae ce de he ke ne re se we ye".split(" ").sort(),
+        );
+    });
     it("verifies and patches the slim entry in a single pass without reversing and re-applying patches", () => {
         vi.mocked(patchMoviSource).mockClear();
         const result = moviPlayerBuild().transform(installed, entry);
         expect(patchMoviSource).not.toHaveBeenCalled();
         expect(result).toEqual(production);
+    });
+    describe("with the first bytes requested while the player loads", () => {
+        const MIB = 1024 * 1024;
+        const url = "https://drive.example/file";
+        const closing: AbortController[] = [];
+        afterEach(() => {
+            for (const preview of closing.splice(0)) preview.abort();
+            vi.unstubAllGlobals();
+            vi.useRealTimers();
+        });
+        function drive(
+            size: number,
+            answer: (range: string | null) => Response | Promise<Response>,
+        ) {
+            const requests: { asked: string; signal?: AbortSignal | null }[] =
+                [];
+            const ask = async (_url: string, request: RequestInit) => {
+                const range = new Headers(request.headers).get("Range");
+                requests.push({
+                    asked: range ?? request.method ?? "GET",
+                    signal: request.signal,
+                });
+                return request.method === "HEAD"
+                    ? new Response(null, {
+                          headers: { "Content-Length": String(size) },
+                      })
+                    : answer(range);
+            };
+            vi.stubGlobal("fetch", ask);
+            const Source = httpSource(ask);
+            installVideoOpening(Source);
+            const preview = new AbortController();
+            closing.push(preview);
+            openVideoEarly(url, size, preview.signal);
+            return { source: new Source(url, {}), requests, preview };
+        }
+        function bytes(size: number, range: string | null) {
+            const [, from, to] = /^bytes=(\d+)-(\d+)$/.exec(range ?? "")!;
+            const start = Number(from);
+            const end = Math.min(Number(to), size - 1);
+            return new Response(
+                Uint8Array.from(
+                    { length: end - start + 1 },
+                    (_, index) => (start + index) % 251,
+                ),
+                {
+                    status: 206,
+                    headers: {
+                        "Content-Range": `bytes ${start}-${end}/${size}`,
+                        "Content-Disposition": 'inline; filename="a.mp4"',
+                        "Content-Type": "video/mp4",
+                    },
+                },
+            );
+        }
+
+        it.each([3 * MIB, 1000])(
+            "opens a file of %i bytes without other questions",
+            async (size) => {
+                const { source, requests } = drive(size, (range) =>
+                    bytes(size, range),
+                );
+                expect(await source.getSize()).toBe(size);
+                expect(source.getContentDispositionFilename()).toBe("a.mp4");
+                expect(source.getContentType()).toBe("video/mp4");
+                const read = new Uint8Array(await source.read(0, 400));
+                expect([read[0], read.at(-1)]).toEqual([0, 399 % 251]);
+                await vi.waitFor(() =>
+                    expect(source.isFullyCached()).toBe(true),
+                );
+                source.close();
+                expect(requests.map((request) => request.asked)).toEqual(
+                    size === 1000
+                        ? ["bytes=0-999"]
+                        : [`bytes=0-${MIB - 1}`, `bytes=${MIB}-${3 * MIB - 1}`],
+                );
+            },
+        );
+
+        it.each([
+            () => new Response("busy", { status: 503 }),
+            () => new Response("everything", { status: 200 }),
+            () => Promise.reject(new TypeError("Failed to fetch")),
+        ])("asks as before when the early request fails", async (failure) => {
+            let early = true;
+            const { source, requests } = drive(1000, (range) => {
+                if (!early) return bytes(1000, range);
+                early = false;
+                return failure();
+            });
+            expect(await source.getSize()).toBe(1000);
+            expect(new Uint8Array(await source.read(0, 1))).toEqual(
+                Uint8Array.of(0),
+            );
+            source.close();
+            expect(requests.map((request) => request.asked)).toEqual([
+                "bytes=0-999",
+                "HEAD",
+                "bytes=0-999",
+            ]);
+        });
+
+        it("does not wait long for an answer, and still uses it", async () => {
+            vi.useFakeTimers();
+            let deliver!: () => void;
+            const { source, requests } = drive(
+                1000,
+                (range) =>
+                    new Promise((resolve) => {
+                        deliver = () => resolve(bytes(1000, range));
+                    }),
+            );
+            const size = source.getSize();
+            await vi.advanceTimersByTimeAsync(5_000);
+            expect(await size).toBe(1000);
+            const read = source.read(0, 2);
+            await vi.advanceTimersByTimeAsync(100);
+            deliver();
+            await vi.advanceTimersByTimeAsync(100);
+            expect(new Uint8Array(await read)).toEqual(Uint8Array.of(0, 1));
+            source.close();
+            expect(requests.map((request) => request.asked)).toEqual([
+                "bytes=0-999",
+                "HEAD",
+            ]);
+        });
+
+        it("ends the request with its preview, or with the player's stream", async () => {
+            const waiting = () => new Promise<Response>(() => {});
+            const first = drive(1000, waiting);
+            const second = drive(1000, waiting);
+            expect(first.requests[0]!.signal!.aborted).toBe(true);
+            second.preview.abort();
+            expect(second.requests[0]!.signal!.aborted).toBe(true);
+
+            const third = drive(1000, (range) => {
+                const response = bytes(1000, range);
+                return new Response(new ReadableStream(), {
+                    status: 206,
+                    headers: response.headers,
+                });
+            });
+            await third.source.getSize();
+            await third.source.startStream(0);
+            await vi.waitFor(() => expect(third.source.reader).toBeTruthy());
+            third.source.close();
+            expect(third.requests[0]!.signal!.aborted).toBe(true);
+            expect(third.requests).toHaveLength(1);
+        });
     });
     it("delivers the seek range when the previous reader was held at its prefetch gate", async () => {
         const offset = 4 * 1024 * 1024;

@@ -27,6 +27,7 @@ import {
     usePlaybackStatus,
     videoIsAdvancing,
 } from "./videoPlaybackStatus";
+import { installVideoOpening, openVideoEarly } from "./videoOpening";
 import { loadVideoPoster } from "./videoPoster";
 import {
     createReaderProgress,
@@ -816,9 +817,11 @@ export default function AdvancedVideo({
                 },
             );
         preloadVideoEngine();
+        openVideoEarly(source, size, playerAdapter.signal);
         void import("movi-player/element/slim")
-            .then(({ MoviElement }) => {
+            .then(({ MoviElement, HttpSource }) => {
                 if (playerAdapter.disposed || !host.current) return;
+                installVideoOpening(HttpSource);
                 const saved = playback.current;
                 if (saved) {
                     resume = {

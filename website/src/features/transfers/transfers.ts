@@ -10,7 +10,8 @@ import type {
 } from "../../shared/types";
 import {
     defaultDeviceLockPort,
-    defaultRecoveryStoragePort,
+    browserRecoveryStorage,
+    RECOVERY_PREFIX,
     defaultTransferApiPort,
     type DeviceLockPort,
     type RecoveryStoragePort,
@@ -198,6 +199,32 @@ function transferFileIsVisible(item: Transfer): boolean {
     return item.state === "completed" || item.stage === "backup_pending";
 }
 
+/** Rows that are saved in the background are complete whenever a lock changes hands. */
+function withSavedRows(
+    locks: DeviceLockPort,
+    storage: RecoveryStoragePort,
+): DeviceLockPort {
+    if (!storage.refresh) return locks;
+    return {
+        available: () => locks.available(),
+        holdTab: (id) => locks.holdTab?.(id),
+        watchTab: async (id) => locks.watchTab?.(id),
+        run: (key, work, signal) =>
+            locks.run(
+                key,
+                async () => {
+                    await storage.refresh?.(RECOVERY_PREFIX + key);
+                    try {
+                        return await work();
+                    } finally {
+                        await storage.saved?.();
+                    }
+                },
+                signal,
+            ),
+    };
+}
+
 export interface TransferManagerDeps {
     sendChunk?: UploadChunkTransport;
     api?: TransferApiPort;
@@ -208,6 +235,7 @@ export interface TransferManagerDeps {
 export class TransferManager {
     private readonly api: TransferApiPort;
     private readonly locks: DeviceLockPort;
+    private readonly storage: RecoveryStoragePort;
     private readonly recovery: TransferRecoveryStore;
     private readonly deletions: DeletionJobTracker;
     private readonly receipts: DeviceReceiptRunner;
@@ -250,10 +278,12 @@ export class TransferManager {
     constructor(deps: TransferManagerDeps = {}) {
         const sendChunk = deps.sendChunk ?? sendUploadChunk;
         this.api = deps.api ?? defaultTransferApiPort;
-        this.locks = deps.locks ?? defaultDeviceLockPort;
-        this.recovery = new TransferRecoveryStore(
-            deps.storage ?? defaultRecoveryStoragePort,
+        this.storage = deps.storage ?? browserRecoveryStorage();
+        this.locks = withSavedRows(
+            deps.locks ?? defaultDeviceLockPort,
+            this.storage,
         );
+        this.recovery = new TransferRecoveryStore(this.storage);
         this.cancellations = new CancellationGroup(this.api);
         this.deletions = new DeletionJobTracker({
             api: this.api,
@@ -327,7 +357,9 @@ export class TransferManager {
     ): Promise<T> {
         return this.locks.run(key, work, signal);
     }
-    private deviceStorageChanged = (event: StorageEvent) => {
+    private deviceStorageChanged = (
+        event: Pick<StorageEvent, "key" | "newValue">,
+    ) => {
         const result = this.recovery.handleStorageEvent(event, this.items);
         if (!result.changed) {
             const key = event.key?.split(":")[1];
@@ -338,6 +370,23 @@ export class TransferManager {
         this.items = result.items;
         this.publish(false);
     };
+    private async loadMoreRows() {
+        await this.storage.load?.((changes) => {
+            if (!this.enabled) return;
+            // Another tab can save thousands of rows that this tab does not show.
+            const shown =
+                changes.length > 20 &&
+                new Set(this.items.map((item) => RECOVERY_PREFIX + item.key));
+            for (const [key, newValue] of changes)
+                if (!shown || shown.has(key))
+                    this.deviceStorageChanged({ key, newValue });
+        });
+        const items = this.recovery.restoreMore(this.items);
+        if (items === this.items) return;
+        this.items = items;
+        this.publish(false);
+        this.followOtherTabs();
+    }
     /** Shows uploads that another open tab sends, instead of asking for a file. */
     private followOtherTabs(items = this.items, saved = false) {
         let changed = false;
@@ -522,6 +571,7 @@ export class TransferManager {
             );
         this.recovery.historyStorageDirty = true;
         this.followOtherTabs();
+        if (this.storage.load) void this.loadMoreRows();
         void this.poll();
         void this.receipts.startNext();
     }
