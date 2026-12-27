@@ -3,6 +3,9 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+import pytest
+from fastapi import HTTPException
+
 from tgdrive.core.logging import configure_logging
 
 
@@ -110,3 +113,27 @@ def test_uvicorn_errors_use_redacting_root_handlers(tmp_path: Path) -> None:
     content = flush_logs(log_path)
     assert "Exception in ASGI application" in content
     assert "hunter2" not in content
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [(403, "INFO uvicorn.error: Ended a file response with status 403"), (500, None)],
+)
+def test_ended_file_access_is_one_line_and_not_a_crash(capsys, status, expected):
+    configure_logging("INFO")
+    try:
+        try:
+            raise HTTPException(status, "Invalid share link")
+        except HTTPException as reason:
+            raise RuntimeError("Response already started.") from reason
+    except RuntimeError as error:
+        logging.getLogger("uvicorn.error").error(
+            "Exception in ASGI application\n", exc_info=error
+        )
+    output = capsys.readouterr().err
+    if expected is None:
+        assert "ERROR uvicorn.error: Exception in ASGI application" in output
+        assert "Traceback" in output
+    else:
+        assert expected + ": Invalid share link" in output
+        assert "Traceback" not in output and output.count("\n") == 1

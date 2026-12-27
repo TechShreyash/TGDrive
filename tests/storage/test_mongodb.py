@@ -28,6 +28,8 @@ from tgdrive.core.errors import (
 from tgdrive.core.security import InvalidSession, SessionManager
 from tgdrive.storage.catalog_shares import ShareDenied, SharePasswordRequired
 from tgdrive.storage.mongo import (
+    COMMAND_SECONDS,
+    ENDED_LEASE_SECONDS,
     DatabaseUnavailable,
     MongoBackend,
     OwnershipHeld,
@@ -638,6 +640,39 @@ def test_ownership_excludes_second_process_and_fences_expired_writer(store, back
             store.create_folder("/", "Must not commit")
         assert store.export() == before
         assert backend.db.nodes.count_documents({"name": "Must not commit"}) == 0
+    finally:
+        other.client.close()
+
+
+def test_the_lease_of_an_ended_process_is_shortened_but_never_taken(backend):
+    def remaining() -> float:
+        [row] = backend.db.runtime.aggregate(
+            [
+                {"$match": {"_id": "owner"}},
+                {"$project": {"left": {"$subtract": ["$expires_at", "$$NOW"]}}},
+            ]
+        )
+        return row["left"] / 1000
+
+    other = MongoBackend(mongo_uri(), backend.db.name)
+    try:
+        assert backend._renew_lease() is True
+        other.shorten_lease("another-process")
+        assert remaining() > 50
+        other.shorten_lease(backend.token)
+        # A command that started just before the crash still has time to end.
+        assert COMMAND_SECONDS < remaining() <= ENDED_LEASE_SECONDS
+        with pytest.raises(OwnershipHeld):
+            other.acquire()
+        # It never makes a lease longer.
+        lease(backend, expires_at=datetime(2000, 1, 1, tzinfo=UTC))
+        other.shorten_lease(backend.token)
+        assert remaining() < 0
+        # A process that is alive after all keeps the database.
+        assert backend._renew_lease() is True
+        assert remaining() > 50
+        with pytest.raises(OwnershipHeld):
+            other.acquire()
     finally:
         other.client.close()
 

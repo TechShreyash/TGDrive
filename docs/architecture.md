@@ -213,7 +213,9 @@ The ownership lease is a renewable lock that permits one installation to write. 
 renews in the background, without waiting for running changes, and is checked inside
 writes. An expired lease can be renewed while the record still names this instance,
 because a takeover always replaces that name. A new process waits up to 65 seconds
-for the previous one, both for this lease and for the lock on `DATA_DIR`. Until the
+for the previous one, both for this lease and for the lock on `DATA_DIR`. After a crash
+it waits about 20 seconds: the free lock on the same `DATA_DIR` proves that the process
+named in the lease has ended, so the lease is shortened. Until the
 drive is open, the container answers `/healthz` with `starting`, shows a page that reloads itself, and answers every other request
 with `503` and code `STARTING`: nobody can sign in or reach a share before
 ownership and recovery state are known. Saved sign-ins are read again after

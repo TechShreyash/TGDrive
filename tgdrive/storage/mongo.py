@@ -58,6 +58,9 @@ COMMAND_SECONDS = 15
 OWNED_SECONDS = LEASE_SECONDS - COMMAND_SECONDS
 RENEW_SECONDS = 15
 RENEW_RETRY_SECONDS = 3
+# What is left of the lease of a process that has ended. It must exceed
+# RENEW_SECONDS, so a process that is alive after all renews it and stays owner.
+ENDED_LEASE_SECONDS = 20
 
 # Records outside the catalog that change one document at a time. Catalog
 # collections stay in transactions: their rules span several documents.
@@ -333,6 +336,29 @@ class MongoBackend:
             target=self._renew_loop, name="mongodb-owner", daemon=True
         )
         self._heartbeat.start()
+
+    def shorten_lease(self, token: str) -> None:
+        """Wait less for the process that held this token and has ended.
+
+        Its last command may still run in MongoDB, so this does not take over. It
+        only moves the end of the lease closer; a running owner renews it.
+        """
+        with suppress(PyMongoError):
+            self.db.runtime.update_one(
+                {"_id": "owner", "token": token},
+                [
+                    {
+                        "$set": {
+                            "expires_at": {
+                                "$min": [
+                                    "$expires_at",
+                                    _server_time(ENDED_LEASE_SECONDS),
+                                ]
+                            }
+                        }
+                    }
+                ],
+            )
 
     # ----------------------------------------------------------- ownership
 
