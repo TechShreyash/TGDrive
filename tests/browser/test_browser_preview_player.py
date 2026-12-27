@@ -631,6 +631,8 @@ def test_video_header_fullscreen_download_and_close_stay_reachable(
     file_button.dblclick()
     dialog = preview_dialog(page)
     player = dialog.locator("movi-player")
+    # No status shows for the first moment, so wait for the player itself.
+    expect(player).to_be_visible()
     expect(dialog.locator(".advanced-state")).to_have_count(0, timeout=30000)
     fullscreen = dialog.get_by_role("button", name="Enter Fullscreen", exact=True)
     fullscreen.click()

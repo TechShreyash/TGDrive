@@ -341,6 +341,8 @@ def test_phone_navigation_search_new_and_owner_controls_are_reachable(
         ]:
             page.goto(url + "/" + suffix)
             expect(page.locator(".workspace h1").first).to_be_visible()
+            # Pages load on demand; check the page, not its loading message.
+            expect(page.locator(".workspace-loading")).to_have_count(0)
             if height < 400 and name != "transfers":
                 expect(page.locator(".mobile-tab-count")).to_have_text("1")
                 expect(page.locator(".mobile-transfer-status")).to_be_hidden()

@@ -266,10 +266,11 @@ def assert_pdf_canvas_budget(dialog: Any, *, max_canvases: int | None = 5) -> No
 
 def assert_single_appearance(page: Any) -> None:
     assert page.locator("html").get_attribute("data-theme") in {"light", "dark"}
-    if not page.locator('input[type="password"]').is_visible():
-        expect(
-            page.get_by_role("button", name="Change Appearance", exact=True)
-        ).to_be_visible()
+    # The login form and the drive each load after the session check.
+    appearance = page.get_by_role("button", name="Change Appearance", exact=True)
+    expect(appearance.or_(page.locator('input[type="password"]')).first).to_be_visible()
+    if not page.locator('input[type="password"]').first.is_visible():
+        expect(appearance).to_be_visible()
 
 
 def set_appearance(page: Any, theme: str) -> None:
