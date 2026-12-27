@@ -13,6 +13,7 @@ import PerformanceOverview, {
     NetworkMeasurementHelp,
     NetworkReadings,
 } from "./PerformanceOverview";
+import SpeedCheck from "./SpeedCheck";
 import {
     performanceApi,
     resourceBytes as formatBytes,
@@ -563,6 +564,7 @@ export default function PerformanceOverviewTab({
                     </p>
                 </section>
             )}
+            <SpeedCheck active={active} />
         </TabsPanel>
     );
 }
