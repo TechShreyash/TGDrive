@@ -25,6 +25,7 @@ import {
     transferTaskId,
     olderJobState,
     transferRecordId,
+    settlesRestart,
     uploadRestartFailed,
 } from "./transferTasks";
 import { sampleProgress, type ProgressSample } from "./progress";
@@ -175,6 +176,12 @@ function pageIsHidden(): boolean {
 function jobPollInterval(): number {
     return pageIsHidden() ? HIDDEN_JOB_POLL_INTERVAL_MS : JOB_POLL_INTERVAL_MS;
 }
+function restartsHere(item: Transfer, job: Job): boolean {
+    return (
+        job.interrupted_upload_recovery === "start_again" &&
+        settlesRestart(item)
+    );
+}
 function transferFileIsVisible(item: Transfer): boolean {
     return item.state === "completed" || item.stage === "backup_pending";
 }
@@ -242,6 +249,11 @@ export class TransferManager {
             publish: (persist, changed) => this.publish(persist, changed),
             reconcileDeviceTransfer: (item) =>
                 this.reconcileDeviceTransfer(item),
+            supersedeReceipt: (id) => {
+                this.recovery.dismiss(id);
+                // Save the dismissal together with the next row update.
+                this.recovery.historyStorageDirty = true;
+            },
             refreshJobs: () => this.refreshJobs(),
             scheduleJobsRefresh: () => this.scheduleJobsRefresh(),
             hasActiveWork: () => this.hasActiveWork(),
@@ -876,6 +888,14 @@ export class TransferManager {
             errors,
         };
     }
+    /** This browser already sent the file again with another receipt. */
+    isSuperseded(job: Job): boolean {
+        return (
+            job.interrupted_upload_recovery === "start_again" &&
+            this.recovery.isDismissed(job.id)
+        );
+    }
+
     /** A finished history page can see a new outcome before the jobs poll. */
     observeHistoryJobs(jobs: Job[]) {
         const records = new Map(jobs.map((job) => [job.id, job]));
@@ -883,7 +903,7 @@ export class TransferManager {
         let filesChanged = false;
         for (const item of this.items) {
             const job = records.get(transferRecordId(item));
-            if (!job) continue;
+            if (!job || restartsHere(item, job)) continue;
             const newer = olderJobState(item.jobUpdatedAt, job.updated_at);
             const archived =
                 job.retained === false &&
@@ -1274,6 +1294,7 @@ export class TransferManager {
                     (item) => item.jobId === job.id || item.uploadId === job.id,
                 );
                 if (job.history_cleared && !item && !cleanupPending) continue;
+                if (item && restartsHere(item, job)) continue;
                 // This status was read before the cancellation reached the server.
                 if (
                     item &&

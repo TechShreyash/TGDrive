@@ -4,7 +4,7 @@ import {
     notifyDemoFilesReadOnly,
     sessionExpiryHandler,
 } from "../../shared/api";
-import type { UploadSnapshot } from "../../shared/types";
+import type { Job, UploadSnapshot } from "../../shared/types";
 import {
     DeviceUploadConcurrency,
     SMALL_FILE_BYTES,
@@ -23,6 +23,9 @@ const RECEIPT_COMPLETION_CONCURRENCY = 2;
 const DEVICE_RETRY_DELAYS_MS = [
     2000, 4000, 8000, 16000, 30000, 60000, 60000, 60000,
 ];
+/** Keeps a server that stops again and again from receiving a file forever. */
+const MAX_SERVER_RESTARTS = 3;
+const SENDING_AGAIN = "Server restarted. Sending again…";
 const TERMINAL_STATES = new Set<TransferState>([
     "completed",
     "cancelled",
@@ -95,6 +98,7 @@ export interface DeviceReceiptHost {
         | "cancelUpload"
         | "completeUpload"
         | "live"
+        | "job"
     >;
     locks: DeviceLockPort;
     sendChunk: UploadChunkTransport;
@@ -104,6 +108,8 @@ export interface DeviceReceiptHost {
     update(key: string, values: Partial<Transfer>): void;
     publish(persist: boolean, changed?: Transfer[]): void;
     reconcileDeviceTransfer(item: Transfer): boolean;
+    /** A new receipt replaces this one, so its failed job needs no row. */
+    supersedeReceipt(id: string): void;
     refreshJobs(): void;
     scheduleJobsRefresh(): void;
     hasActiveWork(): boolean;
@@ -120,6 +126,9 @@ export class DeviceReceiptRunner {
     private stagingTimer: ReturnType<typeof setTimeout> | undefined;
     private stagingRetries = new Map<string, number>();
     private deviceRetryAttempts = new Map<string, number>();
+    private serverRestarts = new Map<string, number>();
+    /** Differs from the row key once a new receipt replaced an ended one. */
+    private creationIds = new Map<string, string>();
     private admissionRetryAt = 0;
     private chunkSequence = 0;
     private readonly connection: ServerConnection;
@@ -147,6 +156,7 @@ export class DeviceReceiptRunner {
     clearRetryState(key: string) {
         this.deviceRetryAttempts.delete(key);
         this.stagingRetries.delete(key);
+        this.serverRestarts.delete(key);
     }
 
     /** A person asked again, so do not wait for the next automatic check. */
@@ -386,7 +396,13 @@ export class DeviceReceiptRunner {
                     }
                     if (!this.host.isEnabled() || controller.signal.aborted)
                         throw new DOMException("Upload paused", "AbortError");
-                    await this.receive(item, controller);
+                    await this.receive(item, controller).catch((error) =>
+                        this.continueAfterRestart(
+                            item,
+                            error,
+                            controller.signal,
+                        ),
+                    );
                 },
                 controller.signal,
             );
@@ -407,14 +423,8 @@ export class DeviceReceiptRunner {
                 this.host.refreshJobs();
             } else if (["cancelling", "cancelled"].includes(item.state)) {
                 // The cancelling owner reports the outcome.
-            } else if (unreadable) {
-                this.host.update(item.key, {
-                    state: "error",
-                    phase: "Upload paused",
-                    error: "This file changed or can no longer be read on this device. Choose it again, or cancel and upload it as a new file.",
-                    file: undefined,
-                });
-            } else this.handleFailure(item, error, controller.signal.aborted);
+            } else if (unreadable) this.reportUnreadable(item);
+            else this.handleFailure(item, error, controller.signal.aborted);
         } finally {
             item.controller = undefined;
             this.receiving.delete(item.key);
@@ -434,11 +444,88 @@ export class DeviceReceiptRunner {
             )
         )
             return false;
+        return !(await this.canRead(file));
+    }
+
+    private async canRead(file: File) {
         try {
             await file.slice(0, 1).arrayBuffer();
-            return false;
-        } catch {
             return true;
+        } catch {
+            return false;
+        }
+    }
+
+    private reportUnreadable(item: Transfer) {
+        this.host.update(item.key, {
+            state: "error",
+            phase: "Upload paused",
+            error: "This file changed or can no longer be read on this device. Choose it again, or cancel and upload it as a new file.",
+            file: undefined,
+        });
+    }
+
+    /**
+     * A server restart ends every unfinished receipt. The receipt's job says
+     * whether the file was saved before that. If not, this tab still has the
+     * file and sends it again with a new receipt.
+     */
+    private async continueAfterRestart(
+        item: Transfer,
+        error: unknown,
+        signal: AbortSignal,
+    ) {
+        const { file, uploadId } = item;
+        if (
+            !file ||
+            !uploadId ||
+            !(error instanceof ApiError) ||
+            error.code !== "UPLOAD_INTERRUPTED"
+        )
+            throw error;
+        const readable = await this.canRead(file);
+        const job = await this.endedReceiptJob(uploadId, signal);
+        if (signal.aborted)
+            throw new DOMException("Upload paused", "AbortError");
+        // The job list can report the saved file during these requests.
+        if (item.jobId) return;
+        if (job && job.interrupted_upload_recovery !== "start_again") {
+            this.acceptJob(item, job.id, job);
+            return;
+        }
+        const restarts = (this.serverRestarts.get(item.key) ?? 0) + 1;
+        this.clearRetryState(item.key);
+        this.serverRestarts.set(item.key, restarts);
+        this.creationIds.set(item.key, crypto.randomUUID());
+        this.host.supersedeReceipt(uploadId);
+        this.host.update(item.key, {
+            uploadId: undefined,
+            current: 0,
+            ...(restarts > MAX_SERVER_RESTARTS
+                ? {
+                      state: "error",
+                      stage: "interrupted",
+                      phase: "Failed · interrupted by restart",
+                      error: "TGDrive restarted several times during this upload. Retry to send the file again.",
+                  }
+                : {
+                      state: "queued",
+                      stage: undefined,
+                      phase: SENDING_AGAIN,
+                      error: undefined,
+                  }),
+        });
+        if (!readable) this.reportUnreadable(item);
+    }
+
+    private async endedReceiptJob(id: string, signal: AbortSignal) {
+        try {
+            return await this.host.api.job(id, signal);
+        } catch (error) {
+            // TGDrive's own 404: the receipt never became a job.
+            if (error instanceof ApiError && error.status === 404 && error.code)
+                return undefined;
+            throw error;
         }
     }
 
@@ -453,23 +540,6 @@ export class DeviceReceiptRunner {
             (unreachable || status === 429 || status === 500)
         )
             this.deviceConcurrency.reportPressure(Date.now());
-        if (
-            item.uploadId &&
-            status === 410 &&
-            failure?.code === "UPLOAD_INTERRUPTED"
-        ) {
-            this.host.update(item.key, {
-                jobId: item.uploadId,
-                file: undefined,
-                state: "error",
-                stage: "interrupted",
-                phase: "Failed · interrupted by restart",
-                interruptedUploadRecovery: "start_again",
-                error: errorMessage(error),
-            });
-            this.host.refreshJobs();
-            return;
-        }
         if (item.file && !active) {
             // Signing out stops the request. This tab still has the file, so the
             // upload continues from its confirmed position after signing in again.
@@ -482,7 +552,7 @@ export class DeviceReceiptRunner {
             return;
         }
         // A creation whose reply was lost may have succeeded. It is repeated only
-        // after the server answers again, with the same request id (the row key).
+        // after the server answers again, with the same request id.
         const transient =
             unreachable ||
             status === 401 ||
@@ -532,10 +602,11 @@ export class DeviceReceiptRunner {
     private async receive(item: Transfer, controller: AbortController) {
         const file = item.file!;
         const previouslyAcknowledged = item.current;
+        const again = this.serverRestarts.has(item.key);
         this.host.update(item.key, {
             state: "receiving",
             stage: "preparing",
-            phase: "Preparing device upload",
+            phase: again ? SENDING_AGAIN : "Preparing device upload",
             sentCurrent: undefined,
         });
         let snapshot: UploadSnapshot | undefined;
@@ -545,7 +616,7 @@ export class DeviceReceiptRunner {
                 item.destination,
                 item.size,
                 item.folderUpload,
-                item.key,
+                this.creationIds.get(item.key) ?? item.key,
             );
             this.connection.reached();
             // Cancellation can remove the row before creation returns. Retain the id
@@ -644,7 +715,7 @@ export class DeviceReceiptRunner {
             throw new Error("The server returned an invalid chunk size.");
         this.host.update(item.key, {
             state: "receiving",
-            phase: "Uploading from device",
+            phase: again ? SENDING_AGAIN : "Uploading from device",
             stage: "sending",
             current: offset,
             sentCurrent: offset,
@@ -892,21 +963,26 @@ export class DeviceReceiptRunner {
                 throw error;
             });
         this.connection.reached();
-        this.deviceRetryAttempts.delete(item.key);
-        this.stagingRetries.delete(item.key);
+        this.acceptJob(item, result.id, result.job);
+    }
+
+    /** The server owns this file now. */
+    private acceptJob(item: Transfer, id: string, job?: Job) {
+        this.clearRetryState(item.key);
+        this.creationIds.delete(item.key);
         // Polling or cancellation can finish while the receipt response is in flight.
         // Attach ownership without replacing that newer server/cancellation state.
         if (
             item.jobId ||
             ["cancelling", "cancelled", "completed"].includes(item.state)
         ) {
-            this.host.update(item.key, { jobId: result.id, file: undefined });
+            this.host.update(item.key, { jobId: id, file: undefined });
         } else {
-            const accepted = result.job ? fromJob(result.job, item.kind) : {};
+            const accepted = job ? fromJob(job, item.kind) : {};
             if (accepted.state && TERMINAL_STATES.has(accepted.state))
                 accepted.finishedAt ??= Date.now();
             this.host.update(item.key, {
-                jobId: result.id,
+                jobId: id,
                 state: "uploading",
                 phase: "Queued for Telegram",
                 current: 0,

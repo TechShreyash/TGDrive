@@ -363,6 +363,11 @@ The job's first durable record includes its staged path, destination, name and
 upload identity. During the same server run a repeated completion request can
 return that job. After a server restart an unfinished browser upload keeps a
 **Failed** transfer row under its original identity and requires a fresh upload.
+A tab that still has the file starts that upload itself: it reads the ended
+receipt's job, accepts a completed one, and otherwise sends the file again with a
+new receipt, the same destination and the same folder upload. It does so at most
+three times per file, then waits for **Retry**. The replaced failed job is hidden
+in that browser; the server keeps it in the history.
 Startup reclaims the upload's local staging once the old process has stopped.
 It leaves Telegram messages and any catalogued file alone.
 
@@ -479,7 +484,8 @@ See [deviceUploadConcurrency.ts](../website/src/features/transfers/deviceUploadC
 - Bounded 512 KiB upload RPCs share request/rate admission with downloads and
   metadata. Provider waits are respected, never bypassed by rotating identities.
 - Confirmed documents survive restart. In-process retries use the saved
-  acknowledgements. A server restart ends unfinished browser uploads.
+  acknowledgements. A server restart ends unfinished browser uploads; an open tab
+  with the file sends it again with a new receipt.
 - File finalization does not wait for an encrypted snapshot. Completed catalog
   entries cannot be cancelled as unsent media.
 

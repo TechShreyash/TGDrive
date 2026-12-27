@@ -62,6 +62,7 @@ export function createTestTransferApi(
 ): TransferApiPort {
     return {
         jobs: overrides.jobs ?? (async () => ({ jobs: [] })),
+        job: overrides.job ?? unexpected("job"),
         live: overrides.live ?? (async () => ({ status: "ok" })),
         clearTransferHistory:
             overrides.clearTransferHistory ?? (async () => ({ cleared: 0 })),

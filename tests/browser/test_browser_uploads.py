@@ -132,6 +132,48 @@ def test_uploads_wait_for_the_connection_and_then_continue(
     expect(panel.locator(".transfer-item[data-status=error]")).to_have_count(0)
 
 
+def test_upload_starts_again_after_a_restart_ended_its_receipt(
+    server: Server, desktop: tuple[Any, Any]
+) -> None:
+    _, page = desktop
+    login(page, server.url)
+    ended: list[str] = []
+
+    def end_first_receipt(route):
+        receipt = route.request.url.rsplit("/", 1)[-1]
+        if (
+            not ended
+            and route.request.method == "PATCH"
+            and route.request.headers.get("upload-offset") != "0"
+        ):
+            ended.append(receipt)
+        if receipt in ended:
+            route.fulfill(
+                status=410,
+                json={
+                    "detail": "TGDrive stopped before this transfer finished.",
+                    "code": "UPLOAD_INTERRUPTED",
+                },
+            )
+        else:
+            route.continue_()
+
+    page.route("**/api/v1/uploads/*", end_first_receipt)
+    page.locator("#file-input").set_input_files(
+        {
+            "name": "restarted.bin",
+            "mimeType": "application/octet-stream",
+            "buffer": b"r" * (10 * 1024 * 1024),
+        }
+    )
+    started = server.wait_started(1)
+    assert ended and started[0]["id"] not in ended
+    expect(row(page, "restarted.bin")).to_have_count(1)
+    expect(row(page, "restarted.bin")).to_have_attribute("data-status", "uploading")
+    server.finish(started[0]["id"])
+    expect(row(page, "restarted.bin")).to_have_attribute("data-status", "completed")
+
+
 def test_reload_reselect_checks_original_and_resumes_acknowledged_bytes(
     server: Server, desktop: tuple[Any, Any]
 ) -> None:

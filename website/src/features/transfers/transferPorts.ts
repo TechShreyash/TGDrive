@@ -9,6 +9,7 @@ export type UploadCancelSnapshot = Partial<UploadSnapshot> & { state?: string };
 
 export interface TransferApiPort {
     jobs(signal?: AbortSignal): Promise<{ jobs: Job[] }>;
+    job(id: string, signal?: AbortSignal): Promise<Job>;
     live(signal?: AbortSignal): Promise<unknown>;
     clearTransferHistory(
         excludeFolders?: string[],

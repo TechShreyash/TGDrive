@@ -3,6 +3,7 @@ import {
     botCleanupPending,
     isServerImport,
     transferTaskId,
+    uploadRestartFailed,
 } from "./transferTasks";
 import type { Transfer, TransferState } from "./transfers";
 
@@ -349,6 +350,12 @@ export class TransferRecoveryStore {
             return { alive: false, removed: true };
         }
         const serialized = JSON.stringify(saved);
+        if (item.file && !item.jobId && uploadRestartFailed(saved)) {
+            // A tab without the file saw the interrupted job first. This tab
+            // can still send the file again, so its own state stays.
+            this.persisted.set(item.key, serialized);
+            return { alive: true, removed: false };
+        }
         // Restoring a row changes its UI state, not the stored version seen by this tab.
         if (
             serialized !== this.persisted.get(item.key) &&

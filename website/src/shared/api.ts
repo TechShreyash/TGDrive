@@ -182,6 +182,10 @@ export function createTransferApiClient(fetcher: Fetcher = fetch) {
                 cache: "no-store",
                 signal,
             }),
+        job: (id: string, signal?: AbortSignal) =>
+            send<Job>("/api/v1/jobs/" + encodeURIComponent(id), undefined, {
+                signal,
+            }),
         /** The cheapest reply that proves TGDrive itself is answering. */
         live: (signal?: AbortSignal) =>
             send<{ status: string }>("/health/live", undefined, {
