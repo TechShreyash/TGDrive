@@ -227,12 +227,13 @@ filter chips. `folder` is the folder's own record with `breadcrumbs`, as from
 `getDirectory`. `around` starts the page at that item, for links that open a file
 in a large folder, and `index` is its position under the current sort and filter.
 Pass `next_cursor` back as `cursor` to page large folders without a deep offset
-scan; counts and other database work still apply. Folders sort first. File rows
-include `part_count` but never message IDs or checksums.
+scan. `total` is counted for the first page and repeated on the pages that follow it.
+Folders sort first. File rows include `part_count` but never message IDs or
+checksums.
 
-Search selects matching candidates in stable item-ID order, excluding directly
-trashed items before applying the cap. Descendants of trashed folders can still
-consume that cap before ancestry filtering, leaving fewer visible results.
+Search ranks up to 1,000 visible matches. If more names match, `capped` is true and
+names that start with the query are always among the ranked ones. Items in Trash or
+inside a trashed folder do not count towards this limit.
 
 ## Atomic folder preparation
 
@@ -263,13 +264,18 @@ sending and reuse it after an uncertain response.
 | `POST /api/v1/nodes/move` | Owner | `paths`, `destination`, `conflict` (`keep_both` or `skip`), `allow_public_exposure` | Cycles rejected; no overwrite |
 | `POST /api/v1/nodes/bulk` | Owner | `paths`, `action` (`trash`, `restore`, `delete`), `allow_public_exposure` | Delete returns `202` with job IDs; poll them |
 
+One request accepts up to **1,000** `paths`; more return `422`. Split a larger
+selection into several requests. Moving, trashing and restoring a selection takes the
+same number of database requests for one item as for 1,000.
+
 Move, trash and restore succeed or roll back together per request. Moving or
 restoring into a shared folder returns `409 PUBLIC_EXPOSURE_CONFIRMATION_REQUIRED`;
-repeat with `allow_public_exposure: true` after the owner confirms. Permanent
-deletion checks the full selection before starting jobs. The `202` response lists
-accepted job IDs and returns `status: "error"` for every item whose job did not
-start. Permanent deletion removes catalog records only and can't be cancelled.
-See
+repeat with `allow_public_exposure: true` after the owner confirms.
+
+Permanent deletion checks and records the full selection before starting jobs. The
+`202` response lists accepted job IDs and returns `status: "error"` for every item
+whose job did not start. Those items stay in Trash. Permanent deletion removes
+catalog records only and can't be cancelled. See
 [why Telegram files are kept](guides/files.md#why-permanent-deletion-keeps-the-telegram-files).
 
 ## Performance, cache inventory and preparation
@@ -541,16 +547,17 @@ direction.
 Names use case- and accent-insensitive natural ordering, so `file2` precedes
 `file10` in ascending order. Date and size ties use ascending natural name,
 then ascending item ID. Name ties use ascending item ID. Continue with the
-same endpoint, search, sort, direction, type, and page size. If the catalog
-changed, the continuation returns `409 MARKED_CURSOR_STALE`. Restart from page
-one without a cursor. These cursors are separate from the case-folded name
+same endpoint, search, sort, direction, type, and page size. If a change since
+page one can affect a listing, the continuation returns `409 MARKED_CURSOR_STALE`:
+for example a star, a rename, a move or a trashed item, but not an upload. Restart
+from page one without a cursor. These cursors are separate from the case-folded name
 cursors described above.
 
 Request `counts=true` separately for `{total, type_counts}`. The total matches
 the search and selected type. The type counts match the search across all
 types. Both use the same visibility rules as the listing. Pass the page's
-`revision` to count against that revision. A catalog change returns
-`409 MARKED_CURSOR_STALE` for that count.
+`revision` to count the same state. After a change that can affect a listing, the
+count returns `409 MARKED_CURSOR_STALE`.
 
 ## Shares, downloads, and ranges
 
@@ -561,11 +568,11 @@ types. Both use the same visibility rules as the listing. Pass the page's
 | `POST /api/v1/shares/link` | Owner | Copy an existing link by `share_id` or `path` | `409` unrecoverable or ambiguous; `410` expired |
 | `PATCH /api/v1/shares` | Owner | `share_id` and any of `label`, `expires_at` (`null` = never), or `password` (`null` removes protection) | Update one link |
 | `DELETE /api/v1/shares` | Owner | Revoke one link by `share_id`, or all direct links by `path` | |
-| `POST /api/v1/download-links` | Owner | `path`: attachment URL plus `expires_at` for a download manager | Reuses a copyable "Download link" share with its current expiry; only a new share defaults to one day |
+| `POST /api/v1/download-links` | Owner | `path`: attachment URL plus `expires_at` for a download manager | Reuses a copyable "Download link" share that has no password and stays valid for at least 12 hours. A new share lasts one day |
 | `POST /api/getFileShareAuth`, `/api/getFolderShareAuth` | Owner | Older link-creation routes | |
 | `GET /api/v1/embed` | Share | File metadata for the embed viewer | Token required even with an owner cookie |
 | `POST /api/v1/shared/unlock` | Share | `auth`, `password`, optional `embedded` (defaults to false) | Sets an HTTP-only unlock cookie for up to eight hours. `403` invalid link or `SHARE_PASSWORD_INCORRECT`, `429` retry later |
-| `POST /api/v1/shared/opens` | Share | Records a displayed visit using `auth`, the displayed item `path` and a random 32-character lowercase hex `event_id` | `204` for a counted or previously seen event. Standard share scope and password checks apply. Retry IDs are retained for up to one day and excluded from backups |
+| `POST /api/v1/shared/opens` | Share | Records a displayed visit using `auth`, the displayed item `path` and a random 32-character lowercase hex `event_id` | `204` for a counted or previously seen event. Standard share scope and password checks apply. Counts are saved about every 10 seconds, so a crash can lose the newest ones. `429` after 30 visits per visitor or 600 per link in one minute. Retry IDs are retained for up to one day and excluded from backups |
 | `GET`, `HEAD /file` | Owner, Share | File bytes; `Range`, `quality`, `preview=1`, `download=1` | `206`, `304`, `416`, `503` with `Retry-After` |
 
 Top-level unlock cookies use SameSite=Lax. An HTTPS iframe can request a
@@ -694,7 +701,7 @@ Settings failures use `{detail, code}` with their stated HTTP status, including
 | 413 | Too large | Use a smaller file or chunk |
 | 415 | Wrong chunk content type | Send `application/octet-stream` |
 | 422 | Invalid fields or empty file | Fix the request |
-| 429 | Login throttle or concurrent password-verification limit | Wait for `Retry-After` |
+| 429 | Login throttle, concurrent password-verification limit or too many counted visits | Wait for `Retry-After` |
 | 502 | Remote source failed | Retry later |
 | 503 | Not ready or queue full | Wait for `Retry-After` |
 | 507 | Not enough staging space | Free space or wait |

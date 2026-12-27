@@ -37,6 +37,14 @@ from tgdrive.web.share_links import (
 )
 
 logger = logging.getLogger("tgdrive.web.api_v1")
+# Visits counted per minute, for one visitor on one link and for one link in all.
+OPENS_PER_VISITOR = 30
+OPENS_PER_LINK = 600
+# How long, and how many at once, visitors wait for the one password check.
+UNLOCK_WAIT_SECONDS = 2.0
+UNLOCK_QUEUE = 8
+# "Download link" gives an existing link again only if it stays valid this long.
+DOWNLOAD_LINK_MIN_LEFT = timedelta(hours=12)
 
 
 class ShareCreate(BaseModel):
@@ -79,6 +87,9 @@ def build_shares_router(context: WebContext) -> APIRouter:
     admin = [Depends(context.require_admin)]
     share_attempts = LoginLimiter()
     share_verify = asyncio.Lock()
+    unlock_queue = asyncio.Semaphore(UNLOCK_QUEUE)
+    visitor_opens = LoginLimiter(OPENS_PER_VISITOR, 60)
+    link_opens = LoginLimiter(OPENS_PER_LINK, 60)
 
     def describe(value: dict[str, object]) -> dict[str, object]:
         return annotate(value) if settings.demo_mode else value
@@ -127,6 +138,17 @@ def build_shares_router(context: WebContext) -> APIRouter:
     async def open_shared_link(payload: ShareOpen, request: Request) -> Response:
         enforce_share_mutation_admission(context.runtime(request))
         auth = payload.auth.get_secret_value()
+        client = request.client.host if request.client else "unknown"
+        link_key = unlock_cookie_name(auth)
+        visitor_key = client + ":" + link_key
+        for decision in (visitor_opens.check(visitor_key), link_opens.check(link_key)):
+            if not decision.allowed:
+                raise HTTPException(
+                    429,
+                    "Try again shortly.",
+                    headers={"Retry-After": str(decision.retry_after)},
+                )
+        visitor_opens.failure(visitor_key)
         try:
             await asyncio.to_thread(
                 context.store(request).record_share_open,
@@ -143,6 +165,7 @@ def build_shares_router(context: WebContext) -> APIRouter:
             TrashedItemError,
         ):
             raise HTTPException(403, "Invalid share link") from None
+        link_opens.failure(link_key)
         return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
     @router.post("/api/v1/shared/unlock")
@@ -151,38 +174,53 @@ def build_shares_router(context: WebContext) -> APIRouter:
         client = request.client.host if request.client else "unknown"
         cookie_name = unlock_cookie_name(payload.auth)
         attempt_key = client + ":" + cookie_name
-        attempt = share_attempts.check(attempt_key)
-        if not attempt.allowed or share_verify.locked():
-            raise HTTPException(
-                429,
-                "Try again shortly.",
-                headers={"Retry-After": str(attempt.retry_after or 1)},
+
+        def busy(retry_after: int = 1) -> HTTPException:
+            return HTTPException(
+                429, "Try again shortly.", headers={"Retry-After": str(retry_after)}
             )
-        async with share_verify:
-            try:
-                password_hash = await asyncio.to_thread(
-                    context.store(request).share_password_hash, payload.auth
-                )
-            except ShareDenied:
-                raise HTTPException(403, "Invalid share link") from None
-            if password_hash is None:
-                return JSONResponse(
-                    {"status": "ok"}, headers={"Cache-Control": "no-store"}
-                )
+
+        def check_attempts() -> None:
+            attempt = share_attempts.check(attempt_key)
+            if not attempt.allowed:
+                raise busy(attempt.retry_after)
+
+        check_attempts()
+        # Links that do not exist or need no password never wait for the check.
+        try:
+            password_hash = await asyncio.to_thread(
+                context.store(request).share_password_hash, payload.auth
+            )
+        except ShareDenied:
+            raise HTTPException(403, "Invalid share link") from None
+        if password_hash is None:
+            return JSONResponse({"status": "ok"}, headers={"Cache-Control": "no-store"})
+        try:
+            if unlock_queue.locked():
+                raise TimeoutError
+            async with unlock_queue, asyncio.timeout(UNLOCK_WAIT_SECONDS):
+                await share_verify.acquire()
+        except TimeoutError:
+            raise busy() from None
+        try:
+            # Other attempts by this visitor may have failed during the wait.
+            check_attempts()
             valid = await asyncio.to_thread(
                 verify_password, payload.password.get_secret_value(), password_hash
             )
-            if not valid:
-                share_attempts.failure(attempt_key)
-                return JSONResponse(
-                    {
-                        "code": "SHARE_PASSWORD_INCORRECT",
-                        "detail": "Incorrect share password.",
-                    },
-                    status_code=403,
-                    headers={"Cache-Control": "private, no-store"},
-                )
-            share_attempts.success(attempt_key)
+        finally:
+            share_verify.release()
+        if not valid:
+            share_attempts.failure(attempt_key)
+            return JSONResponse(
+                {
+                    "code": "SHARE_PASSWORD_INCORRECT",
+                    "detail": "Incorrect share password.",
+                },
+                status_code=403,
+                headers={"Cache-Control": "private, no-store"},
+            )
+        share_attempts.success(attempt_key)
         secure = settings.cookie_secure or request.url.scheme == "https"
         partitioned = secure and payload.embedded
         response = JSONResponse({"status": "ok"}, headers={"Cache-Control": "no-store"})
@@ -218,16 +256,17 @@ def build_shares_router(context: WebContext) -> APIRouter:
         return JSONResponse(page, headers={"Cache-Control": "no-store"})
 
     def selected_share(store: MongoStore, payload: RevokeShare) -> dict[str, object]:
-        rows = store.list_shares(token_factory=token_factory(settings))
+        factory = token_factory(settings)
         if payload.share_id:
-            rows = [row for row in rows if row["id"] == payload.share_id]
+            row = store.share(payload.share_id, token_factory=factory)
+            rows = [row] if row is not None else []
         elif payload.path:
             path = store.resolve_id(
                 ROOT_ID
                 if payload.path == "/"
                 else payload.path.rstrip("/").rsplit("/", 1)[-1]
             )
-            rows = [row for row in rows if row["path"] == path]
+            rows = store.list_shares(path, token_factory=factory)
             if len(rows) > 1:
                 raise HTTPException(409, "Choose the individual link in Shared Links.")
         else:
@@ -267,7 +306,8 @@ def build_shares_router(context: WebContext) -> APIRouter:
         status_code=201,
     )
     async def create_share(payload: ShareCreate, request: Request) -> Response:
-        check_path(context.store(request), payload.path, descendants=True)
+        store = context.store(request)
+        await asyncio.to_thread(check_path, store, payload.path, descendants=True)
         password_hash = (
             await asyncio.to_thread(
                 share_password_hasher.hash, payload.password.get_secret_value()
@@ -286,29 +326,15 @@ def build_shares_router(context: WebContext) -> APIRouter:
         )
 
         def create() -> dict[str, object]:
-            store = context.store(request)
-            with store.metadata_batch():
-                factory = token_factory(settings)
-                token = store.create_share(
-                    payload.path,
-                    expires_at=expires,
-                    label=payload.label,
-                    token_factory=factory,
-                    password_hash=password_hash,
-                )
-                row = next(
-                    row
-                    for row in store.list_shares(payload.path, token_factory=factory)
-                    if factory(row["id"]) == token
-                )
-                return {
-                    "auth": token,
-                    "id": row["id"],
-                    "path": row["path"],
-                    "expires_at": row["expires_at"],
-                    "label": row["label"],
-                    "password_required": row["password_required"],
-                }
+            token, row = store.create_share_record(
+                payload.path,
+                expires_at=expires,
+                label=payload.label,
+                token_factory=token_factory(settings),
+                password_hash=password_hash,
+            )
+            fields = ("id", "path", "expires_at", "label", "password_required")
+            return {"auth": token} | {field: row[field] for field in fields}
 
         created = await asyncio.to_thread(create)
         # Never log the link token; the share ID identifies it.
@@ -353,32 +379,29 @@ def build_shares_router(context: WebContext) -> APIRouter:
     async def download_link(payload: RevokeShare, request: Request) -> Response:
         def create_or_reuse() -> dict[str, object]:
             store = context.store(request)
-            with store.metadata_batch():
-                if not payload.path:
-                    raise HTTPException(422, "An item path is required.")
-                path = store.resolve_id(payload.path.rstrip("/").rsplit("/", 1)[-1])
-                store.get_file(path)
-                rows = [
-                    row
-                    for row in store.list_shares(
-                        path, token_factory=token_factory(settings)
-                    )
-                    if row.get("label") == "Download link" and row["copyable"]
-                ]
-                if rows:
-                    row = rows[0]
-                    token, expires = (
-                        token_factory(settings)(row["id"]),
-                        row["expires_at"],
-                    )
-                else:
-                    expires = (datetime.now(UTC) + timedelta(days=1)).isoformat()
-                    token = store.create_share(
-                        path,
-                        expires_at=expires,
-                        token_factory=token_factory(settings),
-                        label="Download link",
-                    )
+            if not payload.path:
+                raise HTTPException(422, "An item path is required.")
+            path = store.resolve_id(payload.path.rstrip("/").rsplit("/", 1)[-1])
+            store.get_file(path)
+            factory = token_factory(settings)
+            lasting = (datetime.now(UTC) + DOWNLOAD_LINK_MIN_LEFT).isoformat()
+            for row in store.list_shares(path, token_factory=factory):
+                if (
+                    row["label"] == "Download link"
+                    and row["copyable"]
+                    and not row["password_required"]
+                    and (row["expires_at"] is None or row["expires_at"] > lasting)
+                ):
+                    token, expires = factory(row["id"]), row["expires_at"]
+                    break
+            else:
+                expires = (datetime.now(UTC) + timedelta(days=1)).isoformat()
+                token = store.create_share(
+                    path,
+                    expires_at=expires,
+                    token_factory=factory,
+                    label="Download link",
+                )
             url = (
                 str(request.base_url).rstrip("/")
                 + "/file?"
