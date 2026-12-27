@@ -732,26 +732,27 @@ async def test_max_concurrent_transfers_from_env_applies_live(tmp_path, mongo_ba
         assert manager._torrent_slots.limit == 12
         assert manager._archive_slots.limit == 2
         assert manager.uploads.slots.limit == 12
-        assert chunk_receivers.limit == 12
+        # Two for each transfer, but no more than the memory allows.
+        assert chunk_receivers.limit == 16
         assert scheduler.full_speed_limit == 12
 
         updated = await service.save(
-            {"max_concurrent_transfers": 4}, expected=initial["revision"]
+            {"max_concurrent_transfers": 3}, expected=initial["revision"]
         )
-        assert updated["max_concurrent_transfers"] == 4
-        assert service.settings.max_concurrent_transfers == 4
-        assert manager._semaphore.limit == 4
-        assert manager._torrent_slots.limit == 4
-        assert manager.uploads.slots.limit == 4
-        assert chunk_receivers.limit == 4
-        assert scheduler.full_speed_limit == 4
+        assert updated["max_concurrent_transfers"] == 3
+        assert service.settings.max_concurrent_transfers == 3
+        assert manager._semaphore.limit == 3
+        assert manager._torrent_slots.limit == 3
+        assert manager.uploads.slots.limit == 3
+        assert chunk_receivers.limit == 6
+        assert scheduler.full_speed_limit == 3
 
         # Unrelated governor-style _apply update must not reset the scheduler.
         await service._apply(
             service.value.model_copy(update={"remote_download_concurrency": 2})
         )
-        assert scheduler.full_speed_limit == 4
-        assert manager._semaphore.limit == 4
+        assert scheduler.full_speed_limit == 3
+        assert manager._semaphore.limit == 3
 
         from pydantic import ValidationError
 

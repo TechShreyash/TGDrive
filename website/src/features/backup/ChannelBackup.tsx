@@ -103,6 +103,14 @@ export function validateBackupToken(value: string): string {
         throw new Error("Enter the full bot token from BotFather.");
     return token;
 }
+export function validateRecoveryKey(value: string): string {
+    const key = value.trim();
+    if (!/^[0-9a-fA-F]{64}$/.test(key))
+        throw new Error(
+            "A recovery key has exactly 64 hexadecimal characters.",
+        );
+    return key;
+}
 export function retryTime(value: number | string | null | undefined): string {
     if (!value) return "";
     return formatTimestamp(value);
@@ -140,6 +148,7 @@ export default function ChannelBackup({
     const [recoveryOpen, setRecoveryOpen] = useState(recoveryOnly);
     const [source, setSource] = useState("");
     const [sourceToken, setSourceToken] = useState("");
+    const [olderKey, setOlderKey] = useState("");
     const [recoveryFile, setRecoveryFile] = useState<File | null>(null);
     const [target, setTarget] = useState("");
     const [targetToken, setTargetToken] = useState("");
@@ -436,6 +445,9 @@ export default function ChannelBackup({
             if (sourceToken.trim())
                 headers["X-TGDrive-Bot-Token"] =
                     validateBackupToken(sourceToken);
+            if (olderKey.trim())
+                headers["X-TGDrive-Recovery-Key"] =
+                    validateRecoveryKey(olderKey);
         } catch (cause) {
             reportActionError(cause, true);
             return;
@@ -459,6 +471,7 @@ export default function ChannelBackup({
             setState(result);
             setLoadError("");
             setSourceToken("");
+            setOlderKey("");
         } catch (cause) {
             if (mounted.current) reportActionError(cause, true);
         } finally {
@@ -1168,6 +1181,36 @@ export default function ChannelBackup({
                                     opens with this server's ENCRYPTION_KEY.
                                     Checking it does not change the drive.
                                 </p>
+                                <details>
+                                    <summary>
+                                        Backup from TGDrive 2.0, 2.1 or 2.2?
+                                    </summary>
+                                    <p>
+                                        These files have their own recovery key:
+                                        the key you exported, or the former
+                                        MONGODB_BACKUP_KEY.
+                                    </p>
+                                    <div className="channel-backup-fields">
+                                        <label>
+                                            Original recovery key
+                                            <input
+                                                type="password"
+                                                autoComplete="off"
+                                                value={olderKey}
+                                                onChange={(event) =>
+                                                    setOlderKey(
+                                                        event.target.value,
+                                                    )
+                                                }
+                                                spellCheck={false}
+                                                maxLength={128}
+                                                disabled={
+                                                    fileRestoreBlocked || !!busy
+                                                }
+                                            />
+                                        </label>
+                                    </div>
+                                </details>
                                 <details>
                                     <summary>Channel access changed?</summary>
                                     <p>

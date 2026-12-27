@@ -6,7 +6,7 @@ import re
 import secrets
 from typing import Any
 
-from pymongo import UpdateOne
+from pymongo import DeleteOne, ReplaceOne, UpdateOne
 from pymongo.client_session import ClientSession
 
 from tgdrive.transfers.task_history import (
@@ -187,17 +187,27 @@ class TaskHistoryIndex:
                 session=session,
             )
 
-    def archive(self, archive):
+    def archive(self, archives, hidden=()):
+        """Move finished jobs to history and drop hidden ones in one transaction."""
+
         def commit(session):
             self.backend.fence(session)
             header = self._header(session)
-            document = archive
-            if header is not None:
-                updates, task_update = self._index_entry(archive, header["generation"])
-                document = archive | updates
-                added = self.tasks.bulk_write([task_update], session=session)
+            changes, tasks = [], []
+            for archive in archives:
+                document = archive
+                if header is not None:
+                    updates, task_update = self._index_entry(
+                        archive, header["generation"]
+                    )
+                    document = archive | updates
+                    tasks.append(task_update)
+                changes.append(ReplaceOne({"_id": archive["_id"]}, document))
+            changes.extend(DeleteOne({"_id": identity}) for identity in hidden)
+            if tasks:
+                added = self.tasks.bulk_write(tasks, session=session)
                 self._adjust_total(session, header, added.upserted_count)
-            self.jobs.replace_one({"_id": archive["_id"]}, document, session=session)
+            self.jobs.bulk_write(changes, ordered=False, session=session)
 
         self.backend.transaction(commit)
 
@@ -218,10 +228,16 @@ class TaskHistoryIndex:
 
     def save_new_live(self, document):
         """Reusing a caller-supplied ID can retire an already archived member."""
+        query = {"_id": document["_id"]}
+        archived = self.jobs.find_one(query, {"archive_task": 1})
+        if not (archived and archived.get("archive_task")):
+            # A new ID changes one row. Jobs are created one at a time, so no
+            # history row can take this ID between the read and the write.
+            self.backend.write(self.jobs, "replace_one", query, document, upsert=True)
+            return
 
         def commit(session):
             self.backend.fence(session)
-            query = {"_id": document["_id"]}
             previous = self.jobs.find_one(query, {"archive_task": 1}, session=session)
             self.jobs.replace_one(query, document, upsert=True, session=session)
             head = (
@@ -421,8 +437,14 @@ class TaskHistoryIndex:
         if search is not None:
             skip, size = _page_window(requested_offset, limit, extra)
             count, search_rows = self._count_search(session, search, skip, size)
-        elif status == "all" and not excluded:
+        elif status in {"all", "finished"}:
+            # Everything in the archive has finished, so its saved total is enough.
             count = archived_total - archived_overlaps
+            if excluded:
+                count -= self.tasks.count_documents(
+                    {"_id": {"$in": [f"{generation}:{key}" for key in excluded]}},
+                    session=session,
+                )
         else:
             count = self.tasks.count_documents(filters, session=session)
         total = count + len(extra)

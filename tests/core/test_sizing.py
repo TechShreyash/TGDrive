@@ -2,6 +2,7 @@
 
 import dataclasses
 import itertools
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -45,6 +46,7 @@ def test_everything_at_once_fits_the_memory_that_tgdrive_may_use(name):
         + (threads + 3 * sizes.disk_threads) * sizing.THREAD_BYTES
         + sizes.hash_threads * sizing.HASH_BYTES
         + sizes.transfers * sizing.TRANSFER_BYTES
+        + min(2 * sizes.transfers, sizes.chunk_receivers) * sizing.CHUNK_BYTES
         + sizes.range_connections * sizing.CONNECTION_BYTES
         + sizes.cache_bytes
         + sizes.stream_bytes * sizing.STREAM_COPIES
@@ -67,6 +69,8 @@ def test_everything_at_once_fits_the_memory_that_tgdrive_may_use(name):
                 "io_threads": 16,
                 "hash_threads": 1,
                 "transfers": 2,
+                "chunk_receivers": 2,
+                "checksums": 1,
                 "previews": 1,
                 "archive_jobs": 1,
                 "preload_jobs": 1,
@@ -83,6 +87,7 @@ def test_everything_at_once_fits_the_memory_that_tgdrive_may_use(name):
                 "hash_threads": 2,
                 "disk_threads": 4,
                 "transfers": 2,
+                "checksums": 2,
                 "previews": 1,
                 "archive_jobs": 2,
                 "preload_jobs": 2,
@@ -99,6 +104,7 @@ def test_everything_at_once_fits_the_memory_that_tgdrive_may_use(name):
                 "io_threads": 96,
                 "hash_threads": 16,
                 "transfers": 32,
+                "checksums": 16,
                 "previews": 16,
                 "archive_jobs": 16,
                 "preload_jobs": 16,
@@ -112,6 +118,36 @@ def test_everything_at_once_fits_the_memory_that_tgdrive_may_use(name):
 def test_reference_servers(server, expected):
     sizes = choose(server)
     assert {name: getattr(sizes, name) for name in expected} == expected
+
+
+def test_the_documented_sizes_are_the_chosen_ones():
+    guide = Path(__file__).parents[2] / "docs/performance.md"
+    section = guide.read_text().split("## Sizes for your server")[1]
+    rows = [
+        [cell.strip() for cell in line.strip("|\n").split("|")[1:]]
+        for line in section.split("\n## ")[0].splitlines()
+        if line.startswith("| ")
+    ][2:]
+
+    def size(value):
+        return f"{value // GIB} GiB" if value >= GIB else f"{value // MIB} MiB"
+
+    servers = [choose(server) for server in (SMALL, NORMAL, LARGE)]
+    expected = [
+        ["io_threads", "hash_threads", "disk_threads", "database_connections"],
+        ["transfers", "chunks", "checksums", "previews", "archive_jobs"],
+        ["preload_jobs", "range_connections", "media_queue"],
+        ["cache_bytes", "stream_bytes", "helper_bytes", "torrent_bytes"],
+    ]
+    names = [name for group in expected for name in group]
+    assert len(rows) == len(names)
+    for name, row in zip(names, rows, strict=True):
+        if name == "chunks":
+            values = [min(2 * s.transfers, s.chunk_receivers) for s in servers]
+        else:
+            values = [getattr(s, name) for s in servers]
+        shown = size if name.endswith("_bytes") else "{:,}".format
+        assert row == [shown(value) for value in values], name
 
 
 def test_a_normal_server_keeps_at_least_the_memory_it_had():
@@ -153,6 +189,8 @@ def test_the_owners_number_of_transfers_wins():
     assert sizing.transfer_slots(automatic) == sizing.current().transfers == 2
     assert sizing.transfer_slots(chosen) == 9
     assert sizing.archive_slots(chosen) == sizing.current().archive_jobs
+    assert sizing.chunk_slots(automatic) == 4
+    assert sizing.chunk_slots(chosen) == sizing.current().chunk_receivers == 16
     chosen.max_concurrent_transfers = 1
     assert sizing.archive_slots(chosen) == 1
 

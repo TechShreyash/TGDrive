@@ -248,12 +248,15 @@ trip to the database and back:
 
 | Action | Requests | At 1 ms | At 20 ms | At 60 ms |
 | --- | --- | --- | --- | --- |
-| Open a folder | 4 | 4 ms | 80 ms | 240 ms |
-| Move a file | 13 | 13 ms | 260 ms | 780 ms |
-| Upload a small file | 87 | 87 ms | 1.7 s | 5.2 s |
+| Open a folder | 1 | 1 ms | 20 ms | 60 ms |
+| Move a file | 7 | 7 ms | 140 ms | 420 ms |
+| Upload a small file | 11 | 11 ms | 220 ms | 660 ms |
 
-The request counts come from one measured version. The times are the counts multiplied by
+The request counts were measured with MongoDB 8. Older servers need a few more. The times are the counts multiplied by
 the distance, without the work itself.
+
+TGDrive compresses this traffic only when the database is outside the server's own network.
+For a slow private connection, such as a VPN, add `compressors=zstd` to `MONGODB_URI`.
 
 To measure the distance, run this on the TGDrive server. It prints the time of one
 request in milliseconds:

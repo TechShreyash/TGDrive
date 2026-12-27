@@ -12,6 +12,7 @@ from contextlib import nullcontext
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, cast
 
+from pymongo import DeleteOne, ReplaceOne
 from pymongo.client_session import ClientSession
 from pymongo.collection import Collection
 from pymongo.errors import PyMongoError
@@ -119,28 +120,33 @@ class TransferHistoryStore:
         for document in documents:
             await self.save_new_live(document)
 
-    async def remove_record(self, record: TransferRecord) -> None:
-        archive = (
+    async def remove_records(self, records: list[TransferRecord]) -> None:
+        """Replace finished live rows with their history rows, all or none."""
+        archives = [
             self.archive_document(record)
+            for record in records
             if record.terminal and record.history_visible
-            else None
-        )
-        if self._mongo is not None:
-            if archive is not None:
-                if self._index is not None:
-                    await owned_worker(self._index.archive, archive)
-                else:
-                    await self._write("replace_one", {"_id": record.id}, archive)
-            else:
-                await self._write("delete_one", {"_id": record.id})
-        if self._mongo is None and archive is not None:
-            self._history[record.id] = archive["summary"]
+        ]
+        kept = {archive["_id"] for archive in archives}
+        hidden = [record.id for record in records if record.id not in kept]
+        if self._index is not None:
+            await owned_worker(self._index.archive, archives, hidden)
+        elif self._mongo is not None:
+            await self._write(
+                "bulk_write",
+                [
+                    *(ReplaceOne({"_id": row["_id"]}, row) for row in archives),
+                    *(DeleteOne({"_id": identity}) for identity in hidden),
+                ],
+            )
+        else:
             # Nonpersistent test runtimes stay bounded; MongoDB archives are paged.
-            if len(self._history) > self._max_entries:
-                oldest = min(
-                    self._history, key=lambda key: self._history[key]["created_at"]
-                )
-                del self._history[oldest]
+            self._history.update((row["_id"], row["summary"]) for row in archives)
+            excess = max(0, len(self._history) - self._max_entries)
+            for key in sorted(
+                self._history, key=lambda key: self._history[key]["created_at"]
+            )[:excess]:
+                del self._history[key]
 
     async def history(
         self,

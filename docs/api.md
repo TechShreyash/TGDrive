@@ -227,13 +227,14 @@ filter chips. `folder` is the folder's own record with `breadcrumbs`, as from
 `getDirectory`. `around` starts the page at that item, for links that open a file
 in a large folder, and `index` is its position under the current sort and filter.
 Pass `next_cursor` back as `cursor` to page large folders without a deep offset
-scan; counts and other database work still apply. Folders sort first. File rows
-include `part_count` but never message IDs or checksums. A file with a stored
-thumbnail also has `thumbnail_version`, an opaque value that changes with it.
+scan. `total` is counted for the first page and repeated on the pages that follow it.
+Folders sort first. File rows include `part_count` but never message IDs or
+checksums. A file with a stored thumbnail also has `thumbnail_version`, an opaque
+value that changes with it.
 
-Search selects matching candidates in stable item-ID order, excluding directly
-trashed items before applying the cap. Descendants of trashed folders can still
-consume that cap before ancestry filtering, leaving fewer visible results.
+Search ranks up to 1,000 visible matches. If more names match, `capped` is true and
+names that start with the query are always among the ranked ones. Items in Trash or
+inside a trashed folder do not count towards this limit.
 
 ## Atomic folder preparation
 
@@ -264,13 +265,18 @@ sending and reuse it after an uncertain response.
 | `POST /api/v1/nodes/move` | Owner | `paths`, `destination`, `conflict` (`keep_both` or `skip`), `allow_public_exposure` | Cycles rejected; no overwrite |
 | `POST /api/v1/nodes/bulk` | Owner | `paths`, `action` (`trash`, `restore`, `delete`), `allow_public_exposure` | Delete returns `202` with job IDs; poll them |
 
+One request accepts up to **1,000** `paths`; more return `422`. Split a larger
+selection into several requests. Moving, trashing and restoring a selection takes the
+same number of database requests for one item as for 1,000.
+
 Move, trash and restore succeed or roll back together per request. Moving or
 restoring into a shared folder returns `409 PUBLIC_EXPOSURE_CONFIRMATION_REQUIRED`;
-repeat with `allow_public_exposure: true` after the owner confirms. Permanent
-deletion checks the full selection before starting jobs. The `202` response lists
-accepted job IDs and returns `status: "error"` for every item whose job did not
-start. Permanent deletion removes catalog records only and can't be cancelled.
-See
+repeat with `allow_public_exposure: true` after the owner confirms.
+
+Permanent deletion checks and records the full selection before starting jobs. The
+`202` response lists accepted job IDs and returns `status: "error"` for every item
+whose job did not start. Those items stay in Trash. Permanent deletion removes
+catalog records only and can't be cancelled. See
 [why Telegram files are kept](guides/files.md#why-permanent-deletion-keeps-the-telegram-files).
 
 ## Performance, cache inventory and preparation
@@ -351,11 +357,11 @@ and reconciliation are in [the transfer pipeline](architecture.md#from-a-browser
 
 | Method and route | Purpose | Notes and errors |
 | --- | --- | --- |
-| `POST /api/v1/uploads` | `name`, `parent_id`, `total_size`, optional `folder_upload`: create a receipt | `201`; `413` too large; `507` no staging space |
+| `POST /api/v1/uploads` | `name`, `parent_id`, `total_size`, optional `folder_upload`: create a receipt | `201`; `413` too large; `429 TRANSFER_LIMIT_REACHED` too many unfinished transfers; `507` no staging space |
 | `GET /api/v1/uploads/{upload_id}` | Current receipt with chunk checksums | `410` for an expired or interrupted receipt |
 | `HEAD /api/v1/uploads/{upload_id}` | `Upload-Offset`, `Upload-Length` headers | An interrupted receipt returns `410` with `Upload-Error: UPLOAD_INTERRUPTED` |
 | `PATCH /api/v1/uploads/{upload_id}` | Raw `application/octet-stream` chunk with `Upload-Offset` | `204`; `409 UPLOAD_OFFSET_CHANGED`; `413` chunk above 8 MiB; `415` wrong content type; `422` invalid offset/chunk; empty `499` on a disconnected chunk body |
-| `POST /api/v1/uploads/{upload_id}/complete` | Hand the file to a server job | `202 {id, job}`; repeats return the same job |
+| `POST /api/v1/uploads/{upload_id}/complete` | Hand the file to a server job | `202 {id, job}`; repeats return the same job. `409` if the folder is unavailable; `429 TRANSFER_LIMIT_REACHED` keeps the received bytes |
 | `POST /api/v1/uploads/{upload_id}/cancel` | Cancel the receipt | |
 
 For a prepared folder upload, use the preparation's `client_request_id` as
@@ -372,10 +378,12 @@ byte of the previous one is sent. If it overtakes that chunk, it returns
 `GET` or `HEAD` before resending. Call `complete` only when the offset equals
 `total_size`, then poll the job. Receipts expire after
 `UPLOAD_SESSION_TTL_SECONDS` without new chunks (default 24 hours). Simultaneous
-chunk receivers wait for the receive-work bound; receipt count is not a `429`
-quota. Staging admission can still reject new work.
+chunk receivers wait for the receive-work bound. TGDrive tracks at most 1,000
+unfinished transfers, counting open receipts. Above that, a new receipt and every
+other new transfer return `429` with `Retry-After`. Failed transfers do not count.
+Staging admission can still reject new work.
 
-A disconnect while receiving a chunk leaves its durable offset unchanged. The
+A disconnect while receiving a chunk leaves its offset unchanged. The
 `499` response may not reach the disconnected client; reconnect and query the
 offset before resending, following the lost-response procedure above.
 A server restart ends unfinished receipts. Reading, writing or completing an
@@ -453,12 +461,18 @@ All routes are **Owner**.
 
 | Method and route | Purpose | Notes and errors |
 | --- | --- | --- |
-| `GET /api/v1/jobs` | All retained jobs, including finished ones and `history_cleared` markers | |
+| `GET /api/v1/jobs` | All retained jobs, including finished ones and `history_cleared` markers | Optional `since`; see below |
 | `GET /api/v1/jobs/{job_id}` | One job | `404` |
 | `POST /api/v1/jobs/{job_id}/cancel` | Cancel | May stay `cancelling` while Telegram work settles |
-| `POST /api/v1/jobs/{job_id}/retry` | Retry with the same operation identity | `409` for invalid transitions or browser uploads, URL or torrent imports, and archive or PDF password jobs interrupted by restart |
+| `POST /api/v1/jobs/{job_id}/retry` | Retry with the same operation identity | `409` for invalid transitions, and for jobs that a restart ended with `interrupted_upload_recovery: "start_again"` |
 | `POST /api/v1/jobs/{job_id}/review-bot-intake` | Owner confirms review of an uncertain temporary copy | Offered as `bot_intake_review_required` on the job. Jobs awaiting cleanup expose `bot_intake_cleanup_pending`. A saved import keeps its completed status and phase. Repeating confirmation is safe. `409` if the copy is known or dispatch is still active |
 | `POST /api/v1/jobs/{job_id}/torrent-files` | `{"files": [indexes]}`: choose torrent files | `422` for empty, duplicate or out-of-range indexes |
+
+`GET /api/v1/jobs` returns `{jobs, revision, removed, complete}`. Pass `revision` back
+as `since` to get only the jobs that are unfinished or changed after it. Then
+`complete` is `false`, `jobs` replaces the jobs with the same IDs, and `removed` lists
+IDs that moved to history. When `complete` is `true`, `jobs` is the whole list. This
+is also the answer to an unknown or old `since` value, for example after a restart.
 
 A job has `id`, `kind` (`upload`, `remote`, `delete`, `archive`, `extract`, …),
 `status` (`queued`, `running`, `cancelling`, `completed`, `error`, `cancelled`),
@@ -474,8 +488,9 @@ structural stage fields so clients do not need to match display prose:
 - `is_waiting`, `is_byte_transfer`, `is_terminal`, `is_retryable`: booleans derived from lifecycle state
 
 Treat unknown phases as normal; rates
-and ETAs cover only the current phase. A browser upload or remote import ended
-by a restart has `status: "error"`, `phase: "interrupted"` and
+and ETAs cover only the current phase. An upload whose `complete` request returned a
+job continues after a restart. An upload that was still receiving bytes, or an
+import, that a restart ended has `status: "error"`, `phase: "interrupted"` and
 `interrupted_upload_recovery: "start_again"`. Submit a new job to start again.
 Use [transfer history](#transfer-history) for older work and see
 [the transfer pipeline](architecture.md#transfer-pipeline) for the lifecycle.
@@ -553,16 +568,17 @@ direction.
 Names use case- and accent-insensitive natural ordering, so `file2` precedes
 `file10` in ascending order. Date and size ties use ascending natural name,
 then ascending item ID. Name ties use ascending item ID. Continue with the
-same endpoint, search, sort, direction, type, and page size. If the catalog
-changed, the continuation returns `409 MARKED_CURSOR_STALE`. Restart from page
-one without a cursor. These cursors are separate from the case-folded name
+same endpoint, search, sort, direction, type, and page size. If a change since
+page one can affect a listing, the continuation returns `409 MARKED_CURSOR_STALE`:
+for example a star, a rename, a move or a trashed item, but not an upload. Restart
+from page one without a cursor. These cursors are separate from the case-folded name
 cursors described above.
 
 Request `counts=true` separately for `{total, type_counts}`. The total matches
 the search and selected type. The type counts match the search across all
 types. Both use the same visibility rules as the listing. Pass the page's
-`revision` to count against that revision. A catalog change returns
-`409 MARKED_CURSOR_STALE` for that count.
+`revision` to count the same state. After a change that can affect a listing, the
+count returns `409 MARKED_CURSOR_STALE`.
 
 ## Shares, downloads, and ranges
 
@@ -573,11 +589,11 @@ types. Both use the same visibility rules as the listing. Pass the page's
 | `POST /api/v1/shares/link` | Owner | Copy an existing link by `share_id` or `path` | `409` unrecoverable or ambiguous; `410` expired |
 | `PATCH /api/v1/shares` | Owner | `share_id` and any of `label`, `expires_at` (`null` = never), or `password` (`null` removes protection) | Update one link |
 | `DELETE /api/v1/shares` | Owner | Revoke one link by `share_id`, or all direct links by `path` | |
-| `POST /api/v1/download-links` | Owner | `path`: attachment URL plus `expires_at` for a download manager | Reuses a copyable "Download link" share with its current expiry; only a new share defaults to one day |
+| `POST /api/v1/download-links` | Owner | `path`: attachment URL plus `expires_at` for a download manager | Reuses a copyable "Download link" share that has no password and stays valid for at least 12 hours. A new share lasts one day |
 | `POST /api/getFileShareAuth`, `/api/getFolderShareAuth` | Owner | Older link-creation routes | |
 | `GET /api/v1/embed` | Share | File metadata for the embed viewer | Token required even with an owner cookie |
 | `POST /api/v1/shared/unlock` | Share | `auth`, `password`, optional `embedded` (defaults to false) | Sets an HTTP-only unlock cookie for up to eight hours. `403` invalid link or `SHARE_PASSWORD_INCORRECT`, `429` retry later |
-| `POST /api/v1/shared/opens` | Share | Records a displayed visit using `auth`, the displayed item `path` and a random 32-character lowercase hex `event_id` | `204` for a counted or previously seen event. Standard share scope and password checks apply. Retry IDs are retained for up to one day and excluded from backups |
+| `POST /api/v1/shared/opens` | Share | Records a displayed visit using `auth`, the displayed item `path` and a random 32-character lowercase hex `event_id` | `204` for a counted or previously seen event. Standard share scope and password checks apply. Counts are saved about every 10 seconds, so a crash can lose the newest ones. `429` after 30 visits per visitor or 600 per link in one minute. Retry IDs are retained for up to one day and excluded from backups |
 | `GET`, `HEAD /file` | Owner, Share | File bytes; `Range`, `quality`, `preview=1`, `download=1` | `206`, `304`, `416`, `503` with `Retry-After` |
 
 Top-level unlock cookies use SameSite=Lax. An HTTPS iframe can request a
@@ -692,7 +708,8 @@ folder import can be partly filled. User steps:
 
 Errors usually carry `detail` and sometimes a stable `code`, such as
 `PUBLIC_EXPOSURE_CONFIRMATION_REQUIRED`, `FOLDER_TREE_CONFLICT`,
-`UPLOAD_OFFSET_CHANGED`, `BACKUP_PENDING` or `RECOVERY_REQUIRED`. Match on codes,
+`UPLOAD_OFFSET_CHANGED`, `TRANSFER_LIMIT_REACHED`, `BACKUP_PENDING` or
+`RECOVERY_REQUIRED`. Match on codes,
 not on message text.
 
 Settings failures use `{detail, code}` with their stated HTTP status, including
@@ -709,7 +726,7 @@ Settings failures use `{detail, code}` with their stated HTTP status, including
 | 413 | Too large | Use a smaller file or chunk |
 | 415 | Wrong chunk content type | Send `application/octet-stream` |
 | 422 | Invalid fields or empty file | Fix the request |
-| 429 | Login throttle or concurrent password-verification limit | Wait for `Retry-After` |
+| 429 | Login throttle, concurrent password-verification limit, too many counted visits or too many unfinished transfers | Wait for `Retry-After` |
 | 502 | Remote source failed | Retry later |
 | 503 | Not ready or queue full | Wait for `Retry-After` |
 | 507 | Not enough staging space | Free space or wait |

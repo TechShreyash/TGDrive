@@ -91,11 +91,12 @@ Start the **same deployment**, then check **Transfers**, **Connections** and **B
 | Interrupted work | Next step |
 | --- | --- |
 | Completed file | Its MongoDB [catalog](reference.md#terms-used-here) and Telegram documents survive a normal restart. |
-| Browser upload | After a server restart, look for the **Failed** transfer in Transfers and start a new upload if the file is missing from My Files. TGDrive reclaims its local staging and leaves any saved file in place. If only the browser or network stopped, resume the existing upload while the same server process is running. |
+| Browser upload | After a server restart, files that TGDrive had received completely continue by themselves. They need the same data and cache folders. A file that was still being sent, or whose staged copy is missing or damaged, appears as **Failed** in Transfers; start a new upload if it is missing from My Files. If only the browser or network stopped, resume the existing upload while the same server process is running. |
 | URL import | An unfinished import appears as **Failed** in Transfers after a restart. Start a new URL import if the file is missing from My Files. |
 | Torrent import | An unfinished import appears as **Failed** in Transfers after a restart, including imports waiting for file selection. Start a new torrent import for the files you still need. Files already saved remain in My Files. |
 | Telegram outage | Restore connectivity and observe the displayed retry/cooldown time; restarting does not bypass it. |
-| Database/ownership failure | Restore MongoDB access and stop competing instances before restarting. |
+| Database outage | Writes pause and resume by themselves once MongoDB answers again. |
+| Another instance took over the database | Stop the competing instance, then restart this one. |
 | Backup/channel copy | Check its status. Only the last confirmed restore point is protected. |
 | Full disk | Free unrelated space or disposable cache; keep staged uploads and journals. |
 
@@ -115,6 +116,10 @@ login. A reachable database with a missing/corrupt catalog can permit the owner
 recovery screen.
 
 </details>
+
+A running instance renews its ownership every 15 seconds. After an outage or a
+paused server of any length, it continues by itself as long as no other instance
+took over in the meantime. Until then it refuses changes.
 
 When another instance takes over the database, the older one refuses every
 change, logs the reason and stops. Its restart policy starts it again, and it
@@ -381,6 +386,10 @@ Login password resets do not change `ENCRYPTION_KEY` or affect backups.
    through Coolify. Sign in, check **Connections**, and download a known
    original. [Confirm a new backup](backup-recovery.md#how-backups-work).
 
+**Before a rollback, wait until Transfers shows no unfinished upload.** This version
+continues accepted uploads after a restart. An older one marks them as failed and
+deletes the received bytes, so you would have to upload those files again.
+
 For a rollback within a compatible database format, stop the current app and
 redeploy the recorded image digest or source revision using its own Compose
 files. Check that you can sign in, open the expected files, and download a
@@ -442,7 +451,7 @@ database, [match the archive to its restore version](backup-recovery.md#upgrade-
 | Backup fails or the recovery file cannot open | [Confirm pin and backup status](backup-recovery.md#how-backups-work). [Choose the version and key for the archive](backup-recovery.md#upgrade-or-restore-an-older-drive). |
 | Upload waits for server space | [Read the staging budget, reservations, and available space](performance-tuning.md#diagnose-an-upload-space-wait). |
 | `ACTIVATION_RESOURCE_LIMIT` | Preserve the rejected pending record, database, volumes and keys. Follow the separate-deployment procedure only with an intact compatible archive; [prerequisites and limits](backup-recovery.md#restore-after-losing-mongodb). |
-| Upload cannot resume | After a browser or network interruption, reselect the original in the existing transfer. After a server restart, check My Files and start a new upload if needed. |
+| Upload cannot resume | After a browser or network interruption, reselect the original in the existing transfer. After a server restart, start a new upload for files shown as **Failed**. |
 | Archive job fails | Read its error in Transfers, free temporary server storage if needed, then retry the existing job. Unsupported, encrypted or damaged archives need a corrected source; non-Docker installations also need libarchive. Earlier committed outputs remain; see [archive workflow and limits](guides/files.md#create-zips-and-extract-archives). |
 | Video/download slow or fails | Check [performance](performance.md), connections and the Telegram document; unsupported codecs need original download. |
 | Browser slow, server download fast | Check [HTTP delivery](#http-delivery-and-proxy-configuration). |

@@ -153,12 +153,14 @@ async def download_ranges(
     ticket = client._download_ticket.get()
     wide = parallel and size - partial.written >= policy.minimum_size
     block_size = policy.block_size
-    live = 0
+    # Running workers, and how many of them hold a response the source accepted.
+    live = delivering = 0
     paused_until = 0.0
     more_connections_at = time.monotonic() + _MORE_CONNECTIONS_SECONDS
     failure: Exception | None = None
-    # Set once the source accepted or refused the first range.
-    answered = asyncio.Event()
+    accepted_range = False
+    # Wakes the full response when a range is accepted or a worker ends.
+    settled = asyncio.Event()
     progress_lock = asyncio.Lock()
     workers: set[asyncio.Task[None]] = set()
     cancelled = asyncio.create_task(cancel_event.wait()) if cancel_event else None
@@ -188,14 +190,13 @@ async def download_ranges(
                 if renewing:
                     partial.url, partial.renew = final_url, False
                 accepted = True
-                answered.set()
                 return response
             error = RemoteHTTPError(
                 response.status,
                 final_url,
                 retry_after=client._header(response.headers, "Retry-After"),
             )
-            if response.status in _LINK_REFUSED and (not renewing or live > 1):
+            if response.status in _LINK_REFUSED and (not renewing or delivering):
                 # Either the link expired, or only this extra request is refused.
                 partial.renew = True
                 raise error
@@ -208,12 +209,16 @@ async def download_ranges(
 
     async def fetch(start: int, end: int, body: Any = None) -> bool:
         """Write one range; on a temporary failure return its unwritten rest."""
+        nonlocal delivering, accepted_range
         cursor = start
         response: Any = None
         try:
             async with client._range_slots if wide and body is None else nullcontext():
                 if body is None:
                     response = await request(start, end)
+                    delivering += 1
+                    accepted_range = True
+                    settled.set()
                 content = (response if body is None else body).content
                 while cursor < end:
                     chunk = await client._read_chunk(
@@ -245,6 +250,7 @@ async def download_ranges(
             note_failure(error, refused=cursor == start)
             return False
         finally:
+            delivering -= response is not None
             partial.give_back(cursor, end)
             await client._release_response(response)
         return True
@@ -253,7 +259,6 @@ async def download_ranges(
         """Keep the other requests running, with fewer connections if refused."""
         nonlocal failure, paused_until, more_connections_at
         failure = error
-        answered.set()
         now, pause = time.monotonic(), 1.0
         if refused:
             partial.connections = max(1, live - 1)
@@ -263,7 +268,8 @@ async def download_ranges(
         paused_until = max(paused_until, now + pause)
 
     async def worker(claim: tuple[int, int] | None, body: Any = None) -> None:
-        nonlocal block_size, live
+        nonlocal block_size, live, delivering
+        delivering += body is not None
         try:
             while claim is not None:
                 client._raise_if_cancelled(cancel_event)
@@ -274,9 +280,10 @@ async def download_ranges(
                 if body is not None:
                     # The full response stays useful while no range overtook it.
                     claim = partial.take(policy.block_size, at=end)
-                    if claim is None and live > 1:
-                        # Do not give it up before ranges are known to work.
-                        await answered.wait()
+                    while claim is None and live > 1 and not accepted_range:
+                        # Do not give it up while every range may be refused.
+                        settled.clear()
+                        await settled.wait()
                         claim = partial.take(policy.block_size, at=end)
                     continue
                 elapsed = time.monotonic() - began
@@ -290,6 +297,8 @@ async def download_ranges(
                 claim = next_claim() if live <= width() else None
         finally:
             live -= 1
+            delivering -= body is not None
+            settled.set()
             await client._release_response(body)
 
     def next_claim() -> tuple[int, int] | None:

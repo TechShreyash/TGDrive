@@ -355,6 +355,31 @@ const defaultTransferApi = createTransferApiClient((url, options) =>
     fetch(url, options),
 );
 
+interface SelectionResult {
+    results?: {
+        path: string;
+        id?: string;
+        error?: string;
+        status?: string;
+    }[];
+}
+
+/** The server changes at most this many items in one request. */
+const MAX_SELECTED_ITEMS = 1000;
+
+/** Send a large selection in parts. Repeating a part changes nothing again. */
+async function inParts(
+    paths: string[],
+    send: (paths: string[]) => Promise<SelectionResult>,
+) {
+    const results: NonNullable<SelectionResult["results"]> = [];
+    for (let start = 0; start < paths.length; start += MAX_SELECTED_ITEMS) {
+        const part = await send(paths.slice(start, start + MAX_SELECTED_ITEMS));
+        results.push(...(part.results ?? []));
+    }
+    return { results };
+}
+
 export const api = {
     botUploadSettings: (signal?: AbortSignal) =>
         request<BotUploadSettings>("/api/v1/settings/bot-mode", undefined, {
@@ -523,33 +548,27 @@ export const api = {
         action: "trash" | "restore" | "delete",
         allow_public_exposure = false,
     ) =>
-        request<{
-            results?: {
-                path: string;
-                id?: string;
-                error?: string;
-                status?: string;
-            }[];
-        }>("/api/v1/nodes/bulk", { paths, action, allow_public_exposure }),
+        inParts(paths, (part) =>
+            request("/api/v1/nodes/bulk", {
+                paths: part,
+                action,
+                allow_public_exposure,
+            }),
+        ),
     move: (
         paths: string[],
         destination: string,
         conflict: string,
         allow_public_exposure = false,
     ) =>
-        request<{
-            results?: {
-                path: string;
-                id?: string;
-                error?: string;
-                status?: string;
-            }[];
-        }>("/api/v1/nodes/move", {
-            paths,
-            destination,
-            conflict,
-            allow_public_exposure,
-        }),
+        inParts(paths, (part) =>
+            request("/api/v1/nodes/move", {
+                paths: part,
+                destination,
+                conflict,
+                allow_public_exposure,
+            }),
+        ),
     shares: async (signal?: AbortSignal) => {
         const shares: Share[] = [];
         const params = new URLSearchParams({ limit: "200" });

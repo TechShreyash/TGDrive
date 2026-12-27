@@ -41,7 +41,16 @@ class OwnedLock(Protocol):
 async def test_recent_snapshot_survives_restart_without_immediate_duplicate(
     monkeypatch,
 ):
-    latest = {"confirmed_at": datetime.now(UTC).isoformat()}
+    moment = datetime.now(UTC).isoformat()
+    latest = {
+        "id": "latest",
+        "status": "confirmed",
+        "format": "tgdrive-backup-v2",
+        "revision": 7,
+        "created_at": moment,
+        "confirmed_at": moment,
+        "pin_verified_at": moment,
+    }
     backend = SimpleNamespace(
         db=SimpleNamespace(
             backups=SimpleNamespace(
@@ -55,16 +64,20 @@ async def test_recent_snapshot_survives_restart_without_immediate_duplicate(
         SimpleNamespace(mongodb_backup_seconds=3600), object(), backend
     )
     service.snapshot_now = AsyncMock()
-    intervals = []
+    looks = 0
 
-    async def stop_wait(awaitable, timeout):
-        intervals.append(timeout)
+    async def look_five_times(awaitable, timeout):
+        nonlocal looks
         awaitable.close()
-        return True
+        looks += 1
+        if looks <= 5:
+            raise TimeoutError
 
-    monkeypatch.setattr("tgdrive.recovery.mongo_backup.asyncio.wait_for", stop_wait)
-    await service._loop(object())
-    assert len(intervals) == 1 and 3590 < intervals[0] <= 3600
+    monkeypatch.setattr(
+        "tgdrive.recovery.mongo_backup.asyncio.wait_for", look_five_times
+    )
+    await service._loop(SimpleNamespace(revision=7))
+    assert looks == 6
     service.snapshot_now.assert_not_called()
 
 
@@ -705,7 +718,9 @@ def test_database_status_distinguishes_independent_backup_evidence(
         "last_success_at": None,
         "error": saved_status["error"] if enabled else None,
     }
-    journal.get_many.assert_called_once_with({"config": {}, "status": {}})
+    journal.get_many.assert_called_once_with(
+        {"config": {}, "status": {}, "restore_test": None}
+    )
 
 
 def test_database_status_retains_independent_confirmation_without_history_lookup(
@@ -740,21 +755,20 @@ def test_database_status_retains_independent_confirmation_without_history_lookup
     assert result["last_success_at"] == confirmed_at
 
 
-def test_owner_renewal_waits_for_open_catalog_transactions():
-    from tgdrive.storage.mongo import MongoBackend
-
+def test_owner_renewal_does_not_wait_for_open_catalog_transactions():
     backend = MongoBackend("mongodb://synthetic.invalid", "tgdrive")
     backend._stop = Mock(wait=Mock(side_effect=[False, True]))
     held = []
 
     def renew():
-        # A renewal inside a transaction would WriteConflict that transaction.
+        # A transaction holds the ownership document from its first statement, so a
+        # renewal waits for it in MongoDB and must not queue behind the lock too.
         held.append(cast(OwnedLock, backend._write_lock)._is_owned())
         return UpdateResult({"n": 1, "nModified": 0, "ok": 1.0}, True)
 
     backend._renew = renew
     backend._renew_loop()
-    assert held == [True] and not backend._lost
+    assert held == [False] and not backend.ownership_lost
     backend.client.close()
 
 
@@ -797,6 +811,7 @@ async def test_manual_confirmation_postpones_the_next_scheduled_backup(
     service, store, backend = snapshot_source
     clock = [1000.0]
     interval = service.settings.mongodb_backup_seconds
+    service.snapshot_now = AsyncMock()
     waits = []
 
     def confirmed(identity, timestamp):
@@ -805,6 +820,7 @@ async def test_manual_confirmation_postpones_the_next_scheduled_backup(
             "_id": identity,
             "status": "confirmed",
             "format": "tgdrive-backup-v2",
+            "revision": store.revision,
             "created_at": value,
             "confirmed_at": value,
             "pin_verified_at": value,
@@ -820,12 +836,19 @@ async def test_manual_confirmation_postpones_the_next_scheduled_backup(
         if len(waits) == 1:
             clock[0] += interval
             confirmed("manual", clock[0] - 20)
-            raise TimeoutError
+        elif len(waits) == 2:
+            clock[0] += interval - 21
+        elif len(waits) == 3:
+            service.snapshot_now.assert_not_called()
+            clock[0] += 1
+        else:
+            return
+        raise TimeoutError
 
     monkeypatch.setattr("tgdrive.recovery.mongo_backup.time.time", lambda: clock[0])
     monkeypatch.setattr("tgdrive.recovery.mongo_backup.asyncio.wait_for", next_wait)
     await service._loop(store)
-    assert waits == [interval, interval - 20]
+    service.snapshot_now.assert_awaited_once_with(store, scheduled=True)
     assert backend.db.backups.count_documents({}) == 2
 
 
@@ -871,13 +894,14 @@ async def test_scheduled_backup_waits_through_provider_cooldown(
     )
 
     clock = [1000.0]
-    waits = []
+    attempts = []
 
     async def next_wait(awaitable, timeout):
         awaitable.close()
-        waits.append(timeout)
-        if len(waits) <= 2:
-            clock[0] += timeout
+        clock[0] += timeout
+        if service._pin.await_count > len(attempts):
+            attempts.append(clock[0])
+        if len(attempts) < 2:
             raise TimeoutError
 
     monkeypatch.setattr(
@@ -886,8 +910,8 @@ async def test_scheduled_backup_waits_through_provider_cooldown(
     monkeypatch.setattr("tgdrive.recovery.mongo_backup.asyncio.wait_for", next_wait)
     await service._loop(store)
 
-    assert waits == [1, 600.25, service.settings.mongodb_backup_seconds]
     assert service._pin.await_count == 2
+    assert 600 <= attempts[1] - attempts[0] <= 660
     assert backend.db.backups.find_one({"_id": row["_id"]})["status"] == "confirmed"
     service.pool.lease.assert_called_once()
 
@@ -1350,32 +1374,35 @@ async def test_newer_verified_backup_leaves_older_historic_archives_unchanged(
         reopened.close()
 
 
-def test_mutations_read_current_pending_deletions():
+def test_mutations_see_every_pending_deletion_and_read_the_list_once():
     from tests.support.mongo_fixtures import new_store
+    from tgdrive.core.errors import ValidationError
 
     store = new_store()
     reads = []
     original = store.db.deletions.find
 
-    def find(*args, **kwargs):
-        if args[1:] == ({"root_id": 1},):  # The pending-roots list query.
-            reads.append(args)
-        return original(*args, **kwargs)
+    def find(query, *args, **kwargs):
+        if query == {"state": {"$in": ["pending", "failed"]}}:
+            reads.append(query)
+        return original(query, *args, **kwargs)
 
     store.db.deletions.find = find
     folder = store.create_folder("/", "A")
     store.create_folder("/", "B")
     store.create_folder("/", "C")
-    assert len(reads) >= 3
+    assert len(reads) == 1
     store.set_trashed("/" + folder["id"], True)
-    store.begin_deletion("/" + folder["id"])
-    # An unrelated read must not seed shared mutation state.
+    intent = store.begin_deletion("/" + folder["id"])
+    # Only a commit changes the list, so the next reader asks for it again.
     assert store._graph.active_deletion_roots() == [folder["id"]]
-    from tgdrive.core.errors import ValidationError
-
+    assert len(reads) == 2
     with pytest.raises(ValidationError, match="pending permanent deletion"):
         store.set_trashed("/" + folder["id"], False)
     assert store._graph.active_deletion_roots() == [folder["id"]]
+    assert len(reads) == 2
+    store.finish_deletion(intent["id"])
+    assert store._graph.active_deletion_roots() == []
     store.close()
 
 

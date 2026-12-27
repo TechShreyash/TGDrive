@@ -7,7 +7,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import AsyncMock, MagicMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock, call
 
 import pytest
 
@@ -1608,6 +1608,36 @@ async def test_startup_waits_for_mongodb_ownership_handoff(
         assert "waiting up to 2s for handoff" in caplog.text
     finally:
         await app_runtime.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("saved", ["ended-process", ""])
+async def test_startup_after_a_crash_shortens_the_wait_once(
+    tmp_path: Path, mongo_backend, monkeypatch, saved: str
+) -> None:
+    from tgdrive.core import runtime as runtime_mod
+    from tgdrive.storage.mongo import OwnershipHeld
+
+    monkeypatch.setattr(runtime_mod, "OWNERSHIP_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(runtime_mod, "OWNERSHIP_RETRY_INTERVAL", 0.01)
+    mongo_backend.acquire.side_effect = OwnershipHeld("Another process owns it.")
+    config = settings(tmp_path)
+    config.resolved_data_dir.mkdir(parents=True)
+    lock = config.resolved_data_dir / ".instance.lock"
+    lock.write_text(saved)
+    with pytest.raises(DatabaseUnavailable, match="Another process"):
+        await Runtime(config, pool=cast(ClientPool, FakePool())).start()
+    assert mongo_backend.acquire.call_count >= 2
+    assert mongo_backend.shorten_lease.mock_calls == ([call(saved)] if saved else [])
+    assert lock.read_text() == saved
+
+    # The new owner takes the place of the old one in the same file.
+    mongo_backend.token = "new-owner"
+    owner = Runtime(config, pool=cast(ClientPool, FakePool()))
+    await owner._lock_data_directory()
+    owner._remember_owner()
+    assert owner._ended_owner() == lock.read_text() == "new-owner"
+    owner._release_owner_lock()
 
 
 @pytest.mark.asyncio

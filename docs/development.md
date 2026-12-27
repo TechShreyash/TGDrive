@@ -385,7 +385,7 @@ In **Actions → CI → Run workflow**, select the branch and additional suite:
 | Suite | Additional work |
 | --- | --- |
 | `core` (default) | None |
-| `browser` | Full Chromium against the synthetic backend |
+| `browser` | Full Chromium against the synthetic backend, in six parallel parts |
 | `container` | AMD64/ARM64 image builds and local container smoke checks |
 | `release` | Full Chromium, container checks and extracted GitHub source archive verification |
 | `all` | Same checks as `release` |

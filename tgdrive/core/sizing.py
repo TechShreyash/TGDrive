@@ -31,7 +31,8 @@ GIB = 1024**3
 APP_BYTES = 160 * MIB  # The running app with all libraries and an open drive.
 THREAD_BYTES = MIB // 4
 HASH_BYTES = 64 * MIB  # One Argon2 password check.
-TRANSFER_BYTES = 12 * MIB  # An 8 MiB upload chunk and its copies.
+CHUNK_BYTES = 10 * MIB  # An 8 MiB upload chunk in a buffer that grows.
+TRANSFER_BYTES = 4 * MIB  # The parts that a transfer sends to Telegram.
 CONNECTION_BYTES = 2 * MIB  # The receive buffer of an import connection.
 HELPER_BYTES = 128 * MIB  # FFmpeg with a 12 megapixel picture.
 TORRENT_BYTES = 32 * MIB  # One aria2 program with a small write cache.
@@ -68,7 +69,9 @@ class Sizes:
     disk_threads: int  # For each of: cached media, staged reads, import writes.
     malloc_arenas: int  # Heaps of the C library; each keeps some freed memory.
     # Work at the same time.
-    transfers: int  # URL imports, torrents and received upload chunks.
+    transfers: int  # URL imports, torrents and uploads.
+    chunk_receivers: int  # Most upload chunks that arrive at once; see chunk_slots.
+    checksums: int  # Whole files read again to check them.
     previews: int  # Rendered for viewers, and as many in the background.
     archive_jobs: int
     preload_jobs: int
@@ -131,6 +134,7 @@ def choose(server: Server) -> Sizes:
     )
     disk_threads = _between(4, 2 * cores, min(32, max(4, tasks // 16)))
     transfers = _between(2, cores, 32)
+    chunk_receivers = _between(2, memory // (256 * MIB), 128)
     range_connections = _between(4, 8 * cores, min(128, max(4, memory // (128 * MIB))))
 
     usable = int(memory * (SHARED_SHARE if server.memory_shared else OWN_SHARE))
@@ -139,6 +143,7 @@ def choose(server: Server) -> Sizes:
         + (io_threads + write_threads + hash_threads + 3 * disk_threads) * THREAD_BYTES
         + hash_threads * HASH_BYTES
         + transfers * TRANSFER_BYTES
+        + min(2 * transfers, chunk_receivers) * CHUNK_BYTES
         + range_connections * CONNECTION_BYTES
     )
     # Every server runs one helper and one torrent. The rest is divided.
@@ -161,6 +166,8 @@ def choose(server: Server) -> Sizes:
         disk_threads=disk_threads,
         malloc_arenas=_between(2, cores, 8),
         transfers=transfers,
+        chunk_receivers=chunk_receivers,
+        checksums=_between(1, cores, 16),
         previews=_between(1, cores / 2, 16),
         archive_jobs=_between(1, cores, 16),
         preload_jobs=_between(1, cores, 16),
@@ -258,6 +265,11 @@ def transfer_slots(settings: Any) -> int:
 def archive_slots(settings: Any) -> int:
     """Archive jobs need a CPU core each, so the server's size limits them too."""
     return min(transfer_slots(settings), current().archive_jobs)
+
+
+def chunk_slots(settings: Any) -> int:
+    """Two for each transfer, so the next chunk arrives while one is saved."""
+    return min(2 * transfer_slots(settings), current().chunk_receivers)
 
 
 def snapshot() -> dict[str, Any]:

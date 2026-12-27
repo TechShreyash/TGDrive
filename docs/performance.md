@@ -30,7 +30,7 @@ interface; their values are examples, not throughput benchmarks.
 | Server → Telegram | Telegram datacenter, request latency, upload pipeline, cooldowns and server upload bandwidth |
 | Telegram → server | Network route, available Telegram accounts, request limits and missing cached bytes |
 | Server → viewer | Server upload bandwidth, proxy, viewer connection and simultaneous downloads |
-| Permanent deletion | Backup protection checks shared across the selection, plus stopping uploads into the selected folders; see [deletion progress](guides/files.md#trash-and-permanent-deletion) |
+| Permanent deletion | MongoDB latency and the number of items, plus stopping uploads into the selected folders; see [deletion progress](guides/files.md#trash-and-permanent-deletion) |
 | Video decoding | Container/codec support and browser/device capacity |
 
 TGDrive uses Telethon with cryptg, bounded upload pipelining and pooled downloads.
@@ -135,15 +135,17 @@ server's memory, because MongoDB and other programs need the rest.
 | Threads for each of media cache, staged reads and import writes | 4 | 4 | 32 |
 | MongoDB connections | 24 | 40 | 104 |
 | **Concurrent transfers**, when automatic | 2 | 2 | 32 |
+| Upload chunks that arrive at once | 2 | 4 | 64 |
+| Files checked at once | 1 | 2 | 16 |
 | Previews at a time, for viewers and again in the background | 1 | 1 | 16 |
 | Archive and PDF jobs | 1 | 2 | 16 |
 | Preload jobs | 1 | 2 | 16 |
 | Extra connections of URL imports | 4 | 16 | 128 |
 | Reads that may wait for Telegram | 256 | 256 | 4,096 |
-| Media memory cache | 8 MiB | 402 MiB | 21 GiB |
-| Stream memory | 16 MiB | 402 MiB | 21 GiB |
-| Memory for previews, archives and PDFs together | 137 MiB | 664 MiB | 28 GiB |
-| Memory for torrents together | 34 MiB | 166 MiB | 7 GiB |
+| Media memory cache | 8 MiB | 397 MiB | 21 GiB |
+| Stream memory | 16 MiB | 397 MiB | 21 GiB |
+| Memory for previews, archives and PDFs together | 136 MiB | 658 MiB | 28 GiB |
+| Memory for torrents together | 34 MiB | 164 MiB | 7 GiB |
 
 A saved setting always wins over an automatic size. Telegram's limits for each account
 do not depend on the server, so a larger server does not raise them.

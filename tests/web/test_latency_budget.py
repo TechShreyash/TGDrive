@@ -83,7 +83,8 @@ class Drive:
         self.commands.names.clear()
         action()
         sent = list(self.commands.names)
-        assert 0 < len(sent) <= limit, f"{len(sent)} commands, limit {limit}: {sent}"
+        assert len(sent) <= limit, f"{len(sent)} commands, limit {limit}: {sent}"
+        assert sent or not limit, "No command was recorded"
 
 
 @pytest.fixture
@@ -144,14 +145,14 @@ def expect(response: Response, status: int = 200) -> Response:
 @pytest.mark.parametrize(
     ("path", "limit"),
     [
-        ("/healthz", 1),
-        ("/api/v1/nodes?limit=200", 3),
-        ("/api/v1/recent", 2),
-        ("/api/v1/status", 2),
+        ("/healthz", 0),
+        ("/api/v1/nodes?limit=200", 1),
+        ("/api/v1/recent", 1),
+        ("/api/v1/status", 0),
         ("/api/v1/transfers/history", 2),
-        ("/api/v1/settings", 3),
-        ("/api/v1/replica", 3),
-        ("/api/v1/performance", 2),
+        ("/api/v1/settings", 2),
+        ("/api/v1/replica", 0),
+        ("/api/v1/performance", 1),
     ],
 )
 def test_page_requests_stay_within_their_database_budget(
@@ -171,14 +172,12 @@ def test_changes_stay_within_their_database_budget(drive: Drive) -> None:
 
     post("nodes/rename", {"path": other, "name": "renamed.txt"})()  # Fill the caches.
 
-    drive.assert_within(8, post("folders", {"path": "/", "name": "Pictures"}))
-    drive.assert_within(8, post("nodes/rename", {"path": item, "name": "new.txt"}))
-    drive.assert_within(
-        13, post("nodes/move", {"paths": [item], "destination": folder})
-    )
+    drive.assert_within(4, post("folders", {"path": "/", "name": "Pictures"}))
+    drive.assert_within(5, post("nodes/rename", {"path": item, "name": "new.txt"}))
+    drive.assert_within(7, post("nodes/move", {"paths": [item], "destination": folder}))
     moved = folder + item
-    drive.assert_within(10, post("nodes/bulk", {"paths": [moved], "action": "trash"}))
-    drive.assert_within(15, post("nodes/bulk", {"paths": [moved], "action": "restore"}))
+    drive.assert_within(4, post("nodes/bulk", {"paths": [moved], "action": "trash"}))
+    drive.assert_within(7, post("nodes/bulk", {"paths": [moved], "action": "restore"}))
 
 
 def test_small_upload_stays_within_its_database_budget(drive: Drive) -> None:
@@ -216,4 +215,5 @@ def test_small_upload_stays_within_its_database_budget(drive: Drive) -> None:
         assert job.status is TransferStatus.COMPLETED, job.as_dict()
 
     upload("first.bin")  # Fill the caches.
-    drive.assert_within(91, lambda: upload("second.bin"))
+    # One more than usual, because progress is also saved on a timer.
+    drive.assert_within(12, lambda: upload("second.bin"))

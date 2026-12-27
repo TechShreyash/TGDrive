@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import copy
+import logging
 import secrets
 from collections.abc import Callable
 from contextlib import closing
-from itertools import batched
+from itertools import islice
 from typing import Any
 
-from pymongo import ASCENDING, DESCENDING, UpdateOne
+import pymongo
+from pymongo import ASCENDING, DESCENDING, IndexModel, UpdateOne
+from pymongo.errors import OperationFailure, PyMongoError
 
 from tgdrive.core.errors import CorruptStoreError
 from tgdrive.storage.catalog_common import BATCH_SIZE
@@ -23,6 +26,17 @@ from tgdrive.storage.portable_catalog import (
     node_group,
 )
 from tgdrive.storage.store import ROOT_ID, SCHEMA_VERSION, _tokens, _validate_channel_id
+
+logger = logging.getLogger(__name__)
+
+# Building an index over a large existing collection takes much longer than any
+# other command. Startup waits for it, so it must not stop at the usual limit.
+INDEX_BUILD_SECONDS = 3600
+# Reading the first batch may scan the whole collection.
+SCAN_SECONDS = 600
+# Catalogs below this version still carry totals from before the counting of
+# separately trashed items was corrected.
+TOTALS_VERSION = 1
 
 
 def initialize_catalog(
@@ -40,6 +54,7 @@ def initialize_catalog(
         "_id": "catalog",
         "schema_version": SCHEMA_VERSION,
         "node_fields_version": 2,
+        "totals_version": TOTALS_VERSION,
         "drive_id": secrets.token_urlsafe(16),
         "revision": 2 if bound else 1,
         "backed_up_revision": 2 if bound else 1,
@@ -84,9 +99,15 @@ def _bulk_update(
     projection: dict[str, int],
     build_update: Callable[[dict[str, Any]], UpdateOne],
 ) -> None:
+    """Update matching nodes in small transactions; an interrupted run resumes."""
     nodes = backend.db.nodes
     with closing(nodes.find(query, projection)) as cursor:
-        for batch in batched(cursor, BATCH_SIZE, strict=False):
+        rows = iter(cursor)
+        while True:
+            with pymongo.timeout(SCAN_SECONDS):
+                batch = list(islice(rows, BATCH_SIZE))
+            if not batch:
+                return
             backend.write(
                 nodes,
                 "bulk_write",
@@ -99,11 +120,12 @@ def migrate_node_fields(backend: MongoBackend) -> None:
     nodes = backend.db.nodes
     # Every node used to repeat its ID in "id" and a folded name in "fold";
     # both are derived on read now. Drop them once to save space.
-    old_fields = {"$or": [{"id": {"$exists": True}}, {"fold": {"$exists": True}}]}
-    if nodes.find_one(old_fields, {"_id": 1}):
-        backend.write(
-            nodes, "update_many", old_fields, {"$unset": {"id": "", "fold": ""}}
-        )
+    _bulk_update(
+        backend,
+        {"$or": [{"id": {"$exists": True}}, {"fold": {"$exists": True}}]},
+        {"_id": 1},
+        lambda row: UpdateOne({"_id": row["_id"]}, {"$unset": {"id": "", "fold": ""}}),
+    )
     # Nodes written before the field existed get it once; later writes set it.
     _bulk_update(
         backend,
@@ -161,60 +183,163 @@ def backfill_natural_names(backend: MongoBackend) -> None:
     )
 
 
-def ensure_indexes(backend: MongoBackend) -> None:
+def recount_totals(backend: MongoBackend) -> dict[str, int]:
+    """Drive totals counted from the nodes; memory holds only the folders.
+
+    An item that no folder path reaches is in no listing either, so it is left out.
+    """
+    totals: dict[str, int] = dict.fromkeys(COUNTER_FIELDS, 0)
     nodes = backend.db.nodes
-    nodes.create_index(
-        [("parent_id", 1), ("name_key", 1)],
-        unique=True,
-        partialFilterExpression={"trashed": False},
-        name="active_sibling_names",
+    fields = {"_id": 1, "parent_id": 1, "trashed": 1}
+    with pymongo.timeout(SCAN_SECONDS):
+        folders = {
+            row["_id"]: (row.get("parent_id"), bool(row.get("trashed")))
+            for row in nodes.find({"kind": "folder"}, fields)
+        }
+    # Whether the contents of each folder are hidden; None if it is unreachable.
+    hidden: dict[str | None, bool | None] = {ROOT_ID: False}
+    for identity in folders:
+        path: list[str] = []
+        current: str | None = identity
+        while current is not None and current in folders and current not in hidden:
+            path.append(current)
+            hidden[current] = None  # Ends a loop of folders inside each other.
+            current = folders[current][0]
+        inside = hidden.get(current)
+        for folder in reversed(path):
+            if inside is not None:
+                inside = inside or folders[folder][1]
+            hidden[folder] = inside
+    totals["folders"] = sum(
+        identity != ROOT_ID and hidden[identity] is False for identity in folders
     )
-    # Listing and every sort order of a folder page; children of a parent.
-    for field in ("name_key", "size", "upload_date"):
-        nodes.create_index(
-            [("parent_id", 1), ("trashed", 1), ("kind", 1), (field, 1), ("_id", 1)]
-        )
-    # Type-filtered pages ("Photos & videos" and so on). Only the default
-    # name order gets its own index: size and date filters reuse the kind
-    # indexes and skip other types, which keeps free-tier index space down.
-    nodes.create_index(
-        [
-            ("parent_id", 1),
-            ("trashed", 1),
-            ("group", 1),
-            ("name_key", 1),
-            ("_id", 1),
-        ]
+    with pymongo.timeout(SCAN_SECONDS):
+        for row in nodes.find({"kind": "file"}, fields | {"size": 1}):
+            inside = hidden.get(row.get("parent_id"))
+            if inside is None:
+                continue
+            trashed = inside or bool(row.get("trashed"))
+            totals["trashed_files" if trashed else "files"] += 1
+            totals["trashed_bytes" if trashed else "total_bytes"] += row.get("size", 0)
+    return totals
+
+
+def repair_totals(backend: MongoBackend) -> None:
+    """Correct totals that older versions counted wrong, once per drive.
+
+    Only the owner's statistics use them, so a failure never keeps a drive closed.
+    """
+    try:
+        totals = recount_totals(backend)
+    except PyMongoError:
+        logger.warning("Could not count the drive totals; the next start tries again")
+        return
+    backend.write(
+        backend.db.catalog,
+        "update_one",
+        {"_id": "catalog"},
+        {"$set": {**totals, "totals_version": TOTALS_VERSION}},
     )
-    # Recent: files the owner opened or uploaded, newest activity first.
-    nodes.create_index(
-        [("active_at", -1), ("_id", -1)],
-        partialFilterExpression={"active_at": {"$exists": True}},
-        name="recent_activity",
-    )
-    nodes.create_index("tokens")
+
+
+def _expiring(field: str = "expire_at") -> IndexModel:
+    return IndexModel(field, expireAfterSeconds=0)
+
+
+def _indexes() -> dict[str, list[IndexModel]]:
+    nodes = [
+        IndexModel(
+            [("parent_id", 1), ("name_key", 1)],
+            unique=True,
+            partialFilterExpression={"trashed": False},
+            name="active_sibling_names",
+        ),
+        # Listing and every sort order of a folder page; children of a parent.
+        *(
+            IndexModel(
+                [("parent_id", 1), ("trashed", 1), ("kind", 1), (field, 1), ("_id", 1)]
+            )
+            for field in ("name_key", "size", "upload_date")
+        ),
+        # Type-filtered pages ("Photos & videos" and so on). Only the default
+        # name order gets its own index: size and date filters reuse the kind
+        # indexes and skip other types, which keeps free-tier index space down.
+        IndexModel(
+            [
+                ("parent_id", 1),
+                ("trashed", 1),
+                ("group", 1),
+                ("name_key", 1),
+                ("_id", 1),
+            ]
+        ),
+        # Recent: files the owner opened or uploaded, newest activity first.
+        IndexModel(
+            [("active_at", -1), ("_id", -1)],
+            partialFilterExpression={"active_at": {"$exists": True}},
+            name="recent_activity",
+        ),
+        IndexModel("tokens"),
+    ]
     for flag in ("trashed", "starred"):
-        nodes.create_index(
-            [(flag, 1), ("name_key", 1), ("_id", 1)],
-            partialFilterExpression={flag: True},
+        nodes.append(
+            IndexModel(
+                [(flag, 1), ("name_key", 1), ("_id", 1)],
+                partialFilterExpression={flag: True},
+            )
         )
-        for sort in MARKED_SORT_FIELDS:
-            for direction, suffix in ((ASCENDING, "asc"), (DESCENDING, "desc")):
-                nodes.create_index(
-                    [(flag, 1), ("kind", 1), *marked_order(sort, direction)],
-                    partialFilterExpression={flag: True},
-                    name=f"marked_{flag}_{sort}_{suffix}",
-                )
-    backend.db.shares.create_index([("created_at", 1), ("_id", 1)])
-    backend.db.shares.create_index("token_hash", unique=True)
-    backend.db.shares.create_index("node_id")
-    backend.db.shares.create_index("expire_at", expireAfterSeconds=0)
-    backend.db.share_open_events.create_index("expire_at", expireAfterSeconds=0)
-    backend.db.operations.create_index("node_id")
-    backend.db.operations.create_index("expire_at", expireAfterSeconds=0)
-    backend.db.deletions.create_index("root_id")
-    backend.db.deletions.create_index([("intent_id", 1), ("bucket", 1)])
-    backend.db.deletions.create_index("state")
-    backend.db.deletions.create_index("expire_at", expireAfterSeconds=0)
-    backend.db.preparations.create_index("expire_at", expireAfterSeconds=0)
-    backend.db.receipts.create_index("purge_at", expireAfterSeconds=0)
+        nodes.extend(
+            IndexModel(
+                [(flag, 1), ("kind", 1), *marked_order(sort, direction)],
+                partialFilterExpression={flag: True},
+                name=f"marked_{flag}_{sort}_{suffix}",
+            )
+            for sort in MARKED_SORT_FIELDS
+            for direction, suffix in ((ASCENDING, "asc"), (DESCENDING, "desc"))
+        )
+    return {
+        "nodes": nodes,
+        "shares": [
+            IndexModel([("created_at", 1), ("_id", 1)]),
+            IndexModel("token_hash", unique=True),
+            IndexModel("node_id"),
+            _expiring(),
+        ],
+        "share_open_events": [_expiring()],
+        "operations": [IndexModel("node_id"), _expiring()],
+        "deletions": [
+            IndexModel("root_id"),
+            IndexModel([("intent_id", 1), ("bucket", 1)]),
+            IndexModel("state"),
+            _expiring(),
+        ],
+        "preparations": [_expiring()],
+        "receipts": [_expiring("purge_at")],
+        "replica_copies": [IndexModel("message_id")],
+    }
+
+
+def ensure_indexes(backend: MongoBackend) -> None:
+    """Create missing indexes, normally with one command for each collection.
+
+    An index that existing rows do not allow is reported and left out. The drive
+    works without it: names and links are also checked before every change.
+    """
+    for name, indexes in _indexes().items():
+        collection = backend.db[name]
+        try:
+            with pymongo.timeout(INDEX_BUILD_SECONDS):
+                collection.create_indexes(indexes)
+        except OperationFailure:
+            for index in indexes:
+                try:
+                    with pymongo.timeout(INDEX_BUILD_SECONDS):
+                        collection.create_indexes([index])
+                except OperationFailure as error:
+                    logger.error(
+                        "Could not build the database index %s.%s (error %s); "
+                        "the drive opens without it",
+                        name,
+                        index.document["name"],
+                        error.code,
+                    )

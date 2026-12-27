@@ -68,7 +68,9 @@ def test_cache_folder_is_not_listed_on_every_save(
 ) -> None:
     cache_dir = covers.preview_cache_dir(tmp_path)
     image = _jpeg(b"1" * 400)
-    monkeypatch.setattr(covers, "disk_limit", lambda _path: len(image) * 100)
+    monkeypatch.setattr(encryption, "_key", b"k" * 32)
+    limit = (len(image) + covers.SEAL_BYTES) * 100
+    monkeypatch.setattr(covers, "disk_limit", lambda _path: limit)
     listings = []
     glob = Path.glob
 

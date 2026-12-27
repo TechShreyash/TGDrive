@@ -35,7 +35,8 @@ class CatalogProgressDomain:
         self, item_id: str, *, kind: ReaderKind, write: bool = False
     ) -> dict[str, Any]:
         _validate_id(item_id)
-        node, _path, chain = self._graph.resolve("/" + item_id)
+        # Reading positions change without a catalog revision, so read them now.
+        node, _path, chain = self._graph.resolve("/" + item_id, fresh=True)
         if node["kind"] != "file":
             raise NotFileError("Not a file")
         ensure_visible(chain)
@@ -81,15 +82,22 @@ class CatalogProgressDomain:
                         "kind": "file",
                         spec.field: {"$exists": True},
                     },
-                    {"_id": 1, "kind": 1, "name": 1, spec.field: 1},
+                    {
+                        "_id": 1,
+                        "kind": 1,
+                        "name": 1,
+                        "parent_id": 1,
+                        "trashed": 1,
+                        spec.field: 1,
+                    },
                 ).batch_size(MAX_SUMMARY_FILES)
                 if spec.matches_name(row["name"])
             ]
-            chains = self._graph.chains({row["_id"] for row in nodes})
+            chains = self._graph.chains({row["parent_id"] for row in nodes})
             result: dict[str, dict[str, Any]] = {}
             for node in nodes:
-                chain = chains.get(node["_id"])
-                if chain is None or is_hidden(chain):
+                chain = chains.get(node["parent_id"])
+                if chain is None or is_hidden([*chain, node]):
                     continue
                 validate_progress_state(node, kind=spec.kind)
                 result[node["_id"]] = copy.deepcopy(node[spec.field])
@@ -110,7 +118,8 @@ class CatalogProgressDomain:
         now=time.time,
     ) -> dict[str, Any]:
         spec = reader_spec(kind)
-        with self._session.transaction(write=True):
+
+        def change() -> dict[str, Any]:
             node = self._progress_node(item_id, kind=spec.kind, write=True)
             previous = node.get(spec.session_field)
             if self._writer_generation(previous) != expected_generation:
@@ -127,10 +136,9 @@ class CatalogProgressDomain:
                 "closed": False,
             }
             validate_progress_state(node | {spec.session_field: writer}, kind=spec.kind)
-            result = self._session.db.nodes.update_one(
+            result = self._save(
                 {"_id": item_id, "kind": "file"},
                 {"$set": {spec.session_field: writer}},
-                session=self._session.session,
             )
             if result.matched_count != 1:
                 raise ReaderProgressError(
@@ -142,6 +150,14 @@ class CatalogProgressDomain:
                 "generation": self._writer_generation(writer),
                 "progress": copy.deepcopy(node.get(spec.field)),
             }
+
+        return self._session.run(change)
+
+    def _save(self, query: dict[str, Any], update: dict[str, Any]) -> Any:
+        # Reading positions are never remembered and never change the revision.
+        return self._session.change(
+            "nodes", "update_one", query, update, nodes=(), listed=False
+        )
 
     def save(
         self,
@@ -156,7 +172,8 @@ class CatalogProgressDomain:
     ) -> dict[str, Any]:
         spec = reader_spec(kind)
         check_writer(session_id, sequence, final, label=spec.label)
-        with self._session.transaction(write=True):
+
+        def change() -> dict[str, Any]:
             node = self._progress_node(item_id, kind=spec.kind, write=True)
             writer = node.get(spec.session_field)
             if writer is None or writer["id"] != session_id:
@@ -196,7 +213,7 @@ class CatalogProgressDomain:
                     code_prefix=spec.code_prefix,
                     label=spec.label,
                 )
-            result = self._session.db.nodes.update_one(
+            result = self._save(
                 {
                     "_id": item_id,
                     "kind": "file",
@@ -214,7 +231,6 @@ class CatalogProgressDomain:
                         },
                     }
                 },
-                session=self._session.session,
             )
             if result.matched_count != 1:
                 raise ReaderProgressError(
@@ -222,3 +238,5 @@ class CatalogProgressDomain:
                     code=f"{spec.code_prefix}_SESSION_CHANGED",
                 )
             return progress
+
+        return self._session.run(change)

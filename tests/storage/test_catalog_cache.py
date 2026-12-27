@@ -1,0 +1,316 @@
+"""Remembered folders and files must never weaken an access decision."""
+
+from __future__ import annotations
+
+from typing import cast
+
+import pytest
+
+from tests.support.mongo_fixtures import FakeMongoBackend
+from tgdrive.core.errors import NotFoundError, TrashedItemError
+from tgdrive.storage import catalog_cache
+from tgdrive.storage.catalog_cache import CatalogCache
+from tgdrive.storage.catalog_shares import ShareDenied
+from tgdrive.storage.mongo import DatabaseUnavailable, MongoBackend
+from tgdrive.storage.mongo_store import MongoStore
+
+
+@pytest.fixture
+def store():
+    value = MongoStore.create(cast(MongoBackend, FakeMongoBackend()))
+    yield value
+    value.close()
+
+
+@pytest.fixture
+def lookups(store, monkeypatch):
+    """Every ancestry question MongoDB is asked."""
+    asked = []
+    aggregate = store.db.nodes.aggregate
+
+    def counted(stages, **options):
+        if any("$graphLookup" in stage for stage in stages):
+            asked.append(stages[0]["$match"])
+        return aggregate(stages, **options)
+
+    monkeypatch.setattr(store.db.nodes, "aggregate", counted)
+    return asked
+
+
+@pytest.fixture
+def shared(store):
+    """A link to a folder, and a file two folders below it."""
+    home = "/" + store.create_folder("/", "Shared")["id"]
+    inner = home + "/" + store.create_folder(home, "Inner")["id"]
+    file = inner + "/" + store.add_file(inner, "file.txt", 5, 3)["id"]
+    return home, inner, file, store.create_share(home)
+
+
+def test_repeated_access_checks_ask_for_the_folders_once(store, shared, lookups):
+    _, inner, file, token = shared
+    for _ in range(5):
+        assert store.get_file(file, share_token=token)["name"] == "file.txt"
+        assert store.authorize_file(file, token)
+        assert store.authorize_directory(inner, token)
+        store.list_page(inner, share_token=token)
+        store.upload_destination(inner)
+    assert len(lookups) == 1  # The file itself; its folders were known already.
+
+
+@pytest.mark.parametrize("change", ["revoke", "trash", "trash above", "move", "delete"])
+def test_a_change_applies_to_the_very_next_check(store, shared, change):
+    home, inner, file, token = shared
+    assert store.get_file(file, share_token=token)
+    assert store.list_page(inner, share_token=token)["items"]
+    item = "/" + file.rsplit("/", 1)[-1]
+    before = store.change_token
+    if change == "revoke":
+        store.revoke_share(home)
+    elif change == "trash":
+        store.set_trashed(file, True)
+    elif change == "trash above":
+        store.set_trashed(inner, True)
+    elif change == "move":
+        store.move(file, "/")
+    else:
+        store.set_trashed(file, True)
+        intent = store.begin_deletion(file)
+        store.finish_deletion(intent["id"])
+    assert store.change_token != before
+    denied = (ShareDenied, NotFoundError, TrashedItemError)
+    with pytest.raises(denied):
+        store.get_file(item, share_token=token)
+    if change == "delete":
+        with pytest.raises(NotFoundError):
+            store.authorize_file(item, token)
+    else:
+        assert store.authorize_file(item, token) is False
+    if change in {"revoke", "trash above"}:
+        with pytest.raises(denied):
+            store.list_page(inner, share_token=token)
+    else:
+        assert store.list_page(inner, share_token=token)["items"] == []
+
+
+@pytest.mark.parametrize("change", ["revoke", "move", "trash"])
+def test_a_change_during_a_shared_listing_starts_it_over(
+    store, shared, change, monkeypatch
+):
+    """The permission and the contents must belong to one state."""
+    home, inner, _, token = shared
+    store.list_page(inner, share_token=token)
+    rows = store._listings._page_rows
+    sessions = []
+
+    def changed_meanwhile(*args):
+        sessions.append(store._session)
+        if len(sessions) == 1:
+            if change == "revoke":
+                store.revoke_share(home)
+            elif change == "move":
+                store.move(inner, "/")
+            else:
+                store.set_trashed(inner, True)
+        return rows(*args)
+
+    monkeypatch.setattr(store._listings, "_page_rows", changed_meanwhile)
+    with pytest.raises((ShareDenied, TrashedItemError, NotFoundError)):
+        store.list_page("/" + inner.rsplit("/", 1)[-1], share_token=token)
+    assert sessions == [None]
+
+
+@pytest.mark.parametrize("by_id", [False, True], ids=["path", "id"])
+@pytest.mark.parametrize("whole", [False, True], ids=["paged", "whole"])
+def test_a_folder_that_moves_away_during_a_listing_never_shows_new_contents(
+    store, shared, monkeypatch, whole, by_id
+):
+    _, inner, _, token = shared
+    private = "/" + store.create_folder("/", "Private")["id"]
+    secret = private + "/" + store.add_file(private, "secret.txt", 9, 3)["id"]
+    identity = inner.rsplit("/", 1)[-1]
+    # An old full path is gone after the move. The ID still finds the folder, and
+    # then the link does not cover it.
+    asked, refused = ("/" + identity, ShareDenied) if by_id else (inner, NotFoundError)
+    home = store._shares.authorized_home
+    allowed = []
+
+    def move_once_allowed(*args):
+        allowed.append(home(*args))
+        if len(allowed) == 1:
+            store.move(inner, private)
+            store.move(secret, f"{private}/{identity}")
+        return allowed[-1]
+
+    def listing():
+        if whole:
+            return store.get_shared_directory(asked, token)
+        return store.list_page(asked, share_token=token)
+
+    monkeypatch.setattr(store._shares, "authorized_home", move_once_allowed)
+    with pytest.raises(refused):
+        listing()
+    assert allowed[0] is not None
+    with pytest.raises(refused):  # The same answer as for any later request.
+        listing()
+
+
+def test_an_unrelated_change_during_a_shared_listing_still_answers(
+    store, shared, monkeypatch
+):
+    _, inner, _, token = shared
+    rows = store._listings._page_rows
+    sessions = []
+
+    def changed_meanwhile(*args):
+        sessions.append(store._session)
+        if len(sessions) == 1:
+            store.create_folder("/", "Elsewhere")
+        return rows(*args)
+
+    monkeypatch.setattr(store._listings, "_page_rows", changed_meanwhile)
+    assert store.list_page(inner, share_token=token)["total"] == 1
+    # The second answer came from one MongoDB snapshot.
+    assert sessions[0] is None and sessions[1] is not None
+
+
+def test_nothing_remembered_is_used_while_ownership_is_uncertain(
+    store, shared, lookups, monkeypatch
+):
+    _, inner, file, token = shared
+    store.get_file(file, share_token=token)
+    # Another instance took over and moved the file out of the shared folder.
+    store.db.nodes.update_one(
+        {"_id": file.rsplit("/", 1)[-1]}, {"$set": {"parent_id": "root"}}
+    )
+
+    def uncertain():
+        raise DatabaseUnavailable("The lease ran out")
+
+    monkeypatch.setattr(store.backend, "check_owner", uncertain)
+    lookups.clear()
+    with pytest.raises((ShareDenied, NotFoundError)):
+        store.get_file("/" + file.rsplit("/", 1)[-1], share_token=token)
+    assert len(lookups) == 1
+    with pytest.raises((ShareDenied, NotFoundError)):
+        store.authorize_file(file, token)
+    assert store.list_page(inner, share_token=token)["items"] == []
+
+
+def test_a_transaction_sees_its_own_changes(store, shared):
+    home, inner, file, _ = shared
+    store.get_file(file)
+    with store.metadata_batch():
+        store.move(inner, "/")
+        moved = "/" + inner.rsplit("/", 1)[-1]
+        assert store.upload_destination(moved)["path"] == moved
+        store.rename(moved, "Renamed")
+        assert store.get_file(file.rsplit("/", 1)[-1].join(["/", ""]))["path"] == moved
+        store.create_folder(moved, "New")
+    assert [row["name"] for row in store.list_page(home)["items"]] == []
+    assert store.list_page(moved)["folder"]["name"] == "Renamed"
+
+
+def test_a_rolled_back_change_leaves_the_right_answers(store, shared):
+    _, inner, file, _ = shared
+    with pytest.raises(RuntimeError), store.metadata_batch():
+        store.move(inner, "/")
+        raise RuntimeError("undo")
+    assert store.get_file(file)["path"] == inner
+
+
+def test_reading_positions_are_never_remembered(store, shared):
+    _, _, file, _ = shared
+    identity = store.add_file("/", "movie.mkv", 9, 3)["id"]
+    store.get_file("/" + identity)
+    token = store.change_token
+    for sequence in (1, 2):
+        writer = store.begin_reader_progress(
+            identity, store.reader_progress_generation(identity, "video"), kind="video"
+        )["session_id"]
+        values = (sequence * 10.0, 100.0)
+        store.save_reader_progress(identity, writer, 1, values, kind="video")
+        summary = store.reader_progress_summaries([identity], kind="video")[identity]
+        assert summary["position_seconds"] == sequence * 10.0
+    # They change nothing that access depends on, so delivery is not disturbed.
+    assert store.change_token == token
+    assert store.get_file(file)
+
+
+# --------------------------------------------------------- the cache itself
+
+
+def folder(identity, parent, **values):
+    row = {"_id": identity, "parent_id": parent, "kind": "folder", "name": identity}
+    return row | {"trashed": False} | values
+
+
+def test_a_read_that_overlaps_a_commit_is_not_remembered():
+    cache = CatalogCache()
+    before = cache.version()
+    cache.begin_commit()
+    assert cache.version() is None
+    cache.remember(before, [folder("root", None)])
+    cache.remember(None, [folder("root", None)])
+    cache.end_commit(["other"])
+    cache.remember(before, [folder("root", None)])
+    assert cache.chain("root") is None
+    cache.remember(cache.version(), [folder("root", None)])
+    assert cache.chain("root")
+
+
+def test_only_changed_entries_are_forgotten_unless_the_outcome_is_unknown():
+    cache = CatalogCache()
+    rows = [folder("root", None), folder("a", "root"), folder("b", "root")]
+    cache.remember(cache.version(), rows, deletions={"x": "pending"})
+    cache.begin_commit()
+    cache.end_commit(["a"], deletions=False)
+    assert cache.chain("a") is None and cache.chain("b")
+    assert cache.deletions() == {"x": "pending"}
+    cache.suspend()
+    assert cache.version() is None
+    assert cache.chain("b") is None and cache.deletions() is None
+    cache.remember(cache.version(), rows)
+    assert cache.chain("b") is None
+    cache.reset(7)
+    assert cache.listing_revision == 7 and cache.version() is not None
+
+
+def test_an_answer_can_be_limited_to_one_state():
+    cache = CatalogCache()
+    version = cache.version()
+    cache.remember(version, [folder("root", None)], deletions={})
+    assert cache.chain("root", version=version)
+    cache.begin_commit()
+    cache.end_commit([], deletions=False)
+    assert cache.chain("root", version=version) is None
+    assert cache.deletions(version=version) is None
+    assert cache.chain("root", version=cache.version())
+
+
+def test_answers_are_copies():
+    cache = CatalogCache()
+    cache.remember(cache.version(), [folder("root", None)], deletions={"x": "failed"})
+    chain, deletions = cache.chain("root"), cache.deletions()
+    assert chain is not None and deletions is not None
+    chain[0]["trashed"] = True
+    deletions.clear()
+    assert cache.chain("root") == [
+        folder("root", None)
+        | dict.fromkeys(("size", "starred", "upload_date", "part_count"))
+    ]
+    assert cache.deletions() == {"x": "failed"}
+
+
+def test_the_number_of_remembered_items_is_limited(monkeypatch):
+    monkeypatch.setattr(catalog_cache, "MAX_FOLDERS", 3)
+    monkeypatch.setattr(catalog_cache, "MAX_FILES", 2)
+    cache = CatalogCache()
+    version = cache.version()
+    for index in range(9):
+        file = folder(f"file {index}", "root") | {"kind": "file"}
+        cache.remember(
+            version, [folder("root", None), folder(f"{index}", "root")], file=file
+        )
+    assert len(cache._folders) == 3 and len(cache._files) == 2
+    assert cache.chain("8") and cache.chain("file 8", full=True)
+    assert cache.chain("1") is None  # MongoDB is asked again.

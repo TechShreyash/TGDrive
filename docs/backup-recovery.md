@@ -68,6 +68,9 @@ for unfinished transfers.
 | **Backup confirmed** in **Backups and recovery** | The independent channel has a verified restore point. Later changes can still be waiting for the next point. |
 | **Download backup** is available | An intact local recovery file is available. It can be an older point or have an unverified pin. |
 
+Permanent delete does not wait for a backup. The next backup records it, and older
+restore points can still contain the item.
+
 <details>
 <summary>Backup contents, schedule and retry behavior</summary>
 

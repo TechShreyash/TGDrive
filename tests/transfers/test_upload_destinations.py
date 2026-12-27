@@ -11,7 +11,11 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 import tgdrive.transfers.uploads as upload_module
-from tests.support.mongo_fixtures import new_store, register_test_backend
+from tests.support.mongo_fixtures import (
+    commit_unseen_change,
+    new_store,
+    register_test_backend,
+)
 from tests.transfers.test_multipart_transfers import (
     dispose,
     manager_for,
@@ -110,7 +114,6 @@ async def test_inspection_of_moved_receipt_cannot_rewind_concurrent_append(
         assert snapshot["offset"] == 0
         await append
         committed = uploads.get_unchecked(receiving["id"])
-        assert committed["parent_id"] == current
         assert committed["offset"] == 4
         assert committed["checksums"] == [
             {"offset": 0, "size": 4, "sha256": hashlib.sha256(b"abcd").hexdigest()}
@@ -204,26 +207,27 @@ async def test_prepared_receipt_rebinds_after_a_move_during_handoff(
         await dispose(manager)
 
 
-async def test_receipt_trash_blocks_writes_but_restore_or_cancel_remains_available(
-    receipt,
-):
+async def test_receipt_in_trashed_folder_can_be_restored_or_cancelled(receipt):
     uploads, manager = receipt
     target = folder(manager.store, "Target")
     receiving = uploads.create("file.bin", target, 3)
     manager.store.set_trashed(target, True)
     assert uploads.get(receiving["id"])["offset"] == 0
-    with pytest.raises(UploadError, match="destination folder"):
-        await uploads.append(receiving["id"], 0, b"one")
-    assert uploads.path(receiving["id"]).read_bytes() == b""
-    manager.store.set_trashed(target, False)
+    # Bytes may still arrive, but nothing is added to a folder in Trash.
     await uploads.append(receiving["id"], 0, b"one")
-    manager.store.set_trashed(target, True)
     with pytest.raises(UploadError, match="destination folder"):
         await uploads.complete(receiving["id"])
+    assert uploads.get_unchecked(receiving["id"])["state"] == "receiving"
+    assert uploads.path(receiving["id"]).read_bytes() == b"one"
+    manager.store.set_trashed(target, False)
+    accepted = uploads.create("other.bin", target, 3)
+    await uploads.append(accepted["id"], 0, b"two")
+    await uploads.complete(accepted["id"])
+    manager.store.set_trashed(target, True)
     manager.store.delete(target)
     assert (await uploads.cancel(receiving["id"]))["state"] == "cancelled"
     assert not (uploads.root / (receiving["id"] + ".part")).exists()
-    assert manager.enqueued == 0
+    assert manager.enqueued == 1
 
 
 async def test_receipt_rejects_destination_with_pending_permanent_deletion(receipt):
@@ -232,8 +236,9 @@ async def test_receipt_rejects_destination_with_pending_permanent_deletion(recei
     receiving = uploads.create("file.bin", target, 3)
     manager.store.set_trashed(target, True)
     manager.store.begin_deletion(target)
+    await uploads.append(receiving["id"], 0, b"one")
     with pytest.raises(UploadError, match="destination folder"):
-        await uploads.append(receiving["id"], 0, b"one")
+        await uploads.complete(receiving["id"])
     with pytest.raises(DriveError):
         uploads.create("new.bin", target, 3)
 
@@ -374,6 +379,7 @@ def test_store_destination_binding_uses_one_ancestry_read_during_move(monkeypatc
                 store.move(parent, other)
             return rows
 
+        commit_unseen_change(store)  # Otherwise the folder is remembered.
         monkeypatch.setattr(store.db.nodes, "aggregate", move_after_read)
         assert store.upload_destination(target, directory_id=identity) == {
             "id": identity,
@@ -395,14 +401,14 @@ async def test_catalog_outage_does_not_turn_destination_validation_into_cancella
     target = folder(manager.store, "Target")
     source = staged(manager, b"abcdefgh")
     record = await manager.enqueue_upload(source, target, "eight.bin", 8)
-    original = manager.store.upload_destination
+    original = manager.store.add_file
 
     def unavailable(*_args, **_kwargs):
-        raise PersistenceError("synthetic catalog read outage")
+        raise PersistenceError("synthetic catalog outage")
 
     try:
         await asyncio.wait_for(ledger.dispatched.wait(), 2)
-        monkeypatch.setattr(manager.store, "upload_destination", unavailable)
+        monkeypatch.setattr(manager.store, "add_file", unavailable)
         ledger.release.set()
         assert record.task is not None
         await record.task
@@ -410,7 +416,7 @@ async def test_catalog_outage_does_not_turn_destination_validation_into_cancella
         assert not record.context.get("cancel_requested")
         assert source.exists() and ledger.messages
         sent = len(ledger.requests)
-        monkeypatch.setattr(manager.store, "upload_destination", original)
+        monkeypatch.setattr(manager.store, "add_file", original)
         retried = await manager.retry_job(record.id)
         assert retried.task is not None
         await retried.task

@@ -97,8 +97,8 @@ Choose where it runs:
 | [MongoDB Atlas](#mongodb-atlas) | Small servers, or no database to look after | Depends on the distance |
 
 The distance matters, because each action makes several database requests one after
-another. **Each 10 ms between TGDrive and MongoDB adds about 40 ms to opening a
-folder**, and more to changes such as moving a file.
+another. **Each 10 ms between TGDrive and MongoDB adds about 10 ms to opening a
+folder**, 70 ms to moving a file and 110 ms to storing a small one.
 [How to check it](performance-tuning.md#database-distance).
 
 Any other MongoDB must be a **[replica set](reference.md#terms-used-here)**, not a
@@ -108,6 +108,11 @@ standalone container.
 
 `compose.mongodb.yaml` adds a MongoDB container next to TGDrive. It is a replica set
 with one member. It has its own login for TGDrive and publishes no port.
+
+**This file is for a new drive.** The new database starts empty. If you already have a
+drive in another MongoDB, such as Atlas, keep using it, or first
+[move its data](backup-recovery.md#restore-after-losing-mongodb). Your old files stay in
+the old database.
 
 1. When you [create `.env`](#3-configure-your-drive), add two passwords. Create each one
    with `openssl rand -hex 24`. Use only letters and digits.

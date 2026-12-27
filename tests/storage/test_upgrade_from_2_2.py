@@ -152,7 +152,9 @@ def test_upgrade_keeps_every_record_and_opens_in_2_3(tmp_path):
     assert [row["name"] for row in store.search_page("frieren 1")["items"]] == [
         "[SubsPlease] Frieren - 01 (1080p).mkv"
     ]
-    assert [row["name"] for row in store.list_starred().values()] == ["Anime"]
+    assert [
+        row["name"] for row in store.list_marked_page("starred")["contents"].values()
+    ] == ["Anime"]
     assert [row["name"] for row in store.list_trash().values()] == ["old draft.docx"]
     episode = store.get_file("/" + "A" * 22 + "/" + "E" * 22)
     assert [part["message_id"] for part in episode["parts"]] == [102, 103]
@@ -167,12 +169,12 @@ def test_upgrade_keeps_every_record_and_opens_in_2_3(tmp_path):
 
 def test_upgrade_runs_once_and_resumes_after_interruption(tmp_path, monkeypatch):
     backend = drive_2_2()
-    from tgdrive.storage import upgrade as module
+    from tgdrive.storage import catalog_schema
 
     def stop(_backend):
         raise RuntimeError("power cut")
 
-    monkeypatch.setattr(module, "_totals", stop)
+    monkeypatch.setattr(catalog_schema, "recount_totals", stop)
     with pytest.raises(RuntimeError):
         upgrade(backend, settings(tmp_path))
     assert needs_upgrade(backend)  # Version unchanged: the next start retries.

@@ -194,7 +194,6 @@ def test_invalid_delete_selection_does_not_start_earlier_valid_item(app_client):
     assert response.status_code == 404
     assert store.export() == snapshot
     assert runtime.transfers.registry.list() == []
-    assert runtime.transfers.deleted_messages == []
     assert store.pending_deletions() == []
 
 
@@ -259,7 +258,7 @@ def test_delete_reports_all_items_whose_deletion_could_not_start(
     }
 
 
-def test_bulk_delete_confirmation_retries_a_backup_blocked_job(
+def test_bulk_delete_confirmation_retries_a_failed_job(
     app_client, monkeypatch, tmp_path
 ):
     from unittest.mock import AsyncMock
@@ -273,10 +272,10 @@ def test_bulk_delete_confirmation_retries_a_backup_blocked_job(
     manager = manager_for(
         tmp_path, ClientPool([Telegram()]), store=store, registry=TransferRegistry()
     )
-    protect = AsyncMock(
-        side_effect=SettingsProblem("The backup channel is unavailable.")
+    check = AsyncMock(
+        side_effect=SettingsProblem("The storage channel is unavailable.")
     )
-    manager._ensure_replica = protect
+    manager._verify_lineage = check
     item = store.add_file("/", "blocked.txt", 771, 12)
     path = "/" + item["id"]
     store.set_trashed(path, True)
@@ -301,7 +300,7 @@ def test_bulk_delete_confirmation_retries_a_backup_blocked_job(
             assert client.portal.call(wait_for_job, identity) is TransferStatus.ERROR
             assert set(store.list_trash()) == {item["id"]}
 
-            protect.side_effect = None
+            check.side_effect = None
             second = client.post(
                 "/api/v1/nodes/bulk", json={"action": "delete", "paths": [path]}
             )
@@ -312,7 +311,7 @@ def test_bulk_delete_confirmation_retries_a_backup_blocked_job(
             assert (
                 client.portal.call(wait_for_job, identity) is TransferStatus.COMPLETED
             )
-            assert protect.await_count == 2
+            assert check.await_count == 2
             assert store.list_trash() == {}
         finally:
             client.portal.call(manager.close)

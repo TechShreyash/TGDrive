@@ -34,8 +34,9 @@ function requiredStyles(components: Set<string>): Set<string> {
     const visit = (file: string) => {
         if (seen.has(file) || !existsSync(file)) return;
         seen.add(file);
-        if (file.endsWith(".module.mjs")) {
-            styles.add(basename(file, ".module.mjs") + ".css");
+        const [, style] = /([^/\\]+)\.module(?:\.css)?\.mjs$/.exec(file) ?? [];
+        if (style) {
+            styles.add(style + ".css");
             return;
         }
         for (const [, path = ""] of readFileSync(file, "utf8").matchAll(

@@ -203,7 +203,6 @@ class PerformanceSettings:
             getattr(manager, "_semaphore", None),
             getattr(manager, "_torrent_slots", None),
             getattr(uploads, "slots", None),
-            chunk_receivers,
         ):
             set_limit = getattr(limiter, "set_limit", None)
             if callable(set_limit):
@@ -211,6 +210,8 @@ class PerformanceSettings:
         archive_slots = getattr(manager, "_archive_slots", None)
         if archive_slots is not None:
             archive_slots.set_limit(sizing.archive_slots(self.settings))
+        if chunk_receivers is not None:
+            chunk_receivers.set_limit(sizing.chunk_slots(self.settings))
         remote = getattr(manager, "remote", None) or getattr(
             self.runtime, "remote", None
         )

@@ -142,13 +142,29 @@ files-per-tier estimate ([MongoDB setup](setup.md#1-prepare-mongodb)).
 | Duplicate name | Unique index on parent and case-folded name |
 | Location, breadcrumbs, share scope, Trash state | One `$graphLookup` up the parent chain |
 | Search | Indexed word-start tokens; ancestry resolved in one batched `$graphLookup`; at most 1,000 deterministic candidates ranked |
-| Drive totals | Counters updated inside each write transaction |
+| Drive totals | Counters updated inside each write transaction. The first start of a version that counts differently counts them once again |
 | Old deletions, folder preparations, expired links | TTL indexes remove them after 7 or 30 days |
 
 Trashing or restoring a folder updates that one document; items inside are
 hidden through it. Trashing also revokes links in the subtree. MongoDB uses
 the linked-node index in batches when the drive has many share links.
-Permanent deletion walks the subtree in batches.
+Permanent deletion walks the subtree in batches. A selection is checked, named and
+saved as one set, so its size does not change the number of database requests.
+
+The process remembers folders, recently used file records and the list of pending
+deletions between changes (`storage/catalog_cache.py`). Only the owner of the
+database changes the catalog, so these stay correct under four rules:
+
+- A commit first marks its state as changing and then drops what it changed. An
+  older read that finishes later is never remembered.
+- After a commit with no answer, nothing is remembered and changes wait until
+  MongoDB shows what was saved.
+- Nothing remembered is used while ownership is uncertain, or in a transaction that
+  already changed an item.
+- A shared-folder answer counts only if nothing changed while it was read.
+  Otherwise the request starts over on one MongoDB snapshot.
+
+Revoking, trashing and moving therefore apply to the next access check, as before.
 
 Search hydration and shared-folder pages read one MongoDB snapshot per request,
 so their scope checks and returned records use consistent state. Separate page
@@ -170,13 +186,22 @@ copy still requires schema 5.
 
 ### How a write becomes visible
 
-1. Open a MongoDB transaction and make the change with targeted updates.
-2. Check ownership, bump the generation and commit with majority
-   acknowledgement. Unique indexes enforce active sibling names.
+1. Open a MongoDB transaction and prove ownership. This locks the ownership record,
+   so no other instance can take over before the transaction ends.
+2. Make the change with targeted updates, bump the generation and commit with
+   majority acknowledgement. Unique indexes enforce active sibling names. MongoDB 8
+   receives the updates, the revision and the totals as one command.
 3. Readers see the change once MongoDB commits it.
 
-A failure aborts the whole transaction, including every step of a batch. After
-an uncertain acknowledgement, retrying with the same operation ID is safe.
+A failure aborts the whole transaction, including every step of a batch. A brief
+conflict or a database failover repeats the change for up to 20 seconds. After an
+uncertain acknowledgement TGDrive first looks up whether the change was saved, so it
+neither repeats nor loses it. Retrying with the same operation ID stays safe.
+
+Jobs, receipts, sessions, settings and backup records change one document at a time.
+On MongoDB 8 this takes one command with two ordered statements: the first fails unless
+this instance owns at least 15 more seconds of its lease, and then the second does not
+run. Startup checks that the server really refuses. Older servers use a transaction.
 
 ## Lifecycle
 
@@ -185,15 +210,19 @@ an uncertain acknowledgement, retrying with the same operation ID is safe.
 | Startup | Open the web port with a starting page, validate required MongoDB configuration and connectivity, acquire ownership, initialize a pristine database or load the existing catalog, start clients/jobs |
 | Invalid/unreachable MongoDB | Reject startup; saved local recovery settings do not bypass database access |
 | Missing catalog with prior state | Preserve it for explicit owner recovery; never replace it with an empty drive |
-| Lost ownership | Refuse writes, then stop so the restart policy starts a new process |
+| Database outage | Refuse changes; renew ownership and continue when MongoDB answers |
+| Another instance took over | Refuse changes, then stop so the restart policy starts a new process |
 | Shutdown | End media streams, persist interrupted work, stop writers, release database ownership, then close Telegram and local files |
 | Reinstall | Reuse the same MongoDB database and deployment identity |
 
 The ownership lease is a renewable lock that permits one installation to write. It
-renews in the background and is checked inside writes. A new process waits up to
-65 seconds for the previous one, both for this lease and for the lock on
-`DATA_DIR`. Until the drive is open, the container answers `/healthz` with
-`starting`, shows a page that reloads itself, and answers every other request
+renews in the background, without waiting for running changes, and is checked inside
+writes. An expired lease can be renewed while the record still names this instance,
+because a takeover always replaces that name. A new process waits up to 65 seconds
+for the previous one, both for this lease and for the lock on `DATA_DIR`. After a crash
+it waits about 20 seconds: the free lock on the same `DATA_DIR` proves that the process
+named in the lease has ended, so the lease is shortened. Until the
+drive is open, the container answers `/healthz` with `starting`, shows a page that reloads itself, and answers every other request
 with `503` and code `STARTING`: nobody can sign in or reach a share before
 ownership and recovery state are known. Saved sign-ins are read again after
 ownership is acquired.
@@ -367,10 +396,12 @@ retains the claim under its existing identity, and archive and torrent upload
 children share their parent workspace's claim. If
 the browser disconnects, TGDrive waits for the receipt worker to finish. An
 uncertain database acknowledgement retains the file and reservation until
-reconciliation or expiry. Job lifecycle writes also run in workers, with
-acknowledgements awaited in journal order before dispatch continues. Job reads use memory while a write
-is pending and expose the last acknowledged lifecycle state; a new job is hidden
-until its first commit. Slow MongoDB can still delay admission and state transitions.
+reconciliation or expiry. Job lifecycle writes also run in workers. Each job saves
+on its own, and changes of one job that wait together share one write. A message is
+dispatched only after its write is acknowledged. Job reads use memory while a write
+is pending and expose the last acknowledged lifecycle state with live byte counts; a
+new job is hidden until its first commit. Slow MongoDB can still delay admission and
+state transitions.
 Cancellation intent is saved before signalling workers; a rejected commit keeps
 the prior state authoritative. Staged receipt bytes remain until completion is
 acknowledged, including while its final job-state write is pending.
@@ -391,32 +422,55 @@ final confirmation/publication are excluded from byte-based ETA claims.
 
 ### From a browser to one drive file
 
-1. Receive fixed-size chunks into local staging.
-2. Flush bytes, then commit the offset/checksum receipt in MongoDB.
-3. Verify chunks and create or reuse one durable job.
-4. Send one Telegram document or ordered parts.
+1. Check the folder and save an upload receipt.
+2. Receive fixed-size chunks into local staging. Keep offsets and checksums in memory.
+3. Verify chunks, check the folder again and create or reuse one durable job.
+4. Save the account, request identity and part plan, then send one Telegram document
+   or ordered parts.
 5. Publish the logical file once using its stable operation ID.
-6. Confirm the database state, report completion and release staging.
+6. Save the finished job, report completion and release staging.
 
 A lost response resumes at the acknowledged offset; reselected files must match
 saved checksums, not just names and sizes. Fully received files finish verification
 and enqueue after a completion-request disconnect; polling recovers their job ID.
 The job's first durable record includes its staged path, destination, name and
-upload identity. During the same server run a repeated completion request can
-return that job. After a server restart an unfinished browser upload keeps a
-**Failed** transfer row under its original identity and requires a fresh upload.
-A tab that still has the file starts that upload itself: it reads the ended
-receipt's job, accepts a completed one, and otherwise sends the file again with a
-new receipt, the same destination and the same folder upload. It does so at most
-three times per file, then waits for **Retry**. The replaced failed job is hidden
-in that browser; the server keeps it in the history.
-Startup reclaims the upload's local staging once the old process has stopped.
-It leaves Telegram messages and any catalogued file alone.
+upload identity. A repeated completion request returns that job, also after a
+server restart.
+
+An upload is accepted once every byte is staged, checked, flushed to disk and owned
+by a saved job. The browser may be gone after that, so the staged file can be the
+only copy. Accepted uploads continue after a restart, one after another in their
+original order. They keep their operation ID, account and Telegram request
+identities, so a file or message that was stored already is found instead of stored
+again. The staged file must still have the accepted size and checksum. If it is
+missing or changed, that upload is **Failed** and needs a fresh upload; the others
+continue.
+
+A tab that still has a file whose bytes had not all arrived starts that upload again
+itself: it reads the ended receipt's job, accepts a completed one, and otherwise sends
+the file again with a new receipt, the same destination and the same folder upload. It
+does so at most three times per file, then waits for **Retry**. The replaced failed job
+is hidden in that browser; the server keeps it in the history.
+
+TGDrive saves only what this needs. A receipt is saved when it opens, about once a
+minute while bytes arrive, and when it ends. A job is saved when it is created,
+before each message can be published, after each part of a file with several parts,
+when it must wait for a provider, and when it ends. Stages and byte counts between
+those points are shown from memory. A database error while a job runs is temporary:
+the job tries again, and a job that ended without a saved result is saved once
+MongoDB answers.
+
+| TGDrive stops | After the restart |
+| --- | --- |
+| While the browser is still sending bytes | The upload is **Failed**, its staging is reclaimed, and the file must be sent again |
+| After the upload was accepted | The upload continues and stores the file once |
+| After the file is in the catalog | The upload is **Completed** |
+| After the upload had failed | It keeps its error, its staged bytes and **Retry**; a lost connection is tried again |
 
 Receipt inspection takes the same per-upload lock as chunk writes, completion
-and cancellation. Resolving a moved destination updates the inspected copy;
-the next durable write saves it. GET/HEAD cannot replace a newer acknowledged
-offset or checksum journal. Expiry cleanup leaves staged bytes owned by an
+and cancellation. Resolving a moved destination updates only the inspected copy.
+Chunks need no database read: completion and the catalog transaction check the
+folder. Expiry cleanup leaves staged bytes owned by an
 accepted job for that job's completion/cancellation path.
 Folder receipt admission reads the preparation and resolves the upload root and
 file destination in one catalog snapshot. The receipt carries the accepted
@@ -531,9 +585,9 @@ See [deviceUploadConcurrency.ts](../website/src/features/transfers/deviceUploadC
   Telegram keeps one message.
 - If only the send fails, a retry in the same process reuses the uploaded parts.
   They are uploaded again when Telegram reports them missing or expired.
-- Confirmed documents survive restart. In-process retries use the saved
-  acknowledgements. A server restart ends unfinished browser uploads; an open tab
-  with the file sends it again with a new receipt.
+- Confirmed documents survive restart. Retries, and accepted uploads that continue
+  after a restart, use the saved acknowledgements. An open
+  tab sends a file again whose bytes had not all arrived.
 - File finalization does not wait for an encrypted snapshot. Completed catalog
   entries cannot be cancelled as unsent media.
 
@@ -545,10 +599,11 @@ See [deviceUploadConcurrency.ts](../website/src/features/transfers/deviceUploadC
 | --- | --- |
 | Cancel before/after dispatch | Reclaim local work / reconcile and clean up remote outcome first |
 | Destination moved | Follow stable folder ID |
-| Receiving destination trashed | Retain acknowledged bytes; restore or cancel |
+| Receiving destination trashed | Keep receiving, but refuse to complete; restore or cancel |
 | Destination gone before commit | Cancel/reconcile unpublished remote work |
-| Ordinary upload ended by restart | Keep its failed history. Permanent deletion of its destination can proceed. |
-| Database persistence fails | Retain staged bytes and remote identities for retry |
+| Upload ended by restart before all bytes arrived | Keep its failed history. Permanent deletion of its destination can proceed. |
+| Cancel after adding to the catalog was tried | Keep the Telegram messages. A restore point may list them. |
+| Database persistence fails | Retain staged bytes and remote identities, then try again |
 | URL retrieval interrupted | Continues with the missing bytes while the source proves the same file version, otherwise from byte zero; live byte progress is advisory, while reservations and lifecycle changes are journaled |
 | Bot-mode ingestion | Journaled source metadata, adaptive stage admission and independently tracked copy cleanup |
 
@@ -558,8 +613,10 @@ shared background admission from measured CPU use and capacity, memory
 headroom, disk reserve, Telegram lanes and preview contention. One slot starts
 available. A sustained queue with headroom increases capacity incrementally.
 Pressure shrinks new admission immediately without cancelling running work.
-Upload receipt and publication, URL and torrent downloads, preloads and
-bot pipelines share this admission. Per-operation limits and staging
+Telegram uploads, URL and torrent downloads, preloads and
+bot pipelines share this admission. Receiving chunks and completing a receipt do not
+use it, so they never wait behind an upload to Telegram. Checksums have their own
+limit of one for each CPU core, up to 16. Per-operation limits and staging
 reservations still apply. Waiting bot jobs reserve staging only at admission.
 
 With multiple healthy storage accounts, an encrypted import of **20 MiB** or more
@@ -632,8 +689,9 @@ and request identity during the server run. See [torrent limits](api.md#torrent-
 
 The live **Concurrent transfers** setting (`max_concurrent_transfers`, automatic or
 `1–64`, seeded from `MAX_CONCURRENT_TRANSFERS`) updates URL full-speed,
-torrent, upload, and chunk-receiver limits in place through `ResizableSemaphore`
+torrent and upload limits in place through `ResizableSemaphore`
 without restarting, while `BackgroundAdmission` pressure scaling stays active.
+Twice as many chunks can arrive at once, if the server has the memory.
 
 On startup, unfinished URL and torrent imports and their unfinished torrent
 children become Failed. The journal preserves completed rows. Startup removes
@@ -646,13 +704,14 @@ from earlier sends in place, including sends awaiting confirmation or cancellati
 A new import receives a fresh job identity and uses normal collision handling.
 
 Permanent deletion journals all accepted intents before starting removal. Pending
-roots are hidden from Trash listings. Before cleanup starts, backup failures
-return the affected items with the reason and wait for an owner retry.
-Interruptions after cleanup starts keep the intent pending and hidden. A bulk
-request shares one
-independent-backup check before any of its newly started jobs remove catalog
-rows. Each subtree is processed independently. Unfinished accepted intents
-resume on restart and perform fresh backup checks. Recovery rebuilds missing
+roots are hidden from Trash listings. It first cancels unfinished uploads into the
+selected folders and checks the storage channel. If that fails, the affected items
+return to Trash with the reason and wait for an owner retry.
+Interruptions after cleanup starts keep the intent pending and hidden. Removal does
+not wait for a backup: the next backup cycle records it. See
+[ADR 0007](adr/0007-permanent-delete-does-not-wait-for-a-backup.md).
+Each subtree is processed independently. Unfinished accepted intents
+resume on restart. Recovery rebuilds missing
 transfer rows from the catalog intents and acknowledges cleanup that already
 committed.
 Completed intents drop their message references. **Original Telegram messages
@@ -708,8 +767,7 @@ canonical contract.
 ### Permanent deletion intents
 
 Permanent deletion forgets the selected Trash subtree and retains its original
-Telegram documents. An independent backup checkpoint is verified before catalog
-cleanup when backup protection is enabled. Small and older intents keep their
+Telegram documents. Small and older intents keep their
 inline message lists. Larger intents use companion rows covering up to 512
 distinct IDs each, including multipart pieces and posters. Preparing those rows
 and publishing the intent are one fenced transaction. A retry resumes the
@@ -737,8 +795,9 @@ see [the workflow](guides/transfers.md#transfer-history).
 <details>
 <summary>Compaction, browser ownership and destination lookup</summary>
 
-After `TRANSFER_TTL_SECONDS`, resolved jobs can be compacted into smaller history
-records during new admissions or explicit cleanup. Job polling does not write
+After `TRANSFER_TTL_SECONDS`, resolved jobs are compacted into smaller history
+records in the background, up to 100 in one transaction. New transfers do not wait
+for this. Job polling does not write
 the journal. These archived records enter full
 backups, omit private recovery context and cannot
 be retried as live jobs. Folder uploads carry one explicit identity through
@@ -756,8 +815,8 @@ partially received local folders out of server-only counts.
 
 Numbered and cursor history read ordered task summaries from a rebuildable MongoDB
 index. An exact archived task total is maintained in the same transactions as
-index changes. Unfiltered pages read that total and adjust it for active jobs
-that belong to archived folders. Filtered pages evaluate literal substring
+index changes. Pages of all or finished tasks read that total and adjust it for active
+jobs that belong to archived folders. Filtered pages evaluate literal substring
 matches against archived file and folder names. Common page windows count
 and select tasks in one aggregation. Deep windows count before selecting the
 page so the shared aggregation stays bounded. The reader loads all archived

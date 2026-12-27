@@ -23,10 +23,13 @@ from tgdrive.recovery.recovery_file import (
     decode_recovery_file as decode_bundle,
 )
 from tgdrive.recovery.staged_snapshot import is_missing_message
+from tgdrive.replication import replica as replica_module
 from tgdrive.replication.replica import ChannelReplica
 from tgdrive.replication.replica_state import files_in, parts_in
 from tgdrive.replication.replica_transport import ReplicaTransportError
+from tgdrive.settings.managed_settings import SettingsProblem
 from tgdrive.storage.mongo import for_directory
+from tgdrive.storage.mongo_store import MongoStore
 
 pytestmark = pytest.mark.usefixtures("replica_backend")
 
@@ -563,10 +566,130 @@ async def test_pause_during_final_part_does_not_publish_or_claim_protection(tmp_
         await dispose(replica, store)
 
 
+def forget_backup_channel(replica):
+    """The drive lost its backup settings, for example by an older restore."""
+    for name in ("config", "restore_point", "status", "backup_file"):
+        replica.journal.set(name, None if name == "backup_file" else {})
+    replica.runtime.mongo.db.replica_copies.delete_many({})
+
+
+@pytest.mark.asyncio
+async def test_copy_that_disappeared_later_is_found_and_copied_again(
+    tmp_path, monkeypatch
+):
+    """Backups trust confirmed copies, so a slow check looks at them again."""
+    _, store, remote, replica, config = setup(tmp_path, multipart=True)
+    monkeypatch.setattr(replica_module, "COPIES_PER_CHECK", 1)
+    try:
+        await replica._sync(config)
+        copies = {
+            row["message_id"]: row["_id"]
+            for row in replica.journal.copies(
+                f"{store.drive_id}:{replica.settings.storage_channel}:{BACKUP}:"
+            )
+        }
+        lost = max(copies)
+        del remote.messages[BACKUP, lost]
+        remote.calls.clear()
+        # The first backup checked one copy. The hourly check takes the next one.
+        assert not replica.status()["recopy"]
+        replica.update(checked_at=0)
+        await replica._sync(config)
+        status = replica.status()
+        assert status["recopy"] and "gone from the backup" in str(status["report"])
+        assert not [call for call in remote.calls if call[0] == "copy"]
+
+        assert replica._due()
+        await replica._sync(config)
+        assert len([call for call in remote.calls if call[0] == "copy"]) == 1
+        bundle = remote_bundle(remote, replica)
+        for node in files_in(bundle["replica_catalog"]):
+            for part in parts_in(node):
+                assert (BACKUP, part["message_id"]) in remote.messages
+        assert not replica.status()["recopy"]
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_finished_check_of_copies_rests_for_a_week(tmp_path, monkeypatch):
+    _, store, remote, replica, config = setup(tmp_path)
+    try:
+        await replica._sync(config)
+        assert [call for call in remote.calls if call[0] == "check"]
+        remote.calls.clear()
+        replica.update(checked_at=0)
+        await replica._sync(config)
+        assert not [call for call in remote.calls if call[0] == "check"]
+        saved = replica.journal.get("copy_check")
+        replica.journal.set("copy_check", saved | {"finished_at": 1.0})
+        replica.update(checked_at=0)
+        await replica._sync(config)
+        assert [call for call in remote.calls if call[0] == "check"]
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_own_backup_channel_is_connected_again_without_new_copies(
+    tmp_path, monkeypatch
+):
+    configured, store, remote, replica, config = setup(tmp_path, multipart=True)
+    monkeypatch.setattr(replica, "start", lambda: None)
+    try:
+        await replica._sync(config)
+        forget_backup_channel(replica)
+        store.add_file("/", "newer.txt", 88, 4)
+        remote.messages[configured.storage_channel, 88] = b"next"
+        remote.calls.clear()
+
+        status = await replica.configure(BACKUP, TOKEN, True)
+        assert status["enabled"] and "used again" in status["report"][-1]["message"]
+        assert not list(replica.directory.glob(".replica-own-*"))
+        assert not list((replica.directory / "recovery-staging").glob("*"))
+        await replica._sync(replica.journal.get("config"))
+        copied = [call[2] for call in remote.calls if call[0] == "copy"]
+        assert copied == [88]
+        assert replica.status()["restore_point"]["revision"] == store.revision
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pinned", ["newer", "other drive", "other key", "picture"])
+async def test_backup_channel_with_something_else_pinned_is_refused(
+    tmp_path, monkeypatch, pinned
+):
+    _, store, remote, replica, config = setup(tmp_path)
+    monkeypatch.setattr(replica, "start", lambda: None)
+    try:
+        await replica._sync(config)
+        forget_backup_channel(replica)
+        catalog = replica.runtime.mongo.db.catalog
+        if pinned == "newer":
+            catalog.update_one({}, {"$inc": {"revision": -1}})
+            store.close()
+            replica.runtime.store = store = MongoStore(replica.runtime.mongo)
+        elif pinned == "other drive":
+            catalog.update_one({}, {"$set": {"drive_id": "another-drive"}})
+            store.close()
+            replica.runtime.store = store = MongoStore(replica.runtime.mongo)
+        elif pinned == "other key":
+            monkeypatch.setattr(replica, "key", lambda: "c2" * 32)
+        else:
+            remote.messages[BACKUP, remote.pins[BACKUP]] = b"{picture"
+        before = dict(remote.pins)
+        with pytest.raises(SettingsProblem, match="already has a pinned message"):
+            await replica.configure(BACKUP, TOKEN, True)
+        assert replica.journal.get("config") == {} and remote.pins == before
+        assert not list(replica.directory.glob(".replica-own-*"))
+        assert not list((replica.directory / "recovery-staging").glob("*"))
+    finally:
+        await dispose(replica, store)
+
+
 @pytest.mark.asyncio
 async def test_configure_refuses_destination_with_foreign_pinned_checkpoint(tmp_path):
-    from tgdrive.settings.managed_settings import SettingsProblem
-
     _, store, remote, replica, _config = setup(tmp_path)
     try:
         remote.pins[BACKUP] = 700

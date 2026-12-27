@@ -1698,7 +1698,7 @@
           path: 'MONGODB_URI (Replica Set Required)',
           color: 'var(--chart-4)',
           plain: 'The single source of truth for the entire drive: every file/folder node, ordered Telegram part mapping, share link, durable transfer job, ownership lease, and backup journal.',
-          why: 'Why designed this way: Requiring a replica set enables multi-document majority transactions and zstd/zlib wire compression, keeping folder trees, counters, and transfer state strictly consistent.',
+          why: 'Why designed this way: Requiring a replica set enables multi-document majority transactions, keeping folder trees, counters, and transfer state strictly consistent.',
           modules: [
             'Catalog & Shares: catalog, nodes, shares, share_open_events',
             'Transfers & Purge: receipts, jobs, preparations, operations, transfer_tasks, deletions',
@@ -1706,7 +1706,7 @@
             'Recovery & Telemetry: backups, replica_state, replica_copies, telemetry_minutes, telemetry_state'
           ],
           limits: [
-            'PyMongo: WriteConcern/ReadConcern majority, compressors="zstd,zlib", maxPoolSize=12',
+            'PyMongo: WriteConcern/ReadConcern majority, maxPoolSize=40, zstd/zlib compression for a distant database',
             'Schema version 5 (v2.0–2.2 Schema 4 upgraded automatically on startup)',
             'TTL indexes expire old deletions, preparations & links after 7 or 30 days'
           ],

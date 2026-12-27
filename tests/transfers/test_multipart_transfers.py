@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from telethon.errors import FloodWaitError
+from telethon.tl import types
 
 import tgdrive.transfers.tasks as tasks_module
 from tests.support.mongo_fixtures import new_store, register_test_backend, reopen_store
@@ -127,7 +128,18 @@ class Account:
                     content=content,
                 )
                 message.native = SimpleNamespace(
-                    document=SimpleNamespace(id=10_000 + message.id),
+                    id=message.id,
+                    chat_id=channel,
+                    document=types.Document(
+                        id=10_000 + message.id,
+                        access_hash=1,
+                        file_reference=b"",
+                        date=None,
+                        mime_type="application/octet-stream",
+                        size=size,
+                        dc_id=1,
+                        attributes=[],
+                    ),
                 )
                 state.messages[message.id] = message
                 state.requests[key] = message.id
@@ -298,7 +310,7 @@ async def test_lost_response_replays_same_sender_random_id_and_completes(
         await dispose(manager)
 
 
-async def test_process_restart_closes_ambiguous_part_without_telegram_cleanup(tmp_path):
+async def test_process_restart_continues_the_same_parts(tmp_path):
     manager, ledger = await manager_for(tmp_path)
     ledger.hold = True
     cast(SimpleNamespace, manager.settings).bot_upload_limit = 4 * 1024**2
@@ -332,17 +344,20 @@ async def test_process_restart_closes_ambiguous_part_without_telegram_cleanup(tm
     try:
         await recovered.recover()
         row = recovered.registry.get(identity)
-        assert row.status == TransferStatus.ERROR
-        assert row.task is None
-        with pytest.raises(ValueError, match="Start a new upload"):
-            await recovered.retry_job(identity)
+        assert row.task is not None
+        await asyncio.wait_for(row.task, 2)
+        assert row.status == TransferStatus.COMPLETED
+        # The saved plan wins over a split size that changed meanwhile.
         assert [
             (part["random_id"], part["sha256"], part["size"])
             for part in row.context["multipart_plan"]["parts"]
         ] == plan
-        assert ledger.requests == requests
-        assert ledger.messages == messages
-        assert recovered.store.list_directory("/") == {}
+        assert {key[1] for key in ledger.requests} == {part[0] for part in plan}
+        assert len(ledger.requests) == len(plan)
+        assert requests.items() <= ledger.requests.items()
+        assert messages.items() <= ledger.messages.items()
+        assert len(ledger.messages) == len(plan)
+        assert len(recovered.store.list_directory("/")) == 1
         assert not source.exists()
 
         new_upload = await recovered.enqueue_upload(
@@ -351,11 +366,9 @@ async def test_process_restart_closes_ambiguous_part_without_telegram_cleanup(tm
         assert new_upload.task is not None
         await asyncio.wait_for(new_upload.task, 2)
         assert new_upload.status == TransferStatus.COMPLETED
-        assert [part["size"] for part in stored(recovered)["parts"]] == [
-            1024**2,
-            1024**2,
-            10,
-        ]
+        assert [
+            part["size"] for part in new_upload.context["multipart_plan"]["parts"]
+        ] == [1024**2, 1024**2, 10]
     finally:
         await dispose(recovered)
 
@@ -753,6 +766,7 @@ async def test_restart_restores_flood_cooldown_from_terminal_error_job(
             "destination": "/",
             "local_path": str(source),
             "size": 10,
+            "sha256": hashlib.sha256(b"abcdefghij").hexdigest(),
             "restart_retryable": True,
             "multipart_plan": {
                 "version": 1,
@@ -800,12 +814,12 @@ async def test_restart_restores_flood_cooldown_from_terminal_error_job(
     try:
         await recovered.recover()
         interrupted = recovered.registry.get(failed.id)
-        assert interrupted.status is TransferStatus.ERROR
-        assert interrupted.task is None
+        assert interrupted.status is TransferStatus.QUEUED
+        assert interrupted.task is not None
         assert (
             interrupted.context["multipart_plan"]["parts"][0]["retry_at"] > time.time()
         )
-        assert not source.exists()
+        assert source.exists()
         before = len(ledger.calls)
         fresh = manager.cache_dir / "new.upload"
         fresh.write_bytes(b"x")
@@ -816,7 +830,7 @@ async def test_restart_restores_flood_cooldown_from_terminal_error_job(
         assert ledger.calls[-1][0] == "bot-two"
         assert all(call[0] != "bot-one" for call in ledger.calls[before:])
         assert time.time() < failed.context["multipart_plan"]["parts"][0]["retry_at"]
-        assert interrupted.task is None
+        assert not interrupted.task.done()
     finally:
         await dispose(recovered)
 
@@ -886,14 +900,14 @@ async def test_hash_thread_is_drained_and_stage_cleanup_distinguishes_shutdown(
         await asyncio.sleep(0)
         assert source.exists()
         assert not finished.is_set()
-        assert manager._semaphore._value == 1
+        assert manager._hash_slots._value == 1
         release.set()
         if shutdown is not None:
             await shutdown
         assert record.task is not None
         await asyncio.gather(record.task, return_exceptions=True)
         assert finished.is_set()
-        assert manager._semaphore._value == 2
+        assert manager._hash_slots._value == 2
         assert ledger.messages == {}
         if user_cancel:
             assert record.status == TransferStatus.CANCELLED
@@ -905,6 +919,45 @@ async def test_hash_thread_is_drained_and_stage_cleanup_distinguishes_shutdown(
         release.set()
         if shutdown is not None:
             await shutdown
+        await dispose(manager)
+
+
+async def test_archive_work_does_not_hold_up_the_checksum_of_an_upload(tmp_path):
+    manager, _ledger = await manager_for(tmp_path)
+    # ZIP, extract and PDF jobs keep this limit while they download and compress.
+    async with manager._semaphore, manager._semaphore:
+        record = await manager.enqueue_upload(
+            staged(manager, b"abc"), "/", "small.bin", 3
+        )
+        assert record.task is not None
+        await asyncio.wait_for(asyncio.shield(record.task), 5)
+    assert record.status == TransferStatus.COMPLETED
+    await dispose(manager)
+
+
+async def test_cancel_ends_a_provider_wait_before_anything_was_sent(tmp_path):
+    manager, ledger = await manager_for(tmp_path)
+    source = staged(manager, b"abc")
+    for account in ("bot-one", "bot-two"):
+        await manager.pool.defer_client(account, 0)
+
+    async def flooded(*_args, **_kwargs):
+        raise FloodWaitError(request=None, capture=600)
+
+    for slot in manager.pool._slots:
+        client: Any = slot.client
+        client.send_staged = flooded
+    record = await manager.enqueue_upload(source, "/", "small.bin", 3)
+    try:
+        async with asyncio.timeout(5):
+            while record.phase != "retry_wait":  # noqa: ASYNC110
+                await asyncio.sleep(0.005)
+            await manager.cancel_job(record.id)
+            assert record.task is not None
+            await record.task
+        assert record.status == TransferStatus.CANCELLED
+        assert not source.exists() and not ledger.messages
+    finally:
         await dispose(manager)
 
 
