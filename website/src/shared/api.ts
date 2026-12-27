@@ -193,9 +193,9 @@ export function createTransferApiClient(fetcher: Fetcher = fetch) {
             send<Job>("/api/v1/jobs/" + encodeURIComponent(id), undefined, {
                 signal,
             }),
-        /** The cheapest reply that proves TGDrive itself is answering. */
+        /** Fails until TGDrive answers and its drive is open. Costs it no query. */
         live: (signal?: AbortSignal) =>
-            send<{ status: string }>("/health/live", undefined, {
+            send<{ status: string }>("/healthz", undefined, {
                 cache: "no-store",
                 signal,
             }),

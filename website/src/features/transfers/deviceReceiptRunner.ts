@@ -466,9 +466,9 @@ export class DeviceReceiptRunner {
     }
 
     /**
-     * A server restart ends every unfinished receipt. The receipt's job says
-     * whether the file was saved before that. If not, this tab still has the
-     * file and sends it again with a new receipt.
+     * A server restart ends a receipt only if its received bytes are gone. The
+     * receipt's job says whether the file was saved before that. If not, this tab
+     * still has the file and sends it again with a new receipt.
      */
     private async continueAfterRestart(
         item: Transfer,
@@ -689,6 +689,12 @@ export class DeviceReceiptRunner {
                     ? { destination: snapshot.parent_id }
                     : {}),
             });
+        if (snapshot.state === "queued" || snapshot.state === "finished") {
+            // TGDrive accepted the whole file, but its answer was lost. Its saved
+            // position can be behind after a restart. Asking again returns the job.
+            await this.completeReceipt(item, controller);
+            return;
+        }
         if (offset) {
             this.host.update(item.key, {
                 state: "verifying",

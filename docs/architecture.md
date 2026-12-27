@@ -541,8 +541,9 @@ See [deviceUploadConcurrency.ts](../website/src/features/transfers/deviceUploadC
   `Retry-After`. Unfinished browser batches have no count quota; finished browser history retains at most 30 tasks / 2,000 rows while keeping unresolved tasks.
 - A network error, HTTP 408/502/503/504/520–530 or a 404 without TGDrive's JSON
   error pauses every device upload. Files stay queued while the browser asks
-  `/health/live` after 2, 4, 8, 15 and then every 30 seconds, and at once when the
-  browser reports a connection. The queue continues after the first reply.
+  `/healthz` after 2, 4, 8, 15 and then every 30 seconds, and at once when the
+  browser reports a connection. The queue continues once the drive is open, however
+  long that takes.
 - One file retries those failures, HTTP 401, and for a known receipt HTTP 500 and
   `UPLOAD_OFFSET_CHANGED`, for about four minutes without further confirmed byte
   progress. Delays grow from 2 to 60 seconds, respecting a longer `Retry-After`.
