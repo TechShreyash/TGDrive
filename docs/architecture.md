@@ -479,6 +479,11 @@ See [deviceUploadConcurrency.ts](../website/src/features/transfers/deviceUploadC
   a committed file whose job-journal update was interrupted.
 - Bounded 512 KiB upload RPCs share request/rate admission with downloads and
   metadata. Provider waits are respected, never bypassed by rotating identities.
+- A part is sent again when no part of its document was confirmed for two minutes.
+  A send without a reply within one minute repeats with the same random ID, so
+  Telegram keeps one message.
+- If only the send fails, a retry in the same process reuses the uploaded parts.
+  They are uploaded again when Telegram reports them missing or expired.
 - Confirmed documents survive restart. In-process retries use the saved
   acknowledgements. A server restart ends unfinished browser uploads.
 - File finalization does not wait for an encrypted snapshot. Completed catalog

@@ -148,7 +148,7 @@ class NativeTransport:
     async def __call__(self, request: Any) -> Any:
         self.requests.append(request)
         if self.fail_first and len(self.requests) == 1:
-            raise TimeoutError("synthetic ambiguous send")
+            raise ConnectionError("synthetic ambiguous send")
         return SimpleNamespace(
             updates=[types.UpdateMessageID(id=77, random_id=request.random_id)]
         )
@@ -178,7 +178,7 @@ async def test_send_replays_real_raw_request_with_the_persisted_random_id(
     staged.write_bytes(b"abc")
     operation_id = -(2**62) + 123
     progress = AsyncMock()
-    with pytest.raises(TimeoutError, match="ambiguous"):
+    with pytest.raises(ConnectionError, match="ambiguous"):
         await client.send_staged(
             CHANNEL,
             staged,

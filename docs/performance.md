@@ -245,6 +245,8 @@ breaks a tie for the first block. Idle accounts without a recent sample can
 take work, and observations expire after a minute. The response delivers
 completed blocks in file order. More healthy bots can contribute to one
 ordinary download without a segmented download client.
+The two halves of a 1 MiB block are requested together. On a link so slow that
+reads need a longer deadline, they are requested one after the other.
 Each native 512 KiB read has a progress deadline starting at five seconds. It
 adapts to recent read latency and backs off after a timeout, up to one minute.
 If a read stalls, the pooled reader releases the account and retries the missing
