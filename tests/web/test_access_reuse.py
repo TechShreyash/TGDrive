@@ -202,6 +202,39 @@ async def test_share_viewer_loses_access_at_the_next_block(drive, monkeypatch, c
     assert drive.payload[:16] not in body
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        "revoke one link",
+        "link expiry passes",
+        "trash file",
+        "trash shared folder",
+        "permanently delete",
+        "recovery pause",
+    ],
+)
+async def test_download_link_loses_access_at_the_next_block(drive, monkeypatch, change):
+    token = drive.store.create_share(drive.file, kind="download")
+    assert await drive.get(auth=token) == (200, drive.payload)
+    status, body = await drive.get(
+        auth=token,
+        after_first_block=lambda: SHARE_ENDS[change](drive, monkeypatch),
+    )
+    assert (status, body) == (200, drive.payload[:BLOCK])
+    assert (await drive.get(auth=token))[0] in {403, 409}
+
+
+async def test_extending_a_download_link_does_not_interrupt_a_download(drive):
+    token = drive.store.create_share(drive.file, kind="download")
+    result = await drive.get(
+        auth=token,
+        after_first_block=lambda: drive.store.update_share(
+            drive.share_id(), expires_at=None
+        ),
+    )
+    assert result == (200, drive.payload)
+
+
 @pytest.mark.parametrize("change", ["password changed", "unlock cookie expires"])
 async def test_password_share_viewer_loses_access_at_the_next_block(
     drive, monkeypatch, change

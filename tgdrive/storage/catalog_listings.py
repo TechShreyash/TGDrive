@@ -826,7 +826,7 @@ class CatalogListingsDomain:
 
     def _folders_inside(self, home: str) -> list[str]:
         """This folder and every visible one below it, one request per level."""
-        found = level = [home]
+        found, level = [home], [home]
         while level:
             level = sorted(
                 row["_id"]
@@ -841,7 +841,7 @@ class CatalogListingsDomain:
                     {"_id": 1},
                 )
             )
-            found = found + level
+            found += level
         return found
 
     def search_page(
