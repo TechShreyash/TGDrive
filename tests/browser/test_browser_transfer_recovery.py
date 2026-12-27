@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from uuid import NAMESPACE_URL, uuid5
 
 import pytest
 
@@ -17,7 +18,8 @@ pytestmark = pytest.mark.e2e
 
 def recovery_row(name, **changes):
     return {
-        "key": name,
+        # Saved uploads have a UUID, which the server also takes as request ID.
+        "key": str(uuid5(NAMESPACE_URL, name)),
         "name": name,
         "size": 4,
         "lastModified": 0,
