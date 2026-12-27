@@ -22,10 +22,13 @@ import {
     useManualRefresh,
     type RefreshNotice,
 } from "../../shared/useManualRefresh";
+import { publishStatus } from "../../shared/statusFeed";
 import { usePolledResource } from "../../shared/usePolledResource";
 import ChannelBackup from "../backup/ChannelBackup";
 import { transfers, uploadBackupState } from "../transfers/transfers";
 import "./StorageView.css";
+
+const RECHECK_MS = 1500;
 
 export default function StorageView({
     demoMode = false,
@@ -36,6 +39,10 @@ export default function StorageView({
 }) {
     const [status, setStatus] = useState<ServerStatus | null>(null);
     const [error, setError] = useState("");
+    const [checkedAt, setCheckedAt] = useState(0);
+    // One missed check keeps the last reading; a second marks it unavailable.
+    const missed = useRef(0);
+    const [unavailable, setUnavailable] = useState(false);
     const [loading, setLoading] = useState(true);
     const [backingUp, setBackingUp] = useState(false);
     const [backupError, setBackupError] = useState("");
@@ -54,8 +61,12 @@ export default function StorageView({
                 current !== generation.current
             )
                 return false;
+            missed.current = 0;
             setStatus(value);
+            setCheckedAt(Date.now());
+            setUnavailable(false);
             setError("");
+            publishStatus(value);
             return true;
         } catch (cause) {
             if (
@@ -64,10 +75,11 @@ export default function StorageView({
                 current !== generation.current
             )
                 return false;
-            setStatus(null);
+            missed.current++;
+            setUnavailable(missed.current > 1);
             setError(errorMessage(cause));
             if (manual) throw cause;
-            return false;
+            return missed.current === 1 ? RECHECK_MS : false;
         } finally {
             if (
                 mounted.current &&
@@ -81,7 +93,7 @@ export default function StorageView({
         refreshAction.run(async (signal) => {
             manualPending.current = true;
             try {
-                return await load(signal, true);
+                return (await load(signal, true)) === true;
             } finally {
                 manualPending.current = false;
             }
@@ -102,14 +114,15 @@ export default function StorageView({
     const uploadProtection = uploadBackupState(uploadItems);
     const recovery = status?.recovery;
     const unverifiedBackup = status?.backup?.[0]?.status === "unverified";
+    const unreadable = unavailable || (Boolean(error) && !status);
     const protectedDrive =
-        !error &&
+        !unreadable &&
         !uploadProtection &&
         recovery?.state === "protected" &&
         !recovery.recovery_required &&
         recovery.protected_revision >= recovery.metadata_revision;
     const attention = Boolean(
-        error ||
+        unreadable ||
         recovery?.state === "error" ||
         uploadProtection === "attention",
     );
@@ -156,17 +169,19 @@ export default function StorageView({
             : "Awaiting confirmation";
     const label = loading
         ? "Checking backup status…"
-        : protectedDrive
-          ? "Saved to MongoDB"
-          : recovery?.state === "error"
-            ? "Database Needs Attention"
-            : uploadProtection === "attention"
-              ? "Uploads Need Attention"
-              : uploadProtection
-                ? "Uploads Still in Progress"
-                : recovery?.state === "pending"
-                  ? "Backing up your latest changes"
-                  : "Backup Status Unavailable";
+        : unreadable
+          ? "Backup Status Unavailable"
+          : protectedDrive
+            ? "Saved to MongoDB"
+            : recovery?.state === "error"
+              ? "Database Needs Attention"
+              : uploadProtection === "attention"
+                ? "Uploads Need Attention"
+                : uploadProtection
+                  ? "Uploads Still in Progress"
+                  : recovery?.state === "pending"
+                    ? "Backing up your latest changes"
+                    : "Backup Status Unavailable";
     const backUp = async () => {
         if (demoMode) return;
         setBackingUp(true);
@@ -294,6 +309,7 @@ export default function StorageView({
                                 backingUp ||
                                 loading ||
                                 refreshAction.refreshing ||
+                                unreadable ||
                                 !status
                             }
                             aria-busy={backingUp}
@@ -371,10 +387,16 @@ export default function StorageView({
                             fresh recovery point.
                         </Alert>
                     ))}
+                {error && status && (
+                    <p className="backup-safety-note" role="status">
+                        Last checked {formatTimestamp(checkedAt / 1000)}. Trying
+                        again…
+                    </p>
+                )}
                 <ErrorNotice
                     message={
                         backupError ||
-                        error ||
+                        (unreadable ? error : "") ||
                         (typeof recovery?.error === "string"
                             ? recovery.error
                             : "") ||

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api } from "../shared/api";
+import { publishStatus } from "../shared/statusFeed";
 import type { ServerStatus } from "../shared/types";
 import { startStatusPolling } from "./statusPolling";
 
@@ -98,10 +99,16 @@ it.each([
     { telegram_issues: [{ code: "DISCONNECTED", detail: "Reconnect" }] },
 ])("keeps checking readiness problems promptly: %j", async (status) => {
     vi.mocked(api.status).mockResolvedValue(status);
-    visibility.hidden = true;
     start();
     await vi.advanceTimersByTimeAsync(5000);
     expect(api.status).toHaveBeenCalledTimes(2);
+    // Nobody is waiting for the answer in a hidden tab.
+    visibility.hidden = true;
+    visibility.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(59999);
+    expect(api.status).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(api.status).toHaveBeenCalledTimes(3);
 });
 
 it("does not overlap slow reads or replace the last status after a failed read", async () => {
@@ -121,10 +128,55 @@ it("does not overlap slow reads or replace the last status after a failed read",
     expect(api.status).toHaveBeenCalledTimes(2);
     expect(receive).toHaveBeenCalledTimes(1);
     expect(receive).toHaveBeenCalledWith({ telegram_ready: true });
-    await vi.advanceTimersByTimeAsync(4999);
+    await vi.advanceTimersByTimeAsync(2999);
     expect(api.status).toHaveBeenCalledTimes(2);
     await vi.advanceTimersByTimeAsync(1);
     expect(api.status).toHaveBeenCalledTimes(3);
+});
+
+it("reports a lost connection once, backs off, and reports its return", async () => {
+    const connection = vi.fn();
+    stops.push(startStatusPolling(vi.fn(), connection));
+    await vi.advanceTimersByTimeAsync(0);
+    vi.mocked(api.status).mockRejectedValue(new Error("Offline"));
+    await vi.advanceTimersByTimeAsync(30000);
+    // One missed check is not an outage.
+    expect(api.status).toHaveBeenCalledTimes(2);
+    expect(connection).not.toHaveBeenCalled();
+    let calls = 2;
+    for (const wait of [3000, 6000, 12000, 24000, 48000, 60000]) {
+        await vi.advanceTimersByTimeAsync(wait - 1);
+        expect(api.status).toHaveBeenCalledTimes(calls);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(api.status).toHaveBeenCalledTimes(++calls);
+        expect(connection.mock.calls).toEqual([[false]]);
+    }
+    vi.mocked(api.status).mockResolvedValue({ telegram_ready: true });
+    window.dispatchEvent(new Event("online"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(connection.mock.calls).toEqual([[false], [true]]);
+});
+
+it("reports an offline browser at once", async () => {
+    const connection = vi.fn();
+    stops.push(startStatusPolling(vi.fn(), connection));
+    await vi.advanceTimersByTimeAsync(0);
+    window.dispatchEvent(new Event("offline"));
+    expect(connection).toHaveBeenCalledWith(false);
+});
+
+it("uses a status read by another page instead of asking again", async () => {
+    const receive = start();
+    await vi.advanceTimersByTimeAsync(20000);
+    for (let reading = 0; reading < 10; reading++) {
+        publishStatus({ telegram_ready: true, metadata_revision: reading });
+        await vi.advanceTimersByTimeAsync(5000);
+    }
+    expect(api.status).toHaveBeenCalledTimes(1);
+    expect(receive).toHaveBeenLastCalledWith({
+        telegram_ready: true,
+        metadata_revision: 9,
+    });
 });
 
 it("aborts and removes all wakeups when polling stops", async () => {
