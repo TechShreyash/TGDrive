@@ -33,11 +33,16 @@ from tgdrive.storage.capacity import (
 
 if TYPE_CHECKING:
     from tgdrive.transfers.bandwidth import FileBandwidth
+    from tgdrive.transfers.remote_partial import PartialFile
     from tgdrive.transfers.remote_ranges import RangePolicy
 
 DEFAULT_MAX_BYTES = 4 * 1024 * 1024 * 1024
 DEFAULT_CHUNK_SIZE = 1024 * 1024
 REMOTE_MAX_ATTEMPTS = 4
+# This much new data since the last failure starts a new count of attempts.
+RETRY_PROGRESS_BYTES = 1024 * 1024
+# A longer wait gives up the received bytes and the storage they use.
+KEEP_PARTIAL_SECONDS = 600.0
 logger = logging.getLogger(__name__)
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _CONTENT_RANGE_RE = re.compile(r"^bytes\s+\d+-\d+/(\d+|\*)$", re.IGNORECASE)
@@ -111,7 +116,8 @@ class RemoteDestinationExists(RemoteError):
 
 
 type ProgressCallback = Callable[[int, int | None], Awaitable[None] | None]
-type RetryCallback = Callable[[int, float, Exception], Awaitable[None] | None]
+# Next attempt, delay in seconds, failure, and how many received bytes stay staged.
+type RetryCallback = Callable[[int, float, Exception, int], Awaitable[None] | None]
 
 
 def source_retryable(error: BaseException) -> bool:
@@ -302,6 +308,34 @@ def safe_filename(
     return candidate or fallback
 
 
+@dataclass(slots=True)
+class _Source:
+    """What one download remembers between its attempts."""
+
+    parallel: bool
+    ranges: bool = True
+    partial: PartialFile | None = None
+
+    @property
+    def kept(self) -> int:
+        """Received bytes that the next attempt can continue from."""
+        partial = self.partial
+        if not self.ranges or partial is None or not partial.resumable:
+            return 0
+        return partial.written
+
+    def retryable(self, error: Exception) -> bool:
+        if source_retryable(error):
+            return True
+        # An expired link is renewed once from the owner's URL.
+        return (
+            isinstance(error, RemoteHTTPError)
+            and self.partial is not None
+            and self.partial.renew
+            and self.kept > 0
+        )
+
+
 class RemoteClient:
     """Inspect and adaptively retrieve remote files with strict network limits."""
 
@@ -424,10 +458,14 @@ class RemoteClient:
         retry_not_before: float = 0,
         check_capacity: Callable[[int], Awaitable[None]] | None = None,
     ) -> DownloadResult:
-        """Retry temporary source failures within one shared operation budget."""
-        from tgdrive.transfers.remote_ranges import RangeFallback, _retry_after
+        """Retry temporary source failures within one shared operation budget.
 
-        parallel = not single_threaded
+        Received bytes are kept between attempts while the source proves that it
+        still serves the same version. Otherwise the next attempt starts again.
+        """
+        from tgdrive.transfers.remote_ranges import RangeFallback
+
+        source = _Source(parallel=not single_threaded)
         capacity_token = self._capacity_check.set(check_capacity)
         try:
             async with asyncio.timeout(self.timeouts.total):
@@ -435,9 +473,10 @@ class RemoteClient:
                     await self._wait_for_retry(
                         max(0, retry_not_before - time.time()), cancel_event
                     )
-                for attempt in range(1, REMOTE_MAX_ATTEMPTS + 1):
+                attempt = 1
+                counted = 0
+                while True:
                     self._raise_if_cancelled(cancel_event)
-                    failure = None
                     try:
                         async with self.scheduler.admit(
                             lambda wait: self._cancelable(wait, cancel_event),
@@ -449,6 +488,7 @@ class RemoteClient:
                                 return await self._download(
                                     url,
                                     Path(output_dir),
+                                    source,
                                     filename=filename,
                                     overwrite=overwrite,
                                     cancel_event=cancel_event,
@@ -456,59 +496,70 @@ class RemoteClient:
                                     max_bytes=self.max_bytes
                                     if max_bytes is None
                                     else max_bytes,
-                                    parallel=parallel,
                                 )
                             finally:
                                 self._download_ticket.reset(token)
                     except RangeFallback as error:
-                        # The initial full response can also break while ranges
-                        # are running. All remaining attempts stay single-stream.
-                        parallel = False
-                        failure = error
-                        delay = error.retry_after
-                        if delay or (
-                            error.__cause__ is not None
-                            and source_retryable(error.__cause__)
-                        ):
-                            delay = max(2.0**attempt, delay)
+                        # This can happen once: a restarted source never uses
+                        # ranges again, so it does not count as an attempt.
+                        source.ranges = False
+                        failure: Exception = error
+                        attempt -= 1
+                        delay = 0.0
                     except Exception as error:
-                        if not source_retryable(error):
+                        if not source.retryable(error):
                             raise
-                        parallel = False
                         failure = error
-                        delay = 2.0**attempt
-                        if (
-                            isinstance(error, RemoteHTTPError)
-                            and error.retry_after is not None
-                        ):
-                            delay = max(delay, _retry_after(error.retry_after))
-                    if attempt == REMOTE_MAX_ATTEMPTS:
+                        kept = source.kept
+                        if kept - counted >= RETRY_PROGRESS_BYTES:
+                            attempt, counted = 1, kept
+                        delay = self._retry_delay(error, attempt)
+                    if attempt >= REMOTE_MAX_ATTEMPTS:
                         raise RemoteRetriesExhausted(
                             "Source download failed after 4 attempts. "
                             "Try again later or use another source link."
                         ) from failure
                     self._raise_if_cancelled(cancel_event)
-                    # The failed response/file and scheduler slot are released
-                    # before callbacks or backoff can block another download.
+                    if not source.kept or delay > KEEP_PARTIAL_SECONDS:
+                        counted = 0
+                        await self._discard_partial(source)
+                    # The failed response and scheduler slot are released before
+                    # callbacks or backoff can block another download.
                     if retry is not None:
-                        result = retry(attempt + 1, delay, failure)
+                        result = retry(attempt + 1, delay, failure, source.kept)
                         if inspect.isawaitable(result):
                             await result
                     else:
                         logger.info(
                             "Source retry scheduled attempt=%s/%s error_type=%s "
-                            "retry_after_seconds=%.3f",
+                            "retry_after_seconds=%.3f kept_bytes=%s",
                             attempt + 1,
                             REMOTE_MAX_ATTEMPTS,
                             type(failure).__name__,
                             delay,
+                            source.kept,
                         )
                     await self._wait_for_retry(delay, cancel_event)
+                    attempt += 1
         except TimeoutError as error:
             raise RemoteTimeout("remote download timed out") from error
         finally:
+            await self._discard_partial(source)
             self._capacity_check.reset(capacity_token)
-        raise AssertionError("remote retry loop exhausted unexpectedly")
+
+    @staticmethod
+    def _retry_delay(error: Exception, attempt: int) -> float:
+        from tgdrive.transfers.remote_ranges import _retry_after
+
+        delay = 2.0**attempt
+        if isinstance(error, RemoteHTTPError) and error.retry_after is not None:
+            delay = max(delay, _retry_after(error.retry_after))
+        return delay
+
+    async def _discard_partial(self, source: _Source) -> None:
+        partial, source.partial = source.partial, None
+        if partial is not None:
+            await self._disk_io(partial.discard)
 
     async def _wait_for_retry(self, delay: float, cancel_event) -> None:
         await self._cancelable(asyncio.sleep(delay), cancel_event)
@@ -555,139 +606,165 @@ class RemoteClient:
         self,
         url: str,
         output_dir: Path,
+        source: _Source,
         *,
         filename: str | None,
         overwrite: bool,
         cancel_event: asyncio.Event | None,
         progress: ProgressCallback | None,
         max_bytes: int,
-        parallel: bool,
     ) -> DownloadResult:
+        from tgdrive.transfers.remote_ranges import download_ranges
+
         response = None
-        temp_path: Path | None = None
-        temp_file: Any = None
-        final_url = url
+        partial = source.partial
         try:
-            response, final_url = await self._request_following_redirects(
-                url,
-                headers={"Accept-Encoding": "identity"},
-                cancel_event=cancel_event,
-            )
-            if response.status != 200:
-                raise RemoteHTTPError(
-                    response.status,
-                    final_url,
-                    retry_after=self._header(response.headers, "Retry-After"),
+            if partial is None:
+                response, partial = await self._open_source(
+                    url,
+                    output_dir,
+                    source,
+                    filename=filename,
+                    overwrite=overwrite,
+                    cancel_event=cancel_event,
+                    progress=progress,
+                    max_bytes=max_bytes,
                 )
-            self._require_identity_encoding(response.headers)
-            declared_size = self._declared_size(response.status, response.headers)
-            self._enforce_size(declared_size, max_bytes)
-
-            content_type = self._header(response.headers, "Content-Type")
-            chosen_name = safe_filename(
-                None
-                if filename is not None
-                else self._header(response.headers, "Content-Disposition"),
-                final_url if filename is None else filename,
-                content_type,
-            )
-            output_dir = await asyncio.to_thread(
-                self._prepare_output_dir,
-                output_dir,
-            )
-            final_path = output_dir / chosen_name
-            if final_path.exists() and not overwrite:
-                raise RemoteDestinationExists(
-                    f"destination {chosen_name!r} already exists"
-                )
-
-            downloaded = 0
-            # The journal owner admits storage before temp-file checks or body
-            # reads, including when a restarted source retains an old claim.
-            await self._report_progress(progress, downloaded, declared_size)
-            capacity_check = self._capacity_check.get()
-            if capacity_check is not None:
-                await capacity_check(4096)
-            await self._disk_io(self._check_output_capacity, output_dir, 4096)
-            temp_file = tempfile.NamedTemporaryFile(  # noqa: SIM115
-                mode="wb",
-                prefix=f".{chosen_name}.",
-                suffix=".part",
-                dir=output_dir,
-                delete=False,
-            )
-            temp_path = Path(temp_file.name)
-
-            from tgdrive.transfers.remote_ranges import download_ranges, range_validator
-
-            validator = range_validator(response.headers)
+            else:
+                await self._report_progress(progress, partial.written, partial.size)
+            output_dir = partial.path.parent
+            size = partial.size
             ticket = self._download_ticket.get()
-            while True:
-                if (
-                    parallel
+            while size is None or partial.written < size:
+                if response is None or (
+                    source.parallel
                     and self.range_policy.max_connections > 1
-                    and declared_size is not None
-                    and declared_size - downloaded >= self.range_policy.minimum_size
-                    and validator is not None
+                    and partial.version is not None
+                    and size is not None
+                    and size - partial.written >= self.range_policy.minimum_size
                     and (ticket is None or ticket.full_speed)
                 ):
                     # A waiting source can switch to parallel ranges in-place
                     # after promotion, keeping its already received prefix.
                     await download_ranges(
                         self,
-                        response,
-                        final_url,
-                        temp_file,
+                        partial,
+                        url,
                         output_dir,
-                        declared_size,
-                        validator,
                         cancel_event,
                         progress,
-                        initial_offset=downloaded,
+                        parallel=source.parallel,
+                        initial=response,
                     )
-                    downloaded = declared_size
                     break
                 chunk = await self._read_chunk(response.content, cancel_event)
                 if not chunk:
                     break
-                downloaded += len(chunk)
-                self._enforce_size(downloaded, max_bytes)
-                await self._disk_io(self._write_chunk, temp_file, chunk, output_dir)
-                await self._report_progress(progress, downloaded, declared_size)
+                self._enforce_size(partial.written + len(chunk), max_bytes)
+                await self._disk_io(
+                    self._write_chunk, partial.file, chunk, output_dir, partial.written
+                )
+                partial.append(len(chunk))
+                await self._report_progress(progress, partial.written, size)
 
-            if declared_size is not None and downloaded != declared_size:
+            if size is not None and partial.written != size:
                 error_type = (
                     RemoteIncompleteResponse
-                    if downloaded < declared_size
+                    if partial.written < size
                     else RemoteProtocolError
                 )
                 raise error_type(
-                    f"remote stream ended at {downloaded} of {declared_size} bytes"
+                    f"remote stream ended at {partial.written} of {size} bytes"
                 )
 
-            await self._disk_io(temp_file.flush)
-            await self._disk_io(os.fsync, temp_file.fileno())
-            temp_file.close()
-            temp_file = None
+            partial.file.close()
+            final_path = output_dir / partial.name
             await self._disk_io(
-                self._publish_temp, temp_path, final_path, overwrite=overwrite
+                self._publish_temp, partial.path, final_path, overwrite=overwrite
             )
-            temp_path = None
+            source.partial = None
             return DownloadResult(
                 path=final_path,
-                url=final_url,
-                filename=chosen_name,
-                size=downloaded,
-                content_type=(content_type.split(";", 1)[0] if content_type else None),
+                url=partial.url,
+                filename=partial.name,
+                size=partial.written,
+                content_type=partial.content_type,
             )
-        except BaseException:
-            if temp_file is not None:
-                temp_file.close()
-            if temp_path is not None:
-                temp_path.unlink(missing_ok=True)
-            raise
         finally:
             await self._release_response(response)
+
+    async def _open_source(
+        self,
+        url: str,
+        output_dir: Path,
+        source: _Source,
+        *,
+        filename: str | None,
+        overwrite: bool,
+        cancel_event: asyncio.Event | None,
+        progress: ProgressCallback | None,
+        max_bytes: int,
+    ) -> tuple[Any, PartialFile]:
+        """Start a full response and its empty staged file."""
+        from tgdrive.transfers.remote_partial import PartialFile, SourceVersion
+
+        response, final_url = await self._request_following_redirects(
+            url,
+            headers={"Accept-Encoding": "identity"},
+            cancel_event=cancel_event,
+        )
+        opened = False
+        try:
+            headers = response.headers
+            if response.status != 200:
+                raise RemoteHTTPError(
+                    response.status,
+                    final_url,
+                    retry_after=self._header(headers, "Retry-After"),
+                )
+            self._require_identity_encoding(headers)
+            size = self._declared_size(response.status, headers)
+            self._enforce_size(size, max_bytes)
+            content_type = self._header(headers, "Content-Type")
+            name = safe_filename(
+                None
+                if filename is not None
+                else self._header(headers, "Content-Disposition"),
+                final_url if filename is None else filename,
+                content_type,
+            )
+            output_dir = await self._disk_io(self._prepare_output_dir, output_dir)
+            if (output_dir / name).exists() and not overwrite:
+                raise RemoteDestinationExists(f"destination {name!r} already exists")
+
+            # The journal owner admits storage before temp-file checks or body
+            # reads, including when a restarted source retains an old claim.
+            await self._report_progress(progress, 0, size)
+            capacity_check = self._capacity_check.get()
+            if capacity_check is not None:
+                await capacity_check(4096)
+            await self._disk_io(self._check_output_capacity, output_dir, 4096)
+            file = tempfile.NamedTemporaryFile(  # noqa: SIM115
+                mode="wb",
+                prefix=f".{name}.",
+                suffix=".part",
+                dir=output_dir,
+                delete=False,
+            )
+            partial = source.partial = PartialFile(
+                path=Path(file.name),
+                file=file,
+                name=name,
+                url=final_url,
+                size=size,
+                version=SourceVersion.from_headers(headers) if source.ranges else None,
+                content_type=content_type.split(";", 1)[0] if content_type else None,
+            )
+            opened = True
+            return response, partial
+        finally:
+            if not opened:
+                await self._release_response(response)
 
     async def _request_following_redirects(
         self,
@@ -822,19 +899,16 @@ class RemoteClient:
             ) from error
 
     def _write_chunk(
-        self, output: Any, chunk: bytes, directory: Path, offset: int | None = None
+        self, output: Any, chunk: bytes, directory: Path, offset: int
     ) -> None:
         self._check_output_capacity(directory, len(chunk))
-        if offset is None:
-            output.write(chunk)
-        else:
-            remaining = memoryview(chunk)
-            while remaining:
-                written = os.pwrite(output.fileno(), remaining, offset)
-                if written <= 0:
-                    raise OSError("remote staging write made no progress")
-                remaining = remaining[written:]
-                offset += written
+        remaining = memoryview(chunk)
+        while remaining:
+            written = os.pwrite(output.fileno(), remaining, offset)
+            if written <= 0:
+                raise OSError("remote staging write made no progress")
+            remaining = remaining[written:]
+            offset += written
 
     async def _disk_io(
         self, operation: Callable[..., Any], *args: Any, **kwargs: Any
@@ -961,14 +1035,9 @@ class RemoteClient:
 
     @staticmethod
     def _header(headers: Mapping[str, str], name: str) -> str | None:
-        direct = headers.get(name)
-        if direct is not None:
-            return str(direct)
-        lowered = name.lower()
-        for key, value in headers.items():
-            if str(key).lower() == lowered:
-                return str(value)
-        return None
+        from tgdrive.transfers.remote_partial import header
+
+        return header(headers, name)
 
     @staticmethod
     async def _release_response(response: Any | None) -> None:
@@ -1004,8 +1073,3 @@ class RemoteClient:
                 ) from error
             else:
                 temp_path.unlink()
-        descriptor = os.open(final_path.parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
