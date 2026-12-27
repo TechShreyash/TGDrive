@@ -929,6 +929,8 @@ export default function PdfPreview({
         const destination = layout.pages[page - 1];
         if (!destination || !scroll.current) return;
         choosePosition();
+        // A new layout on its way must keep this page, not the one before it.
+        if (anchor.current) anchor.current = { index: page - 1, fraction: 0 };
         scroll.current.scrollTo({ top: destination.top });
         syncView();
     }
