@@ -10,7 +10,14 @@ from functools import wraps
 from types import SimpleNamespace
 from typing import cast
 
-from pymongo import DeleteOne, ReplaceOne, UpdateOne
+from pymongo import (
+    DeleteMany,
+    DeleteOne,
+    InsertOne,
+    ReplaceOne,
+    UpdateMany,
+    UpdateOne,
+)
 from pymongo.errors import DuplicateKeyError
 
 from tgdrive.storage.mongo import MongoBackend
@@ -309,6 +316,15 @@ class Collection:
                     if _matches(candidate, match["$match"])
                 ]
                 rows = [dict(row, **{spec["as"]: joined}) for row in rows]
+            elif "$sort" in stage:
+                rows = Cursor(rows).sort(list(stage["$sort"].items())).rows
+            elif "$skip" in stage:
+                rows = rows[stage["$skip"] :]
+            elif "$limit" in stage:
+                rows = rows[: stage["$limit"]]
+            elif "$unionWith" in stage:
+                spec = stage["$unionWith"]
+                rows += self.database[spec["coll"]].aggregate(spec["pipeline"])
             elif "$group" in stage:
                 spec = stage["$group"]
                 key = spec["_id"].removeprefix("$")
@@ -332,6 +348,12 @@ class Collection:
         name = kwargs.get("name") or "_".join(f"{k}_{d}" for k, d in keys)
         self.__dict__.setdefault("indexes", {"_id_": {}})[name] = kwargs
         return name
+
+    def create_indexes(self, indexes, **_kwargs):
+        return [
+            self.create_index(list(options.pop("key").items()), **options)
+            for options in (dict(index.document) for index in indexes)
+        ]
 
     @_locked
     def index_information(self):
@@ -431,6 +453,12 @@ class Collection:
                 self.delete_one(request._filter)
             elif isinstance(request, UpdateOne):
                 self.update_one(request._filter, request._doc)
+            elif isinstance(request, UpdateMany):
+                self.update_many(request._filter, request._doc)
+            elif isinstance(request, DeleteMany):
+                self.delete_many(request._filter)
+            elif isinstance(request, InsertOne):
+                self.insert_one(request._doc)
             else:
                 raise AssertionError("Unsupported synthetic database operation")
 
@@ -459,6 +487,7 @@ class FakeMongoBackend:
         self.client = SimpleNamespace(
             start_session=lambda **_kwargs: nullcontext(object())
         )
+        self.single_commands = False
         self._settings_lock = threading.RLock()
         self.deletion_lock = threading.Lock()
         self._settings_cached = False
@@ -529,6 +558,13 @@ def new_store(path=None, backend=None):
     if path is not None:
         _STORE_BACKENDS[str(path)] = backend
     return store
+
+
+def commit_unseen_change(store):
+    """Commit a change like any catalog write, for tests that patch its rows."""
+    with store._transaction(write=True):
+        store._catalog_session._pending.note("nodes", None, listed=True)
+        store._catalog_session.bump()
 
 
 def reopen_store(path):

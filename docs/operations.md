@@ -90,7 +90,8 @@ Start the **same deployment**, then check **Transfers**, **Connections** and **B
 | URL import | An unfinished import appears as **Failed** in Transfers after a restart. Start a new URL import if the file is missing from My Files. |
 | Torrent import | An unfinished import appears as **Failed** in Transfers after a restart, including imports waiting for file selection. Start a new torrent import for the files you still need. Files already saved remain in My Files. |
 | Telegram outage | Restore connectivity and observe the displayed retry/cooldown time; restarting does not bypass it. |
-| Database/ownership failure | Restore MongoDB access and stop competing instances before restarting. |
+| Database outage | Writes pause and resume by themselves once MongoDB answers again. |
+| Another instance took over the database | Stop the competing instance, then restart this one. |
 | Backup/channel copy | Check its status. Only the last confirmed restore point is protected. |
 | Full disk | Free unrelated space or disposable cache; keep staged uploads and journals. |
 
@@ -111,10 +112,13 @@ recovery screen.
 
 </details>
 
-If a running instance has lost database ownership, restoring network access
-does not reclaim its lease or resume writes. Stop competing instances, restore
-MongoDB access and restart the same deployment once. Telegram transport repair
-does not remove this ownership fence.
+A running instance renews its ownership every 15 seconds. After an outage or a
+paused server of any length, it continues by itself as long as no other instance
+took over in the meantime. Until then it refuses changes.
+
+If another instance did take over, writes stay stopped here. Restoring network
+access or repairing Telegram does not change that. Stop the competing instance and
+restart the same deployment once.
 
 ## If someone changed the Telegram channel
 
