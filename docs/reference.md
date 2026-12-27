@@ -561,7 +561,7 @@ not scan for malware. See
 | Telegram metadata | Random `<hex>.bin` name, `application/octet-stream`, no caption and no Telegram thumbnail. Preview images are separate encrypted documents, cached locally by TGDrive. |
 | Bot imports, encryption on (default) | The server downloads the forwarded file to `CACHE_DIR/bot-imports`, then uploads it encrypted through the normal upload queue. Slower; uses server bandwidth and disk. With two or more healthy accounts, a file of 20 MiB or more can first get a [temporary plaintext copy](guides/import.md#pooled-bot-imports-and-temporary-copies) in the storage channel, unless **Keep unencrypted copies out of the storage channel** is on. |
 | Bot imports, encryption off | Telegram copies the message without server download/re-upload; that file remains plaintext. Set in **Settings → Bot imports**. |
-| Unencrypted parts | Legacy files uploaded by 2.2 and bot-mode copies made with encryption off have no nonce and are read as plain bytes. Upgrading does not re-encrypt them. |
+| Unencrypted parts | Legacy files uploaded by 2.2 and Bot Imports copied with encryption off have no nonce and are read as plain bytes. Upgrading does not re-encrypt them. |
 | Key check | MongoDB `settings._id = "encryption"` holds an HMAC fingerprint, never the key. New drives and the schema-4 upgrader write it; a different key or a missing record after upgrade stops startup. |
 | Integrity | Complete-part reads verify a stored plaintext SHA-256 when available; partial reads check document identity/size but have no authenticated block tag. AES-CTR does not authenticate ranges. |
 

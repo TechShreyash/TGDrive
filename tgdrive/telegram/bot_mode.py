@@ -180,7 +180,7 @@ class BotMode:
         self._menu_task = asyncio.create_task(
             self._publish_commands(), name="bot-command-menu"
         )
-        logger.info("Telegram bot mode started")
+        logger.info("Main Bot started")
 
     @property
     def started(self) -> bool:
@@ -242,7 +242,7 @@ class BotMode:
         if self._started or getattr(self.client, "is_connected", False):
             await self.client.stop()
         self._started = False
-        logger.info("Telegram bot mode stopped")
+        logger.info("Main Bot stopped")
 
     def close(self) -> None:
         """Folder preferences have no open local handles."""
@@ -848,10 +848,10 @@ class BotMode:
                         record.context["bot_copy_deleted"] = True
                         await self.transfers.registry.persist(record)
                 except Exception:
-                    logger.exception("Failed to roll back copied bot-mode media")
+                    logger.exception("Failed to roll back a copied bot import")
             if isinstance(error, TransferCancelled):
                 raise
-            logger.exception("Bot-mode upload failed")
+            logger.exception("Bot import failed")
             if rolled_back and isinstance(error, _TELEGRAM_TIMEOUTS):
                 await self._fail_timed_out_import(record)
                 raise _TelegramTimeout(_TELEGRAM_TIMEOUT_MESSAGE) from error
@@ -908,7 +908,7 @@ class BotMode:
         )
         token = self.settings.main_bot_token_value
         if token is None:
-            raise RuntimeError("Bot mode is not configured")
+            raise RuntimeError("The Main Bot is not configured")
         bot_id = token.split(":", 1)[0]
         incoming_id = message.id if message_id is None else message_id
         return hashlib.sha256(

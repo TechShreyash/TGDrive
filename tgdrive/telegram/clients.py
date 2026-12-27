@@ -1776,7 +1776,7 @@ def build_client_pool(settings: Settings) -> ClientPool:
 
 
 def build_bot_mode_client(settings: Settings) -> Client | None:
-    """Create the separate update-receiving bot only when bot mode is configured."""
+    """Create the client that receives messages when a Main Bot is configured."""
     token = settings.main_bot_token_value
     if not token or not settings.managed_main_bot_enabled:
         return None

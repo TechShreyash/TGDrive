@@ -39,7 +39,7 @@ action. Remaining live validation:
   restore point verifies.
 - [ ] Backup pin denial, permission repair and restart; confirm that the intended
   restore point is discoverable with MongoDB gone and explicit owner credentials.
-- [ ] Live encryption: streaming/seeking encrypted parts, bot-mode encrypted import, and the encryption toggle.
+- [ ] Live encryption: streaming/seeking encrypted parts, encrypted Bot Import, and the encryption toggle.
 - [ ] Coolify DNS/TLS, trusted forwarding and isolation of the direct app port.
 - [ ] Prolonged multi-account outages and interrupted Telegram sends.
 - [ ] Actual Premium speed, broader devices/codecs, ARM and hosting platforms.

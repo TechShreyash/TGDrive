@@ -18,6 +18,7 @@ See the [owner approval rules](../AGENTS.md#owner-approval-rules).
 - [Fresh-install smoke checks](#fresh-install-smoke-checks)
 - [Owner-run device checklist](#owner-run-device-checklist)
 - [Owner-run transfers and staging checklist](#owner-run-transfers-and-staging-checklist)
+- [Owner-run bot import checklist](#owner-run-bot-import-checklist)
 - [Upgrade notes](#upgrade-notes)
 
 ## Choose the deployment
@@ -224,8 +225,8 @@ bot, private channel and drive, and record the results with the release:
 - [ ] **Many files at once:** forward 50 or more files in one go. The chat shows one progress message that stays at the bottom, then one summary, and every file appears in the drive once.
 - [ ] **Encrypted imports during playback:** import several files with encryption on while a video plays. Playback stays smooth, and the SHA-256 checksum of each downloaded file matches its original.
 - [ ] **Temporary copies:** with two or more accounts, confirm that each temporary copy leaves the storage channel after its import. Turn on **Keep unencrypted copies out of the storage channel**, import again, and confirm that no unencrypted copy appears.
-- [ ] **Restart during imports:** restart the server mid-import. The summary lists the files to send again, saved files stay, and sending one again saves it once.
-- [ ] **Live changes:** change the Main Bot token, turn the bot off with imports pending and back on, and add and remove an allowed user. Each applies without a restart, and turning the bot off shows the number of imports it cancels.
+- [ ] **Restart during imports:** restart the server mid-import. The summary lists the files to send again, saved files stay, and sending one again saves it once. A file sent while the server was stopped is imported after the start.
+- [ ] **Live changes:** change the Main Bot token, turn the bot off with imports pending and back on, and add and remove an allowed user. Each applies without a restart, and turning the bot off shows the number of imports it cancels. A file sent while the bot was off is not imported.
 - [ ] **Accounts and cooldowns:** with a Premium account connected, confirm that imports use it, and that an account Telegram has paused is skipped until its wait ends.
 - [ ] **Long outage:** disconnect several accounts from Telegram for at least 30 minutes. Connections shows them reconnecting, and imports continue afterwards without a restart.
 
@@ -247,7 +248,7 @@ rendering on tile requests.
   **Everything (force)** to replace all assets, and click **Start
   regeneration**. You can **Pause**, **Resume**, or **Cancel rebuild** at any
   time.
-- **Bot-mode retention:** bots cannot delete replaced Telegram documents, so
+- **Replaced documents stay:** bots cannot delete replaced Telegram documents, so
   forced regeneration only updates which document the catalog points to.
 - **Encrypted uploads:** encrypted uploads no longer fall back to Telegram's
   built-in message thumbnail.
@@ -268,5 +269,9 @@ rendering on tile requests.
   are importing, then one summary, instead of replying to each file. Use
   **Cancel remaining** and **Retry failed** there, or reply to a file with
   **/cancel**.
+- **Files sent while TGDrive was off are imported** once the bot is back. Files
+  sent while you had turned the Main Bot off are not.
+- **Fewer temporary copies.** Encrypted imports post one in the storage channel
+  only for files of 20 MiB or more, and you can turn them off.
 - **Restored drives start with the bot off.** Turn it on in **Connections** when
   that drive should receive files.

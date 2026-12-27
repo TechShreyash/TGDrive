@@ -757,7 +757,7 @@ class Runtime:
             try:
                 await self.bot_mode.stop()
             except Exception as exc:
-                logger.exception("Failed to stop bot mode")
+                logger.exception("Failed to stop the Main Bot")
                 failures.append(exc)
         if getattr(self, "replica", None) is not None:
             try:

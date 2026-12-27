@@ -242,7 +242,8 @@ A new token for the same bot keeps the instance and its pending imports. Before 
 different bot replaces it, or it is turned off, `BotMode.retire()` stops intake,
 cancels its imports and removes its temporary copies while it is still connected.
 The change is saved first, so a failed save cancels nothing. Retries reuse the bot instance and registered handlers.
-A failed attempt waits 30 seconds, or longer when Telegram asks for it.
+A failed attempt waits 30 seconds, or longer when Telegram asks for it; the
+bot's first one waits a second.
 Automatic initialization runs only under the ownership lock and refuses saved
 drive records or recovery state. The catalog, channel binding and initial
 connection settings commit in one transaction. The first catalog open checks the
@@ -649,7 +650,7 @@ See [deviceUploadConcurrency.ts](../website/src/features/transfers/deviceUploadC
 | Cancel after adding to the catalog was tried | Keep the Telegram messages. A restore point may list them. |
 | Database persistence fails | Retain staged bytes and remote identities, then try again |
 | URL retrieval interrupted | Continues with the missing bytes while the source proves the same file version, otherwise from byte zero; live byte progress is advisory, while reservations and lifecycle changes are journaled |
-| Bot-mode ingestion | Journaled source metadata, adaptive stage admission and independently tracked copy cleanup |
+| Bot import | Journaled source metadata, adaptive stage admission and independently tracked copy cleanup |
 
 Bot intake persists source account/chat/message identity, destination ID,
 encryption mode and the temporary-copy choice before acknowledging the queue.

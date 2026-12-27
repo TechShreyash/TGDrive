@@ -707,6 +707,7 @@ class FixtureBotMode:
             is_connected=True,
             display_name="Fixture Inbox Bot",
             username="fixture_inbox_bot",
+            skip_missed_messages=self._skip_missed,
         )
         self.started = False
         self.access_problem = None
@@ -726,6 +727,9 @@ class FixtureBotMode:
 
     async def renew_token(self, _token: str) -> None:
         self.client.connection_error = None
+
+    async def _skip_missed(self) -> None:
+        pass
 
 
 class FixtureReplica:
