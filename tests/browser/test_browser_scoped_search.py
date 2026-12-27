@@ -512,6 +512,13 @@ def test_visitor_searches_the_whole_shared_folder(
         assert page.url == folder_url
         assert len(opens) == 1
 
+        # Embeds show the same folder without a search.
+        embed = visitor.new_page()
+        embed.goto(link.replace("/?", "/embed?", 1))
+        expect(embed.get_by_text("Holiday", exact=True)).to_be_visible()
+        expect(embed.get_by_role("searchbox")).to_have_count(0)
+        embed.close()
+
         # Searching a revoked link says the same as opening it.
         assert owner.request.delete(
             server.url + "/api/v1/shares",
