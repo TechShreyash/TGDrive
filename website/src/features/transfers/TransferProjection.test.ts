@@ -377,6 +377,24 @@ describe("TransferProjection", () => {
         ).toBe(false);
     });
 
+    it("names no running stage when only failures are left", () => {
+        const items = ["error", "completed"].map((state) =>
+            transfer({
+                key: state,
+                state: state as Transfer["state"],
+                jobId: "job-" + state,
+                batchId: "folder",
+                folderUpload,
+                relativePath: "Pictures/" + state,
+            }),
+        );
+        const [batch] = summarizeBatches(items, 10000);
+        if (!batch) throw new Error("Expected batch");
+        expect(projectBatchStatus(batch, false)).toBe(
+            "1 of 2 uploaded · 1 failed",
+        );
+    });
+
     it("keeps cleanup-pending rows out of Received so folder filter counts sum to total", () => {
         const items = [
             transfer({
@@ -439,7 +457,10 @@ describe("TransferProjection", () => {
         ].map((item) => ({ ...item, initiatedHere: true }));
         const batch = summarizeBatches(items, 10000)[0];
         if (!batch) throw new Error("Expected batch");
-        expect(projectBatchStatus(batch, true)).toContain("1 failed");
+        // The failed file was sent, but it counts once, as failed.
+        expect(projectBatchStatus(batch, true)).toBe(
+            "Uploading from device · 0 of 2 received · 1 failed",
+        );
     });
 
     it("orders running and queued panel groups oldest-first and finished newest-first", () => {

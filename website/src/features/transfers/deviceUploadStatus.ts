@@ -41,9 +41,12 @@ export function deviceUploadProgress(items: Transfer[]) {
                 : 0)
         );
     }, 0);
+    const handedOff = files.filter((item) => !needsDeviceUpload(item));
     return {
         count: files.length,
-        received: files.length - pending.length,
+        handedOff: handedOff.length,
+        /** Failed files are counted once, as failed. */
+        received: handedOff.filter((item) => item.state !== "error").length,
         pending: pending.length > 0,
         current,
         total,

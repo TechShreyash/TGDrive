@@ -61,11 +61,6 @@ function priority(item: Transfer): number {
     if (!finished(item)) return transferStatus(item) === "queued" ? 3 : 2;
     return item.state === "completed" ? 4 : 5;
 }
-function timestamps(items: Transfer[]): number[] {
-    return items
-        .flatMap((item) => [item.batchCreatedAt, item.createdAt])
-        .filter(positive);
-}
 function elapsed(items: Transfer[], now: number): number | undefined {
     const starts = items.map((item) => item.startedAt).filter(positive);
     if (!starts.length) return;
@@ -277,9 +272,15 @@ function summarize(
     };
 }
 
+/** The time of the selection. A job's own time comes from the server's clock,
+ * so it counts only for rows without one and never moves a known row. */
 function batchCreatedAt(batch: TransferBatch): number {
-    const starts = timestamps(batch.items);
-    return starts.length ? Math.min(...starts) : 0;
+    let first = 0;
+    for (const item of batch.items) {
+        const time = item.batchCreatedAt || item.createdAt;
+        if (positive(time) && (!first || time < first)) first = time;
+    }
+    return first;
 }
 
 /** Active batches come first, oldest first. Finished ones follow, newest first. */
@@ -330,7 +331,7 @@ export function batchCategory(
 ): "running" | "queued" | "error" | "completed" | "cancelled" {
     if (batch.active > 0) return "running";
     if (batch.queued > 0)
-        return batch.completed > 0 || batch.device.received > 0
+        return batch.completed > 0 || batch.device.handedOff > 0
             ? "running"
             : "queued";
     if (batch.failed + batch.awaiting > 0) return "error";

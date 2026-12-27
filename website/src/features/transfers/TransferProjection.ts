@@ -648,13 +648,12 @@ export function projectTransferRow(
 
 export function projectBatchStatus(batch: TransferBatch, deviceStage: boolean) {
     if (batch.items.every(uploadRestartFailed)) return batch.failed + " failed";
-    const counts = [
-        deviceStage
-            ? batch.device.pending
-                ? "Uploading from device"
-                : "Received"
-            : "Uploading to Telegram",
-    ];
+    const working = batch.device.pending || batch.active + batch.queued > 0;
+    const counts = deviceStage
+        ? [batch.device.pending ? "Uploading from device" : "Received"]
+        : working
+          ? ["Uploading to Telegram"]
+          : [];
     if (batch.count > 1 && (!deviceStage || batch.device.pending))
         counts.push(
             deviceStage
