@@ -23,6 +23,7 @@ from tgdrive.media.media_scheduler import (
     current_fair_group,
     effective_priority,
     fair_group_ranks,
+    media_fair_scope,
     media_priority,
     read_alternative,
 )
@@ -44,6 +45,8 @@ if TYPE_CHECKING:
 
 BLOCK = MEDIA_BLOCK_BYTES
 HEAD_WAIT_SECONDS = 30
+# A viewer who reads nothing for this long may lose its place to a waiting one.
+STALLED_SECONDS = 60
 
 
 class _AdaptiveReadAhead:
@@ -147,6 +150,23 @@ class _ScratchBudget:
         self.peak = max(self.peak, self.used)
         return True
 
+    def _end_stalled(self) -> float | None:
+        """End the longest-stalled response, or say how soon one may be ended."""
+        stalled = min(
+            (stream for stream in self._streams if stream.stalled_since is not None),
+            key=lambda stream: cast(float, stream.stalled_since),
+            default=None,
+        )
+        if stalled is None or stalled.stalled_since is None:
+            return None
+        remaining = (
+            stalled.stalled_since + STALLED_SECONDS - asyncio.get_running_loop().time()
+        )
+        if remaining > 0:
+            return remaining
+        stalled.end()
+        return None
+
     async def acquire(self, *, foreground: bool = True, playback: bool = False) -> None:
         ticket = object()
         self._heads.append(ticket)
@@ -159,6 +179,7 @@ class _ScratchBudget:
         try:
             while True:
                 self.changed.clear()
+                recheck_after = None
                 ranks = fair_group_ranks(
                     (self._head_groups[item][0] for item in self._heads),
                     self._last_group,
@@ -182,13 +203,21 @@ class _ScratchBudget:
                         for stream in streams:
                             if stream.reclaim_one():
                                 break
+                        else:
+                            # Only stopped viewers are left. One of them may go
+                            # once it has read nothing for a while: players and
+                            # browsers resume from the missing byte.
+                            if foreground:
+                                recheck_after = self._end_stalled()
                     if self.used < self.limit:
                         self._turns.admitted(self._head_groups[ticket][1])
                         self._last_group = self._head_groups[ticket][0]
                         self.used += 1
                         self.peak = max(self.peak, self.used)
                         return
-                await self.changed.wait()
+                with suppress(TimeoutError):
+                    async with asyncio.timeout(recheck_after):
+                        await self.changed.wait()
         finally:
             self._heads.remove(ticket)
             del self._head_groups[ticket]
@@ -222,7 +251,24 @@ class _StreamFrames:
         self.retiring: set[_StreamFrame] = set()
         self.wanted = 1
         self.origin_limited_by_scratch = False
+        self.consumer = media_fair_scope.get()
+        self._yielded_at: float | None = None
         scratch._streams.add(self)
+
+    def yielded(self, waiting: bool) -> None:
+        self._yielded_at = asyncio.get_running_loop().time() if waiting else None
+
+    @property
+    def stalled_since(self) -> float | None:
+        """When an HTTP viewer last took a block, if one is still being sent."""
+        if self.consumer is None or self.consumer.end_response is None:
+            return None
+        return self._yielded_at
+
+    def end(self) -> None:
+        self._yielded_at = None
+        if self.consumer is not None and self.consumer.end_response is not None:
+            self.consumer.end_response()
 
     @property
     def speculative_count(self) -> int:
@@ -649,7 +695,9 @@ async def stream_pooled_media(
                 controller.idle_seconds, idle, index
             )
             yielded_at = controller.clock()
+            frames.yielded(True)
             yield chunk
+            frames.yielded(False)
             idle_timer.cancel()
             idle_timer = None
             controller.consumed(

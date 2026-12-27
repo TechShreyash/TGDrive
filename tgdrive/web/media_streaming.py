@@ -27,6 +27,7 @@ from tgdrive.media.media_scheduler import (
     MediaPriority,
     MediaTransfer,
     effective_priority,
+    media_fair_scope,
     media_priority,
 )
 from tgdrive.media.port import (
@@ -103,10 +104,20 @@ class _LeasedStreamingResponse(StreamingResponse):
         self._request_status = request_status
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        viewer = media_fair_scope.get()
         try:
             if self._authorize is not None:
                 await self._authorize()
-            await super().__call__(scope, receive, send)
+            async with asyncio.timeout(None) as sending:
+                if viewer is not None:
+                    viewer.end_response = lambda: sending.reschedule(0)
+                try:
+                    await super().__call__(scope, receive, send)
+                finally:
+                    if viewer is not None:
+                        viewer.end_response = None
+                    if sending.expired():
+                        logger.info("Ended a stopped file response to free memory")
         except BaseException as error:
             _record_request_error(self._request_status, error)
             raise

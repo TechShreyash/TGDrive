@@ -168,6 +168,10 @@ do not add them as separate process memory.
   other readers' speculative blocks, including from suspended consumers, while
   awaited/yielded heads remain protected. Cancelled I/O holds its reservation
   until cleanup finishes.
+- A viewer who stops reading, for example with a paused video, keeps one block.
+  If all stream memory is held this way and another viewer is waiting, TGDrive
+  ends the response that has read nothing for the longest time, at least 60
+  seconds. The player and browsers then ask for the remaining bytes.
 - Transport, ASGI, TLS, kernel and decoder buffers remain outside these payload
   budgets. The pooled reader bypasses the old per-client payload cache to avoid
   duplicating retained-byte budgets.
