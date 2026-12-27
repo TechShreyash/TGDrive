@@ -55,6 +55,37 @@ function patchPresentationClock(source: string) {
     );
 }
 
+/**
+ * Leaves Shaka Player and dash.js out of the download. They play live and
+ * segmented streams; TGDrive only opens stored files, which the player reads
+ * itself. A stream would end in the player's normal error.
+ */
+function dropStreamLibraries(source: string) {
+    const blocks = [
+        ["!function(A2) {\n  !function() {\n    var I2 =", "\n}(WI);\n", ""],
+        [
+            "var se = { 7267: function(A2, I2) {",
+            "\nhe.MediaPlayerFactory, he.MetricsReporting, he.Protection, he.default, he.supportsMediaSource;\n",
+            "var le;\n",
+        ],
+    ] as const;
+    let reduced = source;
+    for (const [first, last, rest] of blocks) {
+        const start = reduced.indexOf(first);
+        const end = reduced.indexOf(last, start);
+        if (
+            start < 0 ||
+            end < 0 ||
+            reduced.split(first).length !== 2 ||
+            reduced.split(last).length !== 2
+        )
+            throw new Error("The reviewed Movi stream library anchor changed.");
+        reduced =
+            reduced.slice(0, start) + rest + reduced.slice(end + last.length);
+    }
+    return reduced;
+}
+
 /** Apply the reviewed recipe in memory; the locked npm package stays untouched. */
 export function moviPlayerBuild() {
     const entry = normalizePath(
@@ -113,7 +144,9 @@ export function moviPlayerBuild() {
                 throw new Error(
                     "The installed Movi slim source differs from the reviewed package. Run npm ci; review any viewer upgrade before building.",
                 );
-            const patched = patchMoviSeeking(patchDurationRescan(code));
+            const patched = dropStreamLibraries(
+                patchMoviSeeking(patchDurationRescan(code)),
+            );
             // A sparse picture can be decoded ahead of the playback clock.
             const audioSchedule =
                 "this.audioRenderer.getMaxScheduledMediaTime() < I3 - 0.1";

@@ -654,9 +654,15 @@ wait without byte/playback progress; a separate playback deadline still permits
 retry when arriving bytes do not make the decoder usable. Source and seek
 changes reset that wait tracking.
 
-The player's script, its engine and the stored poster load at the same time.
-Playback never waits for the poster. A poster that arrives late still appears
-if the video has not been started or moved yet.
+The player's script, its engine, the stored poster and the first 1 MiB of the
+video load at the same time. That first range also tells the player the file size,
+so a normal start needs no separate `HEAD` request. If the early request fails, or
+brings no answer within 5 seconds, the player asks on its own as before. Playback
+never waits for the poster. A poster that arrives late still appears if the video
+has not been started or moved yet.
+
+The build leaves Shaka Player and dash.js out of the player. They play segmented
+live streams, which TGDrive does not have. This halves the player's script.
 
 The animated waiting status shows measured bytes received and current delivery
 speed when available. Bytes include repeated reads/seeks, not a whole-file
