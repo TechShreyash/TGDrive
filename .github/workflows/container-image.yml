@@ -87,12 +87,16 @@ jobs:
               env:
                   GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
               run: printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+            - name: Choose this week's Debian packages
+              id: packages
+              run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
             - name: Build and push untagged image
               id: build
               if: needs.existing.outputs.digest == ''
               uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
               with:
                   context: .
+                  build-args: APT_REFRESH=${{ steps.packages.outputs.week }}
                   platforms: linux/${{ matrix.arch }}
                   provenance: mode=max
                   sbom: true

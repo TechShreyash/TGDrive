@@ -422,6 +422,28 @@ def test_hosted_and_local_compose_resolve_without_real_credentials(tmp_path):
     assert rendered["TELEGRAM_ADMIN_IDS"] == ""
 
 
+def test_container_health_check_does_not_depend_on_other_services():
+    """A proxy hides an unhealthy container, including its repair pages."""
+    root = Path(__file__).resolve().parents[2]
+    _, check = (root / "Dockerfile").read_text().split("\nHEALTHCHECK ", 1)
+    assert "http://127.0.0.1:8000/health/live" in check
+    smoke = (root / "scripts/smoke-container.sh").read_text()
+    assert "Healthcheck.Test" in smoke and "grep -q /health/live" in smoke
+
+
+def test_older_compose_entry_point_has_the_same_settings():
+    root = Path(__file__).resolve().parents[2]
+    current, older = (
+        [
+            line
+            for line in (root / name).read_text().splitlines()
+            if not line.lstrip().startswith("#")
+        ]
+        for name in ("compose.yaml", "compose.prebuilt.yaml")
+    )
+    assert current == older
+
+
 def test_environment_template_contains_only_required_bootstrap_values():
     root = Path(__file__).resolve().parents[2]
     keys = {

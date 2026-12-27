@@ -116,9 +116,9 @@ additional response fields. See [Architecture](architecture.md) and
 | `GET /api/v1/session` | Public | `{"authenticated": bool}` plus demo permission fields | `no-store` |
 | `GET /api/v1/status` | Owner | Connections, capacity, catalog revision, latest backup, client health, `telegram_issues` | Does not query Telegram backup history |
 | `POST /api/v1/backup` | Owner | Requests an immediate backup or retries pending publication | `409` during recovery or while independent protection is paused; `503` if it can't be confirmed |
-| `GET /health/live` | Public | `200` when HTTP answers | |
-| `GET /health/ready` | Public | `200` when drive admission and Telegram are ready | `503` when unavailable or recovery is required |
-| `GET /healthz` | Public | Same readiness checks, with `200` during recovery so the proxy can serve the owner UI | Used by Docker |
+| `GET /health/live` | Public | `200` when HTTP answers | Used by the Docker health check, so an outage of Telegram or MongoDB does not hide the app |
+| `GET /health/ready` | Public | `200` when drive admission and Telegram are ready | `503` when unavailable or recovery is required. Use this route for monitoring |
+| `GET /healthz` | Public | Same readiness checks, with `200` during recovery so the proxy can serve the owner UI | For existing monitors; new ones should use `/health/ready` |
 | `GET /`, `GET /stream`, `GET /embed` | Public | App, standalone player and embed shells | Data requests still check access |
 | `GET /assets/…`, `/static/…`, `/third-party/…` | Public | Frontend and player assets | |
 

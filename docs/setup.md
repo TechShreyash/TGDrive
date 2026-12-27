@@ -219,7 +219,10 @@ docker compose -f compose.yaml -f compose.override.yaml -f compose.source.yaml p
 ~~~
 
 The first build downloads Docker layers and locked dependencies. Wait for
-`app` to be running and healthy. The local override binds to `127.0.0.1:8000`
+`app` to be running and healthy. Healthy means that the website answers. It stays
+healthy when Telegram or MongoDB has a problem later, so that you can still open the app
+and repair it. For monitoring, use [`/health/ready`](api.md#session-configuration-health-and-assets).
+The local override binds to `127.0.0.1:8000`
 by default. Docker must stay on to serve the drive. If startup stops,
 [check the logs and prerequisites](#if-setup-stops).
 
