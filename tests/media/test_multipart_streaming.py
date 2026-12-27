@@ -11,8 +11,9 @@ from starlette.requests import ClientDisconnect
 from starlette.responses import StreamingResponse
 
 from tests.media.test_streaming import make_request, response_body
+from tests.media.test_telegram_cache import message as native_message
 from tests.support.media_fixtures import build_parts
-from tgdrive.telegram.client_pool import ClientPool, NoClientAvailable
+from tgdrive.telegram.client_pool import ClientPool
 from tgdrive.web.media_streaming import (
     TelegramFileNotFound,
     TelegramVariantNotFound,
@@ -54,9 +55,15 @@ class MultipartClient:
             raise self.fetch_error
         if message_ids not in self.contents:
             return None
+        # Like Telethon: the native message identifies an immutable document.
         return SimpleNamespace(
             id=message_ids,
             empty=False,
+            native=native_message(
+                self.document_ids[message_ids],
+                self.sizes[message_ids],
+                message_id=message_ids,
+            ),
             document=SimpleNamespace(
                 id=self.document_ids[message_ids],
                 file_size=self.sizes[message_ids],
@@ -165,7 +172,8 @@ async def test_range_skips_missing_unrelated_part_and_head_never_streams():
         assert response.status_code == 206
         assert response.headers["content-range"] == "bytes 7-9/10"
         assert response.body == b"" and response.headers["content-length"] == "3"
-        assert client.fetches == [103] and client.reads == []
+        # The catalog answers HEAD; Telegram is asked only for a missing block.
+        assert client.fetches == [] and client.reads == []
         assert (await pool.health()).active_leases == 0
     finally:
         await pool.stop()
@@ -291,7 +299,8 @@ async def test_partial_range_rejects_a_short_block_even_when_slice_fits():
     try:
         with pytest.raises(OSError, match="declared block length"):
             await response_body(await stream(pool, contents, "bytes=5-6"))
-        assert client.closed == [102]
+        # Each bounded retry closes its own transport.
+        assert client.closed == [102] * 3
         assert (await pool.health()).active_leases == 0
     finally:
         await pool.stop()
@@ -322,7 +331,7 @@ async def test_asgi_send_failure_closes_unstarted_or_started_body_and_releases(
             )
         assert (await pool.health()).active_leases == 0
         if not at_header:
-            assert client.closed == [101]
+            assert set(client.closed) == {101}
         assert 102 not in client.fetches
     finally:
         await pool.stop()
@@ -375,14 +384,15 @@ async def test_premium_fallback_and_unavailable_bot_preserve_original_failure():
     try:
         response = await stream(pool, contents)
         assert await response_body(response) == b"abcdef"
-        assert len(bot.fetches) == 2 and len(premium.fetches) == 2
+        # The optional account rests after its failure; the bot serves both parts.
+        assert bot.fetches == [101, 102] and premium.fetches == [101]
         assert (await pool.health()).active_leases == 0
     finally:
         await pool.stop()
     pool = ClientPool([], [premium])
     await pool.start()
     try:
-        with pytest.raises(NoClientAvailable):
+        with pytest.raises(PermissionError, match="optional account"):
             await stream(pool, contents)
         assert (await pool.health()).active_leases == 0
     finally:

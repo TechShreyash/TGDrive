@@ -204,7 +204,7 @@ def test_poster_owner_cache_and_conditional_response_always_require_access(
         "name": "video.mkv",
         "purpose": "poster",
     }
-    assert (start, count, background) == (0, len(JPEG), True)
+    assert (start, count, background) == (0, len(JPEG), False)
     headers = {"If-None-Match": response.headers["etag"]}
     assert (
         client.get("/api/v1/poster", params={"path": path}, headers=headers).status_code

@@ -156,6 +156,7 @@ class RebuildSource:
                 ),
                 authorize=self.authorize,
                 name=self.data["name"],
+                background=True,
             )
         except ThumbnailBusy:
             return None

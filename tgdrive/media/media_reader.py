@@ -943,7 +943,7 @@ class MediaReadCache:
 
 async def stream_pooled_media(
     pool: TelegramMediaPort,
-    client: TelegramMediaClient,
+    client: TelegramMediaClient | None,
     message: object,
     *,
     channel: int,

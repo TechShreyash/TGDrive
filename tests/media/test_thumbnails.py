@@ -114,7 +114,9 @@ def test_thumbnail_requires_access_before_fetch_or_cached_response(app_client):
     assert account.reads == 1
     assert pool.active == 0
     assert pool.leases == [
-        dict(download=True, allow_users=True, respect_cooldown=True, priority="preload")
+        dict(
+            download=True, allow_users=True, respect_cooldown=True, priority="playback"
+        )
     ]
     conditional = client.get(
         "/api/v1/thumbnail",

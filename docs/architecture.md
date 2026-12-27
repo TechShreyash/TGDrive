@@ -731,8 +731,16 @@ transport before returning its scratch capacity. A failure after headers can
 interrupt the response. Successful finite playback ranges retain a logical
 viewer for up to 5 seconds to bridge to the next request. Abort or expiry stops
 owned partial background warming. The existing byte and capacity bounds still
-apply. Every new HTTP request reauthorizes and validates metadata before
-reusing server blocks.
+apply. Every new HTTP request reauthorizes before reusing server blocks.
+
+The catalog stores the message, size and Telegram document ID of each uploaded
+part, which is enough to find its cached blocks. Cached bytes are therefore
+served without contacting Telegram, even while every account is rate limited.
+The first missing block fetches the message and checks its document and size. An
+account reuses that message for up to five minutes. A document deleted directly
+in Telegram can keep playing until its cached blocks expire. Files without a
+stored document ID, from old versions, still check their message on every
+request.
 
 ## Media and performance
 

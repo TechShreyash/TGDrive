@@ -17,6 +17,7 @@ from collections import OrderedDict
 from contextlib import AsyncExitStack
 
 from tgdrive.core import encryption
+from tgdrive.media.media_metadata import get_message
 from tgdrive.media.media_policy import MediaCachePolicy
 from tgdrive.media.media_reader import (
     BLOCK,
@@ -25,7 +26,8 @@ from tgdrive.media.media_reader import (
     set_media_cache_for,
     stream_pooled_media,
 )
-from tgdrive.media.port import block_identity_for
+from tgdrive.media.media_scheduler import media_priority
+from tgdrive.media.port import block_identity_for, stored_document
 from tgdrive.storage.file_parts import validate_parts
 
 PLAYBACK_RANGE_GRACE_SECONDS = 5.0
@@ -560,6 +562,26 @@ class PreloadManager:
             task.add_done_callback(completed)
             return dict(row)
 
+    async def _source(self, channel_id, part):
+        """The client and message to read, or no client if the catalog suffices."""
+        stored = stored_document(self.pool, channel_id, part)
+        if stored is not None:
+            return None, stored
+        async with self.pool.lease(priority="preload", respect_cooldown=True) as client:
+            token = media_priority.set("preload")
+            try:
+                message = await get_message(client, channel_id, part["message_id"])
+            finally:
+                media_priority.reset(token)
+        identity = (
+            block_identity_for(self.pool, message, 0) if message is not None else None
+        )
+        if identity is None or identity[0][-2] != part["size"]:
+            raise OSError("Stored Telegram media is missing or changed")
+        if "document_id" in part and identity[0][-3] != part["document_id"]:
+            raise OSError("Stored Telegram media was replaced")
+        return client, message
+
     async def _run(self, row, channel_id, message_id, size, parts, original_authorize):
         authorize = original_authorize
         if original_authorize is not None:
@@ -599,28 +621,7 @@ class PreloadManager:
                     continue
                 if authorize is not None:
                     await authorize()
-                async with self.pool.lease(
-                    priority="preload", respect_cooldown=True
-                ) as client:
-                    from tgdrive.media.media_metadata import get_message
-                    from tgdrive.media.media_scheduler import media_priority
-
-                    token = media_priority.set("preload")
-                    try:
-                        message = await get_message(
-                            client, channel_id, part["message_id"]
-                        )
-                    finally:
-                        media_priority.reset(token)
-                identity = (
-                    block_identity_for(self.pool, message, 0)
-                    if message is not None
-                    else None
-                )
-                if identity is None or identity[0][-2] != part["size"]:
-                    raise OSError("Stored Telegram media is missing or changed")
-                if "document_id" in part and identity[0][-3] != part["document_id"]:
-                    raise OSError("Stored Telegram media was replaced")
+                client, message = await self._source(channel_id, part)
                 offset = (lo - part["offset"]) // BLOCK
                 final = (hi - part["offset"] + BLOCK - 1) // BLOCK
                 stream = stream_pooled_media(

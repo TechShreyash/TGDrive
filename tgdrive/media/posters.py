@@ -64,6 +64,7 @@ async def _load_sidecar(
     max_bytes: int,
     purpose: str,
     name="",
+    background: bool = False,
 ):
     def valid(content) -> TypeGuard[bytes]:
         return (
@@ -97,7 +98,8 @@ async def _load_sidecar(
             0,
             sidecar["size"],
             authorize,
-            background=True,
+            # A viewer is waiting, so only rebuilds may yield to downloads.
+            background=background,
         )
     except TelegramFileNotFound:
         return None
@@ -123,7 +125,9 @@ async def _load_sidecar(
     return Thumbnail(content, "image/jpeg")
 
 
-async def load_poster(*, pool, channel_id, poster, directory, authorize, name=""):
+async def load_poster(
+    *, pool, channel_id, poster, directory, authorize, name="", background=False
+):
     return await _load_sidecar(
         pool=pool,
         channel_id=channel_id,
@@ -133,6 +137,7 @@ async def load_poster(*, pool, channel_id, poster, directory, authorize, name=""
         max_bytes=MAX_POSTER_BYTES,
         purpose="poster",
         name=name,
+        background=background,
     )
 
 

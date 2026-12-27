@@ -51,13 +51,13 @@ def image_type(content: bytes) -> str | None:
 
 async def load_thumbnail(*, pool: Any, channel_id: int, message_id: int):
     """Use an optional small-image transport; never fall back to stream_media."""
-    priority = media_priority.set("preload")
     try:
         async with pool.lease(
             download=True,
             allow_users=True,
             respect_cooldown=True,
-            priority="preload",
+            # A viewer is waiting: keep the request's own (preview) priority.
+            priority=media_priority.get(),
         ) as client:
             download = getattr(client, "download_thumbnail", None)
             if not callable(download):
@@ -87,8 +87,6 @@ async def load_thumbnail(*, pool: Any, channel_id: int, message_id: int):
         ):
             raise ThumbnailBusy from exc
         raise
-    finally:
-        media_priority.reset(priority)
 
 
 @dataclass

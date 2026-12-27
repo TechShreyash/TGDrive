@@ -10,6 +10,11 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine
 from contextlib import suppress
 from typing import TYPE_CHECKING, Any, cast
 
+from tgdrive.media.media_metadata import (
+    forget_message,
+    get_message,
+    get_recent_message,
+)
 from tgdrive.media.media_scheduler import (
     MediaAdmissionTurns,
     MediaPriority,
@@ -25,6 +30,8 @@ from tgdrive.media.port import (
     MEDIA_BLOCK_BYTES,
     BlockKey,
     MediaQueueFull,
+    StoredDocument,
+    TelegramFileNotFound,
     TelegramMediaClient,
     TelegramMediaPort,
     block_identity_for,
@@ -323,7 +330,7 @@ async def _close_iterator(iterator: object) -> None:
 
 async def stream_pooled_media(
     pool: TelegramMediaPort,
-    client: TelegramMediaClient,
+    client: TelegramMediaClient | None,
     message: object,
     *,
     channel: int,
@@ -338,11 +345,13 @@ async def stream_pooled_media(
     _read_ahead_cls: type[_AdaptiveReadAhead] | None = None,
     _cache_resolver: Callable[[TelegramMediaPort], MediaReadCache] | None = None,
 ) -> AsyncGenerator[bytes]:
-    """Authorization and initial message validation precede every cache read.
+    """Authorization precedes every cache read; validation every Telegram read.
 
-    Each worker binds the same document through its own account. Content keys
-    include channel, message, immutable document/rendition, size and block index.
-    Cached payloads are shared across clients; Telegram access hashes are not.
+    ``message`` is a validated message and the client that fetched it, or a
+    ``StoredDocument`` and no client. Each worker binds the same document through
+    its own account. Content keys include channel, message, immutable
+    document/rendition, size and block index. Cached payloads are shared across
+    clients; Telegram access hashes are not.
     """
     if limit <= 0:
         return
@@ -350,6 +359,7 @@ async def stream_pooled_media(
         await authorize()
     identity = pooled_block_identity(pool, message, offset)
     if identity is None:
+        assert client is not None
         iterator = client.stream_media(message, limit=limit, offset=offset)
         try:
             async for data in iterator:
@@ -381,15 +391,19 @@ async def stream_pooled_media(
     source = getattr(message, "native", message)
     message_id = int(cast(Any, source).id)
     quality = getattr(message, "variant_id", None)
-    bindings: dict[int, object] = {id(client): message}
+    stored = message if isinstance(message, StoredDocument) else None
+    bindings: dict[int, object] = {} if stored else {id(client): message}
     locks: dict[int, asyncio.Lock] = {}
 
     async def bind(account: TelegramMediaClient) -> object:
         key = id(account)
         async with locks.setdefault(key, asyncio.Lock()):
             if key not in bindings:
-                from tgdrive.media.media_metadata import get_message
-
+                if stored is not None:
+                    fresh = await get_recent_message(account, channel, message_id)
+                    stored.check(pool, fresh)
+                    bindings[key] = fresh
+                    return fresh
                 fresh = await get_message(account, channel, message_id)
                 if fresh is None:
                     raise FileNotFoundError("Stored Telegram message was removed")
@@ -450,6 +464,13 @@ async def stream_pooled_media(
                     previous = account
                     if attempt != 0:
                         raise
+                except TelegramFileNotFound:
+                    # Every bot sees the same channel. Only an optional user
+                    # account may lack the message, so a bot confirms it.
+                    forget_message(account, channel, message_id)
+                    previous = account
+                    if attempt == 2 or pool.kind_of(account) != "user":
+                        raise
                 except Exception as error:
                     info = classify_media_error(pool, error)
                     if info is not None and info.kind == "flood_wait":
@@ -459,6 +480,7 @@ async def stream_pooled_media(
                         if attempt == 2:
                             raise
                         continue
+                    forget_message(account, channel, message_id)
                     if not is_retryable_media_error(pool, error):
                         raise
                     problem = await pool.report_failure(account, error)
