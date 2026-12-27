@@ -88,14 +88,22 @@ export default function DeletionNotice({
                             setBusy(true);
                             setError("");
                             void (async () => {
-                                try {
-                                    for (const job of failed)
+                                const problems: unknown[] = [];
+                                for (const job of failed)
+                                    try {
                                         await transfers.retryDeletion(job.id);
-                                } catch (problem) {
-                                    setError(errorMessage(problem));
-                                } finally {
-                                    setBusy(false);
-                                }
+                                    } catch (problem) {
+                                        problems.push(problem);
+                                    }
+                                if (problems.length)
+                                    setError(
+                                        problems.length +
+                                            " of " +
+                                            failed.length +
+                                            " could not be retried. " +
+                                            errorMessage(problems[0]),
+                                    );
+                                setBusy(false);
                             })();
                         }}
                     >
