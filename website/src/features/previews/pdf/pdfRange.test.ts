@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
     checkPdfSize,
+    PDF_JOINED_BYTES,
+    PDF_OPENING_BYTES,
     PDF_PARALLEL_READS,
     PDF_RANGE_BUFFER_BUDGET_BYTES,
     PDF_RANGE_CHUNK_BYTES,
@@ -267,9 +269,10 @@ describe("bounded PDF byte ranges", () => {
         const requests = heldFetch(size);
         const reader = new PdfRangeReader("/file", size);
         reader.open();
-        const tail = PDF_WHOLE_FILE_BYTES - PDF_RANGE_CHUNK_BYTES;
+        const tail = PDF_WHOLE_FILE_BYTES - PDF_OPENING_BYTES;
+        expect(tail % PDF_RANGE_CHUNK_BYTES).toBe(0);
         expect(requests.map(({ begin, end }) => [begin, end])).toEqual([
-            [0, PDF_RANGE_CHUNK_BYTES],
+            [0, PDF_OPENING_BYTES],
             [tail, size],
         ]);
         const last = reader.read(PDF_WHOLE_FILE_BYTES, size);
@@ -284,20 +287,107 @@ describe("bounded PDF byte ranges", () => {
         const requests = heldFetch(size);
         const reader = new PdfRangeReader("/file", size);
         const reads = Array.from({ length: 600 }, (_, index) =>
-            reader.read(index * KIB, (index + 1) * KIB),
+            reader.read(index * 2 * KIB, (index * 2 + 1) * KIB),
         );
         requests[0]!.answer();
         await reads[0];
         await vi.waitFor(() =>
             expect(requests).toHaveLength(PDF_PARALLEL_READS + 1),
         );
-        expect(requests.at(-1)!.begin).toBe(599 * KIB);
+        expect(requests.at(-1)!.begin).toBe(599 * 2 * KIB);
         for (let index = 1; index < 600; index++) {
             while (!requests[index])
                 await new Promise((resolve) => setTimeout(resolve));
             requests[index]!.answer();
         }
         expect(await Promise.all(reads)).toHaveLength(600);
+        reader.close();
+    });
+
+    it("fetches waiting pieces that lie side by side in one request", async () => {
+        const size = 64 * MIB;
+        const requests = heldFetch(size);
+        const reader = new PdfRangeReader("/file", size);
+        const chunk = PDF_RANGE_CHUNK_BYTES;
+        // These keep every place busy while the pieces below wait.
+        const first = Array.from({ length: PDF_PARALLEL_READS }, (_, index) =>
+            reader.read(index * 2 * chunk, (index * 2 + 1) * chunk),
+        );
+        const start = 32 * MIB;
+        const count = PDF_JOINED_BYTES / chunk + 2;
+        const pieces = Array.from({ length: count }, (_, index) =>
+            reader.read(start + index * chunk, start + (index + 1) * chunk),
+        );
+        const apart = reader.read(48 * MIB, 48 * MIB + chunk);
+        for (const request of requests.slice()) request.answer();
+        await Promise.all(first);
+        await vi.waitFor(() =>
+            expect(requests).toHaveLength(PDF_PARALLEL_READS + 3),
+        );
+        const joined = requests.slice(PDF_PARALLEL_READS);
+        const end = start + count * chunk;
+        expect(joined.map((request) => [request.begin, request.end])).toEqual([
+            [48 * MIB, 48 * MIB + chunk],
+            [end - PDF_JOINED_BYTES, end],
+            [start, end - PDF_JOINED_BYTES],
+        ]);
+        for (const request of joined) {
+            const bytes = new Uint8Array(request.end - request.begin);
+            for (let at = 0; at < bytes.length; at += chunk)
+                bytes[at] = (request.begin + at) / chunk - start / chunk + 1;
+            request.answer(
+                new Response(bytes, {
+                    status: 206,
+                    headers: {
+                        "Content-Range": `bytes ${request.begin}-${request.end - 1}/${size}`,
+                    },
+                }),
+            );
+        }
+        const received = await Promise.all(pieces);
+        expect(received.map((bytes) => bytes.length)).toEqual(
+            Array(count).fill(chunk),
+        );
+        expect(received.map((bytes) => bytes[0])).toEqual(
+            Array.from({ length: count }, (_, index) => index + 1),
+        );
+        expect((await apart).length).toBe(chunk);
+        reader.close();
+    });
+
+    it("repeats every joined piece after its request failed", async () => {
+        vi.useFakeTimers();
+        const size = 64 * MIB;
+        const requests = heldFetch(size);
+        const trouble = vi.fn();
+        const reader = new PdfRangeReader("/file", size, { trouble });
+        const busy = Array.from({ length: PDF_PARALLEL_READS }, (_, index) =>
+            reader.read(index * 2 * KIB, (index * 2 + 1) * KIB),
+        );
+        const pieces = [
+            reader.read(32 * MIB, 32 * MIB + KIB),
+            reader.read(32 * MIB + KIB, 32 * MIB + 2 * KIB),
+        ];
+        for (const request of requests.slice()) request.answer();
+        await Promise.all(busy);
+        await vi.advanceTimersByTimeAsync(0);
+        for (const delay of [...PDF_RETRY_DELAYS_MS, 0]) {
+            requests.at(-1)!.answer(new Response("busy", { status: 503 }));
+            await vi.advanceTimersByTimeAsync(delay);
+        }
+        expect(trouble).toHaveBeenLastCalledWith(
+            expect.objectContaining({ failure: "busy" }),
+        );
+        reader.retry();
+        expect(requests.at(-1)).toMatchObject({
+            begin: 32 * MIB,
+            end: 32 * MIB + 2 * KIB,
+        });
+        requests.at(-1)!.answer();
+        expect((await Promise.all(pieces)).map((part) => part.length)).toEqual([
+            KIB,
+            KIB,
+        ]);
         reader.close();
     });
 

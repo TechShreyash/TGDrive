@@ -1000,6 +1000,44 @@ describe("reviewed Movi build transform", () => {
         },
     );
 
+    it.each([
+        ["keeps playing after a seek while buffering ends", true],
+        ["stays paused after a seek by a paused viewer", false],
+    ])("%s", async (_name, resuming) => {
+        const start = patched.indexOf("  async seek(A2, I2) {");
+        const end = patched.indexOf("  abandonSupersededSeek(A2) {", start);
+        const makeCore = new Function(
+            "g",
+            "Je",
+            "HttpSource",
+            `return class { ${patched.slice(start, end)} }`,
+        );
+        const Core = makeCore({ info() {}, warn() {} }, "", class {});
+        const core = Object.assign(new Core(), {
+            _resumeToPlayPending: resuming,
+            wasPlayingBeforeSeek: false,
+            stateManager: {
+                getState: () => "paused",
+                canSeek: () => true,
+                setState() {},
+            },
+            getSourceFailure: () => null,
+            demuxer: {},
+            seekSessionId: 0,
+            animationFrameId: null,
+            emit() {},
+            stopPauseBuffering() {},
+            discardLoopPreroll() {},
+            clock: { pause() {} },
+            // End the attempt here; the remembered intention is already set.
+            videoDecoder: { flush: () => void core.seekSessionId++ },
+            abandonSupersededSeek: vi.fn(),
+        });
+        await core.seek(17);
+        expect(core.abandonSupersededSeek).toHaveBeenCalledOnce();
+        expect(core.wasPlayingBeforeSeek).toBe(resuming);
+    });
+
     it("pins the ESM slim entry for build/dev and excludes dependency prebundling", () => {
         const plugin = moviPlayerBuild();
         expect(plugin.enforce).toBe("pre");

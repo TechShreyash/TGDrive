@@ -343,6 +343,7 @@ async def test_backup_that_can_never_finish_makes_way_for_a_new_one(
             await service.snapshot_now(store)
     row = drive.backend.db.backups.find_one({"_id": stuck["_id"]})
     assert row["status"] == "interrupted"
+    assert not Path(stuck["local_path"]).exists(), "It is never sent again"
     assert service._due(store), "The next look makes the new one"
     assert await service.snapshot_now(store, scheduled=True)
     assert service.confirmed_revision() == store.revision
@@ -515,6 +516,20 @@ async def test_shutdown_ends_a_backup_that_outlived_its_request(drive):
     drive.service.running = task = asyncio.create_task(requested())
     await drive.service.stop(drive.store)
     assert task.cancelled() and drive.service.running is None
+
+
+async def test_full_disk_stops_the_look_at_a_foreign_pin(drive, channel, monkeypatch):
+    service, store = drive.service, drive.store
+    assert await service.snapshot_now(store)
+    drive.replica.journal.set("restore_test", None)
+
+    def full(*_args, **_kwargs):
+        raise OSError(errno.ENOSPC, "synthetic full disk")
+
+    monkeypatch.setattr(mongo_backup, "require_headroom", full)
+    with pytest.raises(OSError):
+        await service.read_current_pin()
+    assert not list(drive.replica.directory.glob(".pinned-*"))
 
 
 async def test_list_of_local_files_is_read_from_the_database_once(drive):

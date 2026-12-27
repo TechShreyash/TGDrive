@@ -36,6 +36,55 @@ def test_session_rejects_tampering_and_malformed_data() -> None:
         manager.verify("not-a-session", now=1_001)
 
 
+def test_a_checked_signature_is_reused_but_expiry_and_sign_out_are_not(
+    monkeypatch,
+) -> None:
+    from tests.support.mongo_fixtures import FakeMongoBackend
+
+    manager = SessionManager(
+        b"k" * 32, ttl_seconds=300, mongo_backend=FakeMongoBackend()
+    )
+    read = []
+    original = manager._read_claims
+
+    def counted(token):
+        read.append(token)
+        return original(token)
+
+    monkeypatch.setattr(manager, "_read_claims", counted)
+    token, other = manager.create(now=1_000), manager.create(now=1_000)
+    manager.verify(token, now=1_001)["demo_admin"] = True
+    for _ in range(3):
+        # A caller cannot change what the next one gets.
+        assert "demo_admin" not in manager.verify(token, now=1_001)
+    assert read == [token]
+    with pytest.raises(InvalidSession, match="timestamp"):
+        manager.verify(token, now=900)
+    with pytest.raises(InvalidSession, match="expired"):
+        manager.verify(token, now=1_300)
+    manager.revoke(token)
+    with pytest.raises(InvalidSession, match="revoked"):
+        manager.verify(token, now=1_001)
+    assert manager.verify(other, now=1_001)["iat"] == 1_000
+
+
+def test_only_valid_tokens_are_remembered_and_only_a_limited_number(
+    monkeypatch,
+) -> None:
+    from tgdrive.core import security
+
+    monkeypatch.setattr(security, "_CHECKED_SESSIONS", 4)
+    manager = SessionManager(b"k" * 32, ttl_seconds=300)
+    token = manager.create(now=1_000)
+    for index in range(20):
+        with pytest.raises(InvalidSession):
+            manager.verify(f"{token}{index}", now=1_001)
+    assert not manager._claims
+    for _ in range(20):
+        manager.verify(manager.create(now=1_000), now=1_001)
+        assert len(manager._claims) <= 4
+
+
 def test_login_limiter_is_a_sliding_window() -> None:
     limiter = LoginLimiter(attempts=2, window_seconds=10)
 

@@ -202,7 +202,7 @@ async def original(tmp_path, monkeypatch):
     await process.close()
 
 
-async def test_upload_is_whole_or_reported_at_every_restart_point(
+async def test_upload_is_stored_once_from_every_restart_point(
     original, tmp_path, monkeypatch
 ):
     backend, telegram = original.backend, original.telegram
@@ -222,7 +222,7 @@ async def test_upload_is_whole_or_reported_at_every_restart_point(
     assert job.status is TransferStatus.COMPLETED
     assert not list(original.staging.glob("*.part"))
 
-    outcomes = []
+    outcomes = set()
     for index, moment in enumerate(backend.moments):
         saved = [row["data"] for row in moment.rows["jobs"] if "data" in row]
         if moment.messages:
@@ -233,17 +233,16 @@ async def test_upload_is_whole_or_reported_at_every_restart_point(
             assert part["random_id"] and part["sender"] == telegram.name
         process = await restart_from(monkeypatch, tmp_path / str(index), moment)
         try:
+            if not saved:  # The browser still has the file and goes on.
+                assert (await process.uploads.inspect(item["id"]))["offset"] == 0
+                await process.uploads.append(item["id"], 0, CONTENT)
+                await process.uploads.complete(item["id"])
             record = process.manager.registry.get(item["id"])
             if record.task is not None:
                 await record.task
             files = process.files()
-            assert record.terminal, moment.label
-            # The report always matches the drive.
-            assert len(files) == (record.status is TransferStatus.COMPLETED)
-            assert len(process.telegram.messages) == len(files)
-            if record.status is TransferStatus.ERROR:
-                assert record.requires_new_upload
-                assert "Start a new upload" in (record.error or "")
+            assert record.status is TransferStatus.COMPLETED, moment.label
+            assert len(process.telegram.messages) == len(files) == 1
             # Nothing is removed from Telegram, and no staged byte stays behind.
             assert process.telegram.deleted == []
             assert not list(process.staging.glob("*.part")), moment.label
@@ -254,16 +253,13 @@ async def test_upload_is_whole_or_reported_at_every_restart_point(
             second = await process.uploads.complete(again["id"])
             await second.task
             assert second.status is TransferStatus.COMPLETED
-            assert len(process.files()) == len(files) + 1
-            outcomes.append((bool(saved), record.status))
+            assert len(process.files()) == 2
+            outcomes.add(bool(saved))
         finally:
             await process.close()
-    # The file is safe from the moment its job is saved, which is before the
-    # browser hears that the upload is complete.
-    assert set(outcomes) == {
-        (False, TransferStatus.ERROR),
-        (True, TransferStatus.COMPLETED),
-    }
+    # The job owns the file from the moment it is saved, which is before the browser
+    # hears that the upload is complete.
+    assert outcomes == {False, True}
 
 
 class PowerLoss(Exception):

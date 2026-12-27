@@ -24,7 +24,7 @@ Keep it open until **Transfers** says **You can close this tab**. TGDrive needs 
 - **Session ended.** Sign in again in the same tab. Uploads continue without choosing the files again.
 - **File changed.** If a file was edited or moved while it was uploading, choose it again, or cancel and upload the new version.
 - **Browser closed.** Open the existing upload in **Transfers**. Choose **Retry** if offered, or use **Choose Files**, **Choose Folder**, or **Choose File** to select the same originals. TGDrive checks which bytes it already has.
-- **TGDrive restarted.** Files that TGDrive had received completely continue by themselves. Files that this tab is still sending start again from the beginning, up to three times each; after that, choose **Retry**. Files from a tab you closed before they were sent show **Failed**. Check **My Files**, then upload anything missing again.
+- **TGDrive restarted.** Files that TGDrive had received completely continue by themselves. Files that this tab is still sending wait for TGDrive and then continue where they stopped. If TGDrive lost the bytes it had, this tab sends the file again from the beginning, up to three times; after that, choose **Retry**. If a closed tab's file shows **Failed**, check **My Files**, then upload it again if it is missing.
 
 ## Upload a large file
 

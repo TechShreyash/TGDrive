@@ -119,7 +119,11 @@ def test_uvicorn_errors_use_redacting_root_handlers(tmp_path: Path) -> None:
     ("status", "expected"),
     [(403, "INFO uvicorn.error: Ended a file response with status 403"), (500, None)],
 )
-def test_ended_file_access_is_one_line_and_not_a_crash(capsys, status, expected):
+def test_ended_file_access_is_one_line_and_not_a_crash(
+    capsys, caplog, status, expected
+):
+    # Other tests start Uvicorn with its own, higher level.
+    caplog.set_level(logging.INFO, logger="uvicorn.error")
     configure_logging("INFO")
     try:
         try:

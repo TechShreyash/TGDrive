@@ -7,9 +7,14 @@ export const MAX_PDF_SOURCE_BYTES = 256 * 1024 ** 2;
 // PDF.js itself retains its source buffer; a cumulative cap prevents valid large
 // documents from opening even when very few HTTP bytes have arrived.
 export const PDF_RANGE_BUFFER_BUDGET_BYTES = 64 * 1024 ** 2;
-// Every request repeats the access checks and one network round trip, and PDF.js
-// follows references one after another. Larger pieces mean fewer steps.
-export const PDF_RANGE_CHUNK_BYTES = 256 * 1024;
+// To open a document, PDF.js reads the description of every page. A scanned PDF
+// keeps each one beside its picture, so larger pieces would fetch the pictures.
+export const PDF_RANGE_CHUNK_BYTES = 64 * 1024;
+/** The start and the end of a larger file, fetched before PDF.js asks. */
+export const PDF_OPENING_BYTES = 256 * 1024;
+// Every request repeats the access checks and one network round trip, so waiting
+// pieces that lie side by side are fetched together.
+export const PDF_JOINED_BYTES = 1024 ** 2;
 const HTTP_RANGE_BYTES = 4 * 1024 ** 2;
 /** Up to this size the whole file arrives in one request. */
 export const PDF_WHOLE_FILE_BYTES = HTTP_RANGE_BYTES;
@@ -121,9 +126,9 @@ export class PdfRangeReader {
     open(): void {
         if (this.size <= PDF_WHOLE_FILE_BYTES) this.fetchEarly(0, this.size);
         else {
-            this.fetchEarly(0, PDF_RANGE_CHUNK_BYTES);
+            this.fetchEarly(0, PDF_OPENING_BYTES);
             // PDF.js asks for whole pieces, so begin at the start of one.
-            const tail = this.size - PDF_RANGE_CHUNK_BYTES;
+            const tail = this.size - PDF_OPENING_BYTES;
             this.fetchEarly(tail - (tail % PDF_RANGE_CHUNK_BYTES), this.size);
         }
     }
@@ -193,31 +198,70 @@ export class PdfRangeReader {
             )
                 break;
             this.waiting.pop();
+            const { begin, end, parts } = this.takeNeighbours(read);
             this.active += 1;
             if (this.active === 1) this.events.reading?.(true);
-            this.reserved += length;
-            void this.receive(read)
-                .then(read.resolve, (error: unknown) => {
-                    if (
-                        this.controller.signal.aborted ||
-                        !(error instanceof PdfReadError) ||
-                        !isTemporary(error)
-                    )
-                        return read.reject(error);
-                    this.held.push(read);
-                    this.events.trouble?.(error);
-                })
+            this.reserved += end - begin;
+            void this.receive(begin, end)
+                .then(
+                    (bytes) => {
+                        for (const part of parts)
+                            part.resolve(
+                                parts.length === 1
+                                    ? bytes
+                                    : bytes.slice(
+                                          part.begin - begin,
+                                          part.end - begin,
+                                      ),
+                            );
+                    },
+                    (error: unknown) => {
+                        if (
+                            this.controller.signal.aborted ||
+                            !(error instanceof PdfReadError) ||
+                            !isTemporary(error)
+                        ) {
+                            for (const part of parts) part.reject(error);
+                            return;
+                        }
+                        this.held.push(...parts);
+                        this.events.trouble?.(error);
+                    },
+                )
                 .finally(() => {
                     this.active -= 1;
-                    this.reserved -= length;
+                    this.reserved -= end - begin;
                     this.pump();
                     if (!this.active) this.events.reading?.(false);
                 });
         }
     }
 
+    /** Take the waiting reads that continue this one, so one request gets them. */
+    private takeNeighbours(read: Read) {
+        const parts = [read];
+        let { begin, end } = read;
+        const limit = Math.min(
+            PDF_JOINED_BYTES,
+            PDF_RANGE_BUFFER_BUDGET_BYTES - this.reserved,
+        );
+        for (;;) {
+            const index = this.waiting.findIndex(
+                (next) =>
+                    (next.begin === end || next.end === begin) &&
+                    end - begin + next.end - next.begin <= limit,
+            );
+            const next = this.waiting[index];
+            if (!next) return { begin, end, parts };
+            this.waiting.splice(index, 1);
+            begin = Math.min(begin, next.begin);
+            end = Math.max(end, next.end);
+            parts.push(next);
+        }
+    }
+
     /** Read one range, going on after a failure from the last received byte. */
-    private async receive({ begin, end }: Read): Promise<Uint8Array> {
+    private async receive(begin: number, end: number): Promise<Uint8Array> {
         const bytes = new Uint8Array(end - begin);
         let filled = 0;
         let failures = 0;

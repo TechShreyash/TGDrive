@@ -193,6 +193,8 @@ class TransferManager:
         )
         self._hash_slots = ResizableSemaphore(_HASHING_LIMIT)
         self._pending_staging: dict[str, int] = {}
+        # When remaining_staging must measure again, and what it last measured.
+        self._staging_reading: tuple[float, int] | None = None
         self._bot_receipt_locks: WeakValueDictionary[str, asyncio.Lock] = (
             WeakValueDictionary()
         )
@@ -1318,5 +1320,10 @@ class TransferManager:
         await self.registry.acknowledge_deletion(record.id)
 
     async def close(self) -> None:
-        await self.registry.shutdown()
-        await self.remote.close()
+        uploads = getattr(self, "uploads", None)
+        try:
+            if uploads is not None:
+                await uploads.save_progress()
+        finally:
+            await self.registry.shutdown()
+            await self.remote.close()

@@ -32,7 +32,7 @@ function server(chunkSize = 1024) {
         const method = options.method || "GET";
         requests.push(method + " " + url);
         if (state.failure) return state.failure();
-        if (url === "/health/live") return Response.json({ status: "ok" });
+        if (url === "/healthz") return Response.json({ status: "ok" });
         if (url === "/api/v1/jobs") return Response.json({ jobs: [] });
         if (url === "/api/v1/uploads") {
             const { name, total_size } = JSON.parse(String(options.body));
@@ -109,7 +109,7 @@ describe("uploads during an outage", () => {
             requests.filter((request) => request === "POST /api/v1/uploads"),
         ).toHaveLength(3);
         expect(
-            requests.filter((request) => request === "GET /health/live").length,
+            requests.filter((request) => request === "GET /healthz").length,
         ).toBeLessThan(5);
 
         state.failure = undefined;
@@ -169,7 +169,7 @@ describe("uploads during an outage", () => {
         requests.length = 0;
         await manager.retry(item.key);
         await vi.advanceTimersByTimeAsync(0);
-        expect(requests).not.toContain("GET /health/live");
+        expect(requests).not.toContain("GET /healthz");
         expect(item.jobId).toBe("file-0");
     });
 

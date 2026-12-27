@@ -1027,6 +1027,9 @@ class ChannelReplica:
                         pin = False
                 if not await _worker(self._publication_active, expected_recovery):
                     return None
+                # A restore has checked its new channel itself.
+                if pin and expected_recovery is None:
+                    await self._recovery.check_replaced_pin(transport, channel, catalog)
                 identity = f"bundle:{channel}:{ciphertext_digest}"
                 random_id, message = await _worker(self.journal.intent, identity, size)
                 if not await _worker(self._publication_active, expected_recovery):

@@ -140,7 +140,8 @@ export default function AdvancedVideo({
     const cancelSavedSeek = useRef<(() => void) | null>(null);
     const progressGeneration = useRef(0);
     const readerProgress = useRef<ReaderProgress<"video"> | null>(null);
-    const storageUnavailable = useRef(false);
+    /** Saving stopped or failed, so its notice stays until a save succeeds. */
+    const progressProblem = useRef(false);
     const progressAccess = useRef(progressMode);
     progressAccess.current = progressMode;
     const progressActive = useRef(false);
@@ -150,9 +151,7 @@ export default function AdvancedVideo({
         (() => { time: number; duration: number } | null) | null
     >(null);
     const handleProgressProblem = (message: string) => {
-        if (message.startsWith("Browser storage is unavailable"))
-            storageUnavailable.current = true;
-        else if (!message) storageUnavailable.current = false;
+        progressProblem.current = Boolean(message);
         setProgressNotice(message);
     };
     const closingSnapshot = () => {
@@ -175,7 +174,7 @@ export default function AdvancedVideo({
         scopeNeedsChoice.current = false;
         decide("ready");
         setContinueTime(null);
-        if (!storageUnavailable.current) setProgressNotice("");
+        if (!progressProblem.current) setProgressNotice("");
         if (
             playbackHasStarted.current ||
             (manual && progressAccess.current !== "server")
@@ -214,7 +213,7 @@ export default function AdvancedVideo({
         if (changedScope) manualPosition.current = false;
         scopeNeedsChoice.current ||= changedScope;
         knownPosition.current = null;
-        storageUnavailable.current = false;
+        progressProblem.current = false;
         decide("pending");
         resumeAppliedAdapter.current = null;
         setContinueTime(null);
@@ -498,7 +497,7 @@ export default function AdvancedVideo({
             if (
                 firstWatch &&
                 decision.current === "ready" &&
-                !storageUnavailable.current &&
+                !progressProblem.current &&
                 progressAccess.current !== null &&
                 progressAccess.current !== "unavailable"
             )

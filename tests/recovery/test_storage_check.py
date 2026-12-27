@@ -127,6 +127,18 @@ async def test_file_deleted_during_the_check_is_not_listed(drive, channel):
     assert drive.replica.status()["missing_files"]["count"] == 0
 
 
+async def test_backup_test_in_between_keeps_the_progress_of_the_round(drive, channel):
+    assert await drive.service.snapshot_now(drive.store)
+    check = StorageCheck(drive.service)
+    await check.step(drive.store)
+    drive.replica.journal.set("restore_test", None)
+    await check.step(drive.store)
+    assert drive.replica.status()["restore_test"]["ok"]
+    await finish(check, drive.store)
+    asked = [row for read in channel.reads for row in read]
+    assert len(asked) == len(set(asked)) == 5
+
+
 async def test_restart_continues_the_round(drive, channel, monkeypatch):
     monkeypatch.setattr(storage_check, "STEPS_PER_SAVE", 1)
     first = StorageCheck(drive.service)

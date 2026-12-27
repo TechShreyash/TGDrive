@@ -239,6 +239,11 @@ def test_pdf_password_retry_cancel_and_reopen_keep_the_password_in_memory(
     assert dialog.locator(".pdf-password").evaluate(
         "form => form.getBoundingClientRect().width <= innerWidth - 16"
     )
+    assert dialog.locator(".pdf-password").evaluate("""form => {
+      const cancel=[...form.querySelectorAll('button')]
+        .find(button=>button.textContent==='Cancel');
+      return getComputedStyle(cancel).color===getComputedStyle(form).color;
+    }""")
     page.screenshot(path=str(ARTIFACTS / f"pdf-password-{theme}-{width}-required.png"))
     for attempt in range(2):
         password.fill("incorrect-fixture-password-" + str(attempt))

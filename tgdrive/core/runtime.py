@@ -237,9 +237,9 @@ class Runtime:
         self.backup_discovery_unconfirmed = False
 
     def remaining_staging_bytes(self) -> int:
-        from tgdrive.transfers.staging import staging_usage
+        from tgdrive.transfers.staging import remaining_staging
 
-        return staging_usage(self.transfers)[1] if self.transfers else 0
+        return remaining_staging(self.transfers) if self.transfers else 0
 
     def _remaining_staging_bytes(self) -> int:
         return self.remaining_staging_bytes()

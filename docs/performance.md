@@ -53,7 +53,7 @@ minutes. Every duration is in milliseconds, with a count, an average and a maxim
 | `database.ownership_valid_seconds` | Time left before writes pause, without another renewal | A value near 0 means that MongoDB does not answer |
 | `write_lock` | How long changes waited for each other, and how long each took | A large import or move is running. A change above 5 seconds is logged |
 | `event_loop_delay` | How late the server reacted | The CPU is overloaded, or a task blocks every request. Freezes above 250 ms are logged |
-| `threads` | Waiting time for the worker threads of reads, writes and password checks | Too much work at once, usually because of a slow disk or database |
+| `threads` | Waiting time for the worker threads: `io` (reads), `write`, `hash` (password checks) and `cpu` (decryption and checksums) | Too much work at once. For `io` and `write` usually a slow disk or database, for `cpu` too few CPU cores |
 | `routes` | Requests per route: time to the first byte, server errors and database work | Look at the database numbers of the slow route first |
 
 Route names never contain file names, IDs or share tokens.
@@ -177,6 +177,8 @@ do not add them as separate process memory.
   the cached bytes: the next read finds and lists them again.
 - Cache files are read and written on their own threads, so a slow database does
   not delay cached playback.
+- RAM keeps blocks decrypted, so a popular file is decrypted once and not for
+  every viewer. The disk keeps the encrypted bytes.
 - New blocks enter probation; reuse promotes them into a protected area,
   normally up to 75% of a tier. Protection favors reuse but does not pin bytes.
 - Disk failure falls back to origin where possible. Whole-file preparation fails
