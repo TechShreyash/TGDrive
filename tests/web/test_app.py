@@ -1314,6 +1314,10 @@ def test_v1_chunk_receipt_requires_owner_and_durable_offsets(app_client):
     )
     assert conflict.status_code == 409
     assert conflict.json()["code"] == "UPLOAD_OFFSET_CHANGED"
+    # A crash keeps the receipt. Its saved offset can be behind the acknowledged one.
+    runtime.transfers.uploads = ResumableUploads(settings, runtime.transfers)
+    assert client.head(address).headers["upload-offset"] == "0"
+    runtime.transfers.uploads.path(session["id"]).unlink()
     runtime.transfers.uploads = ResumableUploads(settings, runtime.transfers)
     interrupted = client.head(address)
     assert interrupted.status_code == 410
