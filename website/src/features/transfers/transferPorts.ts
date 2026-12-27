@@ -1,20 +1,23 @@
 import { api } from "../../shared/api";
 import type {
+    CancelledTransfer,
     FolderUploadMetadata,
     Job,
+    JobChanges,
     UploadSnapshot,
 } from "../../shared/types";
 
 export type UploadCancelSnapshot = Partial<UploadSnapshot> & { state?: string };
 
 export interface TransferApiPort {
-    jobs(signal?: AbortSignal): Promise<{ jobs: Job[] }>;
+    jobs(signal?: AbortSignal, since?: string): Promise<JobChanges>;
     job(id: string, signal?: AbortSignal): Promise<Job>;
     live(signal?: AbortSignal): Promise<unknown>;
     clearTransferHistory(
         excludeFolders?: string[],
     ): Promise<{ cleared: number }>;
     cancelJob(id: string): Promise<{ data: Job }>;
+    cancelTransfers(ids: string[]): Promise<{ results: CancelledTransfer[] }>;
     retryJob(id: string, password?: string, newPassword?: string): Promise<Job>;
     reviewBotIntake(id: string): Promise<Job>;
     createUpload(

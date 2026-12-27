@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 from collections.abc import Awaitable, Callable, Mapping
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
+from pymongo.errors import PyMongoError
 from starlette.requests import ClientDisconnect
 
 from tgdrive.core.concurrency import ResizableSemaphore
+from tgdrive.core.errors import DriveError
+from tgdrive.core.security import SESSION_COOKIE
+from tgdrive.settings.managed_settings import SettingsProblem
 from tgdrive.storage.demo_files import (
     check_path,
     check_receipt,
@@ -19,11 +24,13 @@ from tgdrive.storage.demo_files import (
     restricted_writes,
     write_policy,
 )
+from tgdrive.storage.mongo import DatabaseUnavailable
 from tgdrive.storage.mongo_store import MongoStore
 from tgdrive.storage.store import MAX_NAME_LENGTH
 from tgdrive.telegram.client_pool import current_upload_limit
+from tgdrive.transfers.manager import BackupPending
 from tgdrive.transfers.task_history import HistoryPage
-from tgdrive.transfers.tasks import TransferRecord
+from tgdrive.transfers.tasks import TransferNotFound, TransferRecord
 from tgdrive.transfers.transfer_locations import enrich_locations, locate_transfer
 from tgdrive.transfers.uploads import (
     CHUNK_SIZE,
@@ -33,7 +40,11 @@ from tgdrive.transfers.uploads import (
 )
 from tgdrive.web.archive_api import ArchivePassword
 from tgdrive.web.context import WebContext
-from tgdrive.web.schemas import FolderUploadMetadata, TransferTaskHistoryRequest
+from tgdrive.web.schemas import (
+    FolderUploadMetadata,
+    TransferIdentity,
+    TransferTaskHistoryRequest,
+)
 from tgdrive.web.transfer_api import check_writable
 
 logger = logging.getLogger("tgdrive.web.api_v1")
@@ -66,6 +77,55 @@ class UploadCreate(BaseModel):
     parent_id: str = Field(default="/")
     total_size: int = Field(gt=0)
     folder_upload: FolderUploadMetadata | None = None
+    client_request_id: str | None = Field(
+        default=None, min_length=16, max_length=128, pattern=r"^[A-Za-z0-9_-]+$"
+    )
+
+
+def _request_key(request: Request, client_request_id: str | None) -> str | None:
+    """A creation request is repeated only by the sign-in that sent it."""
+    if client_request_id is None:
+        return None
+    session = request.cookies.get(SESSION_COOKIE, "")
+    return hashlib.sha256(f"{session}\n{client_request_id}".encode()).hexdigest()
+
+
+def _receipt(item: dict[str, object]) -> dict[str, object]:
+    return {key: value for key, value in item.items() if key != "request"}
+
+
+class CancelTransfersRequest(BaseModel):
+    ids: list[TransferIdentity] = Field(min_length=1, max_length=1000)
+
+
+# Each cancellation saves a few small rows, so a group must not take every thread.
+_CANCELLATIONS_AT_ONCE = 8
+_CANCELLATION_SECONDS = 20.0
+
+
+def _refused_cancellation(identity: str, exc: Exception) -> dict[str, object]:
+    """Report one item with the status that its own request would have."""
+    status, code, detail = 409, "CANCELLATION_REFUSED", str(exc)
+    if isinstance(exc, TransferNotFound):
+        status, code, detail = 404, "TRANSFER_NOT_FOUND", "Transfer not found"
+    elif isinstance(exc, (UploadError, SettingsProblem)):
+        status, code = exc.status, exc.code
+    elif isinstance(exc, BackupPending):
+        code = exc.code
+    elif isinstance(exc, (DatabaseUnavailable, PyMongoError)):
+        status, code = 503, "DATABASE_UNAVAILABLE"
+        detail = "MongoDB is unavailable. Check its connection and retry."
+    elif isinstance(exc, TimeoutError):
+        status, code = 503, "CANCELLATION_PENDING"
+        detail = "This transfer is still busy. Try again in a moment."
+    elif not isinstance(exc, (ValueError, DriveError)):
+        logger.error(
+            "Could not cancel transfer id=%s",
+            identity,
+            exc_info=(type(exc), exc, exc.__traceback__),
+        )
+        status, code, detail = 500, "CANCELLATION_FAILED", "Could not cancel this item"
+    return {"id": identity, "status": status, "code": code, "error": detail}
 
 
 async def _enrich_history_jobs(
@@ -171,19 +231,21 @@ def build_transfers_router(
             raise UploadError(
                 f"File exceeds the currently available {limit}-byte upload limit", 413
             )
-        return await uploads(request).create_async(
+        item = await uploads(request).create_async(
             payload.name,
             payload.parent_id,
             payload.total_size,
             folder_upload=(
                 payload.folder_upload.model_dump() if payload.folder_upload else None
             ),
+            request_key=_request_key(request, payload.client_request_id),
         )
+        return _receipt(item)
 
     @router.get("/api/v1/uploads/{upload_id}", dependencies=admin)
     async def inspect_upload(upload_id: str, request: Request) -> dict[str, object]:
         with write_policy(False):
-            return await uploads(request).inspect(upload_id)
+            return _receipt(await uploads(request).inspect(upload_id))
 
     @router.head("/api/v1/uploads/{upload_id}", dependencies=admin)
     async def upload_offset(upload_id: str, request: Request) -> Response:
@@ -259,7 +321,7 @@ def build_transfers_router(
             context.store(request),
             uploads(request).get_unchecked(upload_id),
         )
-        return await uploads(request).cancel(upload_id)
+        return _receipt(await uploads(request).cancel(upload_id))
 
     @router.get("/api/v1/jobs", dependencies=admin)
     async def jobs(
@@ -391,6 +453,53 @@ def build_transfers_router(
         return await job_snapshot(
             context.transfers(request).registry.get(job_id), request
         )
+
+    @router.post("/api/v1/jobs/cancel", dependencies=admin)
+    async def cancel_transfers(
+        payload: CancelTransfersRequest, request: Request
+    ) -> dict[str, object]:
+        """Cancel jobs, and receipts that have no job yet, in one request."""
+        store = context.store(request)
+        registry = context.transfers(request).registry
+        receipts = uploads(request)
+        slots = asyncio.Semaphore(_CANCELLATIONS_AT_ONCE)
+        outage: Exception | None = None
+
+        async def cancel(identity: str) -> TransferRecord | None:
+            try:
+                record = registry.get(identity)
+            except TransferNotFound:
+                item = receipts.get_unchecked(identity)
+                await check_writable(check_receipt, store, item)
+                await receipts.cancel(identity)
+                # The upload may have been accepted while this waited for it.
+                try:
+                    return registry.get(identity)
+                except TransferNotFound:
+                    return None
+            await check_writable(check_transfer, store, record)
+            return await context.transfers(request).cancel_job(identity)
+
+        async def outcome(identity: str) -> dict[str, object]:
+            nonlocal outage
+            async with slots:
+                try:
+                    if outage is not None:
+                        raise outage
+                    async with asyncio.timeout(_CANCELLATION_SECONDS):
+                        record = await cancel(identity)
+                except (DatabaseUnavailable, PyMongoError) as exc:
+                    outage = exc  # The other items would only wait for it too.
+                    return _refused_cancellation(identity, exc)
+                except Exception as exc:
+                    return _refused_cancellation(identity, exc)
+            row = _job_row(record, None) if record is not None else None
+            return {"id": identity, "status": 200, "job": row}
+
+        results = await asyncio.gather(*map(outcome, dict.fromkeys(payload.ids)))
+        rows = [row for result in results if (row := result.get("job"))]
+        await _add_locations(context, request, cast(list[dict[str, object]], rows))
+        return {"results": results}
 
     @router.post("/api/v1/jobs/{job_id}/cancel", dependencies=admin)
     async def cancel_job(job_id: str, request: Request) -> dict[str, object]:

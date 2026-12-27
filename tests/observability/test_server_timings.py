@@ -241,5 +241,30 @@ def test_performance_api_returns_chosen_sections_and_new_samples(
         "/api/v1/performance", params={"include": "traffic", "history_since": 0}
     ).json()
     assert newest in {row["at"] for row in earlier["traffic"]["history"]}
+    usage = client.get("/api/v1/performance?include=cache_usage").json()
+    assert set(usage) == {"cache", "history_scope", "reported_at"}
+    assert set(whole["cache"]) - set(usage["cache"]) == {"files"}
+    assert usage["cache"]["file_counts"] == {"ready": 0, "partial": 0}
     for wrong in ("include=traffic,unknown", "include=", "history_since=-1"):
         assert client.get(f"/api/v1/performance?{wrong}").status_code == 422
+
+
+def test_new_samples_leave_out_what_each_account_sent_before(app_client):
+    client, _store, runtime, _settings = app_client
+    login(client)
+    samples = [{"at": at, "active": 0} for at in (10.0, 13.0, 16.0)]
+    account = {"name": "one", "requests": {"active": 1, "history": samples}}
+    runtime.pool = SimpleNamespace(
+        performance_snapshot=lambda: {
+            "history": samples,
+            "accounts": [account, {"name": "offline", "requests": None}],
+        }
+    )
+    url = "/api/v1/performance?include=telegram"
+    assert client.get(url).json()["telegram"]["accounts"][0] == account
+    telegram = client.get(url + "&history_since=13").json()["telegram"]
+    assert telegram["history"] == samples[2:]
+    assert telegram["accounts"] == [
+        {"name": "one", "requests": {"active": 1, "history": samples[2:]}},
+        {"name": "offline", "requests": None},
+    ]

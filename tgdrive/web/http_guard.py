@@ -90,7 +90,7 @@ class ApiBodyGuardMiddleware:
             body_limit = max(body_limit, 4 * 1024**2)
         elif path == "/api/v1/shared/opens":
             body_limit = 4096
-        elif path == "/api/v1/transfers/history/tasks":
+        elif path in {"/api/v1/transfers/history/tasks", "/api/v1/jobs/cancel"}:
             body_limit = max(body_limit, 256 * 1024)
         lengths = [
             value

@@ -2265,6 +2265,8 @@ class TransferRegistry:
             )
         if record.terminal:
             record._settle_tries = 0
+            # Some of what a client shows, such as a needed review, starts only now.
+            self._touch(record)
             return
         if error is not None:
             # The result could not be saved. Without another try the job would

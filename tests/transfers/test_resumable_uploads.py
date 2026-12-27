@@ -1222,3 +1222,103 @@ async def test_completion_ends_when_its_check_is_cancelled(tmp_path, monkeypatch
     with pytest.raises(asyncio.CancelledError):
         await uploads.complete(item["id"])
     assert uploads.get_unchecked(item["id"])["state"] == "receiving"
+
+
+async def test_repeated_creation_returns_the_same_receipt(tmp_path):
+    uploads, _ = make(tmp_path, staging_budget_bytes=3)
+    # The budget holds one file, so a second receipt would also be refused.
+    first, again = await asyncio.gather(
+        uploads.create_async("one.bin", "/", 3, request_key="a" * 64),
+        uploads.create_async("one.bin", "/", 3, request_key="a" * 64),
+    )
+    assert again["id"] == first["id"]
+
+    await uploads.append(first["id"], 0, b"one")
+    later = await uploads.create_async("one.bin", "/", 3, request_key="a" * 64)
+    assert (later["id"], later["offset"]) == (first["id"], 3)
+    assert later["checksums"][0]["sha256"] == hashlib.sha256(b"one").hexdigest()
+
+    for name, parent, size in [
+        ("two.bin", "/", 3),
+        ("one.bin", "/", 2),
+        ("one.bin", "/other", 3),
+    ]:
+        with pytest.raises(UploadError, match="different upload") as refused:
+            await uploads.create_async(name, parent, size, request_key="a" * 64)
+        assert refused.value.code == "UPLOAD_REQUEST_CONFLICT"
+    assert [row["id"] for row in uploads._all()] == [first["id"]]
+
+
+async def test_repeated_creation_after_acceptance_stores_the_file_once(tmp_path):
+    uploads, manager = make(tmp_path)
+    item = await uploads.create_async("one.bin", "/", 3, request_key="a" * 64)
+    await uploads.append(item["id"], 0, b"one")
+    job = await uploads.complete(item["id"])
+    uploads.close()
+
+    # The accepted upload continues after a restart, and so does its request ID.
+    restarted, _ = make(tmp_path, manager=manager)
+    again = await restarted.create_async("one.bin", "/", 3, request_key="a" * 64)
+    assert again["id"] == item["id"]
+    assert (await restarted.complete(again["id"])).id == job.id
+    assert manager.enqueued == 1
+
+
+async def test_ended_receipt_is_replaced_when_its_creation_is_repeated(
+    tmp_path, monkeypatch
+):
+    uploads, manager = make(tmp_path)
+    cancelled = await uploads.create_async("one.bin", "/", 3, request_key="a" * 64)
+    await uploads.cancel(cancelled["id"])
+    expired = await uploads.create_async("one.bin", "/", 3, request_key="a" * 64)
+    assert expired["id"] != cancelled["id"]
+    monkeypatch.setattr(module.time, "time", lambda: expired["expires_at"] + 1)
+    interrupted = await uploads.create_async("one.bin", "/", 3, request_key="a" * 64)
+    assert interrupted["id"] != expired["id"]
+    assert not uploads.path(expired["id"]).exists()
+    uploads.close()
+    manager.registry.close()
+
+    # Bytes that had not all arrived are lost with a restart.
+    restarted, manager = make(tmp_path)
+    fresh = await restarted.create_async("one.bin", "/", 3, request_key="a" * 64)
+    assert fresh["id"] != interrupted["id"]
+    await restarted.settle_interrupted()
+    assert (await restarted.create_async("one.bin", "/", 3, request_key="a" * 64))[
+        "id"
+    ] == fresh["id"]
+    assert manager.enqueued == 0
+
+
+async def test_repeated_creation_saves_a_receipt_whose_first_save_failed(
+    tmp_path, monkeypatch
+):
+    from tgdrive.storage.mongo import DatabaseUnavailable
+
+    uploads, manager, backend, rows = make_cloud(tmp_path, monkeypatch)
+    write = backend.write
+    monkeypatch.setattr(
+        backend, "write", Mock(side_effect=DatabaseUnavailable("Synthetic outage"))
+    )
+    try:
+        with pytest.raises(DatabaseUnavailable):
+            await uploads.create_async("one.bin", "/", 3, request_key="a" * 64)
+        assert rows == {}
+        monkeypatch.setattr(backend, "write", write)
+        item = await uploads.create_async("one.bin", "/", 3, request_key="a" * 64)
+        assert [row["id"] for row in uploads._all()] == [item["id"]]
+        assert list(rows) == [item["id"]]
+    finally:
+        uploads.close()
+        manager.registry.close()
+        manager.store.close()
+
+
+async def test_request_ids_are_forgotten_with_their_receipts(tmp_path, monkeypatch):
+    uploads, _ = make(tmp_path)
+    item = await uploads.create_async("one.bin", "/", 3, request_key="a" * 64)
+    await uploads.cancel(item["id"])
+    deadline = uploads._terminal_expiry[item["id"]]
+    monkeypatch.setattr(module.time, "time", lambda: deadline + 1)
+    assert uploads._all() == []
+    assert uploads._requests == {}

@@ -849,6 +849,7 @@ class MediaReadCache:
             memory_keys | disk_keys | set(self.memory.flights) | set(self._active_keys)
         )
         self.index.prune(live)
+        complete = sum(row["complete"] for row in files)
         return {
             "policy": self.policy.as_dict(),
             "memory": {
@@ -863,6 +864,7 @@ class MediaReadCache:
             },
             "disk": disk,
             "files": files,
+            "file_counts": {"ready": complete, "partial": len(files) - complete},
             "pending_writes": len(self._pending),
             "scratch": self.activity_snapshot()["scratch"],
         }
