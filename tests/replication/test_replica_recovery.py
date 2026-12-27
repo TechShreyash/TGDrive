@@ -651,10 +651,13 @@ async def test_read_bundle_rejects_v1_inline_archive_without_fallback(tmp_path):
 
 def test_complete_activation_encapsulates_journal_reset(tmp_path):
     _configured, store, _remote, replica, _config = setup(tmp_path)
+    replica.runtime.mongo.db.catalog.update_one(
+        {"_id": "catalog"}, {"$set": {"replica_activation_id": "a" * 64}}
+    )
     try:
         replica.journal.set_many(
             {
-                "activation": True,
+                "activation": {"id": "a" * 64, "replaces": None},
                 "recovery": {"target": REPLACEMENT},
                 "candidate": {
                     "complete": True,

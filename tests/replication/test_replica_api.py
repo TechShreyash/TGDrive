@@ -238,7 +238,11 @@ def test_activation_requires_pending_destination_and_preserves_plan_on_failure(
     )
     assert accepted.status_code == 200
     assert accepted.json()["phase"] == "restart_required"
-    assert replica.journal.get("activation") is True
+    # Startup finishes this only if the catalog names the same restore.
+    assert replica.journal.get("activation") == {
+        "id": json.loads(manifest.read_text())["id"],
+        "replaces": replica.settings.storage_channel,
+    }
     assert replica.journal.get("candidate") == pending
     assert replica.journal.get("recovery") == recovery
     assert (
@@ -590,6 +594,13 @@ def test_recovery_import_cancellation_drains_write_before_closing_or_unlinking(
             },
             422,
         ),
+        (
+            {
+                "Content-Type": "application/octet-stream",
+                "X-TGDrive-Recovery-Key": "private-key-must-not-echo",
+            },
+            422,
+        ),
     ],
 )
 def test_recovery_file_import_rejects_invalid_headers_without_echoing_secrets(
@@ -630,20 +641,19 @@ def test_recovery_file_import_requires_authentication_and_same_origin(owner):
     replica.inspect_file.assert_not_awaited()
 
 
-def test_legacy_import_reports_supported_version_matched_restore(owner):
-    from tgdrive.recovery.recovery_file import LegacyRecoveryFile
-
+def test_older_backup_is_imported_with_its_own_recovery_key(owner):
     client, _, replica = owner
-    replica.inspect_file = AsyncMock(side_effect=LegacyRecoveryFile())
+    inspect = replica.inspect_file = AsyncMock(return_value={"phase": "paused"})
     login(client)
-    response = client.post(
-        "/api/v1/replica/import",
-        content=b"legacy archive",
-        headers={"Content-Type": "application/octet-stream"},
-    )
-    assert response.status_code == 409
-    assert response.json()["code"] == "LEGACY_BACKUP_REQUIRES_UPGRADE"
-    assert "tagged v2.2" in response.json()["detail"]
+    headers = {"Content-Type": "application/octet-stream"}
+    for given, used in ((None, replica.key()), ("A1" * 32, "A1" * 32)):
+        response = client.post(
+            "/api/v1/replica/import",
+            content=b"older archive",
+            headers=headers | ({"X-TGDrive-Recovery-Key": given} if given else {}),
+        )
+        assert response.status_code == 200
+        assert inspect.await_args_list[-1].args[1] == used
 
 
 def test_recovery_file_import_rejects_oversize_stream_before_inspection(

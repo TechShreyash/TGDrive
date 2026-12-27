@@ -1,0 +1,37 @@
+{
+  "v2.0": {
+    "main_channel_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "backup_channel_key": "15d8d51da23aceb17fa034bb5b1e996544a68857243696e05401c4b32a5cb735",
+    "drive_id": "dzt7XBqoe-rdm0u0tVToug",
+    "file_id": "idZwgx1gLWjrQQvfuqVCeQ",
+    "share": "ZM5cXAqGOG1zcg1hrGOsOrBYHkOQxwwO3eLxv2o47Ok"
+  },
+  "v2.1": {
+    "main_channel_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "backup_channel_key": "14d170b199df26d624175c9bc46ade2c657e90f8b7e91ce7e1cb3fb1ff3a4e64",
+    "drive_id": "uhohEXPBzVGdh5DOSgqILw",
+    "file_id": "BYfoBeJlqWaElLu2m-hYkA",
+    "share": "hMFSyphNGe3UwLaE1S6P0ukiocejcTWarJsfLYw5wWM"
+  },
+  "v2.2": {
+    "main_channel_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "backup_channel_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "drive_id": "neU8QSpgiOk2np_uX1oErw",
+    "file_id": "Zo1vdae9Z1Uqq7VtSHaYFw",
+    "share": "sMdKy2UeLnkSxU4DT-LJPBhEmwZvcNCgsDP377Vc6zk"
+  },
+  "v2.3-first": {
+    "main_channel_key": "84ef7a2477fd41f7c5c5bb7e8f3317ad3c2b789529efc63878dd0770bc9d2301",
+    "backup_channel_key": "84ef7a2477fd41f7c5c5bb7e8f3317ad3c2b789529efc63878dd0770bc9d2301",
+    "drive_id": "rhG4ks6bIKU1282knsjuLg",
+    "file_id": "l1HEDAd0jRmx5fPnEKD5QQ",
+    "share": "8nI-hnnxniiNK47dUGbtXGDzNdh5VCMGZ_2pkKv0QJo"
+  },
+  "v2.3": {
+    "main_channel_key": "84ef7a2477fd41f7c5c5bb7e8f3317ad3c2b789529efc63878dd0770bc9d2301",
+    "backup_channel_key": "84ef7a2477fd41f7c5c5bb7e8f3317ad3c2b789529efc63878dd0770bc9d2301",
+    "drive_id": "xie3FM1f6T1H6XyYmiAH2g",
+    "file_id": "2Ex_W1RKHO2yEJRGuo9E2w",
+    "share": "gJo39y2dYFpqT2TxInO0Zg2hysWRzZOUUlRLKYyWE94"
+  }
+}

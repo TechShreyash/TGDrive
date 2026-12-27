@@ -24,6 +24,7 @@ from tgdrive.replication.replica_activation import (
 )
 from tgdrive.replication.replica_settings import collect_credentials
 from tgdrive.replication.replica_state import read_private
+from tgdrive.replication.restore_switch import COLLECTIONS, MARKER, begin_loading
 from tgdrive.settings.managed_settings import (
     ManagedClient,
     ManagedDocument,
@@ -45,6 +46,15 @@ NEW = -100333444
 OLD_BOT = "12345:" + "a" * 24
 NEW_BOT = "54321:" + "b" * 24
 BACKUP_BOT = "67890:" + "c" * 24
+
+
+def leftovers(backend):
+    """Return what an unfinished restore still holds."""
+    return [
+        name
+        for name in backend.db.list_collection_names()
+        if name.startswith("restore_")
+    ] + list(backend.db.runtime.find({"_id": MARKER}))
 
 
 def node_path(row):
@@ -285,7 +295,7 @@ def test_live_mongo_catalog_preferences_and_credentials_commit_together(deployme
     assert not apply_activation(pending, row.backend)
 
 
-def test_live_mongo_aborted_catalog_write_rolls_back_files_settings_and_jobs(
+def test_live_mongo_interrupted_load_leaves_files_settings_and_jobs_untouched(
     deployment, monkeypatch
 ):
     row = deployment
@@ -294,23 +304,23 @@ def test_live_mongo_aborted_catalog_write_rolls_back_files_settings_and_jobs(
     settings_before = list(row.backend.db.settings.find({}))
     from pymongo.synchronous.collection import Collection
 
-    original = Collection.replace_one
+    original = Collection.insert_many
     once = True
 
-    def interrupt(collection, query, replacement, **kwargs):
+    def interrupt(collection, documents, **kwargs):
         nonlocal once
-        result = original(collection, query, replacement, **kwargs)
+        result = original(collection, documents, **kwargs)
         if (
             once
             and collection.database.name == row.backend.db.name
-            and collection.name == "catalog"
-            and replacement.get("replica_activation_id")
+            and collection.name.startswith("restore_")
+            and collection.name.endswith("_nodes")
         ):
             once = False
             raise RuntimeError("synthetic transaction interruption")
         return result
 
-    monkeypatch.setattr(Collection, "replace_one", interrupt)
+    monkeypatch.setattr(Collection, "insert_many", interrupt)
     with pytest.raises(RuntimeError, match="transaction interruption"):
         apply_activation(row.settings, row.backend)
     assert MongoStore(row.backend).export() == before
@@ -323,6 +333,61 @@ def test_live_mongo_aborted_catalog_write_rolls_back_files_settings_and_jobs(
     )
     assert apply_activation(row.settings, row.backend)
     assert MongoStore(row.backend).storage_channel_id == NEW
+    assert not leftovers(row.backend)
+
+
+@pytest.mark.parametrize("renamed", [0, 1, 5, len(COLLECTIONS)])
+def test_live_mongo_switch_finishes_without_the_data_directory(
+    deployment, monkeypatch, renamed
+):
+    from pymongo.synchronous.collection import Collection
+
+    row = deployment
+    prepare_activation(row.settings, row.candidate)
+    rename = Collection.rename
+    done = 0
+
+    def interrupt(collection, *args, **kwargs):
+        nonlocal done
+        if done == renamed:
+            raise RuntimeError("synthetic power loss")
+        done += 1
+        return rename(collection, *args, **kwargs)
+
+    commit = row.backend.transaction
+
+    def lose_commit(operation):
+        if operation.__name__ == "commit":
+            raise RuntimeError("synthetic power loss")
+        return commit(operation)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(Collection, "rename", interrupt)
+        scoped.setattr(row.backend, "transaction", lose_commit)
+        with pytest.raises(RuntimeError, match="power loss"):
+            apply_activation(row.settings, row.backend)
+    assert row.backend.db.catalog.find_one({"_id": "catalog"}) is None
+    (row.settings.resolved_data_dir / MANIFEST).unlink()
+
+    assert apply_activation(row.settings, row.backend)
+    assert not leftovers(row.backend)
+    store = MongoStore(row.backend)
+    file = store.get_file(node_path(row.item))
+    assert [part["message_id"] for part in file["parts"]] == [1101, 1102]
+    # Opening the drive builds the indexes that the renamed collections lack.
+    assert "active_sibling_names" in row.backend.db.nodes.index_information()
+    store.create_folder("/", "Usable")
+    store.close()
+
+
+def test_live_mongo_unfinished_load_without_its_files_is_removed(deployment):
+    row = deployment
+    before = MongoStore(row.backend).export()
+    begin_loading(row.backend, "a" * 64)
+    assert len(leftovers(row.backend)) == len(COLLECTIONS) + 1
+    assert not apply_activation(row.settings, row.backend)
+    assert not leftovers(row.backend)
+    assert MongoStore(row.backend).export() == before
 
 
 def test_live_mongo_lost_commit_reply_reuses_marker_and_preserves_later_revision(
@@ -336,7 +401,7 @@ def test_live_mongo_lost_commit_reply_reuses_marker_and_preserves_later_revision
     def lose_reply(operation):
         nonlocal once
         result = transaction(operation)
-        if once and operation.__name__ == "replace":
+        if once and operation.__name__ == "commit":
             once = False
             raise RuntimeError("synthetic lost commit reply")
         return result
@@ -442,7 +507,7 @@ def test_live_mongo_unified_file_restores_durable_state_without_replaying_work(
     from bson import Binary, json_util
     from pymongo.synchronous.collection import Collection
 
-    from tgdrive.recovery.mongo_backup import COLLECTIONS
+    from tgdrive.recovery.mongo_backup import COLLECTIONS as SAVED
     from tgdrive.recovery.recovery_file import capture_database
     from tgdrive.recovery.staged_snapshot import stage_snapshot
     from tgdrive.replication.replica_settings import credentials_from_snapshot
@@ -486,7 +551,7 @@ def test_live_mongo_unified_file_restores_durable_state_without_replaying_work(
         "insert_one",
         {"_id": "saved-bot-folder", "node_id": "root"},
     )
-    before = {name: list(backend.db[name].find({})) for name in COLLECTIONS}
+    before = {name: list(backend.db[name].find({})) for name in SAVED}
     database = capture_database(backend)
     credentials = dict(
         credentials_from_snapshot(row.settings, database),
@@ -517,27 +582,27 @@ def test_live_mongo_unified_file_restores_durable_state_without_replaying_work(
     )
     prepare_activation(row.settings, candidate)
     active = effective_settings(row.settings)
-    original_replace = Collection.replace_one
+    original_insert = Collection.insert_many
     fail_once = interrupted
 
-    def interrupt(collection, query, replacement, **kwargs):
+    def interrupt(collection, documents, **kwargs):
         nonlocal fail_once
-        result = original_replace(collection, query, replacement, **kwargs)
+        result = original_insert(collection, documents, **kwargs)
         if (
             fail_once
             and collection.database.name == backend.db.name
-            and collection.name == "catalog"
-            and replacement.get("replica_activation_id")
+            and collection.name.startswith("restore_")
+            and collection.name.endswith("_nodes")
         ):
             fail_once = False
             raise RuntimeError("synthetic unified transaction interruption")
         return result
 
-    monkeypatch.setattr(Collection, "replace_one", interrupt)
+    monkeypatch.setattr(Collection, "insert_many", interrupt)
     if interrupted:
         with pytest.raises(RuntimeError, match="unified transaction interruption"):
             apply_activation(active, backend)
-        assert {name: list(backend.db[name].find({})) for name in COLLECTIONS} == before
+        assert {name: list(backend.db[name].find({})) for name in SAVED} == before
     assert apply_activation(active, backend)
     reopened = MongoStore(backend)
     assert reopened.storage_channel_id == NEW

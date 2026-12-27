@@ -1332,11 +1332,30 @@ async def test_download_rejects_wrong_or_unbounded_capsules(tmp_path, bad):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("name", ["drive.json", "tgdrive-backup-v1.tgdb"])
-async def test_real_legacy_pin_markers_require_version_matched_recovery(tmp_path, name):
+@pytest.mark.parametrize("name", ["tgdrive-replica.tgdb", "tgdrive-q7Xk_2-9aZ.tgdb"])
+async def test_backups_named_by_2_0_and_2_1_can_be_downloaded(tmp_path, name):
     transport, native = await started()
     native.messages[BACKUP, 901] = message(
         901, BACKUP, document(len(native.body), name)
+    )
+    native.pins[BACKUP] = 901
+    destination = tmp_path / "older.tgdb"
+    try:
+        assert await transport.download(BACKUP, None, destination) == 901
+        assert destination.read_bytes() == native.body
+        # A new backup is confirmed only under its exact name.
+        with pytest.raises(ReplicaTransportError) as error:
+            await transport.verify_capsule(BACKUP, 901, len(native.body), "0" * 64)
+        assert error.value.code == "REPLICA_DOCUMENT_TYPE"
+    finally:
+        await transport.close()
+
+
+@pytest.mark.asyncio
+async def test_pinned_file_list_of_an_older_release_is_not_a_backup(tmp_path):
+    transport, native = await started()
+    native.messages[BACKUP, 901] = message(
+        901, BACKUP, document(len(native.body), "drive.json")
     )
     native.pins[BACKUP] = 901
     destination = tmp_path / "legacy.tgdb"
@@ -1344,7 +1363,7 @@ async def test_real_legacy_pin_markers_require_version_matched_recovery(tmp_path
         with pytest.raises(ReplicaTransportError) as error:
             await transport.download(BACKUP, None, destination)
         assert error.value.code == "LEGACY_BACKUP_REQUIRES_UPGRADE"
-        assert "tagged v2.2" in str(error.value)
+        assert "original recovery key" in str(error.value)
         assert not destination.exists()
         assert not native.downloads
     finally:

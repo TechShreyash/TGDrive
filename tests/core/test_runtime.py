@@ -511,9 +511,9 @@ async def test_oversize_legacy_journal_stops_startup_without_redecoding_or_erasu
         await runtime.stop()
 
 
-@pytest.mark.parametrize("filename", ["drive.json", "tgdrive-legacy.tgdb"])
+@pytest.mark.parametrize("pinned", ["drive.json", "v2.1-main", "v2.1-backup"])
 async def test_known_legacy_pin_stops_fresh_initialization(
-    tmp_path, monkeypatch, mongo_backend, filename
+    tmp_path, monkeypatch, mongo_backend, pinned
 ):
     from telethon.tl.types import DocumentAttributeFilename
 
@@ -533,14 +533,17 @@ async def test_known_legacy_pin_stops_fresh_initialization(
         async def pinned_message(self, _channel, **_kwargs):
             return 77
 
-        async def download(self, *_args, **_kwargs):
+        async def download(self, _channel, _message, destination, **_kwargs):
+            if pinned != "drive.json":
+                samples = Path(__file__).parents[1] / "fixtures" / "recovery"
+                shutil.copy(samples / f"{pinned}-channel.tgdb", destination)
+                return
             ReplicaTransport._capsule(
                 SimpleNamespace(
-                    size=123,
-                    attributes=[DocumentAttributeFilename(filename)],
+                    size=123, attributes=[DocumentAttributeFilename(pinned)]
                 )
             )
-            raise AssertionError("Known legacy content must not be imported")
+            raise AssertionError("A file list must not be imported")
 
     initialize = Mock(side_effect=AssertionError("Must preserve the legacy drive"))
     monkeypatch.setattr("tgdrive.storage.mongo.initialize_if_empty", initialize)

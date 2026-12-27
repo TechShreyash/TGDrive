@@ -3,22 +3,27 @@
 from __future__ import annotations
 
 import copy
+import itertools
 import json
 import math
+import shutil
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import cast
+from unittest.mock import Mock
 
 import pytest
 from bson import Binary, Decimal128, Int64, json_util
 from pydantic import SecretStr
+from pymongo.errors import OperationFailure
 
 from tests.support.mongo_fixtures import Collection as FixtureCollection
 from tests.support.mongo_fixtures import new_store
 from tgdrive.core.config import Settings
+from tgdrive.replication import replica_activation, restore_switch
 from tgdrive.replication.replica_activation import (
     MANIFEST,
     ActivationError,
@@ -360,7 +365,8 @@ def test_applied_settings_keep_newer_connections_and_never_reinstall_catalog(set
     assert active.api_id == 55555
     assert active.api_hash.get_secret_value() == "e" * 32
     assert active.bot_tokens == ("22222:" + "f" * 24,)
-    assert active.session_secret.get_secret_value() == "r" * 40
+    # A secret rotated in the environment after the restore must take effect.
+    assert active.session_secret.get_secret_value() == "s" * 40
     assert active.storage_channel == NEW
     store = MongoStore(for_settings(settings))
     store.create_folder("/", "After activation")
@@ -433,7 +439,7 @@ class Collection(FixtureCollection):
     """Shared fixture queries over this backend's swappable ``data`` mapping."""
 
     def __init__(self, backend, name):
-        self.backend, self.name = backend, name
+        self.backend, self.name, self.database = backend, name, backend.db
 
     @property
     def rows(self):
@@ -447,21 +453,51 @@ class Collection(FixtureCollection):
         return super().delete_many(query or {}, **kwargs)
 
     def insert_many(self, documents, **kwargs):
-        if self.backend.fail_insert and self.name == "nodes":
+        if self.backend.fail_insert and self.name.endswith("_nodes"):
             self.backend.fail_insert = False
             raise RuntimeError("synthetic transaction interruption")
         self.rows.extend(copy.deepcopy(documents))
 
+    def drop(self):
+        self.backend.data.pop(self.name, None)
+        self.backend.step()
 
-class Database(SimpleNamespace):
+    def rename(self, name, *, dropTarget=False):
+        assert dropTarget
+        if self.name not in self.backend.data:
+            raise OperationFailure("source namespace does not exist", code=26)
+        self.backend.data[name] = self.backend.data.pop(self.name)
+        self.backend.step()
+
+
+class Database:
+    def __init__(self, backend):
+        self._backend = backend
+
     def __getitem__(self, name):
-        return getattr(self, name)
+        return Collection(self._backend, name)
+
+    def __getattr__(self, name):
+        return self[name]
+
+    def list_collection_names(self):
+        return list(self._backend.data)
+
+    def create_collection(self, name):
+        assert name not in self._backend.data
+        self._backend.data[name] = []
+        self._backend.step()
+
+
+class PowerLoss(Exception):
+    """The process stops right after a step that MongoDB or the disk saved."""
 
 
 class Backend:
     def __init__(self, payload):
         from tgdrive.storage.portable_catalog import PortableCatalog
 
+        self.steps, self.stop_after = 0, None
         self.data = {
             "nodes": PortableCatalog.mongo_nodes(payload),
             "shares": [dict(row, _id=row["id"]) for row in payload.get("shares", [])],
@@ -480,31 +516,9 @@ class Backend:
             "receipts": [{"_id": "old-receipt"}],
             "settings": [{"_id": "bootstrap", "document": {"STORAGE_CHANNEL": OLD}}],
         }
-        self.db = Database(
-            **{
-                name: Collection(self, name)
-                for name in (
-                    "nodes",
-                    "shares",
-                    "share_open_events",
-                    "catalog",
-                    "runtime",
-                    "operations",
-                    "deletions",
-                    "preparations",
-                    "settings",
-                    "sessions",
-                    "identities",
-                    "jobs",
-                    "receipts",
-                    "bot_folders",
-                    "backups",
-                )
-            }
-        )
-        for name in vars(self.db):
+        for name in ("runtime", *restore_switch.COLLECTIONS):
             self.data.setdefault(name, [])
-            self.db[name].database = self.db
+        self.db = Database(self)
         self._settings_lock = threading.RLock()
         self._settings_cached = False
         self._settings_document = None
@@ -518,8 +532,15 @@ class Backend:
     def check_owner(self):
         pass
 
+    def step(self):
+        self.steps += 1
+        if self.steps == self.stop_after:
+            raise PowerLoss
+
     def write(self, collection, method, *args, **kwargs):
-        return getattr(collection, method)(*args, **kwargs)
+        result = getattr(collection, method)(*args, **kwargs)
+        self.step()
+        return result
 
     @contextmanager
     def session_transaction(self):
@@ -537,10 +558,21 @@ class Backend:
         except BaseException:
             self.data = before
             raise
-        if self.lose_reply and self.data["catalog"][0].get("replica_activation_id"):
+        row = next(iter(self.data["catalog"]), {})
+        if self.lose_reply and row.get("replica_activation_id"):
             self.lose_reply = False
             raise RuntimeError("synthetic lost commit reply")
+        self.step()
         return result
+
+
+def live(backend):
+    """Return the open drive's rows without those of an unfinished restore."""
+    return {
+        name: copy.deepcopy(rows)
+        for name, rows in backend.data.items()
+        if name != "runtime" and not name.startswith("restore_")
+    }
 
 
 def mongo_settings(settings, monkeypatch):
@@ -566,11 +598,11 @@ def test_mongo_activation_is_fenced_atomic_and_has_no_sqlite_fallback(
 ):
     settings, backend, source = mongo_settings(settings, monkeypatch)
     identity = prepare_activation(settings, source)
-    before = copy.deepcopy(backend.data)
+    before = live(backend)
     backend.fail_insert = True
     with pytest.raises(RuntimeError, match="transaction interruption"):
         apply_activation(settings, backend)
-    assert backend.data == before
+    assert live(backend) == before
     assert (
         json.loads(read_private(settings.resolved_data_dir / MANIFEST))["phase"]
         == "installing"
@@ -580,7 +612,8 @@ def test_mongo_activation_is_fenced_atomic_and_has_no_sqlite_fallback(
     assert metadata["storage_channel_id"] == NEW
     assert metadata["replica_activation_id"] == identity
     assert backend.data["jobs"] == [] and backend.data["receipts"] == []
-    assert backend.data["settings"][0]["document"]["STORAGE_CHANNEL"] == NEW
+    bootstrap = backend.db.settings.find_one({"_id": "bootstrap"})
+    assert bootstrap is not None and bootstrap["document"]["STORAGE_CHANNEL"] == NEW
     assert backend.fences >= 3
     saved = json.loads(
         read_private(
@@ -607,6 +640,199 @@ def test_mongo_commit_response_loss_replays_without_replacing_committed_state(
     assert apply_activation(settings, backend)
     assert backend.data["catalog"][0]["generation"] == generation
     assert effective_settings(settings).storage_channel == NEW
+
+
+def test_restore_survives_power_loss_after_every_step(settings, monkeypatch):
+    """Repeat the restore with a crash after step 1, 2, 3 and so on."""
+    settings, backend, _ = mongo_settings(settings, monkeypatch)
+    database = database_snapshot(settings)
+    source = candidate(settings, catalog(settings), database=database, tag="crash")
+    backend.data["sessions"] = [{"_id": "current-browser-cookie"}]
+    backend.data["runtime"] = [{"_id": "owner"}]
+    start = copy.deepcopy(backend.data)
+    write = replica_activation._write
+
+    def saved(*args, **kwargs):
+        write(*args, **kwargs)
+        backend.step()
+
+    monkeypatch.setattr(replica_activation, "_write", saved)
+
+    def attempt(stop_after, *, data_directory_lost):
+        backend.data = copy.deepcopy(start)
+        for path in (
+            settings.resolved_data_dir / MANIFEST,
+            settings.resolved_data_dir / "recovery-archive",
+        ):
+            if path.is_dir():
+                shutil.rmtree(path)
+            else:
+                path.unlink(missing_ok=True)
+        prepare_activation(settings, source)
+        backend.steps, backend.stop_after = 0, stop_after
+        try:
+            assert apply_activation(settings, backend)
+            crashed = False
+        except PowerLoss:
+            crashed = True
+        backend.stop_after = None
+        intact = bool(backend.data["catalog"]) and (
+            backend.data["catalog"][0]["storage_channel_id"] == OLD
+        )
+        if intact:
+            assert live(backend) == live(SimpleNamespace(data=start))
+        elif not backend.data["catalog"]:
+            # An older or restarted server must see that a switch is unfinished.
+            step = restore_switch.pending_restore(backend)
+            assert step is not None and step["phase"] == "switching"
+        if data_directory_lost:
+            (settings.resolved_data_dir / MANIFEST).unlink()
+        apply_activation(settings, backend)
+        apply_activation(settings, backend)
+        assert backend.data["runtime"] == [{"_id": "owner"}]
+        assert not [name for name in backend.data if name.startswith("restore_")]
+        return crashed, intact
+
+    def check_restored():
+        result = installed(settings)
+        node = next(iter(result["root"]["children"].values()))
+        assert result["storage_channel_id"] == NEW
+        assert node["message_id"] == 1123
+        assert len(backend.data["jobs"]) == 1
+        assert backend.data["sessions"] == [] and backend.data["receipts"] == []
+        assert backend.db.settings.find_one({"_id": "extra-saved-policy"})
+
+    for data_directory_lost in (False, True):
+        outcomes = []
+        for stop_after in itertools.count(1):
+            crashed, intact = attempt(
+                stop_after, data_directory_lost=data_directory_lost
+            )
+            if data_directory_lost and intact:
+                assert live(backend) == live(SimpleNamespace(data=start))
+            else:
+                check_restored()
+            if not crashed:
+                break
+            outcomes.append(intact)
+        assert len(outcomes) > 25
+        # The live drive stays complete until the switch, then never comes back.
+        assert outcomes == sorted(outcomes, reverse=True)
+        assert outcomes[0] and not outcomes[-1]
+
+
+def test_changed_live_drive_stops_the_switch_after_loading(settings, monkeypatch):
+    settings, backend, source = mongo_settings(settings, monkeypatch)
+    prepare_activation(settings, source)
+    load = replica_activation.load_rows
+
+    def changed_meanwhile(backend, identity, name, rows):
+        load(backend, identity, name, rows)
+        if name == "nodes":
+            backend.data["catalog"][0]["revision"] += 1
+
+    monkeypatch.setattr(replica_activation, "load_rows", changed_meanwhile)
+    with pytest.raises(ActivationError, match="metadata changed"):
+        apply_activation(settings, backend)
+    assert backend.data["catalog"][0]["storage_channel_id"] == OLD
+    assert backend.data["jobs"] == [{"_id": "old-job", "message_id": 123}]
+
+
+def test_database_problem_is_retried_then_shown_instead_of_stopping_startup(
+    settings, monkeypatch
+):
+    settings, backend, source = mongo_settings(settings, monkeypatch)
+    prepare_activation(settings, source)
+    waits, failures = [], 0
+    transaction = backend.transaction
+
+    def unreliable(operation):
+        nonlocal failures
+        if operation.__name__ == "insert" and failures > 0:
+            failures -= 1
+            raise DatabaseUnavailable("synthetic outage")
+        return transaction(operation)
+
+    monkeypatch.setattr(backend, "transaction", unreliable)
+    monkeypatch.setattr(replica_activation, "time", SimpleNamespace(sleep=waits.append))
+    before = live(backend)
+    failures = 3
+    with pytest.raises(ActivationError, match="next start continues"):
+        apply_activation(settings, backend)
+    assert waits == [2, 4]
+    assert live(backend) == before
+
+    failures = 1
+    assert apply_activation(settings, backend)
+    assert installed(settings)["storage_channel_id"] == NEW
+
+    # Another instance that took over is left alone.
+    prepare_activation(
+        settings, candidate(settings, catalog(settings), channel=NEW - 1, tag="again")
+    )
+    failures = 1
+    monkeypatch.setattr(
+        backend, "check_owner", Mock(side_effect=DatabaseUnavailable("ownership lost"))
+    )
+    with pytest.raises(DatabaseUnavailable, match="ownership lost"):
+        apply_activation(settings, backend)
+
+
+def test_finished_restore_keeps_no_credentials_and_follows_the_environment(settings):
+    value = candidate(settings, catalog(settings))
+    identity = prepare_activation(settings, value)
+    pending = effective_settings(settings)
+    assert _apply(pending)
+    directory = settings.resolved_data_dir
+    # Removing local staging must not stop a drive that is already restored.
+    index = directory / value["staged"]["path"]
+    content = index.read_bytes()
+    index.unlink()
+    assert effective_settings(settings).storage_channel == NEW
+    index.write_bytes(content)
+    index.chmod(0o600)
+
+    replica_activation.retire_activation(pending, replaces=OLD)
+    assert not (directory / MANIFEST).exists() and not index.exists()
+    assert not (directory / "recovery-archive" / identity / MANIFEST).exists()
+    assert (directory / "recovery-archive" / identity / "mongodb-before.json").exists()
+    left = b"".join(path.read_bytes() for path in directory.glob("*") if path.is_file())
+    assert NEW_BOT.encode() not in left and b"r" * 40 not in left
+
+    # The environment still names the old channel, then the owner updates it.
+    active = effective_settings(settings)
+    assert active.storage_channel == NEW
+    assert active.session_secret.get_secret_value() == "s" * 40
+    updated = settings.model_copy(update={"storage_channel": NEW})
+    assert effective_settings(updated) is updated
+    # A channel chosen later, for example for a new database, is respected.
+    other = settings.model_copy(update={"storage_channel": NEW - 5})
+    assert effective_settings(other) is other
+
+
+def test_second_restore_still_replaces_the_channel_in_the_environment(settings):
+    for channel, tag in ((NEW, "first"), (NEW - 1, "second")):
+        current = effective_settings(settings)
+        prepare_activation(
+            current, candidate(settings, catalog(settings), channel=channel, tag=tag)
+        )
+        assert _apply(effective_settings(settings))
+        replica_activation.retire_activation(
+            effective_settings(settings), replaces=current.storage_channel
+        )
+    assert effective_settings(settings).storage_channel == NEW - 1
+
+    # Restoring onto the environment's own channel leaves nothing to override.
+    current = effective_settings(settings)
+    value = candidate(settings, catalog(settings), tag="third")
+    value["catalog"]["storage_channel_id"] = OLD
+    prepare_activation(current, value)
+    assert _apply(effective_settings(settings))
+    replica_activation.retire_activation(settings, replaces=current.storage_channel)
+    assert effective_settings(settings) is settings
+    assert not (
+        settings.resolved_data_dir / replica_activation.RESTORED_CHANNEL
+    ).exists()
 
 
 def test_mongo_pending_activation_never_uses_local_sqlite(settings, monkeypatch):
@@ -712,12 +938,8 @@ def test_mongo_activation_restores_only_saved_domain_preferences(settings, monke
     value = with_saved_settings(settings)
     prepare_activation(settings, value)
     assert apply_activation(settings, backend)
-    assert (
-        backend.db.settings.find_one({"_id": "performance-preferences"})["document"][
-            "timezone"
-        ]
-        == "UTC"
-    )
+    saved = backend.db.settings.find_one({"_id": "performance-preferences"})
+    assert saved is not None and saved["document"]["timezone"] == "UTC"
     assert backend.data["jobs"] == [] and backend.data["receipts"] == []
 
 
@@ -1063,6 +1285,7 @@ def test_staged_activation_streams_bounded_batches_and_retains_history(
         return original(collection, rows, **kwargs)
 
     monkeypatch.setattr(Collection, "insert_many", insert)
+    monkeypatch.setattr(restore_switch, "_BATCH_ROWS", 256)
     prepare_activation(settings, value)
     assert installed(settings) == before
     manifest = read_private(settings.resolved_data_dir / MANIFEST)
@@ -1075,6 +1298,11 @@ def test_staged_activation_streams_bounded_batches_and_retains_history(
     assert after["shares"] == before["shares"]
     backend = cast(Backend, for_settings(settings))
     assert len(backend.data["jobs"]) == 700
+    assert [count for name, count in batches if name.endswith("_jobs")] == [
+        256,
+        256,
+        188,
+    ]
     assert backend.data["operations"] == [] and backend.data["deletions"] == []
     assert backend.data["preparations"] == [] and backend.data["sessions"] == []
     assert backend.data["identities"] == [] and backend.data["receipts"] == []
@@ -1215,19 +1443,19 @@ def test_pending_staged_descriptor_overflow_preserves_input_before_path_or_ident
 def test_staged_activation_rechecks_index_and_replays_atomic_failure(settings):
     value, index = staged_candidate(settings)
     backend = cast(Backend, for_settings(settings))
-    before = copy.deepcopy(backend.data)
+    before = live(backend)
     prepare_activation(settings, value)
     original = index.path.read_bytes()
     with index.path.open("ab") as changed:
         changed.write(b"changed")
     with pytest.raises(ActivationError):
         _apply(settings)
-    assert backend.data == before
+    assert live(backend) == before
     index.path.write_bytes(original)
     backend.fail_insert = True
     with pytest.raises(RuntimeError, match="transaction interruption"):
         _apply(settings)
-    assert backend.data == before
+    assert live(backend) == before
     assert _apply(settings)
     assert installed(settings)["storage_channel_id"] == NEW
     assert not _apply(settings)

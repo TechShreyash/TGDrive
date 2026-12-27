@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import inspect
+import shutil
 from collections.abc import Callable
 from contextlib import nullcontext
 from types import SimpleNamespace
@@ -17,13 +19,15 @@ from tests.support.mongo_fixtures import (
     register_test_backend,
 )
 from tests.support.recovery_fixtures import settings
+from tgdrive.recovery.mongo_backup import COLLECTIONS
 from tgdrive.recovery.recovery_file import (
     decode_recovery_file as decode_bundle,
 )
 from tgdrive.replication.replica import ChannelReplica
 from tgdrive.replication.replica_state import ReplicaJournal
 from tgdrive.replication.replica_transport import ReplicaTransportError
-from tgdrive.storage.mongo import for_directory
+from tgdrive.storage.mongo import MongoBackend, for_directory
+from tgdrive.storage.mongo_store import MongoStore
 
 BACKUP = -1002234567890
 REPLACEMENT = -1003234567890
@@ -315,3 +319,30 @@ def enable_staged_capture(replica, store, *, large=False):
     backend.db.identities.insert_many(
         {"_id": f"identity-{index}", "name": "x" * 2000} for index in range(10_001)
     )
+
+
+def new_server(replica, remote, *, keep_database=True):
+    """Start again with an empty DATA_DIR, and optionally an empty database."""
+    shutil.rmtree(replica.directory)
+    if not keep_database:
+        for name in (*COLLECTIONS, "replica_state", "replica_chunks", "replica_copies"):
+            replica.runtime.mongo.db[name].delete_many({})
+    return ChannelReplica(
+        replica.settings,
+        SimpleNamespace(store=None, mongo=replica.runtime.mongo, recovery_only=True),
+        transport_factory=lambda settings, token: DiscoveryTransport(
+            remote, settings, token
+        ),
+    )
+
+
+async def wait_for_phase(replica, phase):
+    for _ in range(500):
+        if replica.status()["phase"] == phase:
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError(replica.status())
+
+
+def open_store(replica):
+    return MongoStore(cast(MongoBackend, replica.runtime.mongo))

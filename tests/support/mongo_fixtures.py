@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from typing import cast
 
 from pymongo import DeleteOne, ReplaceOne, UpdateOne
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import CollectionInvalid, DuplicateKeyError, OperationFailure
 
 from tgdrive.storage.mongo import MongoBackend
 
@@ -421,6 +421,24 @@ class Collection:
         return None
 
     @_locked
+    def drop(self):
+        names = self.database.collections
+        for name in [key for key, value in names.items() if value is self]:
+            del names[name]
+        self.rows = []
+
+    @_locked
+    def rename(self, name, *, dropTarget=False):
+        if dropTarget is not True:
+            raise AssertionError("Unsupported synthetic rename")
+        if self not in self.database.collections.values():
+            raise OperationFailure("source namespace does not exist", code=26)
+        # Callers keep a reference to the target, so only its rows are replaced.
+        rows = self.rows
+        self.drop()
+        self.database[name].rows = rows
+
+    @_locked
     def bulk_write(self, requests, **_kwargs):
         for request in requests:
             if isinstance(request, ReplaceOne):
@@ -448,6 +466,16 @@ class Database:
         return self.collections[name]
 
     def __getattr__(self, name):
+        return self[name]
+
+    @_locked
+    def list_collection_names(self):
+        return list(self.collections)
+
+    @_locked
+    def create_collection(self, name):
+        if name in self.collections:
+            raise CollectionInvalid(f"collection {name} already exists")
         return self[name]
 
 
