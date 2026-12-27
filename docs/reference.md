@@ -561,8 +561,9 @@ not scan for malware. See
 
 The media cache keeps fetched Telegram bytes: ciphertext for encrypted documents,
 plaintext for legacy/plain documents. Decryption happens per read. Local upload
-staging, cached preview images and parser/preview output can contain plaintext; these
-are not encrypted by `ENCRYPTION_KEY`. The host process holds the key and is a
+staging and parser/preview output can contain plaintext; these
+are not encrypted by `ENCRYPTION_KEY`. Cached preview images are encrypted with it,
+because they can stay on disk after their file is deleted. The host process holds the key and is a
 trusted party. HTTPS protects browser delivery; it does not remove that trust.
 `ENCRYPTION_KEY` does not encrypt the live MongoDB catalog; protect database
 access and private configuration separately.

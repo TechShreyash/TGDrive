@@ -17,6 +17,7 @@ from collections import OrderedDict
 from contextlib import suppress
 from pathlib import Path
 
+from tgdrive.core import encryption
 from tgdrive.core.concurrency import await_owned, finish_owned, owned_worker
 from tgdrive.media.media_cache import write_checked_atomic
 from tgdrive.media.thumbnail_worker import (
@@ -36,6 +37,10 @@ from tgdrive.storage.capacity import (
 )
 
 MAX_BYTES = 64 * 1024
+JPEG = b"\xff\xd8\xff"
+# An encrypted cache file: this mark, 16 nonce bytes, then the encrypted image.
+SEAL = b"TGDP"
+SEAL_BYTES = len(SEAL) + 16
 DISK_BYTES = 512 * 1024**2
 MAX_REPAIR_ATTEMPTS = 4096
 _slots = weakref.WeakKeyDictionary()
@@ -678,11 +683,48 @@ def preview_cache_dir(cache_dir: Path) -> Path:
     return cache_dir / "previews"
 
 
+def _seal(image: bytes) -> bytes:
+    """Encrypt an image for the disk, where it can outlive its deleted file."""
+    if not encryption.configured():  # Only tests and tools run without a key.
+        return image
+    nonce = encryption.new_nonce()
+    return SEAL + bytes.fromhex(nonce) + encryption.crypt(nonce, 0, image)
+
+
+def _unseal(data: bytes) -> bytes:
+    if data.startswith(SEAL) and encryption.configured():
+        nonce = data[len(SEAL) : SEAL_BYTES].hex()
+        return encryption.crypt(nonce, 0, data[SEAL_BYTES:])
+    return data
+
+
+def _seal_old_images(directory: Path) -> None:
+    """Encrypt images that earlier versions cached as plain files."""
+    if not encryption.configured():
+        return
+    for path in directory.glob("*.jpg"):
+        with suppress(OSError):
+            if len(path.stem) != 64 or path.is_symlink():
+                continue
+            with path.open("rb") as source:
+                if source.read(len(JPEG)) != JPEG:
+                    continue
+            info = path.stat()
+            write_checked_atomic(
+                path,
+                _seal(path.read_bytes()),
+                min_free_bytes=64 * 1024**2,
+                prefix=".thumbnail-",
+            )
+            os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+
+
 def adopt_old_caches(directory: Path) -> None:
     """Move v2.2's separate thumbnail and poster caches into the shared cache.
 
     The file names are unchanged, so upgraded drives keep their images, and the
-    old folders stop holding disk space outside the shared limit.
+    old folders stop holding disk space outside the shared limit. Images from
+    earlier versions are encrypted in place.
     """
     for name in ("thumbnails", "posters"):
         old = directory.parent / name
@@ -705,6 +747,7 @@ def adopt_old_caches(directory: Path) -> None:
                     path.replace(target)
         with suppress(OSError):
             old.rmdir()  # Keeps the folder when it holds anything else.
+    _seal_old_images(directory)
     _cache_bytes.pop(directory, None)
     _enforce_cache_limit(directory)
 
@@ -722,11 +765,11 @@ def read(
 ) -> bytes | None:
     path = location(directory, channel, message, version=version)
     try:
-        if path.is_symlink() or path.stat().st_size > maximum:
+        if path.is_symlink() or path.stat().st_size > maximum + SEAL_BYTES:
             return None
         with path.open("rb") as source:
-            data = source.read(maximum + 1)
-        if 0 < len(data) <= maximum and data.startswith(b"\xff\xd8\xff"):
+            data = _unseal(source.read(maximum + SEAL_BYTES + 1))
+        if 0 < len(data) <= maximum and data.startswith(JPEG):
             _touch_lru(path)
             return data
         return None
@@ -747,8 +790,9 @@ def save(
     min_free_bytes=0,
     outstanding_bytes=0,
 ) -> None:
-    if not 0 < len(data) <= maximum or not data.startswith(b"\xff\xd8\xff"):
+    if not 0 < len(data) <= maximum or not data.startswith(JPEG):
         return
+    data = _seal(data)
     target = location(directory, channel, message, version=version)
     try:
         write_checked_atomic(

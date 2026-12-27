@@ -14,7 +14,7 @@ import tests.support.app_fixtures as fixtures
 from tests.media.test_multipart_streaming import MultipartClient
 from tests.support.media_fixtures import build_parts
 from tests.support.mongo_fixtures import commit_unseen_change
-from tgdrive.media.generated_thumbnails import location, save
+from tgdrive.media.generated_thumbnails import read, save
 from tgdrive.media.media_reader import media_cache_for
 from tgdrive.media.posters import load_poster
 from tgdrive.media.thumbnails import Thumbnail, ThumbnailCache
@@ -392,7 +392,7 @@ def test_corrupt_disk_poster_is_refetched_and_checked(app_client, monkeypatch):
     response = client.get("/api/v1/poster", params={"path": path})
     assert response.status_code == 200 and response.content == JPEG
     assert len(reads) == 1
-    assert location(directory, settings.storage_channel, 201).read_bytes() == JPEG
+    assert read(directory, settings.storage_channel, 201, maximum=len(JPEG)) == JPEG
 
 
 def test_changed_file_or_recovery_pause_cannot_return_a_poster(app_client, monkeypatch):

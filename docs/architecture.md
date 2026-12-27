@@ -846,8 +846,9 @@ Posters, and Storyboards share the `CACHE_DIR/previews` cache. It holds at most
 **512 MiB**, evicts the least recently used images and avoids writes below
 **64 MiB free disk**. The folder is listed once after startup and again only when
 the running total reaches the limit; each eviction frees about 5%. It is excluded
-from metadata backups, because the images are stored in Telegram. Cached bytes do
-not grant access to expired/deleted files. Startup moves images from v2.2's
+from metadata backups, because the images are stored in Telegram. Cached images are
+encrypted with `ENCRYPTION_KEY`; startup encrypts plain ones left by earlier
+versions. Cached bytes do not grant access to expired/deleted files. Startup moves images from v2.2's
 separate `thumbnails` and `posters` folders into this cache.
 
 A bounded RAM cache coalesces poster requests; each response rechecks current file/share access and
