@@ -183,18 +183,21 @@ def backfill_natural_names(backend: MongoBackend) -> None:
     )
 
 
-def recount_totals(backend: MongoBackend) -> dict[str, int]:
+def recount_totals(backend: MongoBackend, *, session: Any = None) -> dict[str, int]:
     """Drive totals counted from the nodes; memory holds only the folders.
 
     An item that no folder path reaches is in no listing either, so it is left out.
     """
     totals: dict[str, int] = dict.fromkeys(COUNTER_FIELDS, 0)
     nodes = backend.db.nodes
+    # Only the root has no parent. Naming the parent lets MongoDB answer both
+    # questions from an index, which is far smaller than the items themselves.
+    inside: dict[str, Any] = {"parent_id": {"$gt": ""}}
     fields = {"_id": 1, "parent_id": 1, "trashed": 1}
     with pymongo.timeout(SCAN_SECONDS):
         folders = {
-            row["_id"]: (row.get("parent_id"), bool(row.get("trashed")))
-            for row in nodes.find({"kind": "folder"}, fields)
+            row["_id"]: (row["parent_id"], bool(row.get("trashed")))
+            for row in nodes.find(inside | {"kind": "folder"}, fields, session=session)
         }
     # Whether the contents of each folder are hidden; None if it is unreachable.
     hidden: dict[str | None, bool | None] = {ROOT_ID: False}
@@ -205,22 +208,31 @@ def recount_totals(backend: MongoBackend) -> dict[str, int]:
             path.append(current)
             hidden[current] = None  # Ends a loop of folders inside each other.
             current = folders[current][0]
-        inside = hidden.get(current)
+        state = hidden.get(current)
         for folder in reversed(path):
-            if inside is not None:
-                inside = inside or folders[folder][1]
-            hidden[folder] = inside
-    totals["folders"] = sum(
-        identity != ROOT_ID and hidden[identity] is False for identity in folders
-    )
+            if state is not None:
+                state = state or folders[folder][1]
+            hidden[folder] = state
+    totals["folders"] = sum(hidden[identity] is False for identity in folders)
+    # One row for each folder that holds files, and one more for its trashed ones.
+    files = [
+        {"$match": inside | {"kind": "file"}},
+        {
+            "$group": {
+                "_id": {"parent_id": "$parent_id", "trashed": "$trashed"},
+                "files": {"$sum": 1},
+                "bytes": {"$sum": "$size"},
+            }
+        },
+    ]
     with pymongo.timeout(SCAN_SECONDS):
-        for row in nodes.find({"kind": "file"}, fields | {"size": 1}):
-            inside = hidden.get(row.get("parent_id"))
-            if inside is None:
+        for row in nodes.aggregate(files, session=session, allowDiskUse=True):
+            state = hidden.get(row["_id"]["parent_id"])
+            if state is None:
                 continue
-            trashed = inside or bool(row.get("trashed"))
-            totals["trashed_files" if trashed else "files"] += 1
-            totals["trashed_bytes" if trashed else "total_bytes"] += row.get("size", 0)
+            trashed = state or bool(row["_id"].get("trashed"))
+            totals["trashed_files" if trashed else "files"] += row["files"]
+            totals["trashed_bytes" if trashed else "total_bytes"] += row["bytes"]
     return totals
 
 

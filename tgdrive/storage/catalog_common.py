@@ -430,11 +430,12 @@ class CatalogGraph:
 
     def children(self, parent_ids: list[str], projection=None):
         for start in range(0, len(parent_ids), self.batch_size):
+            # Small replies, for a caller that stops at some number of items.
             yield from self._session.find(
                 "nodes",
                 {"parent_id": {"$in": parent_ids[start : start + self.batch_size]}},
                 projection or {"_id": 1, "kind": 1},
-            )
+            ).batch_size(BATCH_SIZE)
 
     def walk(
         self,

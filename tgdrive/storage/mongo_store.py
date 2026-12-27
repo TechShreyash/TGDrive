@@ -37,6 +37,7 @@ from tgdrive.storage.catalog_listings import (
 from tgdrive.storage.catalog_progress import CatalogProgressDomain
 from tgdrive.storage.catalog_session import CatalogSession
 from tgdrive.storage.catalog_shares import CatalogShareDomain
+from tgdrive.storage.catalog_totals import CatalogTotals
 from tgdrive.storage.catalog_tree import _UNSET as _PREVIEW_UNSET
 from tgdrive.storage.catalog_tree import CatalogTreeDomain
 from tgdrive.storage.mongo import DatabaseUnavailable, MongoBackend
@@ -78,6 +79,10 @@ class MongoStore:
         self._deletions = CatalogDeletionDomain(
             self._catalog_session, self._graph, self._tree
         )
+        self._totals = CatalogTotals(self._catalog_session)
+        self._catalog_session.totals_incomplete = self._totals.recount_soon
+        if metadata.get("totals_pending"):
+            self._totals.recount_soon()
 
     @staticmethod
     def _open_catalog(backend: MongoBackend) -> dict[str, Any]:
@@ -151,6 +156,7 @@ class MongoStore:
         except DatabaseUnavailable:
             logger.warning("Could not save the last shared link opens")
         finally:
+            self._totals.close()
             self._catalog_session.close()
 
     # --------------------------------------------------------- transactions
@@ -721,6 +727,7 @@ class MongoStore:
         return self.backend.transaction(read)
 
     def statistics(self):
+        """Drive totals; after a very large change they follow within seconds."""
         metadata = (
             self._catalog_session.find_one("catalog", {"_id": "catalog"})
             if self._session is not None
@@ -728,7 +735,8 @@ class MongoStore:
         )
         if metadata is None:
             raise CorruptStoreError("MongoDB catalog metadata is missing")
-        return {name: metadata.get(name, 0) for name in COUNTER_FIELDS}
+        # Part of an uncounted folder can already be gone from Trash.
+        return {name: max(0, metadata.get(name, 0)) for name in COUNTER_FIELDS}
 
     def add_file(
         self,

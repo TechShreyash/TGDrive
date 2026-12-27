@@ -136,12 +136,22 @@ files-per-tier estimate ([MongoDB setup](setup.md#1-prepare-mongodb)).
 | Duplicate name | Unique index on parent and case-folded name |
 | Location, breadcrumbs, share scope, Trash state | One `$graphLookup` up the parent chain |
 | Search | Indexed word-start tokens; ancestry resolved in one batched `$graphLookup`; at most 1,000 deterministic candidates ranked |
-| Drive totals | Counters updated inside each write transaction. The first start of a version that counts differently counts them once again |
+| Drive totals | Counters updated inside each write transaction; after trashing or restoring more than 5,000 items at once they follow within seconds. The first start of a version that counts differently counts them once again |
 | Old deletions, folder preparations, expired links | TTL indexes remove them after 7 or 30 days |
 
 Trashing or restoring a folder updates that one document; items inside are
-hidden through it. Trashing also revokes links in the subtree. MongoDB uses
-the linked-node index in batches when the drive has many share links.
+hidden through it. Trashing also revokes links in the subtree, found from the list
+of links or, for a drive with many links and a small folder, from the folder.
+
+The time this takes does not depend on the folder's size. The transaction counts at
+most 5,000 items for the totals. With more it only raises `totals_pending` in the
+catalog document. A background thread (`storage/catalog_totals.py`) then counts the
+drive from the indexes in one snapshot and adds what is missing. Changes counted in
+the meantime are steps too, so the totals end exact; another large change repeats
+the count. The mark survives a restart. An older version ignores it, and its totals
+lack that folder until this version counts again. Only the owner's statistics use
+the totals.
+
 Permanent deletion walks the subtree in batches. A selection is checked, named and
 saved as one set, so its size does not change the number of database requests.
 

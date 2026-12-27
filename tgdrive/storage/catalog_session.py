@@ -73,6 +73,8 @@ class CatalogSession:
         self._local = threading.local()
         self._closed = False
         self._unconfirmed = 0
+        # Called when a saved change was too large to count; see catalog_totals.
+        self.totals_incomplete: Callable[[], object] = lambda: None
         # Stores opened on the same connection see each other's changes.
         self._cache: CatalogCache = (
             getattr(backend, "catalog_cache", None) or CatalogCache()
@@ -205,7 +207,12 @@ class CatalogSession:
             if change.metadata is not None:
                 if change.listed:
                     self._cache.listing_revision = change.metadata["revision"]
-                self._metadata = change.metadata
+                self._publish(change.metadata)
+
+    def _publish(self, metadata: dict[str, Any]) -> None:
+        self._metadata = metadata
+        if metadata.get("totals_pending"):
+            self.totals_incomplete()
 
     def _outcome_unknown(self, change: _Change) -> None:
         """Stop trusting local state until MongoDB shows what was saved."""
@@ -254,7 +261,7 @@ class CatalogSession:
                 # Only this process raises the revision, once per change.
                 unknown.saved = metadata["revision"] >= unknown.metadata["revision"]
             self._cache.reset(metadata["revision"])
-            self._metadata = metadata
+            self._publish(metadata)
             self.backend.catalog_unsettled = None
 
     def _settled(self, change: _Change, deadline: float) -> bool | None:

@@ -123,9 +123,9 @@ class CatalogDeletionDomain:
                 raise ValidationError("Files require a permanent deletion intent")
             folders = 0
             if not is_hidden(chain_nodes):
-                _, folders, _ = self._tree.totals(
-                    [node], skip=lambda row: row["trashed"]
-                )
+                counted = self._tree.totals([node], skip=lambda row: row["trashed"])
+                assert counted is not None
+                folders = counted[1]
             self.remove_subtree(node["_id"])
             self._session.bump(folders=-folders)
             return []
