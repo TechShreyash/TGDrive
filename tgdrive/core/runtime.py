@@ -9,11 +9,13 @@ import time
 from collections.abc import Callable
 from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from pymongo.errors import PyMongoError
 
+from tgdrive import __version__
 from tgdrive.core import encryption
 from tgdrive.core.concurrency import (
     ResizableSemaphore,
@@ -24,6 +26,8 @@ from tgdrive.core.concurrency import (
 from tgdrive.core.config import Settings
 from tgdrive.core.container_storage import temporary_storage
 from tgdrive.media.media_reader import MediaReadCache, set_media_cache_for
+from tgdrive.observability.event_watch import EventWatch
+from tgdrive.observability.log_descriptions import SystemOperation
 from tgdrive.observability.owner_logs import OwnerLogs
 from tgdrive.observability.server_timings import measure_round_trip, warn_about_distance
 from tgdrive.recovery.backup import RecoveryConflict
@@ -210,6 +214,8 @@ class Runtime:
             ),
         )
         self.owner_logs = OwnerLogs(settings.resolved_data_dir)
+        self.events = EventWatch(self)
+        self._started_at = time.time()
         self.registry = TransferRegistry(
             ttl_seconds=settings.transfer_ttl_seconds, owner_logs=self.owner_logs
         )
@@ -248,6 +254,8 @@ class Runtime:
         if self.ready:
             return
         starting_task = asyncio.current_task()
+        began = time.monotonic()
+        self._started_at = time.time()
         self._prepare_runtime_directories()
         self.temporary_data = temporary_storage(self.settings.resolved_data_dir)
         if self.temporary_data:
@@ -259,6 +267,8 @@ class Runtime:
         try:
             await self._lock_data_directory()
             self.owner_logs.start()
+            if self.temporary_data:
+                self.owner_logs.record_system(SystemOperation.DATA_DIRECTORY, "Warning")
             from tgdrive.replication.replica import ChannelReplica
 
             # Database configuration, connectivity and ownership are startup
@@ -300,6 +310,7 @@ class Runtime:
 
             self.replica = ChannelReplica(self.settings, self)
             if not await self._open_catalog():
+                self.owner_logs.record_system(SystemOperation.APP_RECOVERY, "Failed")
                 return
             assert self.store is not None
             self.recovery_only = False
@@ -375,7 +386,7 @@ class Runtime:
                 lineage_ready = False
             if lineage_ready:
                 try:
-                    await self.transfers.recover()
+                    await self._continue_transfers(self.transfers)
                 except Exception:
                     if starting_task is not None and starting_task.cancelling():
                         raise
@@ -402,6 +413,8 @@ class Runtime:
                     background, name="telegram-reconnect"
                 )
             logger.info("TGDrive runtime is ready")
+            self._log_start(time.monotonic() - began)
+            self.events.start()
         except BaseException as error:
             if isinstance(error, DatabaseUnavailable):
                 logger.error(
@@ -411,6 +424,14 @@ class Runtime:
                 )
             elif not isinstance(error, asyncio.CancelledError):
                 logger.exception("TGDrive startup failed")
+            if self._owner_lock is not None and isinstance(error, Exception):
+                # The container tries again and again, so one event a day counts them.
+                self.owner_logs.record_system(
+                    SystemOperation.APP_START,
+                    "Failed",
+                    details={"version": __version__, "error": type(error).__name__},
+                    group=f"start-{int(time.time() // 86400)}",
+                )
             try:
                 await self._cleanup_failed_start()
             except asyncio.CancelledError:
@@ -484,6 +505,38 @@ class Runtime:
             )
             return False
         return True
+
+    def _log_start(self, seconds: float) -> None:
+        self.owner_logs.record_system(
+            SystemOperation.APP_START,
+            "Completed",
+            details={"version": __version__, "seconds": seconds},
+        )
+        values = (getattr(self.governor, "state", None) or {}).get("values") or {}
+        self.owner_logs.record_system(
+            SystemOperation.AUTOMATIC_TUNING,
+            "Completed" if values else "Warning",
+            details={
+                "uploads": values.get("telegram_uploads_per_bot"),
+                "downloads": values.get("remote_download_concurrency"),
+                "disk_cache": values.get("cache_disk_bytes"),
+                "memory_cache": values.get("cache_memory_bytes"),
+                "staging": values.get("staging_budget_bytes"),
+            },
+        )
+
+    async def _continue_transfers(self, transfers: TransferManager) -> None:
+        await transfers.recover()
+        waiting = sum(
+            not row.terminal
+            and row.workspace_parent_id is None
+            and row.created_at < self._started_at
+            for row in transfers.registry.list()
+        )
+        if waiting:
+            self.owner_logs.record_system(
+                SystemOperation.WORK_CONTINUED, "Completed", details={"count": waiting}
+            )
 
     def _check_upload_allowed(self) -> None:
         drive_admission(self).check_upload_allowed()
@@ -561,6 +614,13 @@ class Runtime:
             "Another TGDrive instance took over this database. This one is stopping."
         )
         with suppress(RuntimeError):  # The event loop has already closed.
+            self._loop.call_soon_threadsafe(
+                partial(
+                    self.owner_logs.record_system,
+                    SystemOperation.DATABASE_OWNER,
+                    "Failed",
+                )
+            )
             self._loop.call_soon_threadsafe(self.stop_process)
 
     async def _connect_storage(self) -> bool:
@@ -657,7 +717,7 @@ class Runtime:
                     await self._verify_storage_channel()
                     await self.backup.backup(store)
                     if self.transfers is not None:
-                        await self.transfers.recover()
+                        await self._continue_transfers(self.transfers)
                     storage_ready = True
                     logger.info("Telegram connection and catalog lineage verified")
                 if self.bot_mode is None:
@@ -723,6 +783,7 @@ class Runtime:
     async def stop(self) -> list[BaseException]:
         self.ready = False
         failures: list[BaseException] = []
+        await self.events.stop()
         if getattr(self, "governor", None) is not None:
             try:
                 await self.governor.stop()
@@ -789,6 +850,12 @@ class Runtime:
             logger.exception("Failed to stop Telegram client pool")
             failures.append(exc)
         finally:
+            if self._owner_lock is not None:
+                self.owner_logs.record_system(
+                    SystemOperation.APP_STOP,
+                    "Failed" if failures else "Completed",
+                    details={"version": __version__},
+                )
             await self._close_owned_logs_and_release()
         if failures:
             logger.error("Shutdown completed with %s error(s)", len(failures))
@@ -844,6 +911,7 @@ class Runtime:
             cleanup.push_async_callback(self._close_media_resources)
             if getattr(self, "governor", None) is not None:
                 cleanup.push_async_callback(self.governor.stop)
+            cleanup.push_async_callback(self.events.stop)
             cleanup.push_async_callback(self._cancel_background_starts)
 
     async def _offer_backup_restore(self, evidence: StartupRecoveryEvidence) -> bool:

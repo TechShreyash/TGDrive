@@ -543,12 +543,29 @@ Use [transfer history](#transfer-history) for older work and see
 
 `GET /api/v1/logs` returns `events` newest first and `oldest_at` in Unix
 seconds, or `null` when the timeline is empty. Each event includes an
-`event_id`, `at`, `area`, and `outcome`. It can include a `filename`, a
-diagnostic `code`, a `summary`, and a `next_step`. Connection checks can
-include `connection_position`, the account's position in the saved list.
+`event_id`, `at`, `area`, a `summary` in plain words, and an `outcome`: `Completed`,
+`Failed`, `Warning` or `Cancelled`. It can include a `filename`, a diagnostic
+`code`, and a `next_step`. Connection checks can include `connection_position`, the
+account's position in the saved list.
+
+`details` is `null` or holds the facts that are known for the event. Clients must
+accept a missing field.
+
+| Fields in `details` | Meaning |
+| --- | --- |
+| `size`, `seconds`, `items`, `destination` | Bytes, duration, files in a torrent or an extracted archive, name of the target folder |
+| `count`, `first_at`, `examples` | Several events were joined into one: how many, when the first one started, and up to three file names of failures |
+| `job`, `account`, `attempt`, `error` | Transfer ID, Telegram account, number of the try, and the internal error type |
+| `wait` | Seconds that Telegram asked an account to pause |
+| `version`, `uploads`, `downloads`, `disk_cache`, `memory_cache`, `staging` | Version, and the limits that automatic tuning chose at the start |
+
+Repeated events share one row and keep its `event_id`: the files of a folder upload,
+the failed files of a torrent or archive, permanent deletions, backups of a day,
+refused sign-ins, and connections that fail again and again.
+
 The `support_text` field is assembled from fixed descriptions and suggested
-actions, plus the timestamp, area, and outcome. It omits filenames, paths,
-URLs, account positions, identifiers, and credentials.
+actions, plus the timestamp, area, outcome, error code, size, duration, and version.
+It omits filenames, folder names, paths, URLs, accounts, identifiers, and credentials.
 Logs require a signed-in owner. Public-demo sessions receive `403`. The owner
 can read retained events during a MongoDB or Telegram outage.
 

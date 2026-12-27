@@ -80,7 +80,10 @@ def test_logs_show_committed_failure_during_provider_outage(app_client, monkeypa
         "movie.mkv",
     ]
     assert {event["outcome"] for event in body["events"]} == {"Failed"}
-    assert body["events"][-1]["next_step"] == "inspect the transfer error in Transfers"
+    failed = body["events"][-1]
+    assert failed["summary"] == "The import failed."
+    assert failed["next_step"] == "Open Transfers to see the error, then try again."
+    assert failed["details"]["error"] == "RuntimeError"
     assert body["oldest_at"] == body["events"][-1]["at"]
     retained = OwnerLogs(settings.resolved_data_dir)
     assert retained.read()["events"][-1].filename == "movie.mkv"
@@ -146,3 +149,17 @@ def test_log_records_share_outcomes_without_private_details(app_client):
         created.json()["auth"],
     ):
         assert private not in logs.text
+
+
+def test_refused_sign_ins_are_counted_without_addresses(app_client):
+    client, _, _, _ = app_client
+    for _ in range(3):
+        refused = client.post("/api/checkPassword", json={"pass": "private-guess"})
+        assert refused.status_code == 401
+    login(client)
+    logs = client.get("/api/v1/logs")
+    [event] = logs.json()["events"]
+    assert (event["area"], event["outcome"]) == ("Sign-ins", "Warning")
+    assert event["summary"] == "3 sign-ins with a wrong password were refused."
+    assert event["details"]["count"] == 3
+    assert "private-guess" not in logs.text and "testclient" not in logs.text

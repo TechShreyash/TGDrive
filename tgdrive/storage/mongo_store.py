@@ -365,6 +365,9 @@ class MongoStore:
     def transfer_locations(self, requests):
         return self._tree.transfer_locations(requests)
 
+    def recent_folder_name(self, identity: str) -> str | None:
+        return self._tree.recent_folder_name(identity)
+
     def upload_destination(self, path, *, directory_id=None):
         return self._tree.upload_destination(path, directory_id=directory_id)
 

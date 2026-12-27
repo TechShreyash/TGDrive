@@ -206,6 +206,7 @@ class TransferManager:
         # Startup settlement can now also ask the catalog what was saved.
         self.registry._recovery = self._recovery
         self.registry.resume_cleanup = self._resume
+        self.registry.folder_name = getattr(store, "recent_folder_name", None)
 
     def background_slot(self):
         background = getattr(self.pool, "background", None)

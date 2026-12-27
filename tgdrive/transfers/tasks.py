@@ -26,6 +26,7 @@ from tgdrive.core.concurrency import journalled, owned_worker
 from tgdrive.core.workers import write_thread
 from tgdrive.observability.log_descriptions import BOT_CHECK_MY_FILES
 from tgdrive.observability.owner_logs import TRANSFER_AREAS, Outcome, OwnerLogs
+from tgdrive.observability.transfer_events import transfer_facts
 from tgdrive.storage.mongo import DatabaseUnavailable
 from tgdrive.transfers.history_store import TransferHistoryStore
 from tgdrive.transfers.lifecycle import (
@@ -233,13 +234,26 @@ def _retry_after_restart(error: Exception) -> bool:
 
 def _failure_diagnostic(error: Exception) -> tuple[str, str]:
     """Stable categories/actions without formatting private exception messages."""
+    from tgdrive.core.errors import NotFoundError, TrashedItemError
     from tgdrive.recovery.backup import BackupError, RecoveryConflict
+    from tgdrive.telegram.client_pool import ClientPoolError
     from tgdrive.telegram.connection_errors import connection_problem
+    from tgdrive.transfers.archives import ArchiveError
+    from tgdrive.transfers.manager import TransferEmptyFile, TransferTooLarge
+    from tgdrive.transfers.multipart_transfer import StagedFileChanged
     from tgdrive.transfers.remote import (
         RemoteHTTPError,
+        RemoteIncompleteResponse,
+        RemoteResolutionError,
         RemoteRetriesExhausted,
         RemoteTooLarge,
         UnsafeRemoteURL,
+    )
+    from tgdrive.transfers.staging import StorageUnavailable
+    from tgdrive.transfers.torrent import (
+        TorrentError,
+        TorrentMetadataTimeout,
+        TorrentStalled,
     )
 
     if isinstance(error, RecoveryConflict):
@@ -251,6 +265,8 @@ def _failure_diagnostic(error: Exception) -> tuple[str, str]:
         return "DATABASE_UNAVAILABLE", "restore MongoDB access and retry the transfer"
     if isinstance(error, OSError) and error.errno in {errno.ENOSPC, errno.EDQUOT}:
         return "STAGING_FULL", "free unrelated disk space; preserve unfinished uploads"
+    if isinstance(error, StorageUnavailable):
+        return "STAGING_FULL", "free unrelated disk space; preserve unfinished uploads"
     problem = connection_problem(error, "bot")
     if problem is not None and problem.code in {
         "TELEGRAM_CREDENTIALS_REVOKED",
@@ -258,6 +274,22 @@ def _failure_diagnostic(error: Exception) -> tuple[str, str]:
         "TELEGRAM_ACCOUNT_REMOVED",
     }:
         return problem.code, "repair the account or channel in Connections and retry"
+    if isinstance(error, ClientPoolError):
+        return "TELEGRAM_NOT_CONNECTED", "check Connections and retry the transfer"
+    if isinstance(error, TransferEmptyFile):
+        return "EMPTY_FILE", "choose a file that has content"
+    if isinstance(error, TransferTooLarge):
+        return "FILE_TOO_LARGE", "check the configured upload limit"
+    if isinstance(error, StagedFileChanged):
+        return "FILE_CHANGED", "upload the file again"
+    if isinstance(error, (NotFoundError, TrashedItemError)):
+        return "DESTINATION_MISSING", "choose another folder and start again"
+    if isinstance(error, (TorrentMetadataTimeout, TorrentStalled)):
+        return "TORRENT_NO_PEERS", "check that the torrent has seeders and retry"
+    if isinstance(error, TorrentError):
+        return "TORRENT_FAILED", "inspect the transfer error in Transfers"
+    if isinstance(error, ArchiveError):
+        return "ARCHIVE_FAILED", "check the archive and its password"
     if isinstance(error, RemoteHTTPError):
         code = (
             f"REMOTE_HTTP_{error.status}"
@@ -274,6 +306,10 @@ def _failure_diagnostic(error: Exception) -> tuple[str, str]:
         return "REMOTE_URL_BLOCKED", "check the source URL and outbound network policy"
     if isinstance(error, RemoteTooLarge):
         return "REMOTE_FILE_TOO_LARGE", "check the configured upload limit"
+    if isinstance(error, RemoteResolutionError):
+        return "REMOTE_ADDRESS", "check the source URL"
+    if isinstance(error, RemoteIncompleteResponse):
+        return "REMOTE_INCOMPLETE", "retry the import or use another link"
     if isinstance(error, BackupError):
         return "CHECKPOINT_FAILED", "check Backups before retrying"
     if _retry_after_restart(error):
@@ -328,6 +364,8 @@ class TransferRecord:
     staging_released: bool = field(default=False, repr=False)
     # Staged before a restart, and not yet compared with the saved checksum.
     resumed: bool = field(default=False, repr=False)
+    # The class of the last failure, for the owner's Logs. It is not saved.
+    error_type: str | None = field(default=None, repr=False)
     _lifecycle: TransferLifecycle | None = field(default=None, init=False, repr=False)
     _lifecycle_snapshot: dict[str, Any] | None = field(
         default=None, init=False, repr=False
@@ -877,6 +915,8 @@ class TransferRegistry:
         self._cancel_grace = cancel_grace_seconds
         self.demo_mode = demo_mode
         self.owner_logs = owner_logs
+        # The name of a folder by its ID, from memory only.
+        self.folder_name: Callable[[str], str | None] | None = None
         self._records: dict[str, TransferRecord] = {}
         self._interrupted_on_open: set[str] = set()
         self._uploads_on_open: set[str] = set()
@@ -1341,7 +1381,7 @@ class TransferRegistry:
         )
 
     def _log_record(
-        self, record: TransferRecord, diagnostic: tuple[str, str] | None
+        self, record: TransferRecord, diagnostic: tuple[str, str | None] | None
     ) -> None:
         """Log committed lifecycle changes, never byte callbacks or poll snapshots."""
         current = self._log_snapshot(record)
@@ -1362,6 +1402,8 @@ class TransferRegistry:
                 or newly_interrupted_workspace
             )
             and not record.context.get("demo_read_only")
+            # The torrent or archive reports the files that it saved.
+            and (outcome == "Failed" or record.workspace_parent_id is None)
         ):
             scope = (
                 "telegram"
@@ -1388,8 +1430,14 @@ class TransferRegistry:
                     )
                 else:
                     diagnostic = ("UPLOAD_INTERRUPTED", "Start a new upload.")
-            elif outcome == "Failed" and diagnostic is None:
-                diagnostic = ("TRANSFER_FAILED", "Check the transfer in Transfers.")
+            elif outcome == "Failed":
+                # The owner reads the fixed text for the code.
+                diagnostic = (diagnostic or ("TRANSFER_FAILED",))[0], None
+            facts = transfer_facts(
+                record,
+                error_type=record.error_type if outcome == "Failed" else None,
+                folder_name=self.folder_name,
+            )
             self.owner_logs.record(
                 area=TRANSFER_AREAS.get(scope, "Transfers")
                 if isinstance(scope, str)
@@ -1397,6 +1445,8 @@ class TransferRegistry:
                 outcome=outcome,
                 name=record.context.get("name"),
                 diagnostic=diagnostic,
+                details=facts.details,
+                group=facts.group,
             )
         if previous is None:
             logger.debug("Transfer queued id=%s bytes=%s", record.id, record.total)
@@ -2272,6 +2322,7 @@ class TransferRegistry:
         else:
             record.context.pop("restart_retryable", None)
             error = str(exc) or type(exc).__name__
+        record.error_type = type(exc).__name__
         await self.update(
             record.id,
             status=TransferStatus.ERROR,

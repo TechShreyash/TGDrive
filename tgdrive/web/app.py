@@ -6,6 +6,7 @@ import asyncio
 import inspect
 import logging
 import secrets
+import time
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from pathlib import Path
 from typing import Annotated, Any, cast
@@ -55,6 +56,7 @@ from tgdrive.media.port import MediaQueueFull
 from tgdrive.media.posters import load_poster, load_storyboard
 from tgdrive.media.previews import describe_media, describe_preview
 from tgdrive.media.thumbnails import ThumbnailCache, load_thumbnail
+from tgdrive.observability.log_descriptions import SystemOperation
 from tgdrive.recovery.backup import RecoveryConflict
 from tgdrive.storage.demo_files import request_policy
 from tgdrive.storage.file_parts import MAX_POSTER_BYTES, MAX_STORYBOARD_BYTES
@@ -113,6 +115,8 @@ __all__ = ["RECENT_WRITE_SECONDS", "create_app", "require_admin"]
 logger = logging.getLogger(__name__)
 # How long, and how many at once, sign-ins wait for the one password check.
 LOGIN_WAIT_SECONDS = 2.0
+# Refused sign-ins of the same six hours are one event in the owner's Logs.
+SIGN_IN_GROUP_SECONDS = 6 * 3600
 LOGIN_QUEUE = 8
 PROJECT_DIR = Path(__file__).resolve().parents[2]
 WEBSITE_DIR = PROJECT_DIR / "website"
@@ -697,6 +701,11 @@ def create_app(
         if not valid:
             # No address: proxies make it meaningless and it is personal data.
             logger.warning("Owner login failed: wrong password")
+            logs.record_system(
+                SystemOperation.OWNER_SIGN_IN,
+                "Warning",
+                group=f"refused-{int(time.time() // SIGN_IN_GROUP_SECONDS)}",
+            )
             return _json_error("Invalid password", 401)
         limiter.success(client_key)
         logger.info("Owner signed in%s", " (demo administrator)" if demo_admin else "")
