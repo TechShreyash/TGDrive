@@ -54,7 +54,7 @@ async def drive(tmp_path, monkeypatch):
         number = 1 + len(store.list_directory("/"))
         return store.add_file("/", name, number, 10, preview_failures=FAILED)["id"]
 
-    yield SimpleNamespace(
+    namespace = SimpleNamespace(
         retry=retry,
         rebuild=rebuild,
         store=store,
@@ -63,7 +63,8 @@ async def drive(tmp_path, monkeypatch):
         refused=refused,
         add=add,
     )
-    await retry.close()
+    yield namespace
+    await namespace.retry.close()
     await rebuild.close()
     await rebuild.thumbnails.close()
     store.close()
@@ -90,10 +91,11 @@ async def test_kept_pictures_are_stored_with_their_file_without_reading_it(
         assert b"small" not in path.read_bytes() and b"large" not in path.read_bytes()
 
     # A later start of the server finds them.
+    await drive.retry.close()
     monkeypatch.setattr(module, "FIRST_WAIT_SECONDS", 0)
-    drive.retry.wait_seconds = 0
-    drive.retry._pending.clear()
-    drive.retry.start()
+    first = drive.retry
+    drive.retry = module.PreviewRetry(first.settings, first.runtime, drive.rebuild)
+    await drive.retry.start()
     await all_sent(drive)
     assert drive.sent == [("thumbnail", THUMBNAIL), ("poster", POSTER)]
     item = drive.store.get_file("/" + item_id)
@@ -177,6 +179,17 @@ async def test_the_number_of_kept_pictures_is_limited(drive, monkeypatch):
     for name in ("a.mp4", "b.mp4", "c.mp4"):
         await drive.retry.keep(drive.add(name), {"thumbnail": THUMBNAIL})
     assert len(kept(drive)) == 2
+
+
+async def test_nothing_runs_without_kept_pictures(drive):
+    await drive.retry.start()
+    assert drive.retry._task is None
+
+
+async def test_an_upload_that_ends_during_shutdown_keeps_its_picture(drive):
+    await drive.retry.close()
+    await drive.retry.keep(drive.add(), {"thumbnail": THUMBNAIL})
+    assert drive.retry._task is None and len(kept(drive)) == 1
 
 
 def test_the_running_app_keeps_previews_of_finished_uploads(app_client):

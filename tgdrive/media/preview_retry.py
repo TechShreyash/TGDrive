@@ -45,16 +45,26 @@ class PreviewRetry:
         self.wait_seconds: float = FIRST_WAIT_SECONDS
         self._pending = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
+        self._closed = False
 
-    def start(self) -> None:
-        """Continue with the pictures of an earlier run."""
+    async def start(self) -> None:
+        """Continue with the pictures of an earlier run, if there are any."""
+        self._closed = False
+        if await asyncio.to_thread(self.directory.is_dir):
+            self._wake()
+
+    def _wake(self) -> None:
         self._pending.set()
-        self._task = asyncio.create_task(self._run(), name="tgdrive-preview-retry")
+        if self._task is None and not self._closed:
+            self._task = asyncio.create_task(self._run(), name="tgdrive-preview-retry")
 
     async def close(self) -> None:
-        if self._task is not None:
-            self._task.cancel()
-            await asyncio.gather(self._task, return_exceptions=True)
+        # Uploads that still finish keep their pictures for the next start.
+        self._closed = True
+        task, self._task = self._task, None
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     async def keep(self, item_id: str, pictures: dict[str, bytes]) -> None:
         """Remember previews of a file that was saved without them."""
@@ -63,7 +73,7 @@ class PreviewRetry:
         except Exception as error:
             logger.info("An unsent preview was not kept: %s", type(error).__name__)
         else:
-            self._pending.set()
+            self._wake()
 
     def _write(self, item_id: str, pictures: dict[str, bytes]) -> None:
         self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)

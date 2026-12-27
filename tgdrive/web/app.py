@@ -330,7 +330,7 @@ def create_app(
             try:
                 await owned_worker(sessions.reload)
                 await _app.state.thumbnail_rebuild.restore()
-                _app.state.preview_retry.start()
+                await _app.state.preview_retry.start()
                 transfers = getattr(app_runtime, "transfers", None)
                 if transfers is not None:
                     transfers.keep_previews = _app.state.preview_retry.keep
