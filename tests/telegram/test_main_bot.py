@@ -15,6 +15,7 @@ from tests.support.mongo_fixtures import register_test_backend
 from tests.telegram.test_bot_intake import configured_intake, settled
 from tests.telegram.test_bot_mode import FakeMessage
 from tests.transfers.test_multipart_transfers import dispose
+from tgdrive.settings.bot_settings import AllowedUser
 from tgdrive.telegram.clients import build_bot_mode_client
 from tgdrive.telegram.connection_errors import TelegramConnectionError
 from tgdrive.telegram.main_bot import MainBot, main_bot_status
@@ -339,6 +340,89 @@ async def test_an_off_bot_starts_only_after_it_is_turned_on(tmp_path, monkeypatc
         turn(run, on=True)
         await run.bot.apply()
         assert run.bot.status()["state"] == "connected"
+
+
+async def test_files_sent_while_the_bot_was_off_are_not_imported_later(
+    tmp_path, monkeypatch
+):
+    async with supervised(tmp_path, monkeypatch) as run:
+        settings = run.runtime.settings
+        await run.bot.start()
+        # After an ordinary start Telegram may deliver what was sent meanwhile.
+        assert run.client.skipped == 0
+        save_token(run, RENEWED)
+        await run.bot.apply()
+        assert run.client.skipped == 0  # Still the same bot.
+        settings.managed_main_bot_enabled = False
+        await run.bot.apply()
+        run.created.append(run.mode)
+        settings.managed_main_bot_enabled = True
+        run.client.start = AsyncMock(side_effect=ConnectionError("synthetic outage"))
+        await run.bot.apply()
+        assert run.client.skipped == 1
+        run.client.start = AsyncMock()
+        await run.bot.start()  # The retry must not skip files sent since then.
+        assert run.client.skipped == 1 and run.client.accepting
+
+
+async def test_turning_off_cancels_every_waiting_import_before_the_running_one(
+    tmp_path, monkeypatch
+):
+    async with supervised(tmp_path, monkeypatch) as run:
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def held(message, *, file_name, progress):
+            entered.set()
+            await release.wait()
+
+        run.client.download_media = held
+        await run.bot.start()
+        for identity in range(1, 31):
+            await run.mode._file(run.client, run.client.source(identity))
+        await asyncio.wait_for(entered.wait(), 5)
+        cancel, refused = run.manager.cancel_job, 0
+
+        async def flaky(identity):
+            nonlocal refused
+            if refused == 0:
+                refused += 1
+                raise ConnectionError("synthetic database outage")
+            record = await cancel(identity)
+            if record.task is not None:  # Only the running one downloads.
+                release.set()
+            return record
+
+        monkeypatch.setattr(run.manager, "cancel_job", flaky)
+        await asyncio.wait_for(run.bot.retire(), 10)
+        rows = run.manager.registry.list()
+        assert refused == 1 and len(rows) == 30
+        assert {row.status for row in rows} == {TransferStatus.CANCELLED}
+        assert len([row for row in rows if row.task is not None]) == 1
+        assert staging_usage(run.manager)[0] == 0
+
+
+async def test_allowed_users_change_reaches_an_open_transfers_page(
+    tmp_path, monkeypatch
+):
+    async with supervised(tmp_path, monkeypatch) as run:
+        run.client.download_media = AsyncMock(side_effect=OSError("synthetic"))
+        await run.bot.start()
+        await run.mode._file(run.client, run.client.source(1))
+        await settled(run.mode.intake)
+        registry = run.manager.registry
+        [record] = registry.list()
+        await asyncio.gather(record.task, return_exceptions=True)
+        assert record.as_dict()["is_retryable"] is True
+        cursor = registry.changes().cursor
+        assert registry.changes(cursor).records == []
+        await run.mode.folder_settings.remove_allowed_user(1)
+        # The page asks only for changes, so this must count as one.
+        changes = registry.changes(cursor)
+        assert changes.records == [record]
+        assert record.as_dict()["is_retryable"] is False
+        await run.mode.folder_settings.set_allowed_user(AllowedUser(id=1))
+        assert registry.changes(changes.cursor).records == [record]
+        assert record.as_dict()["is_retryable"] is True
 
 
 @pytest.mark.parametrize("after", ["switched", "off"])

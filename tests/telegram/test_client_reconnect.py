@@ -291,6 +291,33 @@ async def test_bot_messages_wait_for_verification_without_registering_twice(
         await client.stop()
 
 
+async def test_bot_messages_wait_until_the_bot_may_accept_files(tmp_path, monkeypatch):
+    client, _waits = client_for(tmp_path, monkeypatch, updates=True)
+    register = Mock()
+    monkeypatch.setattr(client.native, "add_event_handler", register, raising=False)
+    mode = SimpleNamespace(allows=lambda _user: True, _help=AsyncMock())
+    client.register_bot(cast(Any, mode))
+    dispatch = register.call_args_list[0].args[0]
+    message = SimpleNamespace(
+        id=1, sender_id=1, raw_text="/help", file=None, photo=None
+    )
+    event = SimpleNamespace(is_private=True, sender_id=1, message=message)
+    try:
+        # Telegram sends missed messages before the bot's permissions are known.
+        await client.start()
+        await dispatch(event)
+        # The bot lacks permissions, so it stops and is started again later.
+        await client.stop()
+        await client.start()
+        await dispatch(event)
+        await asyncio.sleep(0)
+        mode._help.assert_not_awaited()
+        client.accept_messages()
+        await eventually(lambda: mode._help.await_count == 2)
+    finally:
+        await client.stop()
+
+
 async def test_stop_joins_native_shielded_cleanup_before_returning(
     tmp_path, monkeypatch
 ):

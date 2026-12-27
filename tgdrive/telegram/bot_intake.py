@@ -6,7 +6,7 @@ import asyncio
 import logging
 import math
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from contextlib import suppress
 from functools import partial
 from typing import TYPE_CHECKING
@@ -21,10 +21,30 @@ if TYPE_CHECKING:
     from tgdrive.transfers.manager import TransferManager
 
 logger = logging.getLogger(__name__)
+_CHANGES_AT_ONCE = 8
 
 
 def _idle(record: TransferRecord) -> bool:
     return record.task is None or record.task.done()
+
+
+async def for_each_import(
+    rows: Iterable[TransferRecord], action: Callable[[str], Awaitable[object]]
+) -> None:
+    """Apply one action to many imports; one refused import never stops the rest."""
+    # One at a time is slow when every change waits for a distant database.
+    slots = asyncio.Semaphore(_CHANGES_AT_ONCE)
+
+    async def apply(row: TransferRecord) -> None:
+        async with slots:
+            try:
+                await action(row.id)
+            except Exception as error:
+                logger.debug(
+                    "Skipped bot import id=%s (%s)", row.id, type(error).__name__
+                )
+
+    await asyncio.gather(*map(apply, rows))
 
 
 def _deadline(value: object) -> float:
@@ -48,6 +68,8 @@ class BotIntake:
         self._cleaner: asyncio.Task | None = None
         self._unsubscribe: Callable[[], None] | None = None
         self._cleaning: str | None = None
+        # Set before this bot stops: only cancelled imports still get a turn.
+        self.closing = False
         self.listener: Callable[[], None] = lambda: None
         self.refused: Callable[[TransferRecord], bool] = lambda _record: False
 
@@ -125,7 +147,11 @@ class BotIntake:
                     # Ending it needs no import slot, cooldown or staging space.
                     task = self.manager.registry.spawn(row.id, self.process)
                     task.add_done_callback(lambda _task: self.wake())
-            pending = self.pending()
+            pending = [
+                row
+                for row in self.pending()
+                if not self.closing or row.cancel_event.is_set()
+            ]
             if self.background is not None or all(_idle(row) for row in pending):
                 for row in pending:
                     if row.terminal or not _idle(row) or self._cleaning == row.id:

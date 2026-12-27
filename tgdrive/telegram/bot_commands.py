@@ -16,12 +16,11 @@ from tgdrive.recovery.backup import BackupError
 from tgdrive.settings.bot_settings import BotSettings
 from tgdrive.settings.managed_settings import SettingsProblem
 from tgdrive.telegram.bot_chat import CANCEL, CANCEL_ALL, KEEP, RETRY
+from tgdrive.telegram.bot_intake import for_each_import
 from tgdrive.transfers.manager import TransferError
-from tgdrive.transfers.tasks import TransferStatus
 
 if TYPE_CHECKING:
     from tgdrive.telegram.bot_chat import ImportChats
-    from tgdrive.transfers.tasks import TransferRecord
 
 Message = Any
 Answer = Callable[[str], Awaitable[None]]
@@ -219,14 +218,13 @@ class BotCommandRouter:
             f"Cancelling {_imports(len(rows))}. Saved files stay in your drive."
         )
         # Waiting imports go first, so cancelling one never starts the next.
-        for row in sorted(
-            rows,
+        rows.sort(
             key=lambda row: (
                 row.task is not None and not row.task.done(),
                 -row.created_at,
-            ),
-        ):
-            await self._each(row, self.transfers.cancel_job)
+            )
+        )
+        await for_each_import(rows, self.transfers.cancel_job)
         return False
 
     async def _retry_failed(
@@ -238,21 +236,7 @@ class BotCommandRouter:
             if rows
             else "No failed import can be retried now. Send a missing file again."
         )
-        for row in reversed(rows):
-            if row.status is TransferStatus.ERROR:
-                await self._each(row, self.transfers.retry_job)
-
-    @staticmethod
-    async def _each(
-        row: TransferRecord, action: Callable[[str], Awaitable[Any]]
-    ) -> None:
-        try:
-            await action(row.id)
-        except Exception as error:
-            # One finished or refused import must not stop the others.
-            logger.info(
-                "A bot button skipped import id=%s (%s)", row.id, type(error).__name__
-            )
+        await for_each_import(reversed(rows), self.transfers.retry_job)
 
     async def folder_query(self, _client: Any, message: Message) -> None:
         words = message.text.split()

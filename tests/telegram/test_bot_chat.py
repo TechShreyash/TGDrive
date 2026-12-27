@@ -10,7 +10,11 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from telethon.errors import FloodWaitError, UserIsBlockedError
+from telethon.errors import (
+    ButtonUrlInvalidError,
+    FloodWaitError,
+    UserIsBlockedError,
+)
 from telethon.extensions import html as telegram_html
 
 from tests.support.mongo_fixtures import register_test_backend
@@ -19,7 +23,7 @@ from tests.telegram.test_bot_mode import FakeMessage, root_mode
 from tests.transfers.test_multipart_transfers import dispose, registry_for
 from tgdrive.settings.bot_settings import AllowedUser, BotUploadPreferences
 from tgdrive.storage.mongo import DatabaseUnavailable
-from tgdrive.telegram import bot_chat
+from tgdrive.telegram import bot_chat, bot_mode
 from tgdrive.transfers.manager import TransferError
 from tgdrive.transfers.tasks import TransferStatus
 
@@ -215,6 +219,35 @@ async def test_a_refused_file_is_still_reported_when_nothing_was_accepted(tmp_pa
         await mode._file(mode.client, source)
         assert "Import not queued" in source.replies[-1][0]
         assert manager.registry.list() == []
+
+
+async def test_one_reason_for_many_refused_files_is_told_twice_at_most(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(bot_mode, "_REFUSAL_SECONDS", 0.03)
+    async with running(tmp_path) as (mode, _manager, client):
+        sources = [client.source(identity, size=500) for identity in range(1, 21)]
+        await asyncio.gather(*(mode._file(mode.client, row) for row in sources))
+        replies = [text for row in sources for text, _ in row.replies]
+        assert len(replies) == 1 and "Import not queued" in replies[0]
+        await until(lambda: not mode._refusals)
+        replies = [text for row in sources for text, _ in row.replies]
+        assert len(replies) == 2 and "19 more files were not queued" in replies[1]
+        assert all("exceeds the upload limit" in text for text in replies)
+
+        # A later file with the same problem gets its own answer again.
+        late = client.source(30, size=500)
+        await mode._file(mode.client, late)
+        assert "Import not queued" in late.replies[0][0]
+        assert client.chats.history == []
+
+
+async def test_a_full_transfer_list_is_explained(tmp_path):
+    async with running(tmp_path) as (mode, manager, client):
+        manager.registry._max_entries = 0
+        source = client.source(1)
+        await mode._file(mode.client, source)
+        assert "There are too many active transfers" in source.replies[-1][0]
 
 
 async def test_many_files_share_one_progress_message_then_one_summary(tmp_path):
@@ -565,6 +598,153 @@ async def test_restart_replaces_progress_with_the_files_to_send_again(tmp_path, 
         await manager.close()
         await mode.stop()
         await dispose(manager)
+
+
+async def restarted(tmp_path, manager, client):
+    """A new process with the same database, Telegram account and chat."""
+    manager.registry.close()
+    manager.registry = registry_for(tmp_path)
+    mode = root_mode(
+        client=client,
+        settings=manager.settings,
+        store=manager.store,
+        transfers=manager,
+    )
+    await manager.recover()
+    await mode.start()
+    return mode
+
+
+async def test_a_lost_reply_never_leaves_two_progress_messages(tmp_path):
+    async with running(tmp_path) as (mode, manager, client):
+        _, release = hold_uploads(manager)
+        lost = 0
+
+        async def lose(_identity):
+            nonlocal lost
+            lost += 1
+            if lost == 1:
+                raise TimeoutError("synthetic lost reply")
+
+        client.chats.after = lose
+        await mode._file(mode.client, client.source(1))
+        await until(lambda: mode.chats._chats[1].message_id is not None)
+        assert len(client.chats.visible()) == 1 and lost == 1
+        # Its text may be older than the last request, so it is brought up to date.
+        await until(lambda: "· 50%" in client.chats.visible()[0].text)
+
+        # The same applies to a summary: the sender is notified once.
+        lost = 0
+        release.set()
+        await summary(client)
+        await until(lambda: not mode.chats._chats)
+        assert len(client.chats.visible()) == 1 and lost == 1
+
+
+async def test_a_progress_message_sent_during_a_crash_is_still_removed(tmp_path):
+    mode, manager, client = await configured_intake(tmp_path)
+    replacement = None
+    try:
+        await mode.start()
+        hold_uploads(manager)
+
+        async def crash(_identity):
+            # Telegram stored the message, but this process never learns its ID.
+            await asyncio.Event().wait()
+
+        client.chats.after = crash
+        await mode._file(mode.client, client.source(1, name="lost.bin"))
+        await until(lambda: client.chats.visible())
+        [orphan] = client.chats.visible()
+        assert mode.chats is not None
+        mode.chats._chats[1].task.cancel()
+        await manager.close()
+        await mode.stop()
+        client.chats.after = None
+        replacement = await restarted(tmp_path, manager, client)
+        text = plain((await summary(client)).text)
+        assert "lost.bin" in text and "Send this file again" in text
+        assert orphan.id not in {row.id for row in client.chats.visible()}
+    finally:
+        await manager.close()
+        if replacement is not None:
+            await replacement.stop()
+        await dispose(manager)
+
+
+async def test_imports_from_before_an_update_are_reported_after_it(tmp_path):
+    """Earlier versions saved the import, but nothing about its chat."""
+    mode, manager, client = await configured_intake(tmp_path)
+    replacement = again = None
+    try:
+        for chat, identity in ((1, 1), (1, 2), (2, 3)):
+            source = client.source(identity, chat=chat, name=f"file-{identity}")
+            await mode._file(mode.client, source)
+        await manager.registry.cancel(mode._operation_id(client.source(2))[:32])
+        await manager.close()
+        await mode.stop()
+        assert client.chats.history == []
+        replacement = await restarted(tmp_path, manager, client)
+        first = plain((await summary(client)).text)
+        assert "file-1" in first and "Send this file again" in first
+        assert "file-2" not in first  # It had already ended.
+        assert "file-3" in plain((await summary(client, chat=2)).text)
+        await manager.close()
+        await replacement.stop()
+        again = await restarted(tmp_path, manager, client)
+        await asyncio.sleep(0.15)
+        assert len(client.chats.visible()) == len(client.chats.visible(2)) == 1
+    finally:
+        await manager.close()
+        for item in (replacement, again):
+            if item is not None:
+                await item.stop()
+        await dispose(manager)
+
+
+async def test_a_message_delivered_twice_is_not_answered_again(tmp_path):
+    async with running(tmp_path) as (mode, manager, client):
+        source = client.source(1)
+        await mode._file(mode.client, source)
+        await summary(client)
+        await mode._file(mode.client, source)
+        await asyncio.sleep(0.15)
+        assert source.replies == [] and len(client.chats.visible()) == 1
+        assert client.downloads == [1] and len(manager.registry.list()) == 1
+
+
+async def test_a_refused_website_address_only_removes_the_link_buttons(tmp_path):
+    async with running(tmp_path) as (mode, manager, client):
+        mode.folder_settings.value = BotUploadPreferences(
+            folder_path="/", site_url="http://localhost:8080"
+        )
+        send, edit = client.send_chat, client.edit_chat
+
+        def check(buttons):
+            for button in (item for row in buttons or () for item in row):
+                if "localhost" in getattr(button.type, "url", ""):
+                    raise ButtonUrlInvalidError(request=None)
+
+        async def send_chat(chat, text, *, buttons=None, **options):
+            check(buttons)
+            return await send(chat, text, buttons=buttons, **options)
+
+        async def edit_chat(chat, identity, text, *, buttons=None):
+            check(buttons)
+            await edit(chat, identity, text, buttons=buttons)
+
+        client.send_chat, client.edit_chat = send_chat, edit_chat
+        _, release = hold_uploads(manager)
+        await mode._file(mode.client, client.source(1))
+        progress = await progress_with(client, "Cancel remaining")
+        assert labels(progress) == ["Cancel remaining"]
+        release.set()
+        assert "Saved ✓" in (await summary(client)).text
+        mode.folder_settings.value = BotUploadPreferences(
+            folder_path="/", site_url="https://drive.example"
+        )
+        await mode._file(mode.client, client.source(2))
+        assert labels(await summary(client, count=2)) == ["Open in TGDrive"]
 
 
 async def test_edits_are_spaced_out_and_pause_when_telegram_asks(tmp_path, monkeypatch):

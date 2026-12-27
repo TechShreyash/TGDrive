@@ -11,6 +11,7 @@ from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from datetime import UTC, datetime
 from html import escape
+from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
@@ -26,7 +27,7 @@ from tgdrive.settings.managed_settings import SettingsProblem
 from tgdrive.storage.mongo_store import MongoStore
 from tgdrive.telegram.bot_chat import ImportChats
 from tgdrive.telegram.bot_commands import COMMANDS, BotCommandRouter
-from tgdrive.telegram.bot_intake import BotIntake
+from tgdrive.telegram.bot_intake import BotIntake, for_each_import
 from tgdrive.telegram.clients import Client, _block_identity
 from tgdrive.telegram.connection_errors import (
     TelegramConnectionError,
@@ -43,13 +44,9 @@ from tgdrive.telegram.shared_intake import (
     stage_media,
 )
 from tgdrive.transfers.lifecycle import bot_cleanup_pending_for
-from tgdrive.transfers.manager import (
-    BackupPending,
-    TransferCancelled,
-    TransferError,
-)
+from tgdrive.transfers.manager import TransferCancelled, TransferError
 from tgdrive.transfers.staging import StorageUnavailable, reserve_staging
-from tgdrive.transfers.tasks import TransferStatus
+from tgdrive.transfers.tasks import TransferCapacityError, TransferStatus
 
 if TYPE_CHECKING:
     from tgdrive.telegram.client_pool import PoolHealth
@@ -63,6 +60,7 @@ _TELEGRAM_TIMEOUT_MESSAGE = "Telegram timed out. Try again."
 SHARED_COPY_MIN_BYTES = 20 * 1024 * 1024
 _REPLY_SECONDS = 20
 _RETIRE_SECONDS = 30
+_REFUSAL_SECONDS = 5  # A burst of forwarded files arrives well within this.
 _SENDER_REMOVED = (
     "This sender is no longer an Allowed User. "
     "The owner can add them in Settings → Bot imports. Then send the file again."
@@ -71,6 +69,16 @@ _SENDER_REMOVED = (
 
 class _ImportFailed(Exception):
     pass
+
+
+# These say what happened and what to do; other errors stay in the log.
+_EXPLAINED = (
+    _ImportFailed,
+    SettingsProblem,
+    TransferError,
+    TransferCapacityError,
+    StorageUnavailable,
+)
 
 
 class _TelegramTimeout(_ImportFailed):
@@ -137,6 +145,9 @@ class BotMode:
             chats=self.chats,
         )
         self._menu_task: asyncio.Task[None] | None = None
+        # Files refused for one reason since the sender was last told, by sender.
+        self._refusals: dict[tuple[int, str], int] = {}
+        self._refusal_tasks: set[asyncio.Task[None]] = set()
         self._answered_strangers = self.commands._answered_strangers
         if self.intake is not None and transfers is not None:
             self.intake.refused = self._refused
@@ -216,10 +227,14 @@ class BotMode:
             )
 
     async def stop(self) -> None:
+        background = [*self._refusal_tasks]
         if self._menu_task is not None:
-            self._menu_task.cancel()
-            await asyncio.gather(self._menu_task, return_exceptions=True)
+            background.append(self._menu_task)
             self._menu_task = None
+        for task in background:
+            task.cancel()
+        await asyncio.gather(*background, return_exceptions=True)
+        self._refusals.clear()
         if self.chats is not None:
             await self.chats.stop()
         if self.intake is not None:
@@ -325,8 +340,14 @@ class BotMode:
             self._retired = True
         if self.intake is None or self.chats is None:
             return
+        self.intake.closing = True
         # A cancelled import whose copy was already sent still needs one more turn.
         self.intake.start()
+        # Waiting imports only change their record, so they need no time limit.
+        await for_each_import(
+            [row for row in self.intake.pending() if not self._running(row)],
+            self.transfers.cancel_job,
+        )
         with suppress(TimeoutError):
             async with asyncio.timeout(_RETIRE_SECONDS):
                 await self._cancel_pending()
@@ -352,18 +373,21 @@ class BotMode:
     async def _cancel_pending(self) -> None:
         assert self.intake is not None
         while rows := self.intake.pending():
-            # Waiting imports go first, so cancelling one never starts the next.
-            for record in sorted(
-                rows, key=lambda row: row.task is not None and not row.task.done()
-            ):
-                running = record.task is not None and not record.task.done()
-                if record.cancel_event.is_set() and (
-                    running or record.context.get("send_started")
-                ):
-                    continue
-                with suppress(BackupPending):  # Already saved; it only finishes.
-                    await self.transfers.cancel_job(record.id)
+            await for_each_import(
+                [
+                    row
+                    for row in rows
+                    if not row.cancel_event.is_set()
+                    or not (self._running(row) or row.context.get("send_started"))
+                ],
+                # One that is already saved refuses this and only finishes.
+                self.transfers.cancel_job,
+            )
             await asyncio.sleep(0.1)
+
+    @staticmethod
+    def _running(record) -> bool:
+        return record.task is not None and not record.task.done()
 
     async def _release_copy(self, record) -> None:
         """Remove one Temporary Copy, or leave it for the owner to review."""
@@ -386,17 +410,39 @@ class BotMode:
         try:
             await self._queue_file(_client, message)
         except Exception as error:
-            logger.exception("Bot intake could not be queued")
-            detail = (
-                str(error)
-                if isinstance(
-                    error,
-                    (_ImportFailed, SettingsProblem, TransferError, StorageUnavailable),
-                )
-                else "Open TGDrive and check the destination and connections."
-            )
-            await self._reply(message, f"<b>Import not queued</b>\n{escape(detail)}")
+            if isinstance(error, _EXPLAINED):
+                logger.warning("Bot intake refused a file (%s)", type(error).__name__)
+                detail = str(error)
+            else:
+                logger.exception("Bot intake could not be queued")
+                detail = "Open TGDrive and check the destination and connections."
+            await self._refuse(message, detail)
         finally:
+            self._touch(message)
+
+    async def _refuse(self, message: Message, detail: str) -> None:
+        """Explain a refused file once, however many were forwarded with it."""
+        key = message.from_user.id, detail
+        if key in self._refusals:
+            self._refusals[key] += 1
+            return
+        self._refusals[key] = 0
+        task = asyncio.create_task(self._report_refusals(message, key))
+        self._refusal_tasks.add(task)
+        task.add_done_callback(self._refusal_tasks.discard)
+        await self._reply(message, f"<b>Import not queued</b>\n{escape(detail)}")
+
+    async def _report_refusals(self, message: Message, key: tuple[int, str]) -> None:
+        reported = -1
+        while reported != self._refusals[key]:
+            reported = self._refusals[key]
+            await asyncio.sleep(_REFUSAL_SECONDS)
+        if count := self._refusals.pop(key):
+            files = "1 more file was" if count == 1 else f"{count} more files were"
+            await self._reply(
+                message,
+                f"<b>{files} not queued</b>\n{escape(key[1])}",
+            )
             self._touch(message)
 
     async def _queue_file(self, _client: Client, message: Message) -> None:
@@ -530,31 +576,38 @@ class BotMode:
     async def _process_queued(self, record):
         try:
             await self._run_queued(record)
-        except (_TelegramTimeout, *_TELEGRAM_TIMEOUTS):
-            await self._fail_timed_out_import(record)
-        except _SendAgain:
-            record.context["bot_resend"] = True
-            raise
-        except TransferCancelled:
-            if record.context.get("send_started"):
-                await self.transfers.registry.update(
-                    record.id,
-                    status=TransferStatus.ERROR,
-                    error="The Telegram copy outcome requires review before retrying.",
-                )
+        except Exception as error:
+            sent = record.context.get("send_started")
+            # A cancelled download can also end with a network or file error.
+            if isinstance(error, TransferCancelled) or (
+                record.cancel_event.is_set() and not sent and not record.terminal
+            ):
+                await self._finish_cancelled(record, sent=bool(sent))
+            elif isinstance(error, (_TelegramTimeout, *_TELEGRAM_TIMEOUTS)):
+                await self._fail_timed_out_import(record)
             else:
-                from pathlib import Path
+                if isinstance(error, _SendAgain):
+                    record.context["bot_resend"] = True
+                raise
 
-                await asyncio.to_thread(
-                    Path(record.context["local_path"]).unlink, missing_ok=True
-                )
-                record.context.update(staging_size=0, staging_written=0)
-                await self.transfers.registry.update(
-                    record.id,
-                    status=TransferStatus.CANCELLED,
-                    phase="cancelled",
-                    error="Transfer cancelled",
-                )
+    async def _finish_cancelled(self, record, *, sent: bool) -> None:
+        if sent:
+            await self.transfers.registry.update(
+                record.id,
+                status=TransferStatus.ERROR,
+                error="The Telegram copy outcome requires review before retrying.",
+            )
+            return
+        await asyncio.to_thread(
+            Path(record.context["local_path"]).unlink, missing_ok=True
+        )
+        record.context.update(staging_size=0, staging_written=0)
+        await self.transfers.registry.update(
+            record.id,
+            status=TransferStatus.CANCELLED,
+            phase="cancelled",
+            error="Transfer cancelled",
+        )
 
     async def _run_queued(self, record):
         source = record.context["bot_source"]
@@ -579,8 +632,6 @@ class BotMode:
         expected = (
             self.settings.resolved_cache_dir / "bot-imports" / (operation + ".part")
         )
-        from pathlib import Path
-
         actual = Path(record.context["local_path"])
         valid_path = actual == expected and await asyncio.to_thread(
             lambda: (
