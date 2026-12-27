@@ -19,6 +19,7 @@ import type {
     FolderUploadMetadata,
     TransferLocation,
     CancelledTransfer,
+    LinkImportResult,
     JobChanges,
 } from "./types";
 export class ApiError extends Error {
@@ -331,12 +332,27 @@ export function createTransferApiClient(fetcher: Fetcher = fetch) {
             path: string,
             singleThreaded: boolean,
             client_request_id: string,
+            filename?: string,
         ) =>
             send<{ id: string; data?: Job }>("/api/v1/transfers/url", {
                 url,
                 path,
                 singleThreaded,
                 client_request_id,
+                ...(filename ? { filename } : {}),
+            }),
+        importLinks: (
+            kind: "url" | "torrent",
+            links: { url: string; client_request_id: string }[],
+            path: string,
+            singleThreaded: boolean,
+        ) =>
+            send<{ results: LinkImportResult[] }>("/api/v1/transfers/links", {
+                kind,
+                path,
+                links,
+                singleThreaded,
+                select_files: kind === "torrent",
             }),
         torrent: (url: string, path: string, client_request_id: string) =>
             send<{ id: string; data?: Job }>("/api/v1/transfers/torrent", {

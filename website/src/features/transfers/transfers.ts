@@ -49,6 +49,13 @@ import {
     DeviceReceiptRunner,
     verifyReceivedChunks,
 } from "./deviceReceiptRunner";
+import {
+    importLinkName,
+    importLinkProblem,
+    type ImportKind,
+    type ImportLink,
+    type RefusedLink,
+} from "./importLinks";
 import { JobList } from "./jobList";
 import { fromJob, jobNeedsBotIntakeCleanup } from "./TransferProjection";
 import {
@@ -232,6 +239,41 @@ export interface TransferManagerDeps {
     storage?: RecoveryStoragePort;
 }
 
+/** Milliseconds that keep files and links of one selection in their order. */
+const SELECTION_STEP = 0.001;
+
+/** The row of an import before the server reports its job. */
+function newImport(
+    key: string,
+    name: string,
+    destination: string,
+    kind: ImportKind,
+    requestId: string,
+    position = 0,
+): Transfer {
+    const torrent = kind === "torrent";
+    const now = Date.now();
+    return {
+        key,
+        name,
+        destination,
+        batchId: key,
+        batchName: name,
+        batchCreatedAt: now + position * SELECTION_STEP,
+        createdAt: now,
+        initiatedHere: true,
+        size: 0,
+        lastModified: 0,
+        current: 0,
+        total: 0,
+        kind,
+        remoteRequestId: requestId,
+        state: "uploading",
+        stage: torrent ? "torrent_metadata" : "checking_source",
+        phase: torrent ? "Starting torrent import…" : "Starting URL import…",
+    };
+}
+
 export class TransferManager {
     private readonly api: TransferApiPort;
     private readonly locks: DeviceLockPort;
@@ -271,7 +313,8 @@ export class TransferManager {
             destination: string;
             singleThreaded: boolean;
             requestId: string;
-            kind: "remote" | "torrent";
+            kind: ImportKind;
+            filename?: string;
         }
     >();
     private remoteSubmitting = new Set<string>();
@@ -639,7 +682,7 @@ export class TransferManager {
         const folder = batch?.folderUpload;
         const createdAt = folder ? folder.created_at * 1000 : Date.now();
         const scheduleGroupId = folder?.id || crypto.randomUUID();
-        for (const { file, destination, relativePath } of accepted) {
+        accepted.forEach(({ file, destination, relativePath }, index) => {
             const key = crypto.randomUUID();
             this.items.push({
                 key,
@@ -648,7 +691,9 @@ export class TransferManager {
                 batchId: folder?.id || key,
                 scheduleGroupId,
                 batchName: folder?.name || file.name,
-                batchCreatedAt: createdAt,
+                batchCreatedAt: folder
+                    ? createdAt
+                    : createdAt + index * SELECTION_STEP,
                 relativePath,
                 ...(folder ? { folderUpload: folder } : {}),
                 name: file.name,
@@ -662,7 +707,7 @@ export class TransferManager {
                 file,
                 ...this.ownsFile(),
             });
-        }
+        });
         this.publish();
         void this.receipts.startNext();
         return rejected;
@@ -698,79 +743,30 @@ export class TransferManager {
         destination: string,
         singleThreaded: boolean,
         requestId: string,
-        kind: "remote" | "torrent" = "remote",
+        kind: ImportKind = "remote",
+        filename?: string,
     ): string {
         url = url.trim();
-        let parsed: URL;
-        try {
-            parsed = new URL(url);
-        } catch {
-            throw new Error(
-                kind === "torrent"
-                    ? "Enter a magnet link or a public HTTP or HTTPS .torrent URL."
-                    : "Enter a direct HTTP or HTTPS file link.",
-            );
-        }
-        const magnet = kind === "torrent" && parsed.protocol === "magnet:";
-        if (
-            (!["http:", "https:"].includes(parsed.protocol) && !magnet) ||
-            parsed.username ||
-            parsed.password ||
-            (magnet &&
-                !parsed.searchParams
-                    .getAll("xt")
-                    .some((value) =>
-                        /^urn:btih:(?:[a-f0-9]{40}|[a-z2-7]{32})$/i.test(value),
-                    ))
-        )
-            throw new Error(
-                kind === "torrent"
-                    ? "Enter a v1 or hybrid magnet link, or a public HTTP or HTTPS .torrent URL."
-                    : "Enter a direct HTTP or HTTPS file link.",
-            );
-        if (!this.canQueue(1))
-            throw new Error(
-                "Finish or cancel an existing transfer before adding more.",
-            );
+        const problem = importLinkProblem(url, kind);
+        if (problem) throw new Error(problem);
+        this.requireRoom(1);
         const key = crypto.randomUUID();
-        let name = magnet
-            ? parsed.searchParams.get("dn") || "Torrent import"
-            : parsed.pathname.split("/").at(-1) ||
-              (kind === "torrent" ? "Torrent import" : "URL import");
-        try {
-            name = decodeURIComponent(name);
-        } catch {
-            /* Keep the URL basename. */
-        }
-        const now = Date.now();
-        this.items.push({
-            key,
-            name,
-            destination,
-            batchId: key,
-            batchName: name,
-            batchCreatedAt: now,
-            createdAt: now,
-            initiatedHere: true,
-            size: 0,
-            lastModified: 0,
-            current: 0,
-            total: 0,
-            kind,
-            remoteRequestId: requestId,
-            state: "uploading",
-            stage: kind === "torrent" ? "torrent_metadata" : "checking_source",
-            phase:
-                kind === "torrent"
-                    ? "Starting torrent import…"
-                    : "Starting URL import…",
-        });
+        this.items.push(
+            newImport(
+                key,
+                filename || importLinkName(url, kind),
+                destination,
+                kind,
+                requestId,
+            ),
+        );
         this.remoteStarts.set(key, {
             url,
             destination,
             singleThreaded,
             requestId,
             kind,
+            filename,
         });
         this.publish();
         void this.submitRemote(key);
@@ -778,6 +774,71 @@ export class TransferManager {
     }
     startTorrent(url: string, destination: string, requestId: string): string {
         return this.startRemote(url, destination, false, requestId, "torrent");
+    }
+    /**
+     * Starts several imports with one request and reports the refused links.
+     * After a lost answer, the same request IDs never import a link twice.
+     */
+    async startLinks(
+        kind: ImportKind,
+        links: ImportLink[],
+        destination: string,
+        singleThreaded: boolean,
+    ): Promise<RefusedLink[]> {
+        this.requireRoom(links.length);
+        const { results } = await this.api.importLinks(
+            kind === "torrent" ? "torrent" : "url",
+            links,
+            destination,
+            singleThreaded,
+        );
+        const byRequest = new Map(
+            results.map((result) => [result.client_request_id, result]),
+        );
+        const known = new Map(this.items.map((item) => [item.jobId, item]));
+        const refused: RefusedLink[] = [];
+        links.forEach(({ url, client_request_id }, index) => {
+            const result = byRequest.get(client_request_id);
+            if (!result?.id) {
+                refused.push({
+                    url,
+                    reason:
+                        result?.error ||
+                        "The server did not accept this link. Try again.",
+                });
+                return;
+            }
+            // Polling may have found this job before the answer arrived.
+            const found = known.get(result.id);
+            if (found) {
+                found.initiatedHere = true;
+                return;
+            }
+            const item = newImport(
+                crypto.randomUUID(),
+                importLinkName(url, kind),
+                destination,
+                kind,
+                client_request_id,
+                index,
+            );
+            this.items.push(
+                Object.assign(
+                    item,
+                    result.data ? fromJob(result.data, kind) : {},
+                    { jobId: result.id },
+                ),
+            );
+        });
+        this.publish();
+        void this.poll();
+        return refused;
+    }
+    private requireRoom(count: number) {
+        if (!this.canQueue(count))
+            throw new Error(
+                "Finish or cancel an existing transfer before adding more.",
+            );
     }
     async chooseTorrentFiles(key: string, files: number[]) {
         const item = this.items.find((row) => row.key === key);
@@ -869,6 +930,7 @@ export class TransferManager {
                           pending.destination,
                           pending.singleThreaded,
                           pending.requestId,
+                          pending.filename,
                       ),
             );
         } catch (error) {

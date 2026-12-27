@@ -172,6 +172,15 @@ export interface CancelledTransfer {
     error?: string;
     code?: string;
 }
+/** One link of a group import. Refused links carry an error. */
+export interface LinkImportResult {
+    client_request_id: string;
+    status: number;
+    id?: string;
+    data?: Job;
+    error?: string;
+    code?: string;
+}
 export interface TransferTaskHistoryPage {
     jobs: Job[];
     page: number;

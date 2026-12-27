@@ -231,6 +231,7 @@ def visitor(tmp_path):
         "folder-tree",
         "upload-receipt",
         "remote",
+        "links",
         "move-in",
         "move-out",
         "bulk-trash",
