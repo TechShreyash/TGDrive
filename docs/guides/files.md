@@ -85,7 +85,9 @@ Reopen the file. Choose **Play** to resume a video, or let the PDF return to you
 1. Open **Playback Diagnostics** in the player or its **Settings**.
 2. If the player shows an error for an MP4, M4V, WebM or MOV file, choose **Open in browser player**.
 3. For slow delivery, try [preloading the file](transfers.md#preload-a-file-for-smoother-playback-and-downloads). If the device can't decode it, choose **Download** and try another player.
-4. Still stuck? Choose **Copy Report**, then **Report Playback Issue**. Say what you were doing when the video stalled.
+4. If the player says **This device can't play this video smoothly**, you can keep watching, but the picture may be choppy. For smooth playback, choose **Download Original** and open the file in a video app. This is common with HEVC (H.265) video on devices without a hardware decoder for it.
+5. If the player says the audio can't be played here, the picture plays without sound. Choose the other audio track if one is offered, or **Download Original**.
+6. Still stuck? Choose **Copy Report**, then **Report Playback Issue**. Say what you were doing when the video stalled.
 
 ## Create ZIPs and extract archives
 

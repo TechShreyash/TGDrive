@@ -3,10 +3,14 @@ import type { MoviElement, SubtitleRenderer } from "movi-player/element/slim";
 import type { PinnedMoviCore } from "./moviPlayerContracts";
 import {
     MoviPlayerAdapter,
+    catchUpPicture,
+    decodesHeavyVideoInSoftware,
     holdVideoForBuffering,
     installMoviStyles,
+    pictureLagSeconds,
     readMoviDiagnosticsMedia,
     unavailableVideoCodec,
+    unplayableAudio,
     videoBufferSnapshot,
     videoHasChapters,
     videoResumeTime,
@@ -145,10 +149,13 @@ describe("MoviPlayerAdapter buffering hold and codec/buffer inspection", () => {
             videoDecoder: { queueSize: 0 },
             videoRenderer: {
                 getQueueSize: () => 0,
+                getHeadFrameTime: () => -1,
+                currentTime: 10,
                 stopPresentationLoop: vi.fn(),
             },
             audioRenderer: {
                 suspendForBuffering: vi.fn(),
+                getAudioClock: () => 12,
                 audioContext: { state: "running" },
             },
             clock: { pause: vi.fn() },
@@ -159,6 +166,10 @@ describe("MoviPlayerAdapter buffering hold and codec/buffer inspection", () => {
             _bufferingSelfInflicted: true,
             _bufferingSupplyIsFine: true,
             _soundCarryingAlone: true,
+            _lastSeekResumeAt: 0,
+            _lastRateChangeAt: 0,
+            hasAudioThatCanPlay: () => true,
+            resyncVideoToAudio: vi.fn(async () => {}),
             getChapters: () => [],
             getVideoTracks: () => [],
             getMediaInfo: () => null,
@@ -170,6 +181,7 @@ describe("MoviPlayerAdapter buffering hold and codec/buffer inspection", () => {
             trackManager: {
                 getActiveVideoTrack: () => null,
                 getActiveAudioTrack: () => null,
+                getTracks: () => [],
                 getActiveSubtitleTrack: () => null,
             },
             seek: vi.fn(async () => {}),
@@ -182,6 +194,105 @@ describe("MoviPlayerAdapter buffering hold and codec/buffer inspection", () => {
             initPreviewPipeline: vi.fn(async () => {}),
         };
     }
+
+    it("measures how late the picture is", () => {
+        expect(pictureLagSeconds(makeEngine(), 1, 1 / 24, 10000)).toBe(2);
+    });
+
+    it("does not call a picture late before the next one is due", () => {
+        const core = makeEngine();
+        core.videoRenderer.getHeadFrameTime = () => 15;
+        expect(pictureLagSeconds(core, 1, 5, 10000)).toBe(0);
+        core.videoRenderer.getHeadFrameTime = () => -1;
+        expect(pictureLagSeconds(core, 1, 5, 10000)).toBe(0);
+    });
+
+    it("cannot judge the picture while paused, hidden, silent, sped up or just after a seek", () => {
+        const lag = (
+            overrides: Partial<PinnedMoviCore>,
+            rate = 1,
+            state = "playing",
+        ) =>
+            pictureLagSeconds(
+                { ...makeEngine(state), ...overrides },
+                rate,
+                1 / 24,
+                10000,
+            );
+        expect(lag({}, 1, "paused")).toBeNull();
+        expect(lag({}, 1, "buffering")).toBeNull();
+        expect(lag({}, 1.5)).toBeNull();
+        expect(lag({ isBackgrounded: true })).toBeNull();
+        expect(lag({ isAudioOnly: () => true })).toBeNull();
+        expect(lag({ hasAudioThatCanPlay: () => false })).toBeNull();
+        expect(lag({ _lastSeekResumeAt: 9000 })).toBeNull();
+        expect(lag({ _lastRateChangeAt: 7000 })).toBeNull();
+        expect(lag({ isBackgrounded: true, isPiPActive: true })).toBe(2);
+    });
+
+    it("holds sound for a catch-up only when asked", async () => {
+        const skipped = makeEngine();
+        catchUpPicture(skipped, 2000, false);
+        expect(skipped.resyncVideoToAudio).toHaveBeenCalledOnce();
+        expect(
+            skipped.audioRenderer.suspendForBuffering,
+        ).not.toHaveBeenCalled();
+
+        let state = "playing";
+        const held = makeEngine();
+        held.getState = () => state as ReturnType<PinnedMoviCore["getState"]>;
+        held.stateManager.setState = (next) => (state = next);
+        catchUpPicture(held, 2000, true);
+        expect(held.audioRenderer.suspendForBuffering).toHaveBeenCalledOnce();
+        await Promise.resolve();
+        // Once for the hold, and once for the jump that restarts painting.
+        expect(held.videoRenderer.stopPresentationLoop).toHaveBeenCalledTimes(
+            2,
+        );
+    });
+
+    it("warns about software HEVC only from 1080p", () => {
+        const heavy = (codec: string, height: number, software = true) => {
+            const core = makeEngine();
+            core.isSoftwareDecoding = () => software;
+            core.trackManager.getActiveVideoTrack = () => ({
+                codec,
+                width: 0,
+                height,
+            });
+            return decodesHeavyVideoInSoftware(core);
+        };
+        expect(heavy("hevc", 1080)).toBe(true);
+        expect(heavy("hvc1.2.4.L150", 2160)).toBe(true);
+        expect(heavy("hevc", 720)).toBe(false);
+        expect(heavy("hevc", 1080, false)).toBe(false);
+        expect(heavy("h264", 1080)).toBe(false);
+    });
+
+    it("offers a different audio codec that has not failed yet", () => {
+        const core = makeEngine();
+        const tracks = [
+            { id: 0, type: "video", codec: "h264" },
+            { id: 1, type: "audio", codec: "tta" },
+            { id: 2, type: "audio", codec: "tta", label: "Commentary" },
+            { id: 3, type: "audio", codec: "alac", language: "eng" },
+            { id: 4, type: "audio", codec: "aac" },
+        ];
+        core.trackManager.getTracks = () => tracks;
+        expect(unplayableAudio(core)).toBeNull();
+        core.unplayableAudioTrack = tracks[1];
+        expect(unplayableAudio(core)).toEqual({
+            trackId: 1,
+            codec: "tta",
+            alternative: { id: 3, label: "ENG" },
+        });
+        expect(
+            unplayableAudio(core, new Set(["tta", "alac"]))?.alternative,
+        ).toEqual({ id: 4, label: "Track 4" });
+        expect(
+            unplayableAudio(core, new Set(["tta", "alac", "aac"]))?.alternative,
+        ).toBeNull();
+    });
 
     it("holds scheduled audio and clock when playing with bound picture", () => {
         const core = makeEngine();
@@ -306,6 +417,7 @@ describe("MoviPlayerAdapter buffering hold and codec/buffer inspection", () => {
             videoWidth: 1920,
             videoHeight: 1080,
             audioCodec: "opus",
+            audioUnplayable: false,
             currentTime: 45,
             playbackRate: 1.5,
             framesPresented: 90,

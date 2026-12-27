@@ -1,5 +1,6 @@
 import { version } from "../../../../package.json";
 import { fileRequestStatusUrl } from "../fileRequestStatus";
+import type { PictureSyncSummary } from "./pictureSync";
 
 export type VideoLoadPhase =
     "player" | "opening" | "preparing" | "ready" | "buffering" | "seeking";
@@ -74,6 +75,9 @@ export type PlaybackDiagnosticsMedia = {
     videoWidth?: number;
     videoHeight?: number;
     audioCodec?: string;
+    audioUnplayable?: boolean;
+    pictureBehindSeconds?: number;
+    pictureSync?: PictureSyncSummary;
     currentTime?: number;
     playbackRate?: number;
     framesPresented?: number;
@@ -109,8 +113,20 @@ const phaseCopy: Record<Exclude<VideoLoadPhase, "ready">, string> = {
     seeking: "Loading this part…",
 };
 
-export const codecError =
-    "This video’s codec is unsupported on this device. Download the original to open it in a video app.";
+const CODEC_ERROR_ENDING =
+    "codec is unsupported on this device. Download the original to open it in a video app.";
+
+/** Names come from a fixed list; a file cannot put its own text in a message. */
+export function codecError(codec?: string): string {
+    const name = codecName(codec);
+    return name
+        ? `This video uses ${name}. That ${CODEC_ERROR_ENDING}`
+        : `This video’s ${CODEC_ERROR_ENDING}`;
+}
+
+export function isCodecError(message: string): boolean {
+    return message.endsWith(CODEC_ERROR_ENDING);
+}
 
 export const initialVideoLoadState: VideoLoadState = {
     phase: "player",
@@ -255,7 +271,7 @@ export function resolvePlaybackErrorMessage(
     playbackError: string,
     waitMessage: string | null,
 ): string {
-    if (playbackError === codecError) return codecError;
+    if (isCodecError(playbackError)) return playbackError;
     return playbackError ? (waitMessage ?? playbackError) : "";
 }
 
@@ -280,15 +296,81 @@ export function resolvePlaybackStatusView(
     };
 }
 
+const codecNames: Record<string, string> = {
+    avc1: "H.264",
+    avc3: "H.264",
+    h264: "H.264",
+    h263: "H.263",
+    hev1: "HEVC (H.265)",
+    hvc1: "HEVC (H.265)",
+    h265: "HEVC (H.265)",
+    hevc: "HEVC (H.265)",
+    vvc: "VVC (H.266)",
+    h266: "VVC (H.266)",
+    av01: "AV1",
+    av1: "AV1",
+    vp6: "VP6",
+    vp6f: "VP6",
+    vp8: "VP8",
+    vp9: "VP9",
+    vp09: "VP9",
+    mpeg1video: "MPEG-1",
+    mpeg2video: "MPEG-2",
+    mpeg4: "MPEG-4",
+    msmpeg4v1: "Microsoft MPEG-4",
+    msmpeg4v2: "Microsoft MPEG-4",
+    msmpeg4v3: "Microsoft MPEG-4",
+    wmv1: "WMV 7",
+    wmv2: "WMV 8",
+    wmv3: "WMV 9",
+    vc1: "VC-1",
+    theora: "Theora",
+    flv1: "Sorenson Spark",
+    rv30: "RealVideo",
+    rv40: "RealVideo",
+    prores: "ProRes",
+    dnxhd: "DNxHD",
+    mjpeg: "Motion JPEG",
+    aac: "AAC",
+    mp4a: "AAC",
+    ac3: "AC-3",
+    eac3: "E-AC-3",
+    dts: "DTS",
+    truehd: "TrueHD",
+    mlp: "MLP",
+    opus: "Opus",
+    vorbis: "Vorbis",
+    flac: "FLAC",
+    alac: "ALAC",
+    mp2: "MP2",
+    mp3: "MP3",
+    wavpack: "WavPack",
+    tta: "TTA",
+    wmav1: "WMA",
+    wmav2: "WMA",
+    wmapro: "WMA Pro",
+    wmalossless: "WMA Lossless",
+    adpcm_g722: "G.722",
+    cook: "RealAudio",
+};
+
 function knownCodec(value: string | undefined): string | undefined {
-    if (!value) return;
-    const name = value.toLowerCase().split(".")[0];
+    const name = value?.toLowerCase().split(".")[0];
     if (!name) return;
-    return /^(?:avc[13]|hev1|hvc1|vp09|av01|mp4a|av1|h26[345]|hevc|vp[689]|mpeg[124](?:video)?|theora|vc1|wmv[123]|aac|ac3|eac3|dts|truehd|opus|vorbis|flac|mp[23]|alac|pcm_[suf][0-9]{1,2}(?:le|be))$/.test(
-        name,
-    )
+    return Object.hasOwn(codecNames, name) ||
+        /^pcm_[suf][0-9]{1,2}(?:le|be)$/.test(name)
         ? name
         : undefined;
+}
+
+/** A readable codec name, or undefined for anything outside the fixed list. */
+export function codecName(value: string | undefined): string | undefined {
+    const codec = knownCodec(value);
+    return codec && (codecNames[codec] ?? "PCM");
+}
+
+function reportCodec(value: string | undefined): string {
+    return knownCodec(value) ?? (value ? "Unknown" : "Unavailable");
 }
 
 function seconds(value: number | undefined): string {
@@ -401,12 +483,33 @@ export function formatPlaybackDiagnosticsReport({
             (format && Object.hasOwn(formats, format)
                 ? formats[format]
                 : "Unavailable"),
-        "Video codec: " + (knownCodec(media?.videoCodec) ?? "Unavailable"),
+        "Video codec: " + reportCodec(media?.videoCodec),
         ...(media?.videoWidth && media.videoHeight
             ? [`Video dimensions: ${media.videoWidth} × ${media.videoHeight}`]
             : []),
-        ...(buffer?.softwareDecoding ? ["Video decoding: Software"] : []),
-        "Audio codec: " + (knownCodec(media?.audioCodec) ?? "Unavailable"),
+        ...(buffer
+            ? [
+                  "Video decoding: " +
+                      (buffer.softwareDecoding ? "Software" : "Browser"),
+              ]
+            : []),
+        "Audio codec: " +
+            reportCodec(media?.audioCodec) +
+            (media?.audioUnplayable ? " (cannot be played here)" : ""),
+        ...(media?.pictureSync
+            ? [
+                  "Picture behind sound: " +
+                      seconds(media.pictureBehindSeconds) +
+                      ", most " +
+                      seconds(media.pictureSync.worstSeconds),
+                  "Picture corrections: " +
+                      media.pictureSync.skips +
+                      " skipped ahead, " +
+                      media.pictureSync.pauses +
+                      " paused together" +
+                      (media.pictureSync.stopped ? ", then stopped" : ""),
+              ]
+            : []),
         "Position: " + seconds(media?.currentTime),
         "Rate: " +
             (rate && Number.isFinite(rate)

@@ -9,10 +9,12 @@ import {
 import { createPortal } from "react-dom";
 import {
     Copy,
+    Download,
     ExternalLink,
     LoaderCircle,
     Play,
     RefreshCw,
+    X,
 } from "lucide-react";
 import { Button, Group, Textarea } from "@mantine/core";
 import { formatBytes } from "../../../shared/types";
@@ -21,9 +23,12 @@ import {
     MoviPlayerAdapter,
     preloadVideoEngine,
     videoResumeTime,
+    type UnplayableAudio,
 } from "./MoviPlayerAdapter";
 import {
     codecError,
+    codecName,
+    isCodecError,
     usePlaybackStatus,
     videoIsAdvancing,
 } from "./videoPlaybackStatus";
@@ -45,6 +50,7 @@ export default function AdvancedVideo({
     fileId,
     progressMode,
     src,
+    downloadUrl,
     posterUrl,
     size,
     name,
@@ -56,6 +62,7 @@ export default function AdvancedVideo({
     fileId: string;
     progressMode: ReaderProgressMode | null;
     src: string;
+    downloadUrl: string;
     posterUrl: string;
     size: number;
     name: string;
@@ -117,6 +124,13 @@ export default function AdvancedVideo({
             setCopyResult("unavailable");
         }
     };
+    const [smoothNotice, setSmoothNotice] = useState<
+        "none" | "shown" | "dismissed"
+    >("none");
+    const [silentAudio, setSilentAudio] = useState<UnplayableAudio | null>(
+        null,
+    );
+    const [dismissedAudio, setDismissedAudio] = useState<number | null>(null);
     const [continueTime, setContinueTime] = useState<number | null>(null);
     const [progressNotice, setProgressNotice] = useState("");
     const [progressAttempt, setProgressAttempt] = useState(0);
@@ -394,6 +408,7 @@ export default function AdvancedVideo({
         let pendingSeek = false;
         let pendingWait: "waiting" | "seeking" = "waiting";
         setCopyResult(null);
+        setSilentAudio(null);
         resetStatus();
         const clearWaiting = () => {
             clearTimeout(waitingTimer);
@@ -689,7 +704,7 @@ export default function AdvancedVideo({
                     failed = true;
                     codecRejected = true;
                     clearWaiting();
-                    setPlaybackError(codecError);
+                    setPlaybackError(codecError(codec));
                     return;
                 }
             }
@@ -1089,7 +1104,30 @@ export default function AdvancedVideo({
                     }
                     previousTime = mediaTime ?? Number.NaN;
                 });
-                const progressTimer = window.setInterval(observeProgress, 250);
+                const checkDevice = () => {
+                    if (!usable || failed || playerAdapter.disposed) return;
+                    const action = playerAdapter.guardPictureSync(
+                        performance.now(),
+                    );
+                    // A correction restarts the wait for the next picture.
+                    if (action === "skip" || action === "pause")
+                        latestProgressAt = performance.now();
+                    if (
+                        action === "stop" ||
+                        playerAdapter.decodesHeavyVideoInSoftware()
+                    )
+                        setSmoothNotice((shown) =>
+                            shown === "none" ? "shown" : shown,
+                        );
+                    const silent = playerAdapter.unplayableAudio();
+                    setSilentAudio((shown) =>
+                        shown?.trackId === silent?.trackId ? shown : silent,
+                    );
+                };
+                const progressTimer = window.setInterval(() => {
+                    observeProgress();
+                    checkDevice();
+                }, 250);
                 playerAdapter.onDispose(() => clearInterval(progressTimer));
             })
             .catch((event) => {
@@ -1236,13 +1274,22 @@ export default function AdvancedVideo({
                     )}
                     {(slow || playbackError) && (
                         <div className="advanced-state-actions">
-                            <button
-                                type="button"
-                                onClick={() => setAttempt((value) => value + 1)}
-                            >
-                                <RefreshCw size={16} aria-hidden="true" /> Try
-                                again
-                            </button>
+                            {isCodecError(playbackError) ? (
+                                <a href={downloadUrl} download>
+                                    <Download size={16} aria-hidden="true" />{" "}
+                                    Download Original
+                                </a>
+                            ) : (
+                                <button
+                                    type="button"
+                                    onClick={() =>
+                                        setAttempt((value) => value + 1)
+                                    }
+                                >
+                                    <RefreshCw size={16} aria-hidden="true" />{" "}
+                                    Try again
+                                </button>
+                            )}
                             <button type="button" onClick={openDiagnostics}>
                                 <Copy size={16} aria-hidden="true" /> Playback
                                 Diagnostics
@@ -1323,29 +1370,92 @@ export default function AdvancedVideo({
                 </button>
             </div>
         ) : null;
+    const deviceNotice = (
+        message: string,
+        dismissLabel: string,
+        dismiss: () => void,
+        alternative?: { id: number; label: string } | null,
+    ) => (
+        <div className="advanced-notice">
+            <p role="status">{message}</p>
+            <div className="advanced-notice-actions">
+                {alternative && (
+                    <button
+                        type="button"
+                        onClick={() => {
+                            activeAdapter.current?.focus();
+                            activeAdapter.current?.selectAudioTrack(
+                                alternative.id,
+                            );
+                        }}
+                    >
+                        Use {alternative.label}
+                    </button>
+                )}
+                <a href={downloadUrl} download>
+                    Download Original
+                </a>
+                <button
+                    type="button"
+                    className="advanced-notice-dismiss"
+                    aria-label={dismissLabel}
+                    title={dismissLabel}
+                    onClick={() => {
+                        activeAdapter.current?.focus();
+                        dismiss();
+                    }}
+                >
+                    <X size={16} aria-hidden="true" />
+                </button>
+            </div>
+        </div>
+    );
+    const notices = !playbackError && (
+        <>
+            {smoothNotice === "shown" &&
+                deviceNotice(
+                    "This device can’t play this video smoothly.",
+                    "Dismiss playback notice",
+                    () => setSmoothNotice("dismissed"),
+                )}
+            {silentAudio &&
+                silentAudio.trackId !== dismissedAudio &&
+                deviceNotice(
+                    `This video’s ${codecName(silentAudio.codec) ?? "unknown"} audio can’t be played here, so there is no sound.`,
+                    "Dismiss sound notice",
+                    () => setDismissedAudio(silentAudio.trackId),
+                    silentAudio.alternative,
+                )}
+        </>
+    );
     const overlays = (
         <>
             {loadingStatus}
             {continueButton}
-            {progressNotice && (
-                <p className="advanced-progress-notice" role="status">
-                    {progressNotice}
-                    {progressDecision === "failed" &&
-                        progressMode !== null &&
-                        progressMode !== "unavailable" && (
-                            <button
-                                type="button"
-                                className="text-button"
-                                onClick={() => {
-                                    activeAdapter.current?.focus();
-                                    setProgressAttempt((value) => value + 1);
-                                }}
-                            >
-                                Retry saved position
-                            </button>
-                        )}
-                </p>
-            )}
+            <div className="advanced-notices">
+                {notices}
+                {progressNotice && (
+                    <p className="advanced-progress-notice" role="status">
+                        {progressNotice}
+                        {progressDecision === "failed" &&
+                            progressMode !== null &&
+                            progressMode !== "unavailable" && (
+                                <button
+                                    type="button"
+                                    className="text-button"
+                                    onClick={() => {
+                                        activeAdapter.current?.focus();
+                                        setProgressAttempt(
+                                            (value) => value + 1,
+                                        );
+                                    }}
+                                >
+                                    Retry saved position
+                                </button>
+                            )}
+                    </p>
+                )}
+            </div>
         </>
     );
     return (

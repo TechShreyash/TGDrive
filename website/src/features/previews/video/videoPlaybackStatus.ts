@@ -9,7 +9,7 @@ import {
 import { watchFileRequestStatus } from "../fileRequestStatus";
 import {
     PlaybackStatusEngine,
-    codecError,
+    isCodecError,
     playbackDeliveryStatus,
     playbackFileStatusUrl,
     type PlaybackDeliveryStatus,
@@ -21,6 +21,8 @@ import type { MoviPlayerAdapter } from "./MoviPlayerAdapter";
 
 export {
     codecError,
+    codecName,
+    isCodecError,
     videoIsAdvancing,
     type VideoBufferSnapshot,
     type VideoLoadState,
@@ -87,7 +89,7 @@ export function usePlaybackStatus(
         Boolean(statusUrl) &&
         !offline &&
         ((Boolean(snapshot.playbackError) &&
-            snapshot.playbackError !== codecError) ||
+            !isCodecError(snapshot.playbackError)) ||
             (showStatus &&
                 snapshot.state.phase !== "ready" &&
                 snapshot.state.phase !== "player"));

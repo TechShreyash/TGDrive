@@ -681,11 +681,27 @@ continue until the coordinated readiness gate can resume both. The renderer
 gets a fresh frame deadline when it restarts. When sound and picture are
 bound, the refill keeps queued pictures following the last displayed frame.
 Pausing during a wait keeps the playhead at the paused position as data
-arrives. Advancing pictures clear the wait. A hidden tab can keep playing audio while
-it suspends picture rendering. This does not trigger a picture wait. On return,
+arrives. Advancing pictures clear the wait. A hidden desktop tab can keep playing audio while
+it suspends picture rendering. A phone pauses the video instead, unless
+picture-in-picture is open. Neither triggers a picture wait. On return,
 the player gives the renderer a fresh deadline. Picture-in-picture still
 requires advancing pictures. Intentional pauses and seeks, audio-only playback
 and completed video tails remain independent.
+
+A device can also show new pictures and still fall behind the sound. TGDrive acts
+once the picture has been more than half a second late for two seconds. Time spent
+waiting for the player to refill counts, because the picture is still late then.
+The first time, the picture jumps ahead to the sound. If it falls behind again
+within 30 seconds of steady playback, sound and picture pause together until they
+line up. The next time, TGDrive stops correcting and says that the device can't
+play the video smoothly. It shows the same message at once when HEVC at 1080p or
+above is decoded in software. Pauses, seeks, hidden tabs, sparse footage and speeds
+other than 1× never trigger a correction. This replaces the pinned player's own
+correction, which leaves the sound running when the device cannot keep up.
+
+If the browser player has no decoder for a video's audio track, the picture plays
+without sound and a notice names the codec. Choosing another track restarts sound
+and picture together from the same place.
 
 Video-only files apply decoder backpressure rather than reading ahead for a
 nonexistent audio track. At end-of-file, both decoding paths drain pending
@@ -833,8 +849,10 @@ The report keeps separate times for setting up the player and opening and
 preparing the media, along with any observed startup problem. It also keeps
 the durations of the two most recent buffering or seek waits. For the latest
 wait it records the playhead position, estimated source buffer, and decoded
-video available when that wait began. This evidence stays available after
-playback resumes.
+video available when that wait began. It also says whether video is decoded in
+software, how far the picture is behind the sound, the most it has been behind,
+and which corrections ran. This evidence stays available after playback resumes.
+Codec names come from a fixed list, so a report never repeats text from the file.
 
 If the focused, visible browser delays animation callbacks, the player can use
 a timer to present frames until normal callbacks recover. This uses the same

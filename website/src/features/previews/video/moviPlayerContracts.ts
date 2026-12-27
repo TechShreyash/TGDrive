@@ -8,6 +8,8 @@ export type PinnedMoviSource = {
 
 export type PinnedMoviVideoRenderer = {
     getQueueSize: () => number;
+    getHeadFrameTime: () => number;
+    currentTime: number;
     stopPresentationLoop: () => void;
     enableAmbientMirror?: () => void;
     disableAmbientMirror?: () => void;
@@ -15,7 +17,16 @@ export type PinnedMoviVideoRenderer = {
 
 export type PinnedMoviAudioRenderer = {
     suspendForBuffering: () => void;
+    getAudioClock: () => number;
     audioContext?: { state?: string };
+};
+
+export type PinnedMoviTrack = {
+    id: number;
+    type?: string;
+    codec?: string;
+    label?: string;
+    language?: string;
 };
 
 export type PinnedMoviPreviewBudget = {
@@ -50,6 +61,7 @@ export type PinnedMoviCore = {
             frameRate?: number;
         } | null;
         getActiveAudioTrack: () => { codec?: string } | null;
+        getTracks: () => PinnedMoviTrack[];
         getActiveSubtitleTrack: () => { codec?: string } | null;
     };
     seek: MoviPlayer["seek"];
@@ -74,6 +86,12 @@ export type PinnedMoviCore = {
     _bufferingSelfInflicted: boolean;
     _bufferingSupplyIsFine: boolean;
     _soundCarryingAlone: boolean;
+    _lastSeekResumeAt: number;
+    _lastRateChangeAt: number;
+    hasAudioThatCanPlay: () => boolean;
+    resyncVideoToAudio: (reason: string) => Promise<void>;
+    /** Added by TGDrive's build when no decoder exists for the audio track. */
+    unplayableAudioTrack?: PinnedMoviTrack | null;
     getSource?: () => PinnedMoviSource | null;
     getPreviewFrame: (
         time: number,
@@ -121,6 +139,7 @@ export type PinnedMoviElement = HTMLElement &
         _frozenLastFrames: number;
         closeAllBottomMenus: () => void;
         togglePiP?: () => Promise<void>;
+        pickAudioTrack: (id: number) => boolean;
         _pipWindow: (Window & typeof globalThis) | null;
         _currentManualRotation: number;
         syncThumbnailRotation: (degrees: number) => void;

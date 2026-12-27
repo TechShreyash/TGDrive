@@ -17,6 +17,7 @@ Playback of the uploaded video at its stored resolution using the uploaded bytes
 **Transcoding**
 Creating a playback rendition by encoding the video or audio in a different
 format. Tracked for a future release in [issue #98](https://github.com/TechShreyash/TGDrive/issues/98).
+_Avoid_: Compatible playback, compatible version
 
 **Thumbnail**:
 The small preview image TGDrive generates for a file and stores in Telegram, shown in Grid, List and search.

@@ -1002,6 +1002,7 @@ export default function Preview({
                                             progressMode ?? resolvedProgressMode
                                         }
                                         src={src}
+                                        downloadUrl={fileUrl(path, auth, true)}
                                         posterUrl={videoPosterUrl(path, auth)}
                                         size={item.size ?? 0}
                                         name={item.name}
