@@ -1,14 +1,15 @@
-import type { RecoveryStoragePort } from "./transferPorts";
+import { RECOVERY_PREFIX, type RecoveryStoragePort } from "./transferPorts";
 import {
     botCleanupPending,
     isServerImport,
+    transferRecordId,
     transferTaskId,
     uploadRestartFailed,
 } from "./transferTasks";
 import type { Transfer, TransferState } from "./transfers";
 
 const STORAGE_KEY = "tgdrive.uploads.v2";
-const STORAGE_PREFIX = STORAGE_KEY + ":";
+const STORAGE_PREFIX = RECOVERY_PREFIX;
 const DISMISSED_KEY = "tgdrive.dismissed-jobs.v1";
 const DISMISSED_PREFIX = DISMISSED_KEY + ":";
 const MAX_HISTORY_BATCHES = 30;
@@ -34,6 +35,42 @@ export function isRecoveryRecord(
 }
 
 const WAITS_FOR_FILE = "Choose the original file to resume";
+
+/** A saved row as a page shows it after opening, when no tab has the file. */
+function restoredTransfer(item: Transfer): Transfer {
+    return {
+        ...(safeTransferMetadata([item])[0] ?? item),
+        initiatedHere: true,
+        batchId: transferTaskId(item),
+        batchName: item.folderUpload?.name || item.batchName || item.name,
+        batchCreatedAt:
+            (item.folderUpload ? item.folderUpload.created_at * 1000 : 0) ||
+            item.batchCreatedAt ||
+            item.createdAt ||
+            Date.now(),
+        state:
+            item.jobId || (isServerImport(item) && item.remoteRequestId)
+                ? item.state
+                : TERMINAL_STATES.has(item.state)
+                  ? item.state
+                  : isServerImport(item)
+                    ? "error"
+                    : "awaiting_file",
+        phase:
+            isServerImport(item) &&
+            item.remoteRequestId &&
+            !item.jobId &&
+            !TERMINAL_STATES.has(item.state)
+                ? "Checking import status…"
+                : item.jobId
+                  ? item.phase
+                  : TERMINAL_STATES.has(item.state)
+                    ? item.phase
+                    : isServerImport(item)
+                      ? "Import is missing its server job. Start a new import."
+                      : WAITS_FOR_FILE,
+    };
+}
 
 /** An unfinished device upload whose bytes are not on the server. */
 export function lacksFile(item: Transfer): boolean {
@@ -289,41 +326,7 @@ export class TransferRecoveryStore {
             if (saved.invalid)
                 this.warning =
                     "Some transfer recovery information could not be loaded. Valid saved transfers are still available.";
-            items = saved.rows.map((item) => ({
-                ...(safeTransferMetadata([item])[0] ?? item),
-                initiatedHere: true,
-                batchId: transferTaskId(item),
-                batchName:
-                    item.folderUpload?.name || item.batchName || item.name,
-                batchCreatedAt:
-                    (item.folderUpload
-                        ? item.folderUpload.created_at * 1000
-                        : 0) ||
-                    item.batchCreatedAt ||
-                    item.createdAt ||
-                    Date.now(),
-                state:
-                    item.jobId || (isServerImport(item) && item.remoteRequestId)
-                        ? item.state
-                        : TERMINAL_STATES.has(item.state)
-                          ? item.state
-                          : isServerImport(item)
-                            ? "error"
-                            : "awaiting_file",
-                phase:
-                    isServerImport(item) &&
-                    item.remoteRequestId &&
-                    !item.jobId &&
-                    !TERMINAL_STATES.has(item.state)
-                        ? "Checking import status…"
-                        : item.jobId
-                          ? item.phase
-                          : TERMINAL_STATES.has(item.state)
-                            ? item.phase
-                            : isServerImport(item)
-                              ? "Import is missing its server job. Start a new import."
-                              : WAITS_FOR_FILE,
-            }));
+            items = saved.rows.map(restoredTransfer);
         } catch {
             this.warning =
                 "Your browser could not load transfer recovery information. Keep this tab open until device transfers finish.";
@@ -337,6 +340,34 @@ export class TransferRecoveryStore {
             ]),
         );
         return items;
+    }
+
+    /** Adds saved rows that `restore` could not read yet. */
+    restoreMore(items: Transfer[]): Transfer[] {
+        const known = new Set(items.map((item) => item.key));
+        let saved: Transfer[];
+        try {
+            saved = this.readRecords().rows.filter(
+                (row) => !known.has(row.key) && !this.persisted.has(row.key),
+            );
+        } catch {
+            return items; // `restore` has reported this already.
+        }
+        const added = this.mergeDismissed(saved.map(restoredTransfer));
+        if (!added.length) return items;
+        for (const row of saved)
+            this.restoredRecovery.set(row.key, JSON.stringify(row));
+        for (const row of safeTransferMetadata(added))
+            this.persisted.set(row.key, JSON.stringify(row));
+        // The job list can be faster and show the same transfer already.
+        const jobs = new Set(added.map(transferRecordId));
+        return [
+            ...items.filter(
+                (item) =>
+                    item.initiatedHere || !jobs.has(transferRecordId(item)),
+            ),
+            ...added,
+        ];
     }
 
     dismiss(jobId: string) {
@@ -456,7 +487,7 @@ export class TransferRecoveryStore {
     }
 
     handleStorageEvent(
-        event: StorageEvent,
+        event: Pick<StorageEvent, "key" | "newValue">,
         items: Transfer[],
     ): { changed: boolean; items: Transfer[] } {
         if (
