@@ -24,6 +24,7 @@ from tests.support.browser_fixtures import (
 from tests.support.browser_fixtures import browser as browser
 from tests.support.browser_fixtures import desktop as desktop
 from tests.support.browser_fixtures import server as server
+from tests.support.browser_helpers import assert_readable
 
 pytestmark = pytest.mark.e2e
 
@@ -661,6 +662,9 @@ def test_video_header_fullscreen_download_and_close_stay_reachable(
     assert header and header["height"] <= 54
     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
     page.screenshot(path=ARTIFACTS / f"video-preview-header-{width}.png")
+    page.evaluate("Object.defineProperty(document,'fullscreenEnabled',{value:false})")
+    fullscreen.click()
+    assert_readable(dialog.get_by_text("Fullscreen is not available in this browser."))
     with page.expect_download() as result:
         download.click()
     assert hashlib.sha256(Path(result.value.path()).read_bytes()).digest() == (
