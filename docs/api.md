@@ -598,6 +598,8 @@ URL formats:
 - `/file` supports one range per request (`bytes=0-1023`, `bytes=1024-`,
   `bytes=-1024`). Multi-range or malformed headers get the full file with `200`.
 - `If-Range` needs the strong ETag from a `GET`; otherwise the full file is sent.
+- Responses are `private, no-store`. Photos opened with `preview=1` are `private,
+  no-cache`: the browser may keep one, but asks again before showing it.
 - A supplied `auth` must be valid even with an owner cookie. Revocation and expiry
   apply to cached bytes too, but can't recall bytes already sent.
 - Share tokens are HMACs of the share ID under `SESSION_SECRET`; only their hash is

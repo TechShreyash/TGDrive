@@ -13,6 +13,7 @@ from starlette.responses import StreamingResponse
 from tests.media.test_streaming import make_request, response_body
 from tests.media.test_telegram_cache import message as native_message
 from tests.support.media_fixtures import build_parts
+from tgdrive.media.media_reader import media_cache_for
 from tgdrive.telegram.client_pool import ClientPool
 from tgdrive.web.media_streaming import (
     TelegramFileNotFound,
@@ -505,4 +506,63 @@ async def test_encrypted_parts_stream_plaintext_for_any_range(selection):
         selected = parse_byte_range(selection, len(whole))
         assert await response_body(response) == whole[selected.start : selected.end + 1]
     finally:
+        await pool.stop()
+
+
+@pytest.mark.parametrize(
+    "name,options,keep",
+    [
+        ("photo.jpg", {"preview": True}, True),
+        ("photo.jpg", {}, False),
+        ("photo.jpg", {"preview": True, "download": True}, False),
+        ("movie.mp4", {"preview": True}, False),
+        ("page.svg", {"preview": True}, False),
+        ("report.pdf", {"preview": True}, False),
+    ],
+)
+async def test_only_a_previewed_photo_may_stay_in_the_browser(name, options, keep):
+    contents = [b"photo"]
+    client = MultipartClient(contents)
+    pool = ClientPool([client])
+    await pool.start()
+    allowed = True
+
+    async def authorize():
+        if not allowed:
+            raise PermissionError("Share access denied")
+
+    expected = f"private, {'no-cache' if keep else 'no-store'}, no-transform"
+    try:
+        response = await stream(
+            pool, contents, name=name, authorize=authorize, **options
+        )
+        assert await response_body(response) == b"photo"
+        assert response.headers["cache-control"] == expected
+        request = make_request(None)
+        request.scope["headers"].append(
+            (b"if-none-match", response.headers["etag"].encode())
+        )
+
+        async def again():
+            return await stream_telegram_file(
+                pool=pool,
+                channel_id=-100,
+                message_id=101,
+                parts=build_parts(contents),
+                expected_size=5,
+                file_name=name,
+                request=request,
+                authorize=authorize,
+                **options,
+            )
+
+        unchanged = await again()
+        assert unchanged.status_code == 304
+        assert unchanged.headers["cache-control"] == expected
+        # The browser's copy is shown only after access is checked again.
+        allowed = False
+        with pytest.raises(PermissionError):
+            await again()
+    finally:
+        await media_cache_for(pool).close()
         await pool.stop()

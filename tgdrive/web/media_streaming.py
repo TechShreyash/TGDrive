@@ -413,6 +413,12 @@ def _content_disposition(
     return f"{disposition}; filename=\"{ascii_fallback}\"; filename*=UTF-8''{encoded}"
 
 
+def _media_cache_control(mime_type: str, *, download: bool, preview: bool) -> str:
+    """Only a previewed photo may stay in the browser, which still asks each time."""
+    keep = preview and not download and mime_type in _SAFE_INLINE_IMAGE_TYPES
+    return f"private, {'no-cache' if keep else 'no-store'}, no-transform"
+
+
 def _build_media_headers(
     file_name: str,
     mime_type: str,
@@ -432,7 +438,9 @@ def _build_media_headers(
         "X-Content-Type-Options": "nosniff",
         "Referrer-Policy": "no-referrer",
         "Content-Security-Policy": "sandbox; default-src 'none'",
-        "Cache-Control": "private, no-store, no-transform",
+        "Cache-Control": _media_cache_control(
+            mime_type, download=download, preview=preview
+        ),
         "ETag": etag,
     }
     if (
@@ -456,12 +464,14 @@ def _build_media_headers(
     return headers
 
 
-def _check_media_preconditions(request: Request, etag: str, total: int):
+def _check_media_preconditions(
+    request: Request, etag: str, total: int, cache_control: str
+):
     """Evaluate If-None-Match (304) and Range / If-Range (416) before reading."""
     if _not_modified(request, etag):
         return None, Response(
             status_code=304,
-            headers={"ETag": etag, "Cache-Control": "private, no-store, no-transform"},
+            headers={"ETag": etag, "Cache-Control": cache_control},
         )
     try:
         return parse_byte_range(_request_range(request, etag), total), None
@@ -586,11 +596,16 @@ async def stream_multipart_file(
     etag = media_etag(channel_id, message_id, expected_size, parts=manifest)
     # The tag depends only on the catalog manifest: answer revalidation before
     # range parsing or a Telegram lease.
-    selected, early = _check_media_preconditions(request, etag, expected_size)
+    mime_type = mimetypes.guess_type(file_name)[0] or "application/octet-stream"
+    selected, early = _check_media_preconditions(
+        request,
+        etag,
+        expected_size,
+        _media_cache_control(mime_type, download=download, preview=preview),
+    )
     if early is not None:
         return early
     assert selected is not None
-    mime_type = mimetypes.guess_type(file_name)[0] or "application/octet-stream"
     if (
         preview
         and not download
@@ -806,7 +821,12 @@ async def stream_telegram_file(
             quality=selected_quality,
             document_identity=immutable[0][2:-1] if immutable else None,
         )
-        byte_range, early = _check_media_preconditions(request, etag, total)
+        byte_range, early = _check_media_preconditions(
+            request,
+            etag,
+            total,
+            _media_cache_control(mime_type, download=download, preview=preview),
+        )
         if early is not None:
             if early.status_code == 304 and authorize is not None:
                 await authorize()
