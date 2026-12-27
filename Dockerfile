@@ -10,7 +10,7 @@ COPY website/ ./
 # The app runs as another user, so its files must be readable by everyone.
 RUN npm run build && chmod -R a+rX dist
 
-FROM python:3.14.8-slim-trixie@sha256:a2b82f3c48559aa0a8446d9af49826b6e2b2016f4cd2afabfe6013ec53729170 AS base
+FROM python:3.14.11-slim-trixie@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0 AS base
 
 FROM base AS builder
 

@@ -190,7 +190,7 @@ def validate_recovery_settings(credentials):
         raw = credentials["preferences"]
         if not isinstance(raw, dict):
             raise ValueError
-        if not _FIRST_POLICIES <= set(raw):
+        if not set(raw) >= _FIRST_POLICIES:
             raise ValueError
         if set(raw) - set(POLICIES):
             raise NewerRecoveryFile

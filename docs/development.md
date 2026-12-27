@@ -34,7 +34,7 @@ if another interpreter is selected, choose the workspace environment explicitly.
 Keep diagnostics enabled and use the shared Pyright configuration in
 `pyproject.toml`. The all-groups sync also installs the development-only
 `e2e` group used by browser tests and the brand asset script. Node 24.22 or
-newer (below 25) is required (`.nvmrc` pins `24.22.0`, matching CI).
+newer (below 25) is required (`.nvmrc` pins `24.23.0`, matching CI).
 
 Native development needs `aria2c` on `PATH` for torrent imports and `qpdf` and
 `prlimit` for PDF password changes. Ubuntu packages are `aria2`, `qpdf`, and
@@ -439,9 +439,9 @@ only to open a window, which TGDrive never does.
 
 | Tool/runtime | Baseline |
 | --- | --- |
-| App Python | 3.14.8 |
+| App Python | 3.14.11 |
 | uv | 0.13.4 |
-| Frontend Node | 24.22.0 LTS |
+| Frontend Node | 24.23.0 LTS |
 | Container targets | Linux AMD64/ARM64 |
 
 Exact libraries live in [pyproject.toml](../pyproject.toml), [uv.lock](../uv.lock),
