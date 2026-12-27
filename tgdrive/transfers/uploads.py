@@ -227,6 +227,9 @@ class ResumableUploads:
             if upload_id in self._unchecked:
                 async with self._verifying:
                     await owned_worker(check)
+        if upload_id in self._interrupted_on_open:
+            # The browser sends the file again now and needs this space for it.
+            await self.settle_interrupted()
 
     def owns_interrupted(self, identity: str) -> bool:
         return identity in self._interrupted_on_open

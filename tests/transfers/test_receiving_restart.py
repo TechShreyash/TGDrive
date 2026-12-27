@@ -309,7 +309,9 @@ async def test_upload_starts_again_when_its_bytes_are_gone(
             with pytest.raises(UploadError) as ended:
                 await process.uploads.append(item["id"], 4 * CHUNK, b"more")
             assert ended.value.code == "UPLOAD_INTERRUPTED"
-            assert (process.staging / name).read_bytes() == staged[name]
+            # Its space is free at once, because the browser sends the file again.
+            assert process.uploads.reservations() == []
+            assert not (process.staging / name).exists()
         # The same creation request must not return the ended receipt.
         fresh = await process.uploads.create_async(
             "one.bin", "/", SIZE, request_key="a" * 64
@@ -383,9 +385,10 @@ async def test_kept_bytes_are_read_once_however_often_the_browser_asks(
         ]
         await asyncio.sleep(0)
         waiting[0].cancel()  # This browser stopped waiting; the check goes on.
-        results = await asyncio.gather(*waiting, return_exceptions=True)
-        assert isinstance(results[0], asyncio.CancelledError)
-        assert [row["offset"] for row in results[1:]] == [4 * CHUNK] * 4
+        with pytest.raises(asyncio.CancelledError):
+            await waiting[0]
+        rows = await asyncio.gather(*waiting[1:])
+        assert [row["offset"] for row in rows] == [4 * CHUNK] * 4
         assert len(checks) == 1
     finally:
         await process.close()

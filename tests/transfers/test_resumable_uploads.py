@@ -1377,7 +1377,8 @@ async def test_request_ids_are_forgotten_with_their_receipts(tmp_path, monkeypat
 
 
 async def interrupt(tmp_path, identity, uploads, manager):
-    """Stop TGDrive while this receipt still receives bytes."""
+    """Stop TGDrive while this receipt still receives bytes, and lose them."""
+    uploads.path(identity).unlink()
     uploads.close()
     manager.registry.close()
     restarted, manager = make(tmp_path)

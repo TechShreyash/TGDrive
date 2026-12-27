@@ -530,7 +530,8 @@ structural stage fields so clients do not need to match display prose:
 Treat unknown phases as normal; rates
 and ETAs cover only the current phase. An upload whose `complete` request returned a
 job continues after a restart, and a receipt that is still receiving bytes stays open.
-An upload whose received bytes were lost, or an import, that a restart ended has `status: "error"`, `phase: "interrupted"` and
+An upload whose received bytes were lost, or an import, that a restart ended has
+`status: "error"`, `phase: "interrupted"` and
 `interrupted_upload_recovery: "start_again"`. Submit a new job to start again.
 Use [transfer history](#transfer-history) for older work and see
 [the transfer pipeline](architecture.md#transfer-pipeline) for the lifecycle.
