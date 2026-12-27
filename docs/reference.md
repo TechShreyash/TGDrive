@@ -568,8 +568,8 @@ not scan for malware. See
 
 The media cache on disk keeps fetched Telegram bytes: ciphertext for encrypted
 documents, plaintext for legacy/plain documents. The cache in RAM keeps decrypted
-blocks, so several viewers share one decryption; they are never written to disk. Local upload
-staging and parser/preview output can contain plaintext; these
+blocks, so several viewers share one decryption; they are never written to disk.
+Local upload staging and parser/preview output can contain plaintext; these
 are not encrypted by `ENCRYPTION_KEY`. Cached preview images are encrypted with it,
 because they can stay on disk after their file is deleted. The host process holds the key and is a
 trusted party. HTTPS protects browser delivery; it does not remove that trust.
