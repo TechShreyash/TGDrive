@@ -6,7 +6,7 @@ import re
 import secrets
 from typing import Any
 
-from pymongo import UpdateOne
+from pymongo import DeleteOne, ReplaceOne, UpdateOne
 from pymongo.client_session import ClientSession
 
 from tgdrive.transfers.task_history import (
@@ -187,17 +187,27 @@ class TaskHistoryIndex:
                 session=session,
             )
 
-    def archive(self, archive):
+    def archive(self, archives, hidden=()):
+        """Move finished jobs to history and drop hidden ones in one transaction."""
+
         def commit(session):
             self.backend.fence(session)
             header = self._header(session)
-            document = archive
-            if header is not None:
-                updates, task_update = self._index_entry(archive, header["generation"])
-                document = archive | updates
-                added = self.tasks.bulk_write([task_update], session=session)
+            changes, tasks = [], []
+            for archive in archives:
+                document = archive
+                if header is not None:
+                    updates, task_update = self._index_entry(
+                        archive, header["generation"]
+                    )
+                    document = archive | updates
+                    tasks.append(task_update)
+                changes.append(ReplaceOne({"_id": archive["_id"]}, document))
+            changes.extend(DeleteOne({"_id": identity}) for identity in hidden)
+            if tasks:
+                added = self.tasks.bulk_write(tasks, session=session)
                 self._adjust_total(session, header, added.upserted_count)
-            self.jobs.replace_one({"_id": archive["_id"]}, document, session=session)
+            self.jobs.bulk_write(changes, ordered=False, session=session)
 
         self.backend.transaction(commit)
 

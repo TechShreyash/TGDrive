@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 import time
@@ -7,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
+from pymongo import DeleteOne, ReplaceOne
 
 from tests.support.app_fixtures import FakeRuntime, login, make_settings
 from tests.support.mongo_fixtures import new_store, register_test_backend
@@ -105,6 +107,10 @@ async def test_new_transfer_archives_expired_unnamed_url_job(
         )
 
         assert registry.get(current.id) is current
+        for _ in range(1000):  # The archive pass runs in the background.
+            if previous not in registry.list():
+                break
+            await asyncio.sleep(0.001)
         with pytest.raises(TransferNotFound):
             registry.get(previous.id)
         archived = await registry.history(status="cancelled")
@@ -359,8 +365,13 @@ class HistoryMongo:
     def replace_one(self, query, document, **_kwargs):
         self.rows[query["_id"]] = copy.deepcopy(document)
 
-    def delete_one(self, query):
-        self.rows.pop(query["_id"], None)
+    def bulk_write(self, requests):
+        for request in requests:
+            if isinstance(request, ReplaceOne):
+                self.replace_one(request._filter, request._doc)
+            else:
+                assert isinstance(request, DeleteOne)
+                self.rows.pop(request._filter["_id"], None)
 
     def delete_many(self, query):
         kinds = query["$or"][0]["summary.kind"]["$nin"]

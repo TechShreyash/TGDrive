@@ -119,7 +119,7 @@ class TransferRecovery:
         from tgdrive.transfers.tasks import _WORKSPACE_RESTART_GUIDANCE, TransferStatus
 
         registry = self.registry
-        async with registry._journal_lock:
+        async with registry.exclusive():
             for identity in tuple(registry._workspace_jobs_on_open):
                 child = registry._records[identity]
                 parent = registry._records.get(child.workspace_parent_id or "")
@@ -205,7 +205,7 @@ class TransferRecovery:
         from tgdrive.transfers.tasks import TransferStatus
 
         registry = self.registry
-        async with registry._journal_lock:
+        async with registry.exclusive():
             for identity in tuple(registry._bot_imports_on_open):
                 record = registry.get(identity)
                 context = record.context
@@ -253,7 +253,7 @@ class TransferRecovery:
     @journalled
     async def fail_interrupted_jobs(self) -> None:
         registry = self.registry
-        async with registry._journal_lock:
+        async with registry.exclusive():
             for identity in tuple(registry._interrupted_on_open):
                 record = registry.get(identity)
                 self.mark_interrupted(

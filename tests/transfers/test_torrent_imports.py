@@ -249,7 +249,7 @@ async def test_torrent_retry_skips_completed_files_even_after_child_pruning(
     assert record.status is TransferStatus.ERROR
     assert record.context["torrent_completed"] == [0]
     assert len(ledger.messages) == 1
-    await manager.registry._remove(f"{record.id}_0")
+    await manager.registry._archive([manager.registry.get(f"{record.id}_0")])
     if restart:
         settings = manager.settings
         await dispose(manager)

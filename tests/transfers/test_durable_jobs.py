@@ -17,8 +17,12 @@ from tests.support.transfer_fixtures import mongo_backend as mongo_backend
 from tgdrive.core.errors import NotFoundError, ValidationError
 from tgdrive.storage.mongo import DatabaseUnavailable
 from tgdrive.telegram.client_pool import ClientPool
-from tgdrive.transfers.manager import PartialDeletionError
-from tgdrive.transfers.tasks import TransferNotFound, TransferStatus
+from tgdrive.transfers.manager import PartialDeletionError, TransferError
+from tgdrive.transfers.tasks import (
+    TransferCapacityError,
+    TransferNotFound,
+    TransferStatus,
+)
 
 pytestmark = pytest.mark.usefixtures("mongo_backend")
 
@@ -781,7 +785,7 @@ async def test_capacity_eviction_and_ttl_pruning_are_persistent(tmp_path):
     assert registry_for(path).list() == []
 
 
-async def test_unresolved_jobs_and_staging_survive_ttl_and_capacity_pressure(tmp_path):
+async def test_failed_jobs_survive_ttl_and_never_block_new_work(tmp_path):
     source = tmp_path / "receipt.part"
     source.write_bytes(b"needed for reconciliation")
     path = tmp_path / "jobs"
@@ -791,8 +795,10 @@ async def test_unresolved_jobs_and_staging_survive_ttl_and_capacity_pressure(tmp
     (await registry.update(record.id, status=TransferStatus.ERROR))
     (await registry.prune(now=record.updated_at + 1_000_000))
     assert registry.get(record.id).id == record.id
-    with pytest.raises(RuntimeError, match="too many"):
-        (await registry.create("other"))
+    unfinished = await registry.create("other")
+    assert registry.list() == [unfinished, record]
+    with pytest.raises(TransferCapacityError, match="too many active transfers"):
+        await registry.create("one more")
     assert registry_for(path).get(record.id).context["send_started"]
 
 
