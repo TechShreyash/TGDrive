@@ -262,11 +262,12 @@ async def test_multipart_boundary_reuses_cache_and_validates_missing_blocks():
         before = sum(sum(c.native.requests.values()) for c in clients)
         assert await response_body(await request()) == b"a" * 5 + b"b" * 10
         assert sum(sum(c.native.requests.values()) for c in clients) == before
+        lookup = AsyncMock(return_value=None)
         for client in clients:
-            client.get_messages = AsyncMock(return_value=None)
+            client.get_messages = lookup
         media_cache_for(pool).messages.clear()
         assert await response_body(await request()) == b"a" * 5 + b"b" * 10
-        assert not any(client.get_messages.called for client in clients)
+        lookup.assert_not_awaited()
         await media_cache_for(pool).clear()
         with pytest.raises(TelegramFileNotFound):
             await request()
