@@ -24,6 +24,9 @@ BLOCK = 1024**2
 SOURCE_BUDGET = 64 * BLOCK
 PDF_BUDGET = 256 * BLOCK
 RATE = 2 * BLOCK
+CHUNK = 64 * 1024
+# Reuse a file check for this long while the catalog has not changed.
+CHECK_SECONDS = 30
 
 
 def file_identity(data):
@@ -70,17 +73,29 @@ class RebuildSource:
         self.lock = asyncio.Lock()
         self.token = secrets.token_urlsafe(32)
         self.runner = None
+        self.checked = None
 
     async def authorize(self):
-        await pacing.background.wait()
         store = self.owner.runtime().store
+        # Read before the lookup, so a change during it is checked next time.
+        version, now = store.change_token, time.monotonic()
+        if self.checked is not None:
+            checked_store, checked_version, checked_at = self.checked
+            if (
+                checked_store is store
+                and checked_version == version
+                and now - checked_at < CHECK_SECONDS
+            ):
+                return
+        await pacing.background.wait()
         current = await asyncio.to_thread(store.get_file, "/" + self.data["id"])
         if store.drive_id != self.owner.drive_id or file_identity(
             current
         ) != file_identity(self.data):
             raise SourceLimit("File removed or changed")
+        self.checked = store, version, now
 
-    async def read(self, start, count):
+    async def read(self, start, count, *, paced=True):
         if start < 0 or count < 1 or start + count > self.data["size"]:
             raise SourceLimit("Invalid source range")
         output = bytearray()
@@ -117,9 +132,10 @@ class RebuildSource:
                     while len(self.blocks) > 4:
                         self.blocks.popitem(last=False)
                     await self.owner.persist_progress()
-                    await asyncio.sleep(
-                        max(0, length / RATE - (time.monotonic() - began))
-                    )
+                    if paced:
+                        await asyncio.sleep(
+                            max(0, length / RATE - (time.monotonic() - began))
+                        )
                 self.blocks.move_to_end(index)
                 block = self.blocks[index]
                 position = offset % BLOCK
@@ -204,13 +220,20 @@ class RebuildSource:
         if request.method == "HEAD":
             return response
         try:
+            due = time.monotonic()
             while start <= end:
-                # Keep at most one chunk queued to the local decoder; its seeks
-                # close abandoned streams before another origin block is read.
-                data = await self.read(start, min(65536, end - start + 1))
-                await response.write(data)
-                start += len(data)
-                await asyncio.sleep(len(data) / RATE)
+                count = min(BLOCK - start % BLOCK, end - start + 1)
+                block = await self.read(start, count, paced=False)
+                # Send the block gradually: a seek in the local decoder closes
+                # this stream before another origin block is read. Time spent
+                # fetching the block counts towards the pace.
+                for position in range(0, count, CHUNK):
+                    chunk = block[position : position + CHUNK]
+                    await response.write(chunk)
+                    now = time.monotonic()
+                    due = max(due + len(chunk) / RATE, now - BLOCK / RATE)
+                    await asyncio.sleep(max(0, due - now))
+                start += count
             await response.write_eof()
         except SourceLimit as error:
             self.failure_reason = str(error)

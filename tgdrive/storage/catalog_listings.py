@@ -616,6 +616,17 @@ class CatalogListingsDomain:
                 self._session.bump()
             return node_record(node, resolved_path)
 
+    def preview_states(self, item_ids: list[str]) -> dict[str, dict[str, Any]]:
+        """Which stored previews these files have, without checking their folders."""
+        fields = "name", "size", "thumbnail", "poster", "storyboard", "preview_failures"
+        with self._session.transaction():
+            rows = self._session.find(
+                "nodes",
+                {"_id": {"$in": item_ids}, "kind": "file"},
+                dict.fromkeys(fields, 1),
+            )
+            return {row["_id"]: row for row in rows}
+
     def mark_opened(self, item_id: str) -> None:
         """Record that the owner opened a file, for Recent."""
         _validate_id(item_id)

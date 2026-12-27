@@ -326,8 +326,7 @@ class MediaBlockIndex:
         after_id = None
         try:
             while not is_closed() and generation == current_generation():
-                # One find and up to 64 single-document cursor batches.
-                await pacing.background.wait(65)
+                await pacing.background.wait()
                 last_id, matches = await owned_worker(
                     store.cache_metadata_page, after_id, wanted
                 )
