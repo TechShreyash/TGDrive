@@ -126,6 +126,17 @@ class OriginAdmissionQueue:
         )
         return self._turns.rank("demand" if aged else row["priority"])
 
+    def moves_up_in(self, row: dict[str, Any]) -> float | None:
+        """Seconds until waiting alone gives this row a better turn, if it can.
+
+        Nothing announces that moment, so the waiter must look again by itself.
+        Others may already be stepping aside for it.
+        """
+        if row["download"]:
+            return None
+        left = row["queued_at"] + UPLOAD_AGE_SECONDS - time.monotonic()
+        return left if left > 0 else None
+
     def turn_checker(
         self,
         ticket: object,

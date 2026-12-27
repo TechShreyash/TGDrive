@@ -16,6 +16,45 @@ from tgdrive.telegram.client_pool import current_upload_limit
 from tgdrive.web.context import WebContext
 from tgdrive.web.demo_access import session_access
 
+# Proxies commonly end a request after 60 to 100 seconds. A backup that takes
+# longer continues, and the status shows its progress.
+BACKUP_REPLY_SECONDS = 25
+
+
+async def _back_up(service, replica, store) -> None:
+    if replica is None:
+        await service.snapshot_now(store)
+        return
+    # Only the operation lock, so that Pause works during a long copy.
+    async with replica._operation:
+        saved = await asyncio.to_thread(
+            replica.journal.get_many,
+            {"config": {}, "status": {}, "recovery": None, "activation": None},
+        )
+        config = saved["config"]
+        if saved["recovery"] or saved["activation"]:
+            raise HTTPException(
+                409, "Finish channel recovery before creating a new backup"
+            )
+        if not config.get("enabled"):
+            await service.snapshot_now(store)
+            return
+        if saved["status"].get("phase") == "paused":
+            raise HTTPException(
+                409,
+                "Resume the independent backup before creating a new restore point",
+            )
+        required = store.revision
+        for _ in range(2):
+            try:
+                await replica._sync(config, force_snapshot=True)
+            except Exception as error:
+                raise await owned_worker(replica._record_failure, error) from None
+            status = await asyncio.to_thread(replica.status)
+            if status["protected_revision"] >= required:
+                return
+        raise HTTPException(503, "The requested backup revision is still pending")
+
 
 def build_system_router(context: WebContext) -> APIRouter:
     router = APIRouter()
@@ -99,68 +138,39 @@ def build_system_router(context: WebContext) -> APIRouter:
             Depends(log_operation(SystemOperation.BACKUP_NOW), scope="function"),
         ],
     )
-    async def back_up_now(request: Request) -> dict[str, object]:
+    async def back_up_now(request: Request, response: Response) -> dict[str, object]:
+        """Make a restore point now, and answer before a proxy gives up."""
         runtime = context.runtime(request)
         service = getattr(runtime, "backup", None)
         if service is None or not hasattr(service, "ensure_revision"):
             raise HTTPException(503, "Drive backup is not available yet")
         store = context.store(request)
-        try:
-            replica = getattr(runtime, "replica", None)
-            if replica is not None:
-                async with replica.control, replica._operation:
-                    saved = await asyncio.to_thread(
-                        replica.journal.get_many,
-                        {
-                            "config": {},
-                            "status": {},
-                            "recovery": None,
-                            "activation": None,
-                        },
-                    )
-                    config = saved["config"]
-                    if saved["recovery"] or saved["activation"]:
-                        raise HTTPException(
-                            409, "Finish channel recovery before creating a new backup"
-                        )
-                    if config.get("enabled"):
-                        if saved["status"].get("phase") == "paused":
-                            raise HTTPException(
-                                409,
-                                "Resume the independent backup "
-                                "before creating a new restore point",
-                            )
-                        required = store.revision
-                        for _ in range(2):
-                            try:
-                                await replica._sync(config, force_snapshot=True)
-                            except Exception as error:
-                                raise await owned_worker(
-                                    replica._record_failure, error
-                                ) from None
-                            if (await asyncio.to_thread(replica.status))[
-                                "protected_revision"
-                            ] >= required:
-                                break
-                        else:
-                            raise HTTPException(
-                                503, "The requested backup revision is still pending"
-                            )
-                    else:
-                        await service.snapshot_now(store)
-            else:
-                await service.snapshot_now(store)
-        except HTTPException:
-            raise
-        except RecoveryConflict:
-            raise
-        except Exception:
-            # A lost confirmation does not prove that Telegram received nothing.
-            # The durable checkpoint journal owns retries and reconciliation.
-            raise HTTPException(
-                503,
-                "Backup is not confirmed yet. Check the backup status and try again.",
-            ) from None
+        running: asyncio.Task[None] | None = getattr(service, "running", None)
+        if running is None or running.done():
+            running = asyncio.create_task(
+                _back_up(service, getattr(runtime, "replica", None), store),
+                name="backup-now",
+            )
+            # Nobody may be left to ask for the result; the status shows it.
+            running.add_done_callback(lambda task: task.cancelled() or task.exception())
+            # Shutdown stops it here. A second request follows the same backup.
+            service.running = running
+        done, _ = await asyncio.wait({running}, timeout=BACKUP_REPLY_SECONDS)
+        if not done:
+            response.status_code = 202
+        else:
+            try:
+                running.result()
+            except HTTPException, RecoveryConflict:
+                raise
+            except asyncio.CancelledError, Exception:
+                # A lost confirmation does not prove that Telegram received nothing.
+                # The durable checkpoint journal owns retries and reconciliation.
+                raise HTTPException(
+                    503,
+                    "Backup is not confirmed yet. "
+                    "Check the backup status and try again.",
+                ) from None
         return {"recovery": await asyncio.to_thread(service.protection_status, store)}
 
     return router

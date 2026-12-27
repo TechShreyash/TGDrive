@@ -777,7 +777,7 @@ class ClientPool:
 
         async with self._leases:
             ticket = object()
-            unsubscribe = None
+            unsubscribe = own = None
             if media or download:
                 own = self._origin.enqueue(
                     ticket=ticket,
@@ -883,6 +883,9 @@ class ClientPool:
                         )
                     now = time.time()
 
+                    # Read before the turns are compared: if the moment passes in
+                    # between, this waiter looks again instead of sleeping on.
+                    moves_up = self._origin.moves_up_in(own) if own else None
                     earlier_origin_for = (
                         self._origin.turn_checker(
                             ticket,
@@ -970,6 +973,8 @@ class ClientPool:
                     timeout = max(0.001, min(deadlines) - now) if deadlines else None
                     # A busy account can become free before another's cooldown ends.
                     announced = timeout if len(deadlines) == len(candidates) else None
+                    if moves_up is not None:
+                        timeout = min(timeout or moves_up, moves_up)
                     with admission_wait(announced), suppress(TimeoutError):
                         async with asyncio.timeout(timeout):
                             await self._leases.wait()

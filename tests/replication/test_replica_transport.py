@@ -241,9 +241,8 @@ def persistent_clients(monkeypatch):
         instances=[], expired=False, failure=None, account_id=234567
     )
 
-    def create(session_path, *_args, **_kwargs):
+    def create(session, *_args, **_kwargs):
         native = Native()
-        session = SQLiteSession(session_path)
         native.session = session
 
         async def account():
