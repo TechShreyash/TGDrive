@@ -12,7 +12,6 @@ from telethon.errors import FloodPremiumWaitError, FloodWaitError
 
 from tests.media.test_streaming import make_request, response_body
 from tests.media.test_telegram_cache import MIB, Native, message, transport
-from tgdrive.media import media_metadata
 from tgdrive.media.media_cache import DiskMediaCache
 from tgdrive.media.media_reader import (
     MediaReadCache,
@@ -265,7 +264,7 @@ async def test_multipart_boundary_reuses_cache_and_validates_missing_blocks():
         assert sum(sum(c.native.requests.values()) for c in clients) == before
         for client in clients:
             client.get_messages = AsyncMock(return_value=None)
-        media_metadata._RECENT.clear()
+        media_cache_for(pool).messages.clear()
         assert await response_body(await request()) == b"a" * 5 + b"b" * 10
         assert not any(client.get_messages.called for client in clients)
         await media_cache_for(pool).clear()

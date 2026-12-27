@@ -156,23 +156,25 @@ async def test_recent_messages_expire_and_stay_bounded(monkeypatch):
             self.calls.append(message_ids)
             return object()
 
-    media_metadata._RECENT.clear()
+    recent = media_metadata.RecentMessages()
     monkeypatch.setattr(media_metadata, "MAX_RECENT_MESSAGES", 2)
     first, second = Account(), Account()
-    message = await media_metadata.get_recent_message(first, CHANNEL, 1)
-    assert await media_metadata.get_recent_message(first, CHANNEL, 1) is message
+    message = await recent.get(first, CHANNEL, 1)
+    assert await recent.get(first, CHANNEL, 1) is message
     # Accounts never share a message: its access hash belongs to one of them.
-    assert await media_metadata.get_recent_message(second, CHANNEL, 1) is not message
-    await media_metadata.get_recent_message(second, CHANNEL, 2)
-    assert len(media_metadata._RECENT) == 2
-    assert await media_metadata.get_recent_message(first, CHANNEL, 1) is not message
+    assert await recent.get(second, CHANNEL, 1) is not message
+    await recent.get(second, CHANNEL, 2)
+    assert len(recent._entries) == 2
+    assert await recent.get(first, CHANNEL, 1) is not message
     assert first.calls == [1, 1]
     monkeypatch.setattr(media_metadata, "RECENT_MESSAGE_SECONDS", 0)
-    await media_metadata.get_recent_message(second, CHANNEL, 3)
-    await media_metadata.get_recent_message(second, CHANNEL, 3)
+    await recent.get(second, CHANNEL, 3)
+    await recent.get(second, CHANNEL, 3)
     assert second.calls == [1, 2, 3, 3]
-    assert len(media_metadata._RECENT) <= 2
-    media_metadata._RECENT.clear()
+    assert len(recent._entries) <= 2
+    # A closed cache keeps no account alive.
+    recent.clear()
+    assert not recent._entries
 
 
 async def test_preparing_a_cached_file_asks_telegram_for_nothing():

@@ -10,11 +10,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine
 from contextlib import suppress
 from typing import TYPE_CHECKING, Any, cast
 
-from tgdrive.media.media_metadata import (
-    forget_message,
-    get_message,
-    get_recent_message,
-)
+from tgdrive.media.media_metadata import get_message
 from tgdrive.media.media_scheduler import (
     MediaAdmissionTurns,
     MediaPriority,
@@ -453,7 +449,9 @@ async def stream_pooled_media(
         async with locks.setdefault(key, asyncio.Lock()):
             if key not in bindings:
                 if stored is not None:
-                    fresh = await get_recent_message(account, channel, message_id)
+                    fresh = await active_cache.messages.get(
+                        account, channel, message_id
+                    )
                     stored.check(pool, fresh)
                     bindings[key] = fresh
                     return fresh
@@ -520,7 +518,7 @@ async def stream_pooled_media(
                 except TelegramFileNotFound:
                     # Every bot sees the same channel. Only an optional user
                     # account may lack the message, so a bot confirms it.
-                    forget_message(account, channel, message_id)
+                    active_cache.messages.forget(account, channel, message_id)
                     previous = account
                     if attempt == 2 or pool.kind_of(account) != "user":
                         raise
@@ -533,7 +531,7 @@ async def stream_pooled_media(
                         if attempt == 2:
                             raise
                         continue
-                    forget_message(account, channel, message_id)
+                    active_cache.messages.forget(account, channel, message_id)
                     if not is_retryable_media_error(pool, error):
                         raise
                     problem = await pool.report_failure(account, error)

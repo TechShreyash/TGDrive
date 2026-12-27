@@ -16,6 +16,7 @@ from tgdrive.media.block_index import (
     MediaBlockIndex,
 )
 from tgdrive.media.media_cache import DiskMediaCache, disk_call
+from tgdrive.media.media_metadata import RecentMessages
 from tgdrive.media.media_policy import (
     AUTO_STREAM_MEMORY_LIMIT_BYTES,
     STREAM_MEMORY_BASELINE_BYTES,
@@ -296,6 +297,7 @@ class MediaReadCache:
         self._hot_keys = set()
         self._pending_bytes = 0
         self._writer = None
+        self.messages = RecentMessages()
         self._index_timer: asyncio.TimerHandle | None = None
         self._index_save: asyncio.Task[None] | None = None
         self._flush_lock = asyncio.Lock()
@@ -867,6 +869,7 @@ class MediaReadCache:
 
     async def close(self):
         self._closed = True
+        self.messages.clear()
         if self._index_timer is not None:
             self._index_timer.cancel()
             self._index_timer = None

@@ -25,31 +25,42 @@ _FLIGHTS: weakref.WeakKeyDictionary[
 # valid for hours and the transport refreshes an expired one.
 RECENT_MESSAGE_SECONDS = 300
 MAX_RECENT_MESSAGES = 512
-# The client is kept in the entry, so its id cannot be reused while it exists.
-_RECENT: OrderedDict[tuple[int, int, int], tuple[float, Any, Any]] = OrderedDict()
 
 
-async def get_recent_message(client: Any, channel: int, message_id: int) -> Any:
-    """Reuse one account's message for a few minutes, across seeks and ranges."""
-    key = (id(client), channel, message_id)
-    entry = _RECENT.get(key)
-    if entry is not None and entry[0] > time.monotonic():
-        return entry[2]
-    message = await get_message(client, channel, message_id)
-    now = time.monotonic()
-    _RECENT.pop(key, None)
-    while _RECENT:
-        oldest = next(iter(_RECENT))
-        if len(_RECENT) < MAX_RECENT_MESSAGES and _RECENT[oldest][0] > now:
-            break
-        del _RECENT[oldest]
-    _RECENT[key] = (now + RECENT_MESSAGE_SECONDS, client, message)
-    return message
+class RecentMessages:
+    """Reuse an account's message for a few minutes, across seeks and ranges."""
 
+    def __init__(self) -> None:
+        # The entry keeps its client, so that id cannot be reused meanwhile.
+        self._entries: OrderedDict[tuple[int, int, int], tuple[float, Any, Any]] = (
+            OrderedDict()
+        )
 
-def forget_message(client: Any, channel: int, message_id: int) -> None:
-    """Drop a message that failed, so the next read asks Telegram again."""
-    _RECENT.pop((id(client), channel, message_id), None)
+    async def get(self, client: Any, channel: int, message_id: int) -> Any:
+        key = (id(client), channel, message_id)
+        entry = self._entries.get(key)
+        if entry is not None and entry[0] > time.monotonic():
+            return entry[2]
+        message = await get_message(client, channel, message_id)
+        now = time.monotonic()
+        self._entries.pop(key, None)
+        while self._entries:
+            oldest = next(iter(self._entries))
+            if (
+                len(self._entries) < MAX_RECENT_MESSAGES
+                and self._entries[oldest][0] > now
+            ):
+                break
+            del self._entries[oldest]
+        self._entries[key] = (now + RECENT_MESSAGE_SECONDS, client, message)
+        return message
+
+    def forget(self, client: Any, channel: int, message_id: int) -> None:
+        """Drop a message that failed, so the next read asks Telegram again."""
+        self._entries.pop((id(client), channel, message_id), None)
+
+    def clear(self) -> None:
+        self._entries.clear()
 
 
 async def get_message(
