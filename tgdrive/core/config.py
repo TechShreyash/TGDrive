@@ -14,7 +14,14 @@ from typing import Any
 
 from argon2 import Type, extract_parameters
 from argon2.exceptions import InvalidHashError
-from pydantic import Field, SecretStr, ValidationInfo, field_validator, model_validator
+from pydantic import (
+    Field,
+    SecretStr,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, InitSettingsSource, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
@@ -82,6 +89,29 @@ def _mongodb_uri_from_file(configured: Mapping[str, object]) -> str | None:
             )
             waiting = True
         time.sleep(0.5)
+
+
+_MISSING_SETTINGS = {
+    "ENCRYPTION_KEY": "Use the original key of an existing drive. For a new drive, "
+    "generate one with: openssl rand -hex 32",
+    "SESSION_SECRET": "Use the saved one, or generate one with: openssl rand -hex 32. "
+    "TGDRIVE_AUTO_SECRETS=true lets TGDrive do that for a new drive",
+}
+
+
+def setting_problems(error: ValidationError) -> list[str]:
+    """Say what is wrong with each setting, without its value."""
+    problems = []
+    for item in error.errors(include_input=False, include_context=False):
+        name = str(item["loc"][0]) if item["loc"] else ""
+        if item["type"] == "missing":
+            hint = _MISSING_SETTINGS.get(name)
+            problem = f"{name} is missing. {hint}" if hint else f"{name} is missing"
+        else:
+            reason = item["msg"].removeprefix("Value error, ")
+            problem = reason if not name or name in reason else f"{name}: {reason}"
+        problems.append(problem.rstrip(".") + ".")
+    return problems
 
 
 def _should_restore_setting(name: str, configured: Mapping[str, object]) -> bool:
