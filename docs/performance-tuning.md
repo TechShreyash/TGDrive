@@ -255,6 +255,9 @@ trip to the database and back:
 The request counts come from one measured version. The times are the counts multiplied by
 the distance, without the work itself.
 
+TGDrive compresses this traffic only when the database is outside the server's own network.
+For a slow private connection, such as a VPN, add `compressors=zstd` to `MONGODB_URI`.
+
 To measure the distance, run this on the TGDrive server. It prints the time of one
 request in milliseconds:
 

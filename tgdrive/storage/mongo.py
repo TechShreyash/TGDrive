@@ -12,6 +12,7 @@ Single-document writes outside the catalog prove it in the same command.
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import threading
 import time
@@ -164,6 +165,35 @@ def for_settings(settings: Any) -> MongoBackend:
     )
 
 
+def _compression(uri: str) -> dict[str, str]:
+    """Compress a connection over the internet, unless MONGODB_URI decides.
+
+    Compressing takes longer than sending on the same machine or network: it was
+    a third of the CPU time of busy page requests with a local database.
+    """
+    scheme, _, rest = uri.strip().partition("://")
+    if "compressors=" in rest.lower():
+        return {}
+    addresses = rest.split("/", 1)[0].split("?", 1)[0].rpartition("@")[2].split(",")
+    if scheme == "mongodb" and all(map(_nearby, addresses)):
+        return {}
+    # Python 3.14 ships zstd; it cut a 2.9 MB catalog read to 0.37 MB. zlib is
+    # the fallback for older servers.
+    return {"compressors": "zstd,zlib"}
+
+
+def _nearby(address: str) -> bool:
+    """A private address, or a name without a domain such as a Docker service."""
+    if address.startswith("["):
+        host = address[1:].partition("]")[0]
+    else:
+        host = address.partition(":")[0]
+    try:
+        return ipaddress.ip_address(host).is_private
+    except ValueError:
+        return "." not in host
+
+
 class MongoBackend:
     def __init__(self, uri: str, database: str):
         if not isinstance(uri, str) or not uri.strip().startswith(
@@ -183,9 +213,7 @@ class MongoBackend:
                 minPoolSize=0,
                 retryWrites=True,
                 retryReads=True,
-                # Python 3.14 ships zstd; it cut a 2.9 MB catalog read to
-                # 0.37 MB locally. zlib is the fallback for older servers.
-                compressors="zstd,zlib",
+                **_compression(uri),
             )
             self.db = self.client.get_database(
                 database,
