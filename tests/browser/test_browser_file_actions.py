@@ -46,6 +46,37 @@ def test_unicode_names_are_text_and_bulk_trash_can_be_restored(
     expect(page.get_by_role("button", name=name, exact=True)).to_be_visible()
 
 
+def test_a_cyrillic_name_loads_only_its_own_alphabet(
+    server: Server, desktop: tuple[Any, Any]
+) -> None:
+    _, page = desktop
+    fonts: list[str] = []
+    page.on(
+        "request",
+        lambda request: (
+            fonts.append(request.url.rsplit("/", 1)[1])
+            if "/static/fonts/inter-" in request.url
+            else None
+        ),
+    )
+    login(page, server.url)
+    expect(
+        page.get_by_role("button", name="Private folder", exact=True)
+    ).to_be_visible()
+    page.evaluate("document.fonts.ready")
+    assert fonts == []
+    page.locator("#new-button:visible, #compact-new-button:visible").click()
+    page.get_by_role("button", name="New Folder", exact=True).click()
+    page.get_by_label("Folder Name", exact=True).fill("Документы")
+    page.get_by_role("button", name="Create Folder", exact=True).click()
+    expect(page.get_by_role("button", name="Документы", exact=True)).to_be_visible()
+    page.wait_for_function(
+        """() => [...document.fonts].some(face =>
+            face.family.includes('InterVariable') && face.status === 'loaded')"""
+    )
+    assert fonts == ["inter-cyrillic.woff2"]
+
+
 def test_queued_deletion_is_not_reported_complete_early(
     server: Server, desktop: tuple[Any, Any]
 ) -> None:
