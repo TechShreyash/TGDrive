@@ -374,6 +374,27 @@ def test_recovery_mode_stays_healthy_for_proxies(app_client: tuple[Any, ...]) ->
     assert (response.status_code, response.json()) == (200, {"status": "recovery"})
 
 
+def test_container_health_needs_neither_mongodb_nor_telegram(
+    app_client: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _, runtime, _ = app_client
+    used: list[str] = []
+
+    class Outage:
+        def __getattr__(self, name: str) -> Any:
+            used.append(name)
+            raise ConnectionError("synthetic outage")
+
+    for name in ("mongo", "pool", "store"):
+        monkeypatch.setattr(runtime, name, Outage())
+    runtime.replica = cast(Any, Outage())
+    runtime.ready = False
+    response = client.get("/healthz")
+    assert (response.status_code, response.json()) == (200, {"status": "ok"})
+    assert used == []
+    assert client.get("/health/live").status_code == 200
+
+
 def test_upload_remote_and_transfer_progress_endpoints(
     app_client: tuple[Any, ...],
 ) -> None:
@@ -1716,9 +1737,7 @@ def test_health_and_owner_status_reflect_admission(app_client, monkeypatch, mode
         assert client.get("/health/ready").status_code == (
             200 if mode == "normal" else 503
         )
-        assert client.get("/healthz").status_code == (
-            503 if mode in {"lease", "telegram"} else 200
-        )
+        assert client.get("/healthz").status_code == 200
         assert client.get("/api/v1/status").json()["admission_paused"] is (
             mode not in {"normal", "telegram"}
         )

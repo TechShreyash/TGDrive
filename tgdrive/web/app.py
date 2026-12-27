@@ -542,17 +542,20 @@ def create_app(
     async def health_live() -> dict[str, str]:
         return {"status": "ok"}
 
-    @app.get("/health/ready")
     @app.get("/healthz")
+    async def health_served(request: Request) -> dict[str, str]:
+        # Docker and the proxy drop a server that fails this check, so it must
+        # not depend on MongoDB or Telegram: during an outage the owner still
+        # needs the pages that explain it. /health/ready reports the outage.
+        admission = drive_admission(_runtime(request), check_replica=False)
+        return {"status": "recovery" if admission.pauses_admission else "ok"}
+
+    @app.get("/health/ready")
     async def health_ready(request: Request) -> JSONResponse:
         current_runtime = _runtime(request)
         state = await asyncio.to_thread(admission_status, current_runtime)
         if state == "recovery":
-            # Keep the owner recovery UI reachable through container health checks.
-            return JSONResponse(
-                status_code=200 if request.scope["route"].path == "/healthz" else 503,
-                content={"status": state},
-            )
+            return JSONResponse({"status": state}, status_code=503)
         ready = state == "ok" and bool(getattr(current_runtime, "ready", False))
         pool_health = getattr(getattr(current_runtime, "pool", None), "health", None)
         if ready and callable(pool_health):

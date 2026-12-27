@@ -38,7 +38,12 @@ Follow [Upgrade and rollback](#upgrade-and-rollback) before changing versions.
 
 Check **Connections** for Telegram access, **Backups** for database,
 disk and backups, and **Performance** for queues, caches and cooldowns.
-Queue times are estimates. `/health/ready` does not test a full file or public domain.
+Queue times are estimates.
+
+For an uptime monitor, watch `/health/ready`. It fails when MongoDB or Telegram is
+unavailable or the drive needs recovery. It does not test a full file or public
+domain. Docker watches `/healthz` instead, which only says that the server can show
+its pages, so an outage does not take the whole site offline.
 
 Accepted server jobs continue with the browser closed while TGDrive, MongoDB and
 Telegram stay available. A server can keep them running while your laptop is off.

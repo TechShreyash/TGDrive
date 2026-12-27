@@ -117,8 +117,8 @@ additional response fields. See [Architecture](architecture.md) and
 | `GET /api/v1/status` | Owner | Connections, capacity, catalog revision, latest backup, client health, `telegram_issues` | Does not query Telegram backup history |
 | `POST /api/v1/backup` | Owner | Requests an immediate backup or retries pending publication | `409` during recovery or while independent protection is paused; `503` if it can't be confirmed |
 | `GET /health/live` | Public | `200` when HTTP answers | |
-| `GET /health/ready` | Public | `200` when drive admission and Telegram are ready | `503` when unavailable or recovery is required |
-| `GET /healthz` | Public | Same readiness checks, with `200` during recovery so the proxy can serve the owner UI | Used by Docker |
+| `GET /health/ready` | Public | `200` when MongoDB, drive admission and Telegram are ready | `503` when unavailable or recovery is required. Use this one for monitoring |
+| `GET /healthz` | Public | `200` when the server can show its pages. It does not check MongoDB or Telegram, so an outage never hides the pages that explain it | Used by Docker; `status` is `recovery` while the drive needs recovery |
 | `GET /`, `GET /stream`, `GET /embed` | Public | App, standalone player and embed shells | Data requests still check access |
 | `GET /assets/…`, `/static/…`, `/third-party/…` | Public | Frontend and player assets | |
 
