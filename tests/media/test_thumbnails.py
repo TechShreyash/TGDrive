@@ -12,7 +12,11 @@ from fastapi.testclient import TestClient
 from telethon import types
 
 from tests.support.app_fixtures import FakeRuntime, login, make_settings
-from tests.support.mongo_fixtures import new_store, register_test_backend
+from tests.support.mongo_fixtures import (
+    commit_unseen_change,
+    new_store,
+    register_test_backend,
+)
 from tgdrive.media.thumbnails import (
     THUMBNAIL_BYTES,
     Thumbnail,
@@ -196,6 +200,7 @@ def test_thumbnail_recovery_and_changed_file_abort_before_payload(
     def replace_during_read():
         nonlocal changed
         changed = True
+        commit_unseen_change(store)
 
     monkeypatch.setattr(store, "get_file", file_data)
     pool.client.before_download = replace_during_read

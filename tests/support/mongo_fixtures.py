@@ -531,6 +531,12 @@ def new_store(path=None, backend=None):
     return store
 
 
+def commit_unseen_change(store):
+    """Commit a change like any catalog write, for tests that patch its reads."""
+    with store._transaction(write=True):
+        store._catalog_session.bump()
+
+
 def reopen_store(path):
     """Open a new MongoStore over the database created by ``new_store(path)``."""
     from tgdrive.storage.mongo_store import MongoStore

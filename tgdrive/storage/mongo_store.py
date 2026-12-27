@@ -265,6 +265,11 @@ class MongoStore:
         return self._catalog_session.current_metadata()["revision"]
 
     @property
+    def change_token(self):
+        """Equal tokens mean this process changed no catalog data in between."""
+        return self._catalog_session.change_token
+
+    @property
     def storage_channel_id(self):
         return self._catalog_session.current_metadata().get("storage_channel_id")
 

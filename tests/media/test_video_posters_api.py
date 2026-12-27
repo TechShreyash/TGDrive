@@ -12,6 +12,7 @@ import pytest
 
 import tests.support.app_fixtures as fixtures
 from tests.media.test_multipart_streaming import MultipartClient
+from tests.support.mongo_fixtures import commit_unseen_change
 from tgdrive.media.generated_thumbnails import location, save
 from tgdrive.media.media_reader import media_cache_for
 from tgdrive.media.posters import load_poster
@@ -115,6 +116,7 @@ def test_changed_poster_does_not_reuse_small_disk_or_ram_cover(
     first = client.get("/api/v1/thumbnail", params={"path": path})
     assert first.status_code == 200 and first.content == SMALL_JPEG
     changed = True
+    commit_unseen_change(store)
     second = client.get(
         "/api/v1/thumbnail",
         params={"path": path},
@@ -143,6 +145,7 @@ def test_poster_added_after_negative_cache_is_reconsidered(app_client, monkeypat
     fixtures.login(client)
     assert client.get("/api/v1/thumbnail", params={"path": path}).status_code == 204
     added = True
+    commit_unseen_change(store)
     assert client.get("/api/v1/thumbnail", params={"path": path}).status_code == 200
 
 
@@ -170,6 +173,7 @@ def test_grid_poster_render_rechecks_share_and_full_poster_identity(
             store.revoke_share(path)
         else:
             replaced = True
+            commit_unseen_change(store)
         return SMALL_JPEG
 
     monkeypatch.setattr(store, "get_file", get_file)
@@ -396,6 +400,7 @@ def test_changed_file_or_recovery_pause_cannot_return_a_poster(app_client, monke
     def change():
         nonlocal changed
         changed = True
+        commit_unseen_change(store)
 
     client, store, path, reads = setup_poster(
         app_client, monkeypatch, before_read=change

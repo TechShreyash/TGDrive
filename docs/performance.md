@@ -264,7 +264,9 @@ A coalesced media metadata lookup has its own eight-second provider deadline.
 Independent blocks can use different healthy clients and shared in-flight
 fetches while responses preserve order. Empty/short origin blocks use bounded
 retry/failover; incomplete blocks are never marked ready. Requests authorize
-before cache access and recheck shared access before later blocks. Sent bytes
+before cache access and recheck access before later blocks. Rechecks reuse the
+last catalog lookup while [nothing changed](architecture.md#media-and-performance),
+so database latency does not limit download speed. Sent bytes
 cannot be recalled, and read-ahead cannot guarantee uninterrupted playback.
 
 Reopening a preview starts a new browser transfer under private, non-storing

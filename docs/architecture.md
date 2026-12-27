@@ -112,6 +112,8 @@ Password-protected shares store an Argon2id hash in the catalog and its
 recovery snapshots. Each unlock cookie signs the share token, expiry, and
 current password hash. Access checks validate the cookie and share scope on
 each request, so changing the hash or revoking the link invalidates access.
+See [Media and performance](#media-and-performance) for how downloads repeat
+this check without a database lookup per block.
 
 TGDrive has no configured item-count quota. Catalog size depends on names,
 search tokens, file parts, indexes and retained work; database and recovery
@@ -754,6 +756,20 @@ scope, expiry and password authorization during streaming, including when
 serving cached bytes. When bandwidth pacing or a slow connection delays a
 response block, TGDrive checks access again before continuing its delivery.
 Revocation cannot recall sent bytes.
+
+Access is checked before every 1 MiB block, but most checks need no database.
+One process owns the database, so it knows when the catalog changed. A catalog
+lookup is reused, also by later requests for the same file, only while:
+
+- no catalog write has finished or failed since before that lookup;
+- the database ownership lease is healthy;
+- the lookup is less than 30 seconds old;
+- the session, link expiry and link password cookie still pass.
+
+These conditions are checked in memory for every block. Revoking or changing a
+link, moving, trashing or deleting a file, and signing out therefore stop
+delivery at the next block, as a lookup would. Editing the database by hand
+takes up to 30 seconds to apply.
 
 The video player's [browser buffer](performance.md#browser-playback-buffer) is
 separate from server cache and decoder memory. Neither cache nor extra bots

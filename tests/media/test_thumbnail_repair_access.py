@@ -7,6 +7,7 @@ import pytest
 
 from tests.media.test_thumbnails import use_thumbnail_pool
 from tests.support.app_fixtures import login
+from tests.support.mongo_fixtures import commit_unseen_change
 from tgdrive.media.media_reader import set_media_cache_for
 
 pytest_plugins = ("tests.media.test_thumbnails",)
@@ -67,9 +68,11 @@ def test_all_thumbnail_catalog_rechecks_run_off_the_event_loop(app_client, monke
     monkeypatch.setattr(store, "get_file", get_file)
     calls = install_repair(client, pool)
     login(client)
+    # An unchanged catalog needs one lookup; a change forces the next one.
+    pool.client.before_download = lambda: commit_unseen_change(store)
     assert client.get("/api/v1/thumbnail", params={"path": path}).status_code == 204
     assert calls == []
-    assert len(checks) >= 2
+    assert len(checks) == 2
 
 
 @pytest.mark.parametrize("change", ["revoke", "replace"])

@@ -19,6 +19,7 @@ class CatalogSession:
         self._lock = threading.RLock()
         self._local = threading.local()
         self._closed = False
+        self._unconfirmed_writes = 0
 
     @property
     def db(self) -> Any:
@@ -59,7 +60,10 @@ class CatalogSession:
             return
         with self._lock:
             self.backend.check_owner()
-            with self.backend.session_transaction() as session:
+            with (
+                self._count_unconfirmed(),
+                self.backend.session_transaction() as session,
+            ):
                 self._local.session = session
                 self._local.bumped_generation = False
                 self._local.metadata = None
@@ -73,9 +77,23 @@ class CatalogSession:
                     self._local.session = None
                     self._local.bumped_generation = False
             # Publish the committed counters only after MongoDB acknowledged them.
-            if getattr(self._local, "metadata", None):
-                self._metadata = self._local.metadata
+            if committed := getattr(self._local, "metadata", None):
+                self._metadata = committed
             self._local.metadata = None
+
+    @contextmanager
+    def _count_unconfirmed(self):
+        try:
+            yield
+        except BaseException:
+            # MongoDB may have committed even though its reply was lost.
+            self._unconfirmed_writes += 1
+            raise
+
+    @property
+    def change_token(self) -> tuple[int, int]:
+        """In-memory value that differs once the catalog may have changed."""
+        return self._metadata["revision"], self._unconfirmed_writes
 
     def current_metadata(self) -> dict[str, Any]:
         metadata = (

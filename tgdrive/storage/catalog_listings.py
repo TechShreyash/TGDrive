@@ -359,6 +359,7 @@ class CatalogListingsDomain:
         share_unlock=None,
     ) -> dict[str, Any]:
         share_hash = self._shares.share_hash(share_token)
+        share = None
         with self._session.transaction(snapshot=share_hash is not None):
             node, resolved_path, chain = self._graph.resolve(
                 path, full=True, share_hash=share_hash
@@ -381,7 +382,11 @@ class CatalogListingsDomain:
                 ):
                     raise ShareDenied("Invalid share link")
             ensure_visible(chain, include_trashed)
-            return self._graph.file_record(node, resolved_path)
+            record = self._graph.file_record(node, resolved_path)
+            if share is not None:
+                # Lets the caller notice expiry without another lookup.
+                record["share_expires_at"] = share["expires_at"]
+            return record
 
     def _listed(
         self, node: dict[str, Any], chain: list[dict[str, Any]]

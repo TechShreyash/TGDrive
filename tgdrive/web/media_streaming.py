@@ -861,7 +861,9 @@ async def stream_telegram_file(
                         )
                 except Exception as error:
                     status_code = getattr(error, "status_code", None)
-                    if isinstance(status_code, int):
+                    if isinstance(error, PermissionError):
+                        logger.debug("File delivery ended: access was withdrawn")
+                    elif isinstance(status_code, int):
                         logger.debug(
                             "File delivery ended with HTTP status %d", status_code
                         )
