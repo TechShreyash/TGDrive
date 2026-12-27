@@ -105,6 +105,8 @@ export class PdfRangeReader {
         private size: number,
         private events: {
             progress?: (received: number) => void;
+            /** Whether any read is running. */
+            reading?: (active: boolean) => void;
             /** A read stopped after its retries, or null when all go on. */
             trouble?: (error: PdfReadError | null) => void;
         } = {},
@@ -192,6 +194,7 @@ export class PdfRangeReader {
                 break;
             this.waiting.pop();
             this.active += 1;
+            if (this.active === 1) this.events.reading?.(true);
             this.reserved += length;
             void this.receive(read)
                 .then(read.resolve, (error: unknown) => {
@@ -208,6 +211,7 @@ export class PdfRangeReader {
                     this.active -= 1;
                     this.reserved -= length;
                     this.pump();
+                    if (!this.active) this.events.reading?.(false);
                 });
         }
     }

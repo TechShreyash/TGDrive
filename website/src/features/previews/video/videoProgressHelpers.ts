@@ -7,6 +7,7 @@ import {
     validFileId,
     type LocalProgressScope,
     type ProgressTransport,
+    type ReaderProgressMode,
     type VideoPosition,
 } from "../progressSchema";
 
@@ -83,4 +84,12 @@ export async function loadServerVideoPositions(
             return [id, row];
         }),
     );
+}
+
+/**
+ * Each save by the owner takes the database's only write lane for a moment.
+ * Pausing, seeking and closing save at once, so a crash loses little.
+ */
+export function videoSaveIntervalMs(mode: ReaderProgressMode | null): number {
+    return mode === "server" ? 30_000 : 5_000;
 }

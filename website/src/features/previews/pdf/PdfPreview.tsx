@@ -379,6 +379,7 @@ export default function PdfPreview({
     name,
     size,
     toolbarTarget,
+    onReceiving,
 }: {
     fileId: string;
     progressMode: ReaderProgressMode | null;
@@ -386,6 +387,8 @@ export default function PdfPreview({
     name: string;
     size: number;
     toolbarTarget: HTMLElement | null;
+    /** Whether a part of the file is still on its way. */
+    onReceiving?: (receiving: boolean) => void;
 }) {
     const [toolsOpen, setToolsOpen] = useState(false);
     const compact = useMediaQuery(COMPACT_PDF_QUERY, false, {
@@ -395,6 +398,8 @@ export default function PdfPreview({
     const [document, setDocument] = useState<PDFDocumentProxy | null>(null);
     const documentRef = useRef(document);
     documentRef.current = document;
+    const onReceivingRef = useRef(onReceiving);
+    onReceivingRef.current = onReceiving;
     const [sizes, setSizes] = useState<Map<number, PageSize>>(new Map());
     const [busy, setBusy] = useState(true);
     const [received, setReceived] = useState(0);
@@ -642,6 +647,10 @@ export default function PdfPreview({
             reader = new PdfRangeReader(url, size, {
                 progress: (value) => {
                     if (!controller.signal.aborted) setReceived(value);
+                },
+                reading: (active) => {
+                    if (!controller.signal.aborted)
+                        onReceivingRef.current?.(active);
                 },
                 trouble: (problem) => {
                     if (!controller.signal.aborted)

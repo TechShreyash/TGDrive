@@ -791,7 +791,9 @@ checkpoint into the same browser-local history. Legacy browser keys are read onl
 zero. Opening a preview does not autoplay or overwrite its bookmark. Known
 positions prepare a paused seek; an early Play never jumps when a late read
 arrives, instead offering an explicit choice. Progress failures do not block
-playback or create a local fallback for owner history. See the
+playback or create a local fallback for owner history. An owner's position is saved every 30 seconds during
+playback, and at once on pause, seek, hiding the page and closing; browser-local
+positions are saved every 5 seconds. See the
 [watch-position behavior and storage limits](guides/files.md#open-preview-and-download).
 
 PDF progress uses the same ordered owner-save boundaries with page/count metadata;
@@ -849,9 +851,10 @@ not grant access to expired/deleted files. Startup moves images from v2.2's
 separate `thumbnails` and `posters` folders into this cache.
 
 A bounded RAM cache coalesces poster requests; each response rechecks current file/share access and
-verifies the saved image's size and SHA-256. A fresh player gives its optional poster lookup 350 ms. The fallback decodes
-the opening frame for large or unknown-size media. A file up to 4 MiB can
-use a midpoint frame within the initial range.
+verifies the saved image's size and SHA-256. The player starts without waiting for its poster and shows one that arrives
+before playback. Until then it decodes the opening frame of large or
+unknown-size media. A file up to 4 MiB can use a midpoint frame within the
+initial range.
 Preview publication follows the original parts, with a **15-second attempt
 window** per image. Transfer byte progress counts the original file, so it can
 remain at 100% while preview publication and metadata protection finish. A send

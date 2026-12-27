@@ -131,9 +131,13 @@ def test_pdf_chunk_failure_keeps_preview_controls_and_can_reload(
     primary.dblclick()
     dialog = preview_dialog(page)
     page.set_viewport_size({"width": 320, "height": 240})
-    expect(
-        dialog.get_by_role("button", name="Reload Viewer", exact=True)
-    ).to_be_in_viewport(ratio=1)
+    retry = dialog.get_by_role("button", name="Try Again", exact=True)
+    expect(retry).to_be_in_viewport(ratio=1)
+    # A reload ends device uploads, so it is offered only after another try.
+    reload_viewer = dialog.get_by_role("button", name="Reload Viewer", exact=True)
+    expect(reload_viewer).to_have_count(0)
+    retry.click()
+    expect(reload_viewer).to_be_in_viewport(ratio=1)
     assert blocked, "The actual lazy PDF JavaScript request must be blocked"
     assert any(url in blocked and failure for url, failure in failures)
     expect(dialog.locator(".pdf-scroll")).to_have_count(0)
@@ -149,19 +153,41 @@ def test_pdf_chunk_failure_keeps_preview_controls_and_can_reload(
         page.get_by_role("heading", name="Preview samples", exact=True)
     ).to_be_visible()
 
-    # React.lazy remembers a failed import. The offered reload must recover it
+    # A browser can remember a failed import. The offered reload must recover it
     # after transport is restored, while retaining the addressed preview.
     primary.dblclick()
     dialog = preview_dialog(page)
-    expect(
-        dialog.get_by_role("button", name="Reload Viewer", exact=True)
-    ).to_be_visible()
+    retry.click()
+    expect(reload_viewer).to_be_visible()
     page.unroute(pattern, block_pdf_chunk)
-    dialog.get_by_role("button", name="Reload Viewer", exact=True).click()
+    reload_viewer.click()
     preview_dialog(page)
     assert_rendered_pdf_page(page, "sample.pdf", 1)
     page.keyboard.press("Escape")
     expect(page.locator("dialog.file-preview")).to_have_count(0)
+
+
+def test_pdf_viewer_recovers_from_one_failed_download_without_a_reload(
+    server: Server, desktop: tuple[Any, Any]
+) -> None:
+    _, page = desktop
+    blocked: list[str] = []
+
+    def block_once(route: Any) -> None:
+        if blocked:
+            route.continue_()
+            return
+        blocked.append(route.request.url)
+        route.abort("failed")
+
+    page.route("**/assets/PdfPreview-*.js", block_once)
+    login(page, server.url)
+    page.evaluate("window.keptPage = true")
+    page.get_by_role("button", name="Preview samples", exact=True).dblclick()
+    page.get_by_role("button", name="sample.pdf", exact=True).dblclick()
+    assert_rendered_pdf_page(page, "sample.pdf", 1)
+    assert blocked
+    assert page.evaluate("window.keptPage === true")
 
 
 def test_low_zoom_tall_pdf_renders_every_intersecting_page(

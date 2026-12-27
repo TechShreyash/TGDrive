@@ -301,6 +301,23 @@ describe("bounded PDF byte ranges", () => {
         reader.close();
     });
 
+    it("tells when reading starts and when nothing is left to read", async () => {
+        const requests = heldFetch(4096);
+        const reading = vi.fn();
+        const reader = new PdfRangeReader("/file", 4096, { reading });
+        const reads = [reader.read(0, 10), reader.read(10, 20)];
+        expect(reading.mock.calls).toEqual([[true]]);
+        requests[0]!.answer();
+        await reads[0];
+        expect(reading).toHaveBeenCalledOnce();
+        requests[1]!.answer();
+        await reads[1];
+        await vi.waitFor(() =>
+            expect(reading.mock.calls).toEqual([[true], [false]]),
+        );
+        reader.close();
+    });
+
     it("goes on from the last received byte after a lost connection", async () => {
         vi.useFakeTimers();
         const ranges: (readonly [number, number])[] = [];

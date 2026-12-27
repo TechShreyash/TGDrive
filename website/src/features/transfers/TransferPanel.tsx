@@ -3,6 +3,7 @@ import {
     useEffect,
     useRef,
     useState,
+    type ComponentProps,
     type ReactNode,
 } from "react";
 import {
@@ -15,6 +16,7 @@ import {
 } from "lucide-react";
 import { errorMessage } from "../../shared/api";
 import { Modal } from "../../shared/components";
+import ErrorBoundary from "../previews/ErrorBoundary";
 import { BatchTransfer } from "./BatchTransfer";
 import { deviceUploadMessage, needsDeviceUpload } from "./deviceUploadStatus";
 import { isFolderPickerSupported } from "./folderPickerSupport";
@@ -35,7 +37,41 @@ import "./TransferPanel.css";
 
 const ROWS_PER_PAGE = 100;
 
-export default function TransferPanel({
+/** A panel that cannot be drawn must not take the page, or its uploads, along. */
+export default function TransferPanel(props: ComponentProps<typeof Panel>) {
+    return (
+        <ErrorBoundary
+            fallback={(retry) => (
+                <section
+                    id="transfer-dialog"
+                    className={
+                        "transfer-center " +
+                        (props.expandedPage ? "transfer-page" : "")
+                    }
+                    aria-label="Transfers"
+                >
+                    <div className="transfer-panel-failure">
+                        <p role="alert">
+                            Transfers could not be shown. Uploads from this page
+                            continue.
+                        </p>
+                        <button
+                            type="button"
+                            className="secondary-button"
+                            onClick={retry}
+                        >
+                            Try Again
+                        </button>
+                    </div>
+                </section>
+            )}
+        >
+            <Panel {...props} />
+        </ErrorBoundary>
+    );
+}
+
+function Panel({
     items,
     onError,
     expandedPage = false,

@@ -298,6 +298,17 @@
 .transfer-connection-notice svg {
     flex: none;
 }
+.transfer-panel-failure {
+    display: grid;
+    gap: 12px;
+    justify-items: start;
+    padding: 16px;
+    font-size: 13px;
+    line-height: 1.4;
+}
+.transfer-panel-failure p {
+    margin: 0;
+}
 .transfer-storage-warning {
     display: block;
     margin-top: 8px;

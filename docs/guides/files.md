@@ -60,8 +60,9 @@ Reopen the file. Choose **Play** to resume a video, or let the PDF return to you
 ### Video won't start or keeps buffering
 
 1. Open **Playback Diagnostics** in the player or its **Settings**.
-2. For slow delivery, try [preloading the file](transfers.md#preload-a-file-for-smoother-playback-and-downloads). If the device can't decode it, choose **Download** and try another player.
-3. Still stuck? Choose **Copy Report**, then **Report Playback Issue**. Say what you were doing when the video stalled.
+2. If the player shows an error for an MP4, M4V, WebM or MOV file, choose **Open in browser player**.
+3. For slow delivery, try [preloading the file](transfers.md#preload-a-file-for-smoother-playback-and-downloads). If the device can't decode it, choose **Download** and try another player.
+4. Still stuck? Choose **Copy Report**, then **Report Playback Issue**. Say what you were doing when the video stalled.
 
 ## Create ZIPs and extract archives
 

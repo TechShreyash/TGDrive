@@ -585,8 +585,9 @@ wait without byte/playback progress; a separate playback deadline still permits
 retry when arriving bytes do not make the decoder usable. Source and seek
 changes reset that wait tracking.
 
-A stored poster has a short startup budget. If the request takes longer,
-the player cancels it and decodes a picture from the video itself.
+The player's script, its engine and the stored poster load at the same time.
+Playback never waits for the poster. A poster that arrives late still appears
+if the video has not been started or moved yet.
 
 The animated waiting status shows measured bytes received and current delivery
 speed when available. Bytes include repeated reads/seeks, not a whole-file

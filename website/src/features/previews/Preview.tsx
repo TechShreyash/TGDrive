@@ -6,7 +6,7 @@ import {
 } from "./fileRequestStatus";
 import AdvancedVideo from "./video/AdvancedVideo";
 import type { ReaderProgressMode } from "./ReaderProgress";
-import { videoPosterUrl } from "./video/videoPoster";
+import { browserPlayerUrl, videoPosterUrl } from "./video/videoPoster";
 import "./Preview.css";
 import "./Reader.css";
 import {
@@ -14,15 +14,7 @@ import {
     PreviewLimitError,
     readSharedMediaError,
 } from "./previewIO";
-import {
-    lazy,
-    Suspense,
-    useCallback,
-    useEffect,
-    useRef,
-    useState,
-    type ReactNode,
-} from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
     ArrowLeft,
     ChevronDown,
@@ -53,60 +45,36 @@ import {
 import { ErrorNotice, FileIcon, Spinner } from "../../shared/components";
 import SharedUnlock from "../shares/SharedUnlock";
 import { publicMediaFailure, publicShareFailure } from "../shares/shareOutcome";
+import { thumbnailUrl } from "../files/thumbnails";
+import ErrorBoundary from "./ErrorBoundary";
+import { lazyViewer } from "./lazyViewer";
+import PreviewFeedback from "./PreviewFeedback";
 
-function PreviewFeedback({
-    title,
-    action,
-    children,
-}: {
-    title: ReactNode;
-    action?: ReactNode;
-    children: ReactNode;
-}) {
-    return (
-        <div className="preview-feedback">
-            <div className="preview-feedback-header">
-                <h3>{title}</h3>
-                {action}
-            </div>
-            {children}
-        </div>
-    );
+const PdfPreview = lazyViewer(
+    "Loading PDF viewer…",
+    () => import("./pdf/PdfPreview"),
+);
+const ArchivePreview = lazyViewer(
+    "Loading ZIP contents…",
+    () => import("./archives/ArchivePreview"),
+);
+const MarkdownPreview = lazyViewer(
+    "Loading Markdown viewer…",
+    () => import("./MarkdownPreview"),
+);
+/** A smaller original arrives about as soon as its thumbnail would. */
+const PLACEHOLDER_MIN_BYTES = 1024 ** 2;
+/** The stored thumbnail as a CSS image, shown until a picture arrives. */
+export function imagePlaceholder(
+    item: DriveItem,
+    auth: string,
+): string | undefined {
+    if ((item.size ?? 0) <= PLACEHOLDER_MIN_BYTES) return undefined;
+    return `url(${JSON.stringify(thumbnailUrl(item, auth))})`;
 }
+/** Most files arrive sooner, and then nobody needs their status. */
+const STATUS_DELAY_MS = 1000;
 
-function ViewerUnavailable() {
-    return (
-        <PreviewFeedback
-            title="Viewer could not load"
-            action={
-                <button
-                    className="secondary-button"
-                    onClick={() => window.location.reload()}
-                >
-                    <RefreshCw size={16} /> Reload Viewer
-                </button>
-            }
-        >
-            <p>
-                Check your connection and reload the viewer, or download the
-                original.
-            </p>
-        </PreviewFeedback>
-    );
-}
-const PdfPreview = lazy(() =>
-    import("./pdf/PdfPreview").catch(() => ({ default: ViewerUnavailable })),
-);
-
-const ArchivePreview = lazy(() =>
-    import("./archives/ArchivePreview").catch(() => ({
-        default: ViewerUnavailable,
-    })),
-);
-
-const MarkdownPreview = lazy(() =>
-    import("./MarkdownPreview").catch(() => ({ default: ViewerUnavailable })),
-);
 export function nativePreviewKind(
     name: string,
 ): "image" | "video" | "audio" | null {
@@ -436,11 +404,31 @@ export default function Preview({
     const linkUnavailable = shareFailure?.kind === "unavailable";
     const accessBlocked = linkUnavailable || shareFailure?.kind === "password";
     const shareAttempt = auth ? attempt : 0;
+    const [quality, setQuality] = useState("original");
+    const sourceKey = JSON.stringify([path, auth, quality, attempt]);
+    const [receivedKey, setReceivedKey] = useState("");
+    // Whether the viewer still waits for bytes of this file.
+    const receiving = receivedKey !== sourceKey;
+    const setReceiving = useCallback(
+        (next: boolean) => {
+            if (!next) checkingUnlock.current = false;
+            setReceivedKey(next ? "" : sourceKey);
+        },
+        [sourceKey],
+    );
+    // The player's own readiness state is authoritative for video. A server
+    // transfer queue can stay busy while cached video is already playing.
+    const watchStatus =
+        receiving &&
+        !failed &&
+        !loadError &&
+        (kind === "image" ||
+            kind === "audio" ||
+            descriptor?.kind === "pdf" ||
+            descriptor?.kind === "archive");
     useEffect(() => {
         setFileStatus(null);
-        // The player's own readiness state is authoritative for video. A server
-        // transfer queue can stay busy while cached video is already playing.
-        if (kind === "video" || (!nativeKind && !descriptor)) return;
+        if (!watchStatus) return;
         return watchFileRequestStatus(
             fileRequestStatusUrl(path, mediaRequestId(path, auth), auth),
             (status, error) => {
@@ -451,13 +439,14 @@ export default function Preview({
                     setLoadError(error);
                 }
             },
+            undefined,
+            STATUS_DELAY_MS,
         );
-    }, [path, auth, kind, nativeKind, descriptor, shareAttempt]);
+    }, [path, auth, watchStatus, shareAttempt]);
     const [wrap, setWrap] = useState(true);
     const [variants, setVariants] = useState<{ id: string; label: string }[]>(
         [],
     );
-    const [quality, setQuality] = useState("original");
     const [mediaFailure, setMediaFailure] = useState<
         "checking" | "retrying" | "busy" | null
     >(null);
@@ -523,6 +512,7 @@ export default function Preview({
     const mediaRetryPending =
         mediaFailure === "checking" || mediaFailure === "retrying";
     const playback = useRef<{ time: number; playing: boolean } | null>(null);
+    const placeholder = receiving ? imagePlaceholder(item, auth) : undefined;
     const src =
         fileUrl(path, auth) +
         "&preview=1" +
@@ -909,208 +899,222 @@ export default function Preview({
                                       : kind || "other")
                             }
                         >
-                            {shareFailure?.kind === "password" ? (
-                                <SharedUnlock
-                                    auth={auth}
-                                    embed={inFrame}
-                                    inline
-                                    needsTopLevel={
-                                        inFrame && checkingUnlock.current
-                                    }
-                                    onUnlocked={() => {
-                                        checkingUnlock.current = true;
-                                        retryPreview();
-                                    }}
-                                />
-                            ) : loadError ? (
-                                <PreviewFeedback
-                                    title={
-                                        linkUnavailable
-                                            ? "Shared Item Unavailable"
-                                            : "Preview could not load"
-                                    }
-                                    action={
-                                        linkUnavailable ? null : retryAction
-                                    }
-                                >
-                                    <ErrorNotice
-                                        message={
-                                            shareFailure?.message ??
-                                            errorMessage(loadError)
+                            <ErrorBoundary
+                                resetKey={path + auth + attempt}
+                                fallback={() => (
+                                    <PreviewFeedback
+                                        title="Preview could not be shown"
+                                        action={retryAction}
+                                    >
+                                        <p role="alert">
+                                            Something in this file stopped the
+                                            preview. The file itself is not
+                                            affected. Download the original to
+                                            open it on your device.
+                                        </p>
+                                    </PreviewFeedback>
+                                )}
+                            >
+                                {shareFailure?.kind === "password" ? (
+                                    <SharedUnlock
+                                        auth={auth}
+                                        embed={inFrame}
+                                        inline
+                                        needsTopLevel={
+                                            inFrame && checkingUnlock.current
                                         }
+                                        onUnlocked={() => {
+                                            checkingUnlock.current = true;
+                                            retryPreview();
+                                        }}
                                     />
-                                </PreviewFeedback>
-                            ) : failed ? (
-                                <PreviewFeedback
-                                    title={
-                                        <>
-                                            {mediaRetryPending && <Spinner />}
-                                            {mediaFailure === "checking"
-                                                ? "Checking preview…"
-                                                : mediaFailure
-                                                  ? "Telegram is busy"
-                                                  : "Preview Unavailable"}
-                                        </>
-                                    }
-                                    action={
-                                        mediaRetryPending ? null : retryAction
-                                    }
-                                >
-                                    <p
-                                        role={
-                                            mediaFailure ? "status" : undefined
+                                ) : loadError ? (
+                                    <PreviewFeedback
+                                        title={
+                                            linkUnavailable
+                                                ? "Shared Item Unavailable"
+                                                : "Preview could not load"
+                                        }
+                                        action={
+                                            linkUnavailable ? null : retryAction
                                         }
                                     >
-                                        {mediaFailure === "checking"
-                                            ? "Checking whether Telegram is temporarily busy."
-                                            : mediaFailure === "retrying"
-                                              ? "Waiting for Telegram capacity. This preview will retry automatically."
-                                              : mediaFailure === "busy"
-                                                ? "Telegram's waiting queue is full. Try again in a moment."
-                                                : "This file could not be played or displayed by your browser. Download the original to open it on your device."}
-                                    </p>
-                                </PreviewFeedback>
-                            ) : kind === "image" ? (
-                                <img
-                                    key={attempt}
-                                    src={src}
-                                    alt={item.name}
-                                    onError={mediaFailed}
-                                />
-                            ) : kind === "video" ? (
-                                <AdvancedVideo
-                                    key={item.id + ":" + attempt}
-                                    fileId={item.id}
-                                    progressMode={
-                                        progressMode ?? resolvedProgressMode
-                                    }
-                                    src={src}
-                                    posterUrl={videoPosterUrl(path, auth)}
-                                    size={item.size ?? 0}
-                                    name={item.name}
-                                    playback={playback}
-                                    onPlaybackFailure={
-                                        auth ? checkVideoShareAccess : undefined
-                                    }
-                                    onPlaybackReady={
-                                        auth
-                                            ? confirmVideoShareAccess
-                                            : undefined
-                                    }
-                                />
-                            ) : kind === "audio" ? (
-                                <div className="audio-card">
-                                    <FileIcon name={item.name} />
-                                    <div
-                                        className="audio-card-heading"
-                                        aria-hidden="true"
+                                        <ErrorNotice
+                                            message={
+                                                shareFailure?.message ??
+                                                errorMessage(loadError)
+                                            }
+                                        />
+                                    </PreviewFeedback>
+                                ) : failed ? (
+                                    <PreviewFeedback
+                                        title={
+                                            <>
+                                                {mediaRetryPending && (
+                                                    <Spinner />
+                                                )}
+                                                {mediaFailure === "checking"
+                                                    ? "Checking preview…"
+                                                    : mediaFailure
+                                                      ? "Telegram is busy"
+                                                      : "Preview Unavailable"}
+                                            </>
+                                        }
+                                        action={
+                                            mediaRetryPending
+                                                ? null
+                                                : retryAction
+                                        }
                                     >
-                                        <strong>{item.name}</strong>
-                                        <span>
-                                            {formatBytes(item.size)} ·{" "}
-                                            {formatDate(item.upload_date)}
-                                        </span>
-                                    </div>
-                                    <audio
+                                        <p
+                                            role={
+                                                mediaFailure
+                                                    ? "status"
+                                                    : undefined
+                                            }
+                                        >
+                                            {mediaFailure === "checking"
+                                                ? "Checking whether Telegram is temporarily busy."
+                                                : mediaFailure === "retrying"
+                                                  ? "Waiting for Telegram capacity. This preview will retry automatically."
+                                                  : mediaFailure === "busy"
+                                                    ? "Telegram's waiting queue is full. Try again in a moment."
+                                                    : "This file could not be played or displayed by your browser. Download the original to open it on your device."}
+                                        </p>
+                                    </PreviewFeedback>
+                                ) : kind === "image" ? (
+                                    <img
                                         key={attempt}
                                         src={src}
-                                        controls
-                                        preload="metadata"
+                                        alt={item.name}
+                                        data-placeholder={
+                                            placeholder ? true : undefined
+                                        }
+                                        style={{ backgroundImage: placeholder }}
+                                        onLoad={() => setReceiving(false)}
                                         onError={mediaFailed}
                                     />
-                                </div>
-                            ) : descriptor?.kind === "text" &&
-                              descriptor.language === "markdown" ? (
-                                <Suspense
-                                    fallback={
+                                ) : kind === "video" ? (
+                                    <AdvancedVideo
+                                        key={item.id + ":" + attempt}
+                                        fileId={item.id}
+                                        progressMode={
+                                            progressMode ?? resolvedProgressMode
+                                        }
+                                        src={src}
+                                        posterUrl={videoPosterUrl(path, auth)}
+                                        size={item.size ?? 0}
+                                        name={item.name}
+                                        playback={playback}
+                                        browserPlayerUrl={browserPlayerUrl(
+                                            item.name,
+                                            path,
+                                            auth,
+                                        )}
+                                        onPlaybackFailure={
+                                            auth
+                                                ? checkVideoShareAccess
+                                                : undefined
+                                        }
+                                        onPlaybackReady={
+                                            auth
+                                                ? confirmVideoShareAccess
+                                                : undefined
+                                        }
+                                    />
+                                ) : kind === "audio" ? (
+                                    <div className="audio-card">
+                                        <FileIcon name={item.name} />
                                         <div
-                                            className="preview-loading"
-                                            role="status"
+                                            className="audio-card-heading"
+                                            aria-hidden="true"
                                         >
-                                            <Spinner /> Loading Markdown viewer…
+                                            <strong>{item.name}</strong>
+                                            <span>
+                                                {formatBytes(item.size)} ·{" "}
+                                                {formatDate(item.upload_date)}
+                                            </span>
                                         </div>
-                                    }
-                                >
+                                        <audio
+                                            key={attempt}
+                                            src={src}
+                                            controls
+                                            preload="metadata"
+                                            onLoadedMetadata={() =>
+                                                setReceiving(false)
+                                            }
+                                            onWaiting={() => setReceiving(true)}
+                                            onPlaying={() =>
+                                                setReceiving(false)
+                                            }
+                                            onError={mediaFailed}
+                                        />
+                                    </div>
+                                ) : descriptor?.kind === "text" &&
+                                  descriptor.language === "markdown" ? (
                                     <MarkdownPreview
                                         key={path + auth}
                                         text={descriptor.text || ""}
                                         name={item.name}
                                         truncated={descriptor.truncated}
                                     />
-                                </Suspense>
-                            ) : descriptor?.kind === "text" ? (
-                                <div className="text-preview">
-                                    <div className="preview-document-toolbar">
-                                        <span>
-                                            {descriptor.language ||
-                                                "Plain Text"}{" "}
-                                            · Read-only
-                                        </span>
-                                        <label>
-                                            <input
-                                                type="checkbox"
-                                                checked={wrap}
-                                                onChange={(event) =>
-                                                    setWrap(
-                                                        event.target.checked,
-                                                    )
-                                                }
-                                            />{" "}
-                                            Wrap Lines
-                                        </label>
-                                    </div>
-                                    {descriptor.truncated && (
-                                        <p
-                                            className="preview-limit"
-                                            role="status"
-                                        >
-                                            Showing the first 256 KB. Download
-                                            the original for the complete file.
-                                        </p>
-                                    )}
-                                    <pre
-                                        className={wrap ? "wrap-lines" : ""}
-                                        role="region"
-                                        tabIndex={0}
-                                        aria-label={"Contents of " + item.name}
-                                    >
-                                        <code>
-                                            {displayText(
-                                                descriptor.text || "",
-                                                descriptor.language,
-                                            )}
-                                        </code>
-                                    </pre>
-                                </div>
-                            ) : descriptor?.kind === "archive" ? (
-                                <Suspense
-                                    fallback={
-                                        <div
-                                            className="preview-loading"
-                                            role="status"
-                                        >
-                                            <Spinner /> Loading ZIP contents…
+                                ) : descriptor?.kind === "text" ? (
+                                    <div className="text-preview">
+                                        <div className="preview-document-toolbar">
+                                            <span>
+                                                {descriptor.language ||
+                                                    "Plain Text"}{" "}
+                                                · Read-only
+                                            </span>
+                                            <label>
+                                                <input
+                                                    type="checkbox"
+                                                    checked={wrap}
+                                                    onChange={(event) =>
+                                                        setWrap(
+                                                            event.target
+                                                                .checked,
+                                                        )
+                                                    }
+                                                />{" "}
+                                                Wrap Lines
+                                            </label>
                                         </div>
-                                    }
-                                >
+                                        {descriptor.truncated && (
+                                            <p
+                                                className="preview-limit"
+                                                role="status"
+                                            >
+                                                Showing the first 256 KB.
+                                                Download the original for the
+                                                complete file.
+                                            </p>
+                                        )}
+                                        <pre
+                                            className={wrap ? "wrap-lines" : ""}
+                                            role="region"
+                                            tabIndex={0}
+                                            aria-label={
+                                                "Contents of " + item.name
+                                            }
+                                        >
+                                            <code>
+                                                {displayText(
+                                                    descriptor.text || "",
+                                                    descriptor.language,
+                                                )}
+                                            </code>
+                                        </pre>
+                                    </div>
+                                ) : descriptor?.kind === "archive" ? (
                                     <ArchivePreview
                                         key={path + auth}
                                         path={path}
                                         auth={auth}
                                         onAccessFailure={setLoadError}
+                                        onReceiving={setReceiving}
                                     />
-                                </Suspense>
-                            ) : pdf ? (
-                                <Suspense
-                                    fallback={
-                                        <div
-                                            className="preview-loading"
-                                            role="status"
-                                        >
-                                            <Spinner /> Loading PDF viewer…
-                                        </div>
-                                    }
-                                >
+                                ) : pdf ? (
                                     <PdfPreview
                                         fileId={item.id}
                                         progressMode={
@@ -1122,18 +1126,19 @@ export default function Preview({
                                             descriptor?.size || item.size || 0
                                         }
                                         toolbarTarget={toolbarTarget}
+                                        onReceiving={setReceiving}
                                     />
-                                </Suspense>
-                            ) : (
-                                <div className="empty-state">
-                                    <FileIcon name={item.name} />
-                                    <h3>No Preview for This File</h3>
-                                    <p>
-                                        {descriptor?.reason ||
-                                            "Download the original to open this format on your device."}
-                                    </p>
-                                </div>
-                            )}
+                                ) : (
+                                    <div className="empty-state">
+                                        <FileIcon name={item.name} />
+                                        <h3>No Preview for This File</h3>
+                                        <p>
+                                            {descriptor?.reason ||
+                                                "Download the original to open this format on your device."}
+                                        </p>
+                                    </div>
+                                )}
+                            </ErrorBoundary>
                         </div>
                     </>
                 )}

@@ -25,6 +25,20 @@ import {
 
 const styledPrototypes = new WeakSet<object>();
 
+/** Fetch the engine while the player's own script is still on its way. */
+export function preloadVideoEngine(): void {
+    const id = "video-engine-preload";
+    if (document.getElementById(id)) return;
+    const link = document.createElement("link");
+    link.id = id;
+    link.rel = "preload";
+    link.as = "fetch";
+    // The player asks with same-origin credentials, which this must match.
+    link.crossOrigin = "anonymous";
+    link.href = wasmUrl;
+    document.head.append(link);
+}
+
 /** Compatibility adapter for pinned 0.4.1: retain strict style CSP and local fonts. */
 export function installMoviStyles(
     constructor: typeof MoviElement,
@@ -539,7 +553,6 @@ export class MoviPlayerAdapter {
             element.setAttribute("startat", String(options.startAt));
         } else if (options.posterBlob) {
             this.setPoster(options.posterBlob);
-            element.setAttribute("posterfit", "contain");
         } else if (options.representativePoster) {
             element.setAttribute("postertime", "50%");
         }
@@ -563,6 +576,7 @@ export class MoviPlayerAdapter {
         if (!this.#element) return;
         if (this.#posterUrl) URL.revokeObjectURL(this.#posterUrl);
         this.#posterUrl = URL.createObjectURL(blob);
+        this.#element.setAttribute("posterfit", "contain");
         this.#element.setAttribute("poster", this.#posterUrl);
     }
 
