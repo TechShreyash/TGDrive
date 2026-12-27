@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import shutil
@@ -10,6 +11,7 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from argon2 import PasswordHasher
@@ -160,6 +162,104 @@ def recovery_configuration(tmp_path, monkeypatch, **overrides):
     return values
 
 
+def uri_file_configuration(tmp_path, monkeypatch, path, **overrides):
+    """Settings from MONGODB_URI_FILE, with the address each reader received."""
+    bootstrap = recovery_configuration(
+        tmp_path,
+        monkeypatch,
+        MONGODB_URI_FILE=str(path),
+        **{"MONGODB_URI": "", **overrides},
+    )
+    addresses = []
+
+    def configure(_directory, uri, _database):
+        addresses.append(uri)
+        return SimpleNamespace(
+            db=SimpleNamespace(
+                settings=SimpleNamespace(find_one=lambda _: {"document": bootstrap})
+            )
+        )
+
+    monkeypatch.setattr("tgdrive.storage.mongo.configure", configure)
+    monkeypatch.setattr(
+        "tgdrive.settings.managed_settings.read_document", lambda _: None
+    )
+    return addresses
+
+
+def test_mongodb_address_can_come_from_a_file(tmp_path, monkeypatch, caplog):
+    from tgdrive.storage.mongo import bootstrap_values
+
+    path = tmp_path / "mongodb-uri"
+    path.write_text("\n mongodb://owner:file-password@db.invalid/ \n")
+    addresses = uri_file_configuration(tmp_path, monkeypatch, path)
+    with caplog.at_level("DEBUG"):
+        settings = Settings(_env_file=None)
+    expected = "mongodb://owner:file-password@db.invalid/"
+    assert settings.mongodb_uri.get_secret_value() == expected
+    assert addresses == [expected]
+    saved = bootstrap_values(settings)
+    assert not {"MONGODB_URI", "MONGODB_URI_FILE"} & saved.keys()
+    assert "MONGODB_URI_FILE" not in settings.model_dump(by_alias=True)
+    for text in (repr(settings), str(saved), caplog.text):
+        assert "file-password" not in text and str(path) not in text
+
+
+def test_mongodb_uri_wins_over_the_file(tmp_path, monkeypatch):
+    addresses = uri_file_configuration(
+        tmp_path,
+        monkeypatch,
+        tmp_path / "never-written",
+        MONGODB_URI="mongodb://direct.invalid",
+    )
+    settings = Settings(_env_file=None)
+    assert settings.mongodb_uri.get_secret_value() == "mongodb://direct.invalid"
+    assert addresses == ["mongodb://direct.invalid"]
+
+
+def test_startup_waits_for_the_mongodb_address_file(tmp_path, monkeypatch):
+    path = tmp_path / "mongodb-uri"
+    path.write_text("")
+    uri_file_configuration(tmp_path, monkeypatch, path)
+    waits = []
+
+    def sleep(seconds):
+        waits.append(seconds)
+        if len(waits) == 2:
+            path.write_text("mongodb://late.invalid\n")
+
+    monkeypatch.setattr("tgdrive.core.config.time.sleep", sleep)
+    settings = Settings(_env_file=None)
+    assert settings.mongodb_uri.get_secret_value() == "mongodb://late.invalid"
+    assert len(waits) == 2
+
+
+@pytest.mark.parametrize("problem", ["missing", "empty", "directory", "binary", "uri"])
+def test_unusable_mongodb_address_file_names_only_the_variable(
+    tmp_path, monkeypatch, caplog, problem
+):
+    path = tmp_path / "private-name"
+    if problem == "empty":
+        path.write_text("  \n")
+    elif problem == "directory":
+        path.mkdir()
+    elif problem == "binary":
+        path.write_bytes(b"\xff\xfeprivate-name")
+    addresses = uri_file_configuration(
+        tmp_path,
+        monkeypatch,
+        "mongodb://owner:private-name@db.invalid" if problem == "uri" else path,
+    )
+    monkeypatch.setattr("tgdrive.core.config.MONGODB_URI_FILE_WAIT_SECONDS", 0)
+    with (
+        caplog.at_level("DEBUG"),
+        pytest.raises(DatabaseUnavailable, match="MONGODB_URI_FILE") as error,
+    ):
+        Settings(_env_file=None)
+    assert "private-name" not in str(error.value) + caplog.text
+    assert addresses == []
+
+
 def test_explicit_rotation_is_not_hidden_by_saved_mongodb_settings(
     tmp_path, monkeypatch
 ):
@@ -266,25 +366,81 @@ def test_explicit_proxy_configuration_is_preserved(monkeypatch):
     assert trusted_proxy_ips() == "127.0.0.1,10.0.2.0/24"
 
 
+def test_proxy_address_is_followed_and_kept_through_a_dns_failure(monkeypatch, caplog):
+    from tgdrive.server import ProxyAddresses
+
+    monkeypatch.setenv("FORWARDED_ALLOW_IPS", "auto")
+    monkeypatch.setenv("TGDRIVE_PROXY_HOSTS", "coolify-proxy")
+    answers = iter(["10.0.2.2", None, None, "10.0.2.9"])
+
+    def lookup(*_args, **_kwargs):
+        address = next(answers)
+        if address is None:
+            raise socket.gaierror("synthetic DNS failure")
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, 0))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    addresses = ProxyAddresses()
+    assert addresses.can_change
+    seen = [set(addresses().split(",")) - {"127.0.0.1", "::1"} for _ in range(4)]
+    assert seen == [{"10.0.2.2"}, {"10.0.2.2"}, {"10.0.2.2"}, {"10.0.2.9"}]
+    assert caplog.text.count("could not be resolved") == 1
+
+    monkeypatch.setenv("FORWARDED_ALLOW_IPS", "10.1.0.0/24")
+    assert not ProxyAddresses().can_change
+
+
 @pytest.mark.parametrize("auto_secrets", ["false", "true"])
 def test_container_launcher_keeps_one_worker_without_waiting_for_manual_init(
     monkeypatch, auto_secrets
 ):
+    from tgdrive import server
+    from tgdrive.web.service_gate import ServiceGate
+
     monkeypatch.setenv("TGDRIVE_AUTO_SECRETS", auto_secrets)
     monkeypatch.setenv("FORWARDED_ALLOW_IPS", "127.0.0.1")
-    called = {}
-    monkeypatch.setattr(
-        "tgdrive.server.uvicorn.run",
-        lambda app, **kwargs: called.update(app=app, **kwargs),
-    )
-    main()
-    assert called["app"] == "tgdrive.web.app:create_app"
-    assert called["factory"] is True
-    assert called["host"] == "0.0.0.0"  # noqa: S104
-    assert called["workers"] == 1
-    assert called["proxy_headers"] is True
-    assert called["forwarded_allow_ips"] == "127.0.0.1"
-    assert called["timeout_graceful_shutdown"] == 45
+    app = SimpleNamespace(state=SimpleNamespace(gate=ServiceGate(), stop_process=None))
+    monkeypatch.setattr("tgdrive.web.app.create_app", lambda: app)
+    launched = server.create_server()
+    config = launched.config
+    assert config.host == "0.0.0.0" and config.port == 8000  # noqa: S104
+    assert config.workers == 1 and config.access_log is False
+    # Proxies reuse idle connections for up to 90 seconds.
+    assert config.timeout_keep_alive > 90
+    # The rest of a stop has to fit in the 30 s that Docker hosts often allow.
+    assert config.timeout_graceful_shutdown is not None
+    assert config.timeout_graceful_shutdown <= 10
+    # Forwarded headers are handled once, by TGDrive's own middleware.
+    assert config.proxy_headers is False
+    loaded = cast(Any, config.app)()
+    assert loaded._headers.trusted_hosts.trusted_hosts == {
+        ipaddress.ip_address("127.0.0.1")
+    }
+    assert launched.app is app and app.state.stop_process == launched.fail
+
+
+@pytest.mark.parametrize(
+    ("started", "failed", "code"),
+    [(True, False, None), (True, True, 1), (False, False, 3)],
+)
+def test_container_launcher_reports_failures_to_the_restart_policy(
+    monkeypatch, started, failed, code
+):
+    from tgdrive import server
+
+    def run(launched):
+        launched.started = started
+        if failed:
+            launched.fail()
+            assert launched.should_exit
+
+    monkeypatch.setattr(server.Server, "run", run)
+    if code is None:
+        main()
+        return
+    with pytest.raises(SystemExit) as stopped:
+        main()
+    assert stopped.value.code == code
 
 
 def test_hosted_and_local_compose_resolve_without_real_credentials(tmp_path):
@@ -294,6 +450,7 @@ def test_hosted_and_local_compose_resolve_without_real_credentials(tmp_path):
     root = Path(__file__).resolve().parents[2]
     for name in (
         "compose.yaml",
+        "compose.mongodb.yaml",
         "compose.override.yaml",
         "compose.prebuilt.yaml",
         "compose.server.yaml",
@@ -323,8 +480,9 @@ def test_hosted_and_local_compose_resolve_without_real_credentials(tmp_path):
     environment.pop("PORT", None)
     environment.pop("TGDRIVE_RESTART_POLICY", None)
     environment.pop("COOKIE_SECURE", None)
+    environment.pop("TGDRIVE_MEMORY_LIMIT", None)
 
-    def config(*files):
+    def config(*files, service="app"):
         arguments = [docker, "compose"]
         for name in files:
             arguments.extend(["-f", name])
@@ -339,7 +497,7 @@ def test_hosted_and_local_compose_resolve_without_real_credentials(tmp_path):
         if "is not a docker command" in result.stderr:
             pytest.skip("Docker Compose plugin is not installed")
         assert result.returncode == 0, result.stderr
-        return json.loads(result.stdout)["services"]["app"]
+        return json.loads(result.stdout)["services"][service]
 
     hosted = config("compose.yaml")
     assert not hosted.get("ports")
@@ -350,6 +508,9 @@ def test_hosted_and_local_compose_resolve_without_real_credentials(tmp_path):
     assert hosted["image"] == "ghcr.io/techshreyash/tgdrive:latest"
     assert hosted["pull_policy"] == "always"
     assert "build" not in hosted
+    assert hosted["mem_limit"] == str(2 * 1024**3)
+    assert hosted["stop_grace_period"] == "1m30s"
+    assert hosted["init"] is True
     environment["TGDRIVE_IMAGE"] = image
     prebuilt = config("compose.prebuilt.yaml")
     assert prebuilt["image"] == image
@@ -384,6 +545,26 @@ def test_hosted_and_local_compose_resolve_without_real_credentials(tmp_path):
         assert "AUTO_PRELOAD" not in deployment["environment"]
         assert deployment["environment"]["DATA_DIR"] == "/app/data"
         assert deployment["environment"]["CACHE_DIR"] == "/app/cache"
+
+    # The optional database is private to the Compose network, and the app gets
+    # its own database account instead of the administrator's.
+    environment["MONGODB_PASSWORD"] = "synthetic-app-password"
+    environment["MONGODB_ROOT_PASSWORD"] = "synthetic-root-password"
+    bundled = ("compose.yaml", "compose.server.yaml", "compose.mongodb.yaml")
+    app = config(*bundled)
+    assert app["environment"]["MONGODB_URI"] == (
+        "mongodb://tgdrive:synthetic-app-password@mongodb:27017/tgdrive"
+        "?directConnection=true"
+    )
+    assert "synthetic-root-password" not in json.dumps(app)
+    assert app["depends_on"]["mongodb"]["condition"] == "service_healthy"
+    mongodb = config(*bundled, service="mongodb")
+    assert not mongodb.get("ports")
+    assert mongodb["restart"] == "unless-stopped"
+    assert {volume["target"] for volume in mongodb["volumes"]} == {
+        "/data/db",
+        "/data/configdb",
+    }
 
     # Optional .env values pass through unchanged, including zero and false.
     overrides = {
@@ -420,6 +601,28 @@ def test_hosted_and_local_compose_resolve_without_real_credentials(tmp_path):
     assert rendered["BOT_TOKENS"] == legacy["BOT_TOKENS"]
     assert rendered["MAIN_BOT_TOKEN"] == ""
     assert rendered["TELEGRAM_ADMIN_IDS"] == ""
+
+
+def test_container_health_check_does_not_depend_on_other_services():
+    """A proxy hides an unhealthy container, including its repair pages."""
+    root = Path(__file__).resolve().parents[2]
+    _, check = (root / "Dockerfile").read_text().split("\nHEALTHCHECK ", 1)
+    assert "http://127.0.0.1:8000/health/live" in check
+    smoke = (root / "scripts/smoke-container.sh").read_text()
+    assert "Healthcheck.Test" in smoke and "grep -q /health/live" in smoke
+
+
+def test_older_compose_entry_point_has_the_same_settings():
+    root = Path(__file__).resolve().parents[2]
+    current, older = (
+        [
+            line
+            for line in (root / name).read_text().splitlines()
+            if not line.lstrip().startswith("#")
+        ]
+        for name in ("compose.yaml", "compose.prebuilt.yaml")
+    )
+    assert current == older
 
 
 def test_environment_template_contains_only_required_bootstrap_values():

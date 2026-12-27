@@ -14,7 +14,7 @@ from tests.media.test_stream_delivery import request
 from tests.media.test_streaming import response_body
 from tests.support.app_fixtures import FakeRuntime, login, make_settings
 from tests.support.app_fixtures import app_client as app_client
-from tests.support.mongo_fixtures import new_store
+from tests.support.mongo_fixtures import commit_unseen_change, new_store
 from tgdrive.media.media_reader import BLOCK, media_cache_for
 from tgdrive.telegram.client_pool import ClientPool
 from tgdrive.web.media_streaming import stream_telegram_file
@@ -130,6 +130,8 @@ def test_post_preview_lookup_leaves_health_responsive(app_client, monkeypatch):
         return original(*args, **kwargs)
 
     async def describe(**_kwargs):
+        # Something else changes the catalog while the preview is prepared.
+        commit_unseen_change(store)
         return {"kind": "text", "text": "one", "size": 3}
 
     monkeypatch.setattr(store, "get_file", get_file)
@@ -150,7 +152,7 @@ def test_post_preview_lookup_leaves_health_responsive(app_client, monkeypatch):
 
 
 @pytest.mark.parametrize("cache_state", ["cold", "warm"])
-async def test_range_adds_one_catalog_authorization_per_extra_block(
+async def test_a_range_needs_one_catalog_lookup_however_many_blocks_it_has(
     tmp_path, monkeypatch, cache_state
 ):
     settings = make_settings(tmp_path)
@@ -222,13 +224,16 @@ async def test_range_adds_one_catalog_authorization_per_extra_block(
         monkeypatch.setattr(store.db.nodes, "aggregate", count)
         if cache_state == "cold":
             await media_cache_for(pool).clear()
-        await range_request(4)
-        smaller = len(reads)
-        reads.clear()
+        await range_request(8)
+        assert len(reads) == 1
         if cache_state == "cold":
             await media_cache_for(pool).clear()
+        # A seek is a new request; an unchanged catalog still answers for it.
+        await range_request(4)
+        assert len(reads) == 1
+        commit_unseen_change(store)
         await range_request(8)
-        assert len(reads) - smaller == 4
+        assert len(reads) == 2
         if cache_state == "warm":
             assert sum(telegram.native.requests.values()) == remote_reads
         else:

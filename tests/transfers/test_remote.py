@@ -24,6 +24,7 @@ from tgdrive.transfers.remote import (
     UnsafeRemoteURL,
     ValidatingResolver,
     safe_filename,
+    staged_name,
 )
 
 
@@ -108,6 +109,7 @@ PUBLIC_DNS = {"files.example": ["93.184.216.34"]}
 NON_PUBLIC_REMOTE_ADDRESSES = (
     "100.64.0.1",
     "100.100.100.200",
+    "168.63.129.16",
     "100.127.255.254",
     "::ffff:100.100.100.200",
     "fec0::1",
@@ -449,6 +451,16 @@ class SafeFilenameTests(unittest.TestCase):
             safe_filename(None, "https://x/", "application/pdf"),
             "download.pdf",
         )
+
+    def test_long_names_keep_their_extension(self) -> None:
+        name = safe_filename(None, "https://x/" + "a" * 300 + ".mkv")
+        self.assertEqual((len(name), name[-5:]), (200, "a.mkv"))
+        self.assertEqual(safe_filename(None, "https://x/" + "a" * 300), "a" * 200)
+        hindi = "\u0939" * 100 + ".mkv"
+        self.assertEqual(safe_filename(None, "https://x/" + hindi), hindi)
+        self.assertLessEqual(len(os.fsencode(staged_name(hindi))), 255)
+        self.assertTrue(staged_name(hindi).endswith("\u0939.mkv"))
+        self.assertEqual(staged_name("short.mkv"), "short.mkv")
 
 
 if __name__ == "__main__":

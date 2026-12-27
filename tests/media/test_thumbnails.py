@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import gc
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -12,7 +13,11 @@ from fastapi.testclient import TestClient
 from telethon import types
 
 from tests.support.app_fixtures import FakeRuntime, login, make_settings
-from tests.support.mongo_fixtures import new_store, register_test_backend
+from tests.support.mongo_fixtures import (
+    commit_unseen_change,
+    new_store,
+    register_test_backend,
+)
 from tgdrive.media.thumbnails import (
     THUMBNAIL_BYTES,
     Thumbnail,
@@ -110,7 +115,9 @@ def test_thumbnail_requires_access_before_fetch_or_cached_response(app_client):
     assert account.reads == 1
     assert pool.active == 0
     assert pool.leases == [
-        dict(download=True, allow_users=True, respect_cooldown=True, priority="preload")
+        dict(
+            download=True, allow_users=True, respect_cooldown=True, priority="playback"
+        )
     ]
     conditional = client.get(
         "/api/v1/thumbnail",
@@ -196,6 +203,7 @@ def test_thumbnail_recovery_and_changed_file_abort_before_payload(
     def replace_during_read():
         nonlocal changed
         changed = True
+        commit_unseen_change(store)
 
     monkeypatch.setattr(store, "get_file", file_data)
     pool.client.before_download = replace_during_read
@@ -363,35 +371,90 @@ async def test_thumbnail_cache_limits_work_and_recovers_after_timeout():
 
 
 @pytest.mark.asyncio
-async def test_cancelled_last_waiter_releases_thumbnail_fill_without_poisoning_next():
-    cache = ThumbnailCache()
-    entered, finished = asyncio.Event(), asyncio.Event()
+async def test_a_started_load_finishes_after_its_viewer_leaves():
+    cache = ThumbnailCache(max_loads=1)
+    entered, arrived = asyncio.Event(), asyncio.Event()
+    calls = []
 
-    async def blocked():
+    async def slow():
+        calls.append("slow")
         entered.set()
-        try:
-            await asyncio.Event().wait()
-        finally:
-            finished.set()
-
-    first = asyncio.create_task(cache.get((1,), blocked))
-    await entered.wait()
-    first.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await first
-    await finished.wait()
-    assert not cache._flights
-
-    async def ready():
+        await arrived.wait()
         return Thumbnail(PNG, "image/png")
 
-    thumbnail = await cache.get((1,), ready)
+    async def never():
+        raise AssertionError("A queued load started after its viewer left")
+
+    first = asyncio.create_task(cache.get((1,), slow))
+    await entered.wait()
+    queued = asyncio.create_task(cache.get((2,), never))
+    await asyncio.sleep(0)
+    for task in (first, queued):
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    # The queued load is gone; the started one is still on its way.
+    assert [key for key, _ in cache._flights] == [(1,)]
+    # A viewer who comes back joins it instead of starting again.
+    again = asyncio.create_task(cache.get((1,), slow))
+    await asyncio.sleep(0)
+    arrived.set()
+    thumbnail = await again
     assert thumbnail is not None and thumbnail.content == PNG
+    assert calls == ["slow"] and not cache._flights
     await cache.close()
 
 
 @pytest.mark.asyncio
-async def test_thumbnail_fill_concurrency_is_two_and_close_releases_waiters():
+async def test_a_load_that_fails_after_its_viewer_left_is_not_remembered(caplog):
+    cache = ThumbnailCache()
+    entered, arrived = asyncio.Event(), asyncio.Event()
+
+    async def denied():
+        entered.set()
+        await arrived.wait()
+        raise PermissionError("Share access denied")
+
+    first = asyncio.create_task(cache.get((1,), denied))
+    await entered.wait()
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    [flight] = cache._flights.values()
+    arrived.set()
+    await asyncio.wait([flight.task])
+    await asyncio.sleep(0)
+    assert not cache._flights and not cache._entries
+    del flight, first
+    gc.collect()
+    assert not caplog.records  # No "exception was never retrieved" warning.
+    await cache.close()
+
+
+@pytest.mark.asyncio
+async def test_images_on_this_disk_never_wait_for_a_load_slot():
+    cache = ThumbnailCache(max_loads=1)
+    entered = asyncio.Event()
+
+    async def blocked():
+        entered.set()
+        await asyncio.Event().wait()
+
+    async def on_disk():
+        return Thumbnail(PNG, "image/png")
+
+    slow = asyncio.create_task(cache.get((1,), blocked))
+    await entered.wait()
+    async with asyncio.timeout(1):
+        image = await cache.get((2,), blocked, read_local=on_disk)
+    assert image is not None and image.content == PNG
+    assert not slow.done()
+    await cache.close()
+    await asyncio.gather(slow, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_thumbnail_loads_are_bounded_and_close_releases_waiters():
     cache = ThumbnailCache()
     started = asyncio.Event()
     active = peak = 0
@@ -400,16 +463,16 @@ async def test_thumbnail_fill_concurrency_is_two_and_close_releases_waiters():
         nonlocal active, peak
         active += 1
         peak = max(peak, active)
-        if active == 2:
+        if active == 4:
             started.set()
         try:
             await asyncio.Event().wait()
         finally:
             active -= 1
 
-    tasks = [asyncio.create_task(cache.get((i,), blocked)) for i in range(4)]
+    tasks = [asyncio.create_task(cache.get((i,), blocked)) for i in range(8)]
     await started.wait()
-    assert active == peak == 2
+    assert active == peak == 4
     await cache.close()
     results = await asyncio.gather(*tasks, return_exceptions=True)
     assert all(isinstance(result, asyncio.CancelledError) for result in results)

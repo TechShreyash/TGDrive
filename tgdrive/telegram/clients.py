@@ -11,26 +11,35 @@ import math
 import mimetypes
 import secrets
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext, suppress
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from typing import Any, Protocol, TypedDict, cast, overload
 
 from telethon import events, functions, types, utils
 from telethon.errors import (
+    FileIdInvalidError,
+    FilePart0MissingError,
+    FilePartMissingError,
+    FilePartsInvalidError,
     FileReferenceExpiredError,
     FileReferenceInvalidError,
     FilerefUpgradeNeededError,
     FloodPremiumWaitError,
     FloodWaitError,
+    MediaEmptyError,
+    MediaInvalidError,
+    RandomIdDuplicateError,
     RPCError,
 )
 from telethon.sessions import StringSession
 
 from tgdrive.core import encryption
-from tgdrive.core.concurrency import journalled, owned_worker
+from tgdrive.core.concurrency import await_owned, journalled
 from tgdrive.core.config import Settings
 from tgdrive.media.block_cache import BlockCache, client_block_cache
 from tgdrive.media.media_scheduler import (
@@ -63,17 +72,55 @@ from tgdrive.telegram.media_types import (
     _photo_size,
     _variant_id,
 )
-from tgdrive.telegram.telethon_client import MediaTelegramClient
-from tgdrive.transfers.bandwidth import payload_timeout, provider_timeout
+from tgdrive.telegram.telethon_client import MediaTelegramClient, request_retries
+from tgdrive.transfers.bandwidth import (
+    payload_timeout,
+    provider_seconds,
+    provider_timeout,
+)
 from tgdrive.transfers.file_window import FileWindow
 
 log = logging.getLogger(__name__)
-_worker = owned_worker
 
 _DOWNLOAD_REQUEST = 512 * 1024
 _DOWNLOAD_PREFETCH = 4
 STARTUP_TIMEOUT_SECONDS = 45.0
 DISCONNECT_TIMEOUT_SECONDS = 10.0
+# A part may wait this long with no part of the same file being confirmed.
+PART_STALL_SECONDS = 120.0
+# Attempts for one part after a Telegram server error / a lost connection.
+PART_SERVER_ATTEMPTS, PART_NETWORK_ATTEMPTS = 5, 3
+# Confirmed parts before a document may keep one more part in flight.
+WINDOW_GROWTH_PARTS = 8
+SEND_TIMEOUT_SECONDS = 60.0
+# Copying a stored file needs no assembly, and its callers allow 45 seconds.
+COPY_TIMEOUT_SECONDS = 12.0
+SEND_ATTEMPTS = 3
+READ_TIMEOUT_SECONDS = 60.0
+# Uploaded files whose message is not sent yet, per account.
+UNSENT_FILES = 64
+HELD_BOT_MESSAGES = 5_000
+
+_MISSING_FILE_ERRORS = (
+    FileIdInvalidError,
+    FilePart0MissingError,
+    FilePartMissingError,
+    FilePartsInvalidError,
+)
+
+# Staged reads must not queue behind database calls in Python's small default pool.
+_staged_reads = ThreadPoolExecutor(4, thread_name_prefix="tgdrive-upload-read")
+
+
+async def _worker[**P, T](
+    callback: Callable[P, T], *args: P.args, **kwargs: P.kwargs
+) -> T:
+    """Run a staged-file read, draining through cancellation."""
+    call = partial(callback, *args, **kwargs)
+    return await await_owned(
+        asyncio.get_running_loop().run_in_executor(_staged_reads, call)
+    )
+
 
 __all__ = [
     "_DOWNLOAD_BLOCK",
@@ -123,11 +170,23 @@ class _CaptionOptions(TypedDict, total=False):
     caption: str
 
 
+@dataclass(slots=True)
+class _UnsentFile:
+    """File parts Telegram confirmed, kept until their message is sent."""
+
+    source: tuple[object, ...]
+    media: types.InputMediaUploadedDocument
+    cover: bytes | None
+
+
 class Client:
     """Adapt one Telegram account to the pool's transfer and media operations."""
 
     _download_block_cache: _BlockCache
     download_part_sample: tuple[float, float] | None = None
+    # Bot messages are held while this account still has to be verified.
+    _bot_ready = True
+    _bot_handler: Callable[[Any], Awaitable[None]] | None = None
     _download_timeout_floor = 5.0
     _download_reassignment_interval = 1.0
     _download_part_timeout = 0.0
@@ -157,6 +216,9 @@ class Client:
         self._identity_task: asyncio.Task | None = None
         self._connection_task: asyncio.Task | None = None
         self.connection_error: TelegramConnectionError | None = None
+        self._bot_ready = not updates
+        self._held_messages: deque[Any] = deque(maxlen=HELD_BOT_MESSAGES)
+        self._held_tasks: set[asyncio.Task] = set()
         self._authenticated_id: int | None = None
         self._identity_pool: ClientPool | None = None
         self._identity_next_refresh = 0.0
@@ -184,9 +246,14 @@ class Client:
             receive_updates=updates,
             flood_sleep_threshold=0,
             request_retries=2,
+            # Keep the error type: retry and failover rules depend on it.
+            raise_last_call_error=True,
             connection_retries=3,
             timeout=20,
             auto_reconnect=True,
+            # The session file remembers the last message seen, so the bot also
+            # receives what was sent while TGDrive was not running.
+            catch_up=updates,
         )
         self.native.parse_mode = ""
 
@@ -224,6 +291,7 @@ class Client:
                         await self._identity_pool.defer_client(self.name, deadline)
                 self._start_identity_refresh(seed=me, deadline=deadline)
                 self.connection_error = None
+                self._release_messages()
                 self._connection_task = asyncio.create_task(
                     self._watch_connection(), name=f"telegram-repair-{self.name}"
                 )
@@ -309,6 +377,7 @@ class Client:
                 "TELEGRAM_RECONNECTING",
                 client_name=self.name,
             )
+            self._bot_ready = False
             delay = 5.0
             while True:
                 wait = delay
@@ -348,6 +417,7 @@ class Client:
                             )
                 else:
                     self.connection_error = None
+                    self._release_messages()
                     if self._identity_pool is not None:
                         await self._identity_pool._notify_leases()
                     log.info("Telegram transport restored for %s", self.name)
@@ -550,6 +620,10 @@ class Client:
                 await self._identity_task
             self._identity_task = None
         self.identity_retry_at = None
+        self._bot_ready = self._bot_handler is None
+        for task in tuple(self._held_tasks):
+            task.cancel()
+        await asyncio.gather(*self._held_tasks, return_exceptions=True)
         await self._disconnect_transport()
 
     async def _defer_read(self, error: FloodWaitError | FloodPremiumWaitError) -> None:
@@ -590,7 +664,7 @@ class Client:
                 media_lookup = isinstance(message_ids, int) and isinstance(
                     media_priority.get(), MediaPriorityScope
                 )
-                async with asyncio.timeout(8 if media_lookup else None):
+                async with asyncio.timeout(8 if media_lookup else READ_TIMEOUT_SECONDS):
                     result = await self.native.get_messages(channel, ids=message_ids)
         except (FloodWaitError, FloodPremiumWaitError) as error:
             if scheduler is not None:
@@ -602,7 +676,13 @@ class Client:
         return TelegramMessage(self, result) if result else None
 
     async def _sent(
-        self, channel: int, result: Any, *, on_confirmed=None
+        self,
+        channel: int,
+        result: Any,
+        *,
+        on_confirmed=None,
+        size: int | None = None,
+        document_id: int | None = None,
     ) -> TelegramMessage:
         if any(
             isinstance(item, types.UpdateNewScheduledMessage)
@@ -639,12 +719,49 @@ class Client:
             )
         if on_confirmed is not None:
             await on_confirmed(message_id)
+        delivered = self._delivered(channel, result, message_id, size, document_id)
+        if delivered is not None:
+            return delivered
         message = await self.get_messages(channel, message_ids=message_id)
         if message is None:
             raise RuntimeError(
                 "Telegram confirmed a message that cannot yet be fetched"
             )
         return message
+
+    def _delivered(
+        self,
+        channel: int,
+        result: Any,
+        message_id: int,
+        size: int | None,
+        document_id: int | None,
+    ) -> TelegramMessage | None:
+        """The stored message from Telegram's reply, if it is the file just sent."""
+        if size is None and document_id is None:
+            return None
+        for update in result.updates:
+            message = getattr(update, "message", None)
+            if (
+                not isinstance(message, types.Message)
+                or message.id != message_id
+                or utils.get_peer_id(message.peer_id) != channel
+            ):
+                continue
+            native = cast(Any, message)
+            document = native.document
+            if (
+                isinstance(document, types.Document)
+                and size in (None, document.size)
+                and document_id in (None, document.id)
+            ):
+                entities = {
+                    utils.get_peer_id(entity): entity
+                    for entity in (*result.users, *result.chats)
+                }
+                native._finish_init(self.native, entities, None)
+                return TelegramMessage(self, native)
+        return None
 
     supports_generated_thumbnails = True
 
@@ -662,22 +779,34 @@ class Client:
         request: Any,
         *,
         before_dispatch: Callable[[], Awaitable[None]] | None = None,
+        seconds: float = SEND_TIMEOUT_SECONDS,
     ) -> Any:
         gate = getattr(self, "_send_gate", None)
         if gate is not None:
             await gate(channel)
         if before_dispatch is not None:
             await before_dispatch()
-        try:
-            return await self.native(request)
-        except FloodWaitError as exc:
-            # Save*Part FloodWait happens before this boundary and is account-scoped.
-            # SendMedia may be channel-scoped: every writer observes this cooldown.
-            setattr(exc, "tgdrive_channel_flood", True)  # noqa: B010 - third-party error metadata.
-            defer = getattr(self, "_defer_channel", None)
-            if defer is not None:
-                await defer(time.time() + exc.seconds + 0.25)
-            raise
+        for attempt in range(1, SEND_ATTEMPTS + 1):
+            try:
+                async with provider_timeout(seconds):
+                    return await self.native(request)
+            except FloodWaitError as exc:
+                # Save*Part FloodWait happens before this boundary and is
+                # account-scoped. SendMedia may be channel-scoped: every writer
+                # observes this cooldown.
+                setattr(exc, "tgdrive_channel_flood", True)  # noqa: B010 - third-party error metadata.
+                defer = getattr(self, "_defer_channel", None)
+                if defer is not None:
+                    await defer(time.time() + exc.seconds + 0.25)
+                raise
+            except TimeoutError, RandomIdDuplicateError:
+                if attempt == SEND_ATTEMPTS:
+                    raise
+                # The reply was lost or the first request is still being handled.
+                # The same random_id makes Telegram return that one message.
+                if gate is not None:
+                    await gate(channel)
+        raise AssertionError("unreachable")
 
     async def send_staged(
         self,
@@ -702,7 +831,99 @@ class Client:
             if size is None
             else size
         )
-        from tgdrive.media.generated_thumbnails import generate, save
+        unsent = self._unsent_files()
+        source = (channel, path, offset, length, expected_sha256, nonce)
+
+        async def upload() -> _UnsentFile:
+            ready = await self._upload_document(
+                path,
+                source=source,
+                file_name=file_name,
+                progress=progress,
+                offset=offset,
+                length=length,
+                expected_sha256=expected_sha256,
+                preview_name=preview_name,
+                thumbnail=thumbnail,
+                generate_thumbnail=generate_thumbnail,
+                nonce=nonce,
+            )
+            if expected_sha256 is not None:
+                # Without a checksum a later call could mean other bytes.
+                unsent[random_id] = ready
+                unsent.move_to_end(random_id)
+                while len(unsent) > UNSENT_FILES:
+                    unsent.popitem(last=False)
+            return ready
+
+        ready = unsent.get(random_id)
+        reused = ready is not None and ready.source == source
+        if ready is None or not reused:
+            ready = await upload()
+        elif progress is not None:
+            value = progress(length, length)
+            if inspect.isawaitable(value):
+                await value
+        peer = await self.native.get_input_entity(channel)
+
+        def request(media: types.InputMediaUploadedDocument) -> Any:
+            return functions.messages.SendMediaRequest(
+                peer=peer,
+                media=media,
+                message=caption,
+                random_id=random_id,
+                silent=True,
+            )
+
+        # Gate is consumed inside _publish right before the durable SendMedia RPC.
+        try:
+            result = await self._publish(
+                channel, request(ready.media), before_dispatch=before_dispatch
+            )
+        except RPCError as exc:
+            if isinstance(exc, _MISSING_FILE_ERRORS) or (
+                reused and isinstance(exc, (MediaEmptyError, MediaInvalidError))
+            ):
+                # Telegram keeps unsent parts only for a while. It rejected this
+                # request, so sending the same bytes again cannot store two files.
+                unsent.pop(random_id, None)
+                ready = await upload()
+            elif ready.media.thumb is not None and "THUMB" in str(exc).upper():
+                ready.media.thumb = None
+            else:
+                raise
+            result = await self._publish(channel, request(ready.media))
+        message = await self._sent(channel, result, size=length)
+        unsent.pop(random_id, None)
+        directory = getattr(self, "_thumbnail_directory", None)
+        if ready.cover and directory is not None:
+            from tgdrive.media.generated_thumbnails import save
+
+            with suppress(OSError):
+                await asyncio.to_thread(
+                    save, directory, channel, message.id, ready.cover
+                )
+        return message
+
+    def _unsent_files(self) -> OrderedDict[int, _UnsentFile]:
+        return self.__dict__.setdefault("_unsent", OrderedDict())
+
+    async def _upload_document(
+        self,
+        path: Path,
+        *,
+        source: tuple[object, ...],
+        file_name: str,
+        progress: ProgressCallback | None,
+        offset: int,
+        length: int,
+        expected_sha256: str | None,
+        preview_name: str | None,
+        thumbnail: bytes | None,
+        generate_thumbnail: bool,
+        nonce: str | None,
+    ) -> _UnsentFile:
+        from tgdrive.media.generated_thumbnails import generate
 
         cover = thumbnail
         if cover is None and generate_thumbnail and offset == 0:
@@ -710,16 +931,16 @@ class Client:
         if nonce is not None:
             # Telegram sees only ciphertext under a random name, with no preview.
             file_name = secrets.token_hex(8) + ".bin"
-        with FileWindow(path, offset, length, name=file_name) as source:
+        with FileWindow(path, offset, length, name=file_name) as window:
             uploaded = await self._upload_parts(
-                source,
+                window,
                 length=length,
                 file_name=file_name,
                 progress=progress,
                 nonce=nonce,
             )
             if expected_sha256 is not None:
-                source.verify(expected_sha256)
+                window.verify(expected_sha256)
         uploaded_thumbnail = None
         if cover and nonce is None:
             try:
@@ -746,39 +967,7 @@ class Client:
             attributes=[types.DocumentAttributeFilename(file_name)],
             force_file=True,
         )
-        peer = await self.native.get_input_entity(channel)
-        request = functions.messages.SendMediaRequest(
-            peer=peer,
-            media=media,
-            message=caption,
-            random_id=random_id,
-            silent=True,
-        )
-        # Gate is consumed inside _publish right before the durable SendMedia RPC.
-        try:
-            result = await self._publish(
-                channel, request, before_dispatch=before_dispatch
-            )
-        except RPCError as exc:
-            if uploaded_thumbnail is None or "THUMB" not in str(exc).upper():
-                raise
-            media.thumb = None
-            result = await self._publish(
-                channel,
-                functions.messages.SendMediaRequest(
-                    peer=peer,
-                    media=media,
-                    message=caption,
-                    random_id=random_id,
-                    silent=True,
-                ),
-            )
-        message = await self._sent(channel, result)
-        directory = getattr(self, "_thumbnail_directory", None)
-        if cover and directory is not None:
-            with suppress(OSError):
-                await asyncio.to_thread(save, directory, channel, message.id, cover)
-        return message
+        return _UnsentFile(source, media, cover)
 
     async def _upload_parts(
         self,
@@ -797,26 +986,46 @@ class Client:
         digest = hashlib.md5(usedforsecurity=False) if not big else None
         pending: set[asyncio.Task[int]] = set()
         acknowledged = 0
+        loop = asyncio.get_running_loop()
+        stall = provider_seconds(PART_STALL_SECONDS)
+        replies: set[asyncio.Timeout] = set()
+        extra = steady = 0
+
+        async def deliver(request: Any) -> Any:
+            """Wait for one part, for as long as this file keeps progressing."""
+            async with asyncio.timeout(stall) as reply:
+                replies.add(reply)
+                try:
+                    # The loop below retries; Telethon must not multiply that.
+                    with request_retries.set(0):
+                        accepted = await self.native(request)
+                finally:
+                    replies.discard(reply)
+            if stall is not None:
+                for other in replies:
+                    if not other.expired():
+                        other.reschedule(loop.time() + stall)
+            return accepted
 
         async def send(
             request: functions.upload.SaveBigFilePartRequest
             | functions.upload.SaveFilePartRequest,
             count: int,
         ) -> int:
+            nonlocal extra, steady
             attempt = 0
             while True:
                 try:
                     async with self._media_scheduler.request():
                         await self._admit_payload(count, upload=True)
-                        async with provider_timeout():
-                            accepted = await self.native(request)
-                        if not accepted:
+                        if not await deliver(request):
                             raise OSError(
                                 "Telegram did not acknowledge the upload part"
                             )
                     self._media_scheduler.record_bytes(count, upload=True)
                     return count
                 except (FloodWaitError, FloodPremiumWaitError) as error:
+                    extra = steady = 0
                     await self._media_scheduler.flood(max(1, error.seconds) + 0.25)
                     await self._defer_read(error)
                     # The shared scheduler, not each worker, observes the wait.
@@ -826,12 +1035,16 @@ class Client:
                     if isinstance(error, RPCError) and getattr(error, "code", 0) < 500:
                         raise
                     attempt += 1
-                    if attempt >= 3:
+                    if attempt >= (
+                        PART_SERVER_ATTEMPTS
+                        if isinstance(error, RPCError)
+                        else PART_NETWORK_ATTEMPTS
+                    ):
                         raise
                     await asyncio.sleep(0.25 * (2 ** (attempt - 1)))
 
         async def collect() -> None:
-            nonlocal pending, acknowledged
+            nonlocal pending, acknowledged, extra, steady
             done, pending = await asyncio.wait(
                 pending, return_when=asyncio.FIRST_COMPLETED
             )
@@ -841,13 +1054,22 @@ class Client:
                 if isinstance(result, BaseException):
                     raise result
                 acknowledged += result
+                steady += 1
+            if steady >= WINDOW_GROWTH_PARTS:
+                steady = 0
+                extra = min(extra + 1, self._upload_pipeline)
             if progress is not None:
                 value = progress(acknowledged, length)
                 if inspect.isawaitable(value):
                     await value
 
+        def window() -> int:
+            # Two request slots stay free so that uploads never block playback.
+            spare = self._media_scheduler.effective_limit - 2
+            return max(self._upload_pipeline, min(self._upload_pipeline + extra, spare))
+
         async def wait_for_pipeline_slot() -> None:
-            while len(pending) >= self._upload_pipeline:
+            while len(pending) >= window():
                 await collect()
 
         try:
@@ -930,8 +1152,15 @@ class Client:
                 random_id=random_id,
                 silent=True,
             ),
+            seconds=COPY_TIMEOUT_SECONDS,
         )
-        return await self._sent(channel, result, on_confirmed=on_confirmed)
+        document = getattr(getattr(message, "media", None), "document", None)
+        return await self._sent(
+            channel,
+            result,
+            on_confirmed=on_confirmed,
+            document_id=getattr(document, "id", None),
+        )
 
     async def get_pinned_message_id(self, channel: int) -> int | None:
         """Discover the channel's latest pin without bot-prohibited history/search."""
@@ -958,7 +1187,12 @@ class Client:
 
         chat, full_chat = await fetch_channel_state(self.native, channel)
         return storage_channel_problem(chat, full_chat) or storage_bot_rights_problem(
-            chat, require_pin=require_pin
+            chat,
+            require_pin=require_pin,
+            # Premium accounts only publish; storage bots also clean up.
+            required_rights=("post_messages",)
+            if getattr(self, "_premium", False)
+            else None,
         )
 
     async def pin_message(
@@ -1218,9 +1452,33 @@ class Client:
         original_identity = media_identity(message)
 
         async def read_remote_block(index: int) -> bytes:
+            identity = _block_identity(message, index)
+            if (
+                not getattr(self.native, "supports_parallel_reads", False)
+                or identity is None
+                or identity[1] <= _DOWNLOAD_REQUEST
+                or self._download_part_timeout > self._download_timeout_floor
+            ):
+                # Unknown size, one request, or a slow link: read in order.
+                return await read_span(index, 0, _DOWNLOAD_BLOCK)
+            halves = [
+                asyncio.create_task(read_span(index, start, start + _DOWNLOAD_REQUEST))
+                for start in (0, _DOWNLOAD_REQUEST)
+            ]
+            try:
+                first, second = await asyncio.gather(*halves)
+            finally:
+                for half in halves:
+                    half.cancel()
+                await asyncio.gather(*halves, return_exceptions=True)
+            # Never join bytes across a gap; the caller checks the block length.
+            return first + second if len(first) == _DOWNLOAD_REQUEST else first
+
+        async def read_span(index: int, start: int, end: int) -> bytes:
             nonlocal message, refreshed, generation
             data = bytearray()
-            while len(data) < _DOWNLOAD_BLOCK:
+            size = end - start
+            while len(data) < size:
                 version = generation
                 # Real Telethon messages also have a download_media method.
                 # Only our explicit selection wrapper owns a rendition target.
@@ -1231,13 +1489,13 @@ class Client:
                 )
                 iterator = self.native.iter_download(
                     target,
-                    offset=index * _DOWNLOAD_BLOCK + len(data),
+                    offset=index * _DOWNLOAD_BLOCK + start + len(data),
                     request_size=_DOWNLOAD_REQUEST,
-                    limit=(_DOWNLOAD_BLOCK - len(data) + _DOWNLOAD_REQUEST - 1)
+                    limit=(size - len(data) + _DOWNLOAD_REQUEST - 1)
                     // _DOWNLOAD_REQUEST,
                 )
                 try:
-                    while len(data) < _DOWNLOAD_BLOCK:
+                    while len(data) < size:
                         scheduler = getattr(self, "_media_scheduler", None)
                         async with (
                             scheduler.request()
@@ -1250,9 +1508,7 @@ class Client:
                         if scheduler is not None:
                             scheduler.record_bytes(len(part))
                         await self._admit_payload(len(part))
-                        data.extend(part[: _DOWNLOAD_BLOCK - len(data)])
-                        if len(data) == _DOWNLOAD_BLOCK:
-                            break
+                        data.extend(part[: size - len(data)])
                     return bytes(data)
                 except (FloodWaitError, FloodPremiumWaitError) as error:
                     scheduler = getattr(self, "_media_scheduler", None)
@@ -1336,9 +1592,11 @@ class Client:
 
     def register_bot(self, mode: BotModeProtocol) -> None:
         async def dispatch(event: Any) -> None:
-            if getattr(self, "connection_error", None) is not None:
-                return  # Account verification must finish before bot actions resume.
             if not event.is_private:
+                return
+            if not self._bot_ready:
+                # Account verification must finish before bot actions resume.
+                self._held_messages.append(event)
                 return
             message = TelegramMessage(self, event.message)
             if event.sender_id not in mode.settings.telegram_admin_ids:
@@ -1360,7 +1618,28 @@ class Client:
             else:
                 await mode._folder_query(self, message)
 
+        self._bot_handler = dispatch
         self.native.add_event_handler(dispatch, events.NewMessage(incoming=True))
+
+    def _release_messages(self) -> None:
+        """Handle the messages that arrived before this account was verified."""
+        self._bot_ready = True
+        handler = self._bot_handler
+        if handler is None:
+            return
+        held = [self._held_messages.popleft() for _ in range(len(self._held_messages))]
+
+        async def handle() -> None:
+            for event in held:
+                try:
+                    await handler(event)
+                except Exception:
+                    log.exception("A held bot message could not be handled")
+
+        if held:
+            task = asyncio.create_task(handle(), name=f"telegram-held-{self.name}")
+            self._held_tasks.add(task)
+            task.add_done_callback(self._held_tasks.discard)
 
 
 def client_entries(settings: Settings):

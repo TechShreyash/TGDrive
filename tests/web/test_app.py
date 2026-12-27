@@ -83,7 +83,7 @@ def test_login_cookie_and_directory_access_control(app_client: tuple[Any, ...]) 
         ("/", "get_directory"),
         ("/trash", "list_trash"),
         ("/search_report", "search_page"),
-        ("shared", "get_shared_directory"),
+        ("shared", "list_page"),
     ],
 )
 def test_directory_reads_and_serialization_run_off_the_event_loop(
@@ -124,6 +124,49 @@ def test_directory_reads_and_serialization_run_off_the_event_loop(
     assert response.status_code == 200
     assert response.json()["data"]["contents"] == {}
     assert calls == ["read", "response"]
+
+
+def test_legacy_shared_listing_is_paged(app_client, monkeypatch):
+    from tgdrive.web import legacy_api
+
+    client, store, _, _ = app_client
+    folder = store.create_folder("/", "Shared")
+    inner = store.create_folder("/" + folder["id"], "Inner")
+    names = [f"File {index}.txt" for index in range(5)]
+    for index, name in enumerate(names):
+        store.add_file("/" + folder["id"], name, 200 + index, 4)
+    token = store.create_share("/" + folder["id"])
+    request = {"path": "/share_" + folder["id"], "auth": token}
+
+    whole = client.post("/api/getDirectory", json=request).json()
+    assert whole["data"]["next_cursor"] is None and whole["data"]["total"] == 6
+    assert whole["data"]["name"] == "Shared"
+    assert whole["auth_home_path"] is not None
+
+    monkeypatch.setattr(legacy_api, "SHARED_PAGE_SIZE", 4)
+    pages, cursor = [], None
+    while not pages or cursor:
+        response = client.post("/api/getDirectory", json=request | {"cursor": cursor})
+        assert response.status_code == 200
+        assert response.json()["auth_home_path"] == whole["auth_home_path"]
+        data = response.json()["data"]
+        assert len(data["contents"]) <= 4
+        pages.append(data["contents"])
+        cursor = data["next_cursor"]
+    assert len(pages) == 2
+    assert pages[0] | pages[1] == whole["data"]["contents"]
+    assert inner["id"] in pages[0]
+
+    # A cursor is only a position; the link is checked for every page.
+    first = client.post("/api/getDirectory", json=request).json()["data"]["next_cursor"]
+    for changed, status in (({"auth": "wrong"}, 403), ({"cursor": "broken"}, 422)):
+        denied = client.post(
+            "/api/getDirectory", json=request | {"cursor": first} | changed
+        )
+        assert denied.status_code == status
+    store.revoke_share(store.list_shares()[0]["id"])
+    denied = client.post("/api/getDirectory", json=request | {"cursor": first})
+    assert denied.status_code == 403
 
 
 def test_wrong_password_and_known_folder_ids_cannot_browse_private_directories(
@@ -186,6 +229,7 @@ def test_revoked_client_returns_actionable_503_and_owner_status(app_client):
     assert "secret-request" not in response.text
     login(client)
     status = client.get("/api/v1/status").json()
+    assert status["temporary_data"] is False
     assert status["telegram_ready"] is False
     assert status["telegram_issues"][0]["code"] == "TELEGRAM_CREDENTIALS_REVOKED"
 
@@ -234,7 +278,6 @@ def test_folder_lifecycle_search_trash_and_permanent_delete(
         client.get("/api/v1/jobs/" + deleted.json()["id"]).headers["cache-control"]
         == "no-store"
     )
-    assert runtime.transfers.deleted_messages == []
     assert store.list_directory("/") == {}
 
 
@@ -372,6 +415,27 @@ def test_recovery_mode_stays_healthy_for_proxies(app_client: tuple[Any, ...]) ->
     finally:
         runtime.recovery_only = False
     assert (response.status_code, response.json()) == (200, {"status": "recovery"})
+
+
+def test_container_health_needs_neither_mongodb_nor_telegram(
+    app_client: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _, runtime, _ = app_client
+    used: list[str] = []
+
+    class Outage:
+        def __getattr__(self, name: str) -> Any:
+            used.append(name)
+            raise ConnectionError("synthetic outage")
+
+    for name in ("mongo", "pool", "store"):
+        monkeypatch.setattr(runtime, name, Outage())
+    runtime.replica = cast(Any, Outage())
+    runtime.ready = False
+    response = client.get("/healthz")
+    assert (response.status_code, response.json()) == (200, {"status": "ok"})
+    assert used == []
+    assert client.get("/health/live").status_code == 200
 
 
 def test_upload_remote_and_transfer_progress_endpoints(
@@ -790,18 +854,11 @@ async def test_devices_share_owner_access_but_keep_independent_sessions(
                     for device in devices[:2]
                 )
             )
-            assert sorted(response.status_code for response in simultaneous_logins) == [
+            # The second device waits for the first check instead of failing.
+            assert [response.status_code for response in simultaneous_logins] == [
                 200,
-                429,
+                200,
             ]
-            for device, response in zip(devices, simultaneous_logins, strict=False):
-                if response.status_code == 429:
-                    assert response.headers["retry-after"] == "1"
-                    assert response.json()["detail"] == "Login busy; retry shortly"
-                    assert response.json()["code"] == "LOGIN_BUSY"
-                    assert (
-                        await device.post("/api/checkPassword", json=password)
-                    ).status_code == 200
 
             original_tokens = [
                 device.cookies.get(SESSION_COOKIE) for device in devices[:2]
@@ -1105,6 +1162,7 @@ def test_password_hashing_does_not_stall_health_or_spawn_unbounded_work(
         return True
 
     monkeypatch.setattr(app_module, "verify_password", slow_password_check)
+    monkeypatch.setattr(app_module, "LOGIN_WAIT_SECONDS", 0.05)
     with ThreadPoolExecutor(max_workers=1) as workers:
         first = workers.submit(client.post, "/api/checkPassword", json={"pass": "test"})
         try:
@@ -1114,9 +1172,44 @@ def test_password_hashing_does_not_stall_health_or_spawn_unbounded_work(
             assert busy.status_code == 429
             assert busy.headers["retry-after"] == "1"
             assert busy.json()["code"] == "LOGIN_BUSY"
+            assert busy.json()["detail"] == "Login busy; retry shortly"
         finally:
             release.set()
         assert first.result(timeout=5).status_code == 200
+
+
+async def test_waiting_guesses_from_one_visitor_still_stop_after_five_failures(
+    tmp_path, monkeypatch
+):
+    import httpx2
+
+    checked = []
+
+    def wrong_password(candidate, _expected):
+        checked.append(candidate)
+        return False
+
+    settings = make_settings(tmp_path)
+    runtime = FakeRuntime(new_store(tmp_path / "drive.json"))
+    register_test_backend(monkeypatch, settings, runtime.mongo)
+    monkeypatch.setattr(app_module, "verify_password", wrong_password)
+    app = create_app(settings, runtime=runtime)
+
+    async def attempt(address):
+        transport = httpx2.ASGITransport(app=app, client=(address, 1))
+        async with httpx2.AsyncClient(
+            transport=transport, base_url="https://testserver"
+        ) as client:
+            response = await client.post("/api/checkPassword", json={"pass": "guess"})
+            return response.status_code
+
+    # One IPv6 customer can use any address in their /64.
+    statuses = await asyncio.gather(
+        *(attempt(f"2001:db8:0:1::{index}") for index in range(1, 9))
+    )
+    assert sorted(statuses) == [401] * 5 + [429] * 3
+    assert len(checked) == 5
+    assert await attempt("2001:db8:0:2::1") == 401
 
 
 @pytest.mark.parametrize(
@@ -1716,9 +1809,7 @@ def test_health_and_owner_status_reflect_admission(app_client, monkeypatch, mode
         assert client.get("/health/ready").status_code == (
             200 if mode == "normal" else 503
         )
-        assert client.get("/healthz").status_code == (
-            503 if mode in {"lease", "telegram"} else 200
-        )
+        assert client.get("/healthz").status_code == 200
         assert client.get("/api/v1/status").json()["admission_paused"] is (
             mode not in {"normal", "telegram"}
         )

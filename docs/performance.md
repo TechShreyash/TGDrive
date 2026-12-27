@@ -30,7 +30,7 @@ interface; their values are examples, not throughput benchmarks.
 | Server → Telegram | Telegram datacenter, request latency, upload pipeline, cooldowns and server upload bandwidth |
 | Telegram → server | Network route, available Telegram accounts, request limits and missing cached bytes |
 | Server → viewer | Server upload bandwidth, proxy, viewer connection and simultaneous downloads |
-| Permanent deletion | Backup protection checks shared across the selection, plus stopping uploads into the selected folders; see [deletion progress](guides/files.md#trash-and-permanent-deletion) |
+| Permanent deletion | MongoDB latency and the number of items, plus stopping uploads into the selected folders; see [deletion progress](guides/files.md#trash-and-permanent-deletion) |
 | Video decoding | Container/codec support and browser/device capacity |
 
 TGDrive uses Telethon with cryptg, bounded upload pipelining and pooled downloads.
@@ -40,6 +40,23 @@ change routing but cannot relocate a document or guarantee improvement.
 Upgrade the resource limiting the affected stage. Device intake still depends
 on your uplink; shared downloads use server upload bandwidth and each viewer's
 connection. [Choosing server capacity](performance-tuning.md#what-a-server-upgrade-changes).
+
+## Find out what is slow
+
+`GET /api/v1/performance?include=timings` shows where time went in the last five
+minutes. Every duration is in milliseconds, with a count, an average and a maximum.
+
+| Field | Meaning | If it is high |
+| --- | --- | --- |
+| `database.startup_round_trip_ms` | Time for one MongoDB answer, measured at startup | Run MongoDB on the same server or in the same region. TGDrive logs a warning above 10 ms |
+| `database.commands` | Every MongoDB command | Same, or the database server is too small |
+| `database.ownership_valid_seconds` | Time left before writes pause, without another renewal | A value near 0 means that MongoDB does not answer |
+| `write_lock` | How long changes waited for each other, and how long each took | A large import or move is running. A change above 5 seconds is logged |
+| `event_loop_delay` | How late the server reacted | The CPU is overloaded, or a task blocks every request. Freezes above 250 ms are logged |
+| `threads` | Waiting time for the worker threads of reads, writes and password checks | Too much work at once, usually because of a slow disk or database |
+| `routes` | Requests per route: time to the first byte, server errors and database work | Look at the database numbers of the slow route first |
+
+Route names never contain file names, IDs or share tokens.
 
 ## Automatic tuning
 
@@ -70,8 +87,9 @@ measured, the current retained-cache budget is retained. Cache/staging byte-budg
 reductions apply immediately; growth uses 10% hysteresis. Transient stream buffers
 use the separate adaptive rule described below. The governor does not sample
 MongoDB latency. Per-account request
-schedulers separately reduce effective rate/concurrency after FloodWait and
-recover toward their configured ceilings after successful requests. Cache and
+schedulers separately halve effective rate/concurrency after a FloodWait and
+recover by half of the current value after every 32 successful requests, up to
+their configured ceilings. Cache and
 staging updates preserve that cooldown/recovery state.
 
 <details>
@@ -150,10 +168,15 @@ do not add them as separate process memory.
   Leave headroom for the OS, uploads and backups.
 - Disk blocks include integrity overhead. RAM and disk may retain the same hot
   bytes, so their budgets cannot be added to decide whole-file capacity.
-- A bounded asynchronous disk-write queue shares the RAM budget. Atomic files
-  and block digests reject partial/corrupt entries; entry count scales with the
-  byte budget. Disk inventory survives clean restart; updates arriving during an
-  index flush trigger another flush.
+- A bounded asynchronous disk-write queue shares the RAM budget. When it is
+  full, a viewer's block stays in RAM only; preparation waits for the disk.
+  Atomic files and block digests reject partial/corrupt entries; entry count
+  scales with the byte budget.
+- The disk inventory is saved at most once a minute, after a manual preparation
+  and at shutdown. A crash can lose the names of recently cached files, never
+  the cached bytes: the next read finds and lists them again.
+- Cache files are read and written on their own threads, so a slow database does
+  not delay cached playback.
 - New blocks enter probation; reuse promotes them into a protected area,
   normally up to 75% of a tier. Protection favors reuse but does not pin bytes.
 - Disk failure falls back to origin where possible. Whole-file preparation fails
@@ -163,6 +186,10 @@ do not add them as separate process memory.
   other readers' speculative blocks, including from suspended consumers, while
   awaited/yielded heads remain protected. Cancelled I/O holds its reservation
   until cleanup finishes.
+- A viewer who stops reading, for example with a paused video, keeps one block.
+  If all stream memory is held this way and another viewer is waiting, TGDrive
+  ends the response that has read nothing for the longest time, at least 60
+  seconds. The player and browsers then ask for the remaining bytes.
 - Transport, ASGI, TLS, kernel and decoder buffers remain outside these payload
   budgets. The pooled reader bypasses the old per-client payload cache to avoid
   duplicating retained-byte budgets.
@@ -244,6 +271,8 @@ breaks a tie for the first block. Idle accounts without a recent sample can
 take work, and observations expire after a minute. The response delivers
 completed blocks in file order. More healthy bots can contribute to one
 ordinary download without a segmented download client.
+The two halves of a 1 MiB block are requested together. On a link so slow that
+reads need a longer deadline, they are requested one after the other.
 Each native 512 KiB read has a progress deadline starting at five seconds. It
 adapts to recent read latency and backs off after a timeout, up to one minute.
 If a read stalls, the pooled reader releases the account and retries the missing
@@ -264,7 +293,9 @@ A coalesced media metadata lookup has its own eight-second provider deadline.
 Independent blocks can use different healthy clients and shared in-flight
 fetches while responses preserve order. Empty/short origin blocks use bounded
 retry/failover; incomplete blocks are never marked ready. Requests authorize
-before cache access and recheck shared access before later blocks. Sent bytes
+before cache access and recheck access before later blocks. Rechecks reuse the
+last catalog lookup while [nothing changed](architecture.md#media-and-performance),
+so database latency does not limit download speed. Sent bytes
 cannot be recalled, and read-ahead cannot guarantee uninterrupted playback.
 
 Reopening a preview starts a new browser transfer under private, non-storing
@@ -323,6 +354,7 @@ request lanes. Shared cache fills still fetch each block once for subscribers.
 Uploads hold an operation slot for a Telegram document part. If configured upload
 concurrency fills every combined media slot, downloads must wait for a part to
 finish; the default one upload and three combined operations leave read capacity.
+An upload that waited 5 seconds for a slot takes turns with needed reads.
 Background thumbnail source metadata does not reserve a payload slot while its
 pooled reader waits for one, including with a one-operation account limit.
 
@@ -340,28 +372,43 @@ URL imports download to the server before uploading to Telegram. **Downloading
 from URL** shows the source-to-server rate; Telegram capacity affects the next
 stage. The browser can close after submission while the server keeps working.
 
-Large, known-length sources with a strong ETag (the source's content-version
-identifier) use parallel HTTP ranges. TGDrive starts with two streams and probes
-four, then eight when aggregate
-throughput improves. Every range must match the original representation and exact
-requested interval. Unsuitable range responses abandon the partial attempt and
-restart as a single stream within the retry budget; rate-limit responses respect
-`Retry-After`.
-Small files, unknown lengths, sources without a strong ETag, and **Compatibility
-Mode** use one stream.
-Temporary source connection failures, timeouts, incomplete bodies and HTTP
-408/429/500/502/503/504 are retried automatically, with at most **four source
-attempts per running cycle**, including a parallel-to-single-stream fallback.
-Ordinary backoff is **2, 4, then 8 seconds**; a valid `Retry-After` can make it
-longer. Unsupported ranges can fall back immediately. After a transport failure,
-remaining attempts use one stream. Invalid/unsafe URLs, TLS verification failures,
-permanent HTTP errors, size limits and local storage errors do not enter this loop.
+Large sources use parallel HTTP ranges when they state their size and identify the
+file version. A strong ETag does that. So does a `Last-Modified` date that is at least
+a minute older than the response, if the source sends `Accept-Ranges: bytes`.
+TGDrive starts with two connections and probes four, then eight, while the total
+speed improves. Each decision uses several seconds of measurements, and a settled
+number is probed again about every 45 seconds. Small files, unknown lengths, sources
+without such a version, and **Compatibility Mode** use one connection.
 
-**Source interrupted · retrying automatically** shows the next attempt and wait.
-Before waiting, TGDrive drains writers, deletes the unpublished partial, and
-releases source slots and staging claims. The retry rejoins normal admission and
-checks storage again, then restarts at byte zero. It never combines bytes across
-attempts or sends a partial original to Telegram. Cancellation interrupts the wait.
+Every range must match the original version, size and exact requested interval. Bytes
+of two versions are never combined.
+
+- **A connection breaks:** only its unfinished range is requested again. The other
+  connections keep running.
+- **The source refuses a connection** (for example HTTP 429 or 503): the import
+  continues with fewer. It tries one more connection every two minutes.
+- **A resolved download link expires:** the link you entered is followed again. The
+  import continues only if it leads to the same address and file version.
+- **The source changed or does not support ranges:** the import starts again once with
+  one full response.
+
+When no connection is left, the import waits and retries. This covers connection
+failures, timeouts, incomplete bodies and HTTP 408/429/500/502/503/504. There are at
+most **four attempts**, and every **1 MiB** of new data starts a new count. The wait is
+**2, 4, then 8 seconds**; a valid `Retry-After` can make it longer. Unsafe URLs, TLS
+verification failures, permanent HTTP errors, size limits and local storage errors
+are not retried.
+
+**Source interrupted · retrying automatically** shows the next attempt and wait. The
+source slot is released while waiting. Received bytes and their storage are kept if
+the source identifies its version and the wait is at most **10 minutes**. Otherwise
+both are released and the next attempt starts from the beginning. A partial file is
+never sent to Telegram. Cancellation interrupts the wait.
+Imports identify themselves as TGDrive with its version and never share cookies. A
+file is named after the entered link when a redirect ends in a name without an
+extension. If a source compresses a file with gzip anyway, TGDrive decodes it within
+the size limit; a file that is itself gzip is saved as received.
+
 There is no overall time limit: a source that sends no new bytes for
 `REMOTE_READ_TIMEOUT` (120 seconds) counts as stalled and is retried. Source
 retries continue while the server runs. A server restart ends unfinished imports.
@@ -382,8 +429,11 @@ plus **8**; further jobs show **Waiting for a source connection**. Waiting sourc
 open immediately even when background admission is at 1 or a preview is active, and
 reserve **32 MiB** staging windows as needed, capped by the file size; full-speed
 jobs acquire a background slot (released on retry backoff) and reserve their entire
-known size, or the admitted maximum for unknown lengths.
-**Waiting for temporary storage** pauses reads until space becomes available.
+known size. A source that does not state its size reserves **256 MiB** at a time, or
+32 MiB when that does not fit, and keeps only its real size once the download ends.
+**Waiting for temporary storage** pauses reads until space becomes available. If every
+job that holds storage waits for more, a download of unknown size fails after 10
+minutes so that the others can continue.
 Promotion preserves received bytes and can switch the remaining body to ranges.
 Slow reception can help with idle timeouts, but does **not** extend signed-token
 expiry, guarantee a server will keep a request open, or protect links beyond the
@@ -392,16 +442,17 @@ The total operation timeout includes queuing and slow reception.
 
 Full-speed intake has no intentional bandwidth cap or per-chunk database
 transaction. Reads and receive buffers are up to **1 MiB**; waiting reads are up to
-**16 KiB**. Blocking writes and free-space checks run in workers. Parallel range
+**16 KiB**. Blocking writes and free-space checks run in four worker threads of their
+own, so a slow disk does not delay other work. Parallel range
 responses have a shared **16-response** bound in addition to the source-job bound.
 Live written-byte counters reduce unwritten reservations without scanning receipts
 for every chunk; storage is checked when claims grow and before disk writes.
 
 Download progress stays in memory. Initial/window admissions, phase/status changes
 and recovery identities commit with their updates; a promotion claims space in
-memory immediately and journals it with the next progress/lifecycle update. File and directory synchronization
-remain at final publication. These counters do not promise byte-range resume:
-an interrupted URL retrieval may restart from zero. See
+memory immediately and journals it with the next progress/lifecycle update. Received
+bytes are not forced to disk, because a server restart ends the import and deletes
+them. See
 [transfer durability](architecture.md#transfer-pipeline).
 
 Comparisons with a server-local downloader should use the same URL and comparable
@@ -439,8 +490,8 @@ progress. Choose sensible host-measured rates and keep cancellation available.
 
 ## Device upload receipts
 
-Browser uploads use sequential **8 MiB** resumable chunks. Live progress counts
-sent bytes; acknowledgement follows server write, checksum, synchronization and
+Browser uploads use **8 MiB** resumable chunks and send the next chunk while the
+server saves the previous one. Live progress counts sent bytes; acknowledgement follows server write, checksum, synchronization and
 MongoDB receipt commit. New files need no whole-device prehash; resumed files
 verify acknowledged chunks. Writes, hashing and receipt commits run off the HTTP
 event loop. Disconnect drains an active commit before releasing its lock.
@@ -452,8 +503,8 @@ route. See [transfer durability](architecture.md#transfer-pipeline).
 
 New receipts avoid redundant offset/snapshot requests. Payload slots are released
 after the last acknowledged chunk; at most two completion requests run separately
-so verification can overlap the next device file. Eligible batches rotate through
-slots. Slow disk, database commits, staging pressure and the uplink can still
+so verification can overlap the next device file. One upload selection finishes
+sending before the next one starts. Slow disk, database commits, staging pressure and the uplink can still
 limit intake. [Receipt admission and durable handoff](architecture.md#transfer-pipeline)
 describe the worker, storage-reservation and commit boundaries.
 
@@ -465,19 +516,34 @@ requests; upload sending, completion and retry keep their own schedules.
 
 | Check | Work in progress | Healthy idle tab | Healthy idle hidden tab |
 | --- | --- | --- | --- |
-| Transfer jobs | 1.5 seconds | 30 seconds | 60 seconds |
+| Transfer jobs | 1.5 seconds, 5 seconds in a hidden tab | 30 seconds | 60 seconds |
 | Server readiness | 5 seconds | 30 seconds | 60 seconds |
 
-Active jobs, deletions, receipts and remote-request recovery retain fast checks
-in hidden tabs. Readiness stays fast during a known connection issue/admission
-pause. Returning to the tab refreshes promptly; simultaneous focus/visibility
-events share a request. Explicit actions do not wait for the idle interval.
-Browser throttling and network latency can delay updates.
+Active jobs, deletions, receipts and remote-request recovery are checked every
+5 seconds in hidden tabs. During a known connection issue or admission pause,
+readiness is checked every 5 seconds in a visible tab. The Backups page and the
+rest of the interface share one readiness reading. Returning to the tab refreshes
+promptly; simultaneous focus/visibility events share a request. Explicit actions
+do not wait for the idle interval. Browser throttling and network latency can
+delay updates.
+
+When the server cannot be reached, the page keeps its files on screen and shows
+**Reconnecting…** after two failed checks. Checks and list refreshes then wait 3
+seconds, doubling up to 60 seconds, and resume at once when the browser is back
+online.
 
 Job replies retain final records/history-clearing notices for reconciliation.
 Work started elsewhere may take the idle interval to appear, but the server
 checks admission on submission. Accepted server jobs continue without the page;
 device sending still needs it. [Transfer stages](architecture.md#transfer-pipeline).
+
+### Remembered folders
+
+The browser keeps the last **20** listings in memory. Opening one again, or going
+Back to it, shows its rows at once and then checks them with the server. Resting
+the pointer or the keyboard focus on a folder for 100 ms loads it ahead of time.
+Any change to your files and signing out clear these listings. A refresh loads
+the first rows and the open page; other pages load again when you visit them.
 
 ### Navigation during uploads
 
@@ -488,8 +554,8 @@ saves its changed recovery record synchronously. Migration, history retention
 and cross-tab history reconciliation use the full recovery path when needed.
 
 Receipt completions share a **1.5-second minimum jobs-request start cadence**;
-explicit refresh and retry actions remain immediate. Breadcrumbs reuse the
-current listing and known folder names, and cancel obsolete ancestor requests.
+explicit refresh and retry actions remain immediate. Breadcrumbs come with the
+listing. Until it arrives, the page shows the folder names it already knows.
 Upload-driven listing refreshes reuse share badges; metadata changes and manual
 refresh invalidate them.
 
@@ -511,7 +577,9 @@ offsets continue to require synchronized bytes and a MongoDB receipt commit.
 | Control | Startup default |
 | --- | --- |
 | Concurrent uploads per bot | 1 |
-| Outstanding 512 KiB upload RPCs per document | 4; also bounded by account request limit |
+| Outstanding 512 KiB upload RPCs per document | 4, growing to 6 while parts succeed; two of the account's requests stay free for reads |
+| Extra connections for documents over 10 MiB, per storage account | Up to 2; closed after a minute without uploads |
+| Gap between sent messages, channel-wide | Starts at 1 second and [adapts](architecture.md#account-identity-and-selection) |
 | Concurrent account media/metadata RPCs | 8 |
 | Account part/metadata pacing | 48 requests/s |
 | Combined upload/download operations per account | 3 |
@@ -554,7 +622,8 @@ Never rotate identities around provider waits.
 ZIP creation stores entries without recompression to keep CPU use low. Extraction
 stages the source and decoded files on the server before uploading outputs, so it
 uses server disk and Telegram bandwidth. Native decoding runs outside the main
-application process and shares the existing transfer slots and staging admission.
+application process. Two archive or PDF jobs can run at once, on their own limit,
+so they never hold back uploads. They share staging admission with other transfers.
 Single compressed files have no trusted expanded size; their disk reservation
 grows in 8 MiB steps as bytes arrive, with a free-space check before each write.
 
@@ -585,8 +654,9 @@ wait without byte/playback progress; a separate playback deadline still permits
 retry when arriving bytes do not make the decoder usable. Source and seek
 changes reset that wait tracking.
 
-A stored poster has a short startup budget. If the request takes longer,
-the player cancels it and decodes a picture from the video itself.
+The player's script, its engine and the stored poster load at the same time.
+Playback never waits for the poster. A poster that arrives late still appears
+if the video has not been started or moved yet.
 
 The animated waiting status shows measured bytes received and current delivery
 speed when available. Bytes include repeated reads/seeks, not a whole-file
@@ -762,8 +832,9 @@ If the focused, visible browser delays animation callbacks, the player can use
 a timer to present frames until normal callbacks recover. This uses the same
 decoded frames and playback clock.
 
-The file grid can revalidate up to four visible thumbnails concurrently.
-The server still limits cold thumbnail generation to two concurrent fills.
+The file grid can request up to six visible thumbnails at once. The server loads
+up to four at a time from Telegram; images already on its disk or in RAM do not
+wait for one of those places.
 An authorized thumbnail or poster with a matching weak or strong ETag returns
 304, so reopening a folder can reuse the browser's copy.
 

@@ -1910,3 +1910,44 @@
     color: var(--muted);
     font-size: 13px;
 }
+
+/* A whole page is selected; the rest of the folder is one press away. */
+.file-select-folder {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 10px;
+    margin: 0 0 8px;
+    padding: 6px 14px;
+    border-radius: 12px;
+    background: var(--surface-subtle);
+    color: var(--muted);
+    font-size: 13px;
+}
+.file-toolbar .file-empty-trash {
+    color: var(--danger);
+}
+
+/* Page controls below a long folder */
+.pagination .page-select {
+    flex-shrink: 0;
+    width: 76px;
+}
+
+/* Keyboard focus moves rows into view clear of the sticky column names. */
+@media (min-width: 721px) {
+    .file-list-scroll:not(.file-grid-scroll) {
+        scroll-padding-top: 44px;
+    }
+}
+@media (max-width: 720px),
+    (max-width: 1000px) and (max-height: 600px) and (pointer: coarse) {
+    .file-select-folder {
+        margin-inline: 4px;
+        padding-block: 2px;
+    }
+    .pagination .page-select select {
+        min-height: 44px;
+        font-size: 16px;
+    }
+}

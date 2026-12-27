@@ -22,7 +22,11 @@ from tgdrive.media.media_scheduler import (
 )
 
 QUANTUM_BYTES = 64 * 1024
+# Without a limit nothing has to be paced, so callers can move whole blocks.
+UNLIMITED_QUANTUM_BYTES = 1024 * 1024
 MIN_LIMIT_BYTES_PER_SECOND = 1024
+# Optional work, such as a preview, waits this long in total for a free account.
+ADMISSION_PATIENCE_SECONDS = 300.0
 MAX_LIMIT_BYTES_PER_SECOND = 2**53 - 1
 
 
@@ -33,21 +37,22 @@ class _Deadline:
     waiting: int = 0
     remaining: float = 0.0
     closed: bool = False
+    patience: float = 0.0
 
     @contextmanager
-    def pause(self):
+    def pause(self, limit: float | None = None):
         if not self.waiting:
             end = self.timeout.when()
             self.remaining = max(0, end - time.monotonic()) if end is not None else 0
             if self.remaining <= 0:
                 raise TimeoutError
-            self.timeout.reschedule(None)
+            self.timeout.reschedule(None if limit is None else time.monotonic() + limit)
         self.waiting += 1
         try:
             yield
         finally:
             self.waiting -= 1
-            if not self.waiting and not self.closed:
+            if not self.waiting and not self.closed and not self.timeout.expired():
                 self.timeout.reschedule(time.monotonic() + self.remaining)
 
 
@@ -60,7 +65,7 @@ _deadline: ContextVar[_Deadline | None] = ContextVar(
 async def payload_timeout(seconds: float):
     """Keep an existing operation timeout while excluding intentional admission wait."""
     async with asyncio.timeout(seconds) as timeout:
-        deadline = _Deadline(timeout, seconds)
+        deadline = _Deadline(timeout, seconds, patience=ADMISSION_PATIENCE_SECONDS)
         token = _deadline.set(deadline)
         try:
             yield
@@ -69,10 +74,36 @@ async def payload_timeout(seconds: float):
             _deadline.reset(token)
 
 
-def provider_timeout():
-    """An individual provider call must stay bounded while sibling tasks pace."""
+@contextmanager
+def admission_wait(expected: float | None = None):
+    """Leave a wait for a free account or send slot out of a payload timeout.
+
+    ``expected`` is a wait Telegram already announced; one that is longer than
+    the remaining patience ends the operation now.
+    """
     deadline = _deadline.get()
-    return asyncio.timeout(deadline.seconds if deadline is not None else None)
+    if deadline is None or deadline.closed:
+        yield
+        return
+    if expected is not None and expected > deadline.patience:
+        raise TimeoutError
+    started = time.monotonic()
+    try:
+        with deadline.pause(max(0.0, deadline.patience)):
+            yield
+    finally:
+        deadline.patience -= time.monotonic() - started
+
+
+def provider_seconds(default: float | None = None) -> float | None:
+    """Longest wait for one provider reply: the payload timeout, or ``default``."""
+    deadline = _deadline.get()
+    return deadline.seconds if deadline is not None else default
+
+
+def provider_timeout(default: float | None = None):
+    """An individual provider call must stay bounded while sibling tasks pace."""
+    return asyncio.timeout(provider_seconds(default))
 
 
 @dataclass(eq=False)
@@ -95,9 +126,9 @@ class PayloadBudget:
         self._clock = clock
 
     def quantum(self):
-        return (
-            min(QUANTUM_BYTES, max(1, self.rate // 10)) if self.rate else QUANTUM_BYTES
-        )
+        if self.rate is None:
+            return UNLIMITED_QUANTUM_BYTES
+        return min(QUANTUM_BYTES, max(1, self.rate // 10))
 
     def _advance(self):
         now = self._clock()

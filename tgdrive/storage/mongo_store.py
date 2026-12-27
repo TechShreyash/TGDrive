@@ -1,15 +1,18 @@
 """Native MongoDB catalog facade over decomposed internal domains.
 
-No catalog copy lives in process memory; MongoDB caches what is used. Folder
-listings, names, search and shares use indexes, ancestry is one ``$graphLookup``
-and drive totals are counters updated inside each write transaction. TGDrive
+MongoDB holds the catalog. Folder listings, names, search and shares use indexes,
+ancestry is one ``$graphLookup`` and drive totals are counters updated inside each
+write transaction. A bounded cache remembers folders and recent files between
+changes (see ``catalog_cache``). TGDrive
 imposes no item-count, depth or snapshot-size limit; MongoDB's storage is the
 limit. Writes run in majority transactions fenced by the ownership lease.
 """
 
 from __future__ import annotations
 
+import logging
 import time
+from collections.abc import Callable
 from contextlib import contextmanager
 from typing import Any, Literal
 
@@ -20,7 +23,7 @@ from tgdrive.storage import catalog_schema
 from tgdrive.storage.catalog_common import (
     LIGHT_NODE_PROJECTION as _LIGHT,
 )
-from tgdrive.storage.catalog_common import CatalogGraph
+from tgdrive.storage.catalog_common import CatalogGraph, chain_path
 from tgdrive.storage.catalog_deletions import CatalogDeletionDomain
 from tgdrive.storage.catalog_listings import (
     CatalogListingsDomain,
@@ -36,7 +39,7 @@ from tgdrive.storage.catalog_session import CatalogSession
 from tgdrive.storage.catalog_shares import CatalogShareDomain
 from tgdrive.storage.catalog_tree import _UNSET as _PREVIEW_UNSET
 from tgdrive.storage.catalog_tree import CatalogTreeDomain
-from tgdrive.storage.mongo import MongoBackend
+from tgdrive.storage.mongo import DatabaseUnavailable, MongoBackend
 from tgdrive.storage.portable_catalog import (
     CATALOG_TABLES,
     COUNTER_FIELDS,
@@ -52,6 +55,8 @@ from tgdrive.storage.store import (
     _validate_id,
 )
 
+logger = logging.getLogger(__name__)
+
 __all__ = ["MongoStore"]
 
 
@@ -61,6 +66,22 @@ class MongoStore:
 
     def __init__(self, backend: MongoBackend):
         self.backend = backend
+        metadata = self._open_catalog(backend)
+        self._catalog_session = CatalogSession(backend, metadata)
+        self._graph = CatalogGraph(self._catalog_session)
+        self._shares = CatalogShareDomain(self._catalog_session, self._graph)
+        self._tree = CatalogTreeDomain(self._catalog_session, self._graph)
+        self._listings = CatalogListingsDomain(
+            self._catalog_session, self._graph, self._shares
+        )
+        self._progress = CatalogProgressDomain(self._catalog_session, self._graph)
+        self._deletions = CatalogDeletionDomain(
+            self._catalog_session, self._graph, self._tree
+        )
+
+    @staticmethod
+    def _open_catalog(backend: MongoBackend) -> dict[str, Any]:
+        """Check the saved catalog and bring it up to date, then read its totals."""
         metadata = backend.db.catalog.find_one({"_id": "catalog"})
         if metadata is None:
             raise CorruptStoreError(
@@ -73,17 +94,6 @@ class MongoStore:
                 "TGDrive upgrades 2.0-2.2 drives automatically at startup; "
                 "check the startup log for the upgrade error."
             )
-        self._catalog_session = CatalogSession(backend, metadata)
-        self._graph = CatalogGraph(self._catalog_session)
-        self._shares = CatalogShareDomain(self._catalog_session, self._graph)
-        self._tree = CatalogTreeDomain(self._catalog_session, self._graph)
-        self._listings = CatalogListingsDomain(
-            self._catalog_session, self._graph, self._shares
-        )
-        self._progress = CatalogProgressDomain(self._catalog_session, self._graph)
-        self._deletions = CatalogDeletionDomain(
-            self._catalog_session, self._graph, self._tree
-        )
         try:
             root = backend.db.nodes.find_one({"_id": ROOT_ID}, _LIGHT)
             if (
@@ -99,6 +109,9 @@ class MongoStore:
         if metadata.get("node_fields_version", 0) < 2:
             catalog_schema.backfill_natural_names(backend)
         catalog_schema.ensure_indexes(backend)
+        if metadata.get("totals_version", 0) < catalog_schema.TOTALS_VERSION:
+            catalog_schema.repair_totals(backend)
+        return backend.db.catalog.find_one({"_id": "catalog"}) or metadata
 
     # ----------------------------------------------------------- lifecycle
 
@@ -133,7 +146,12 @@ class MongoStore:
         )
 
     def close(self):
-        self._catalog_session.close()
+        try:
+            self._shares.save_opens()
+        except DatabaseUnavailable:
+            logger.warning("Could not save the last shared link opens")
+        finally:
+            self._catalog_session.close()
 
     # --------------------------------------------------------- transactions
 
@@ -150,8 +168,16 @@ class MongoStore:
 
     @contextmanager
     def metadata_batch(self):
+        """Several changes in one transaction; see ``metadata_change``."""
         with self._transaction(write=True):
             yield
+
+    def metadata_change[T](self, change: Callable[[], T]) -> T:
+        """Run several changes in one transaction, again after a brief conflict.
+
+        ``change`` may run more than once, so it must only touch this store.
+        """
+        return self._catalog_session.run(change)
 
     @property
     def db(self):
@@ -219,7 +245,7 @@ class MongoStore:
                 )
                 .sort("_id", ASCENDING)
                 .limit(64)
-                .batch_size(1)
+                .batch_size(64)
             )
             try:
                 for row in cursor:
@@ -262,7 +288,18 @@ class MongoStore:
 
     @property
     def revision(self):
+        """Rises with every saved change that can alter content or access."""
         return self._catalog_session.current_metadata()["revision"]
+
+    @property
+    def change_token(self) -> tuple[int, int]:
+        """Equal tokens mean nothing that can alter access was saved in between.
+
+        To keep an access decision, read the token first, then decide. It holds
+        while the token is the same and ``backend.check_owner()`` passes. Links
+        also expire by time, which changes no token.
+        """
+        return self._catalog_session.change_token
 
     @property
     def storage_channel_id(self):
@@ -270,7 +307,8 @@ class MongoStore:
 
     def bind_storage_channel(self, channel_id):
         channel_id = _validate_channel_id(channel_id)
-        with self._transaction(write=True):
+
+        def change() -> None:
             current = self.storage_channel_id
             if current == channel_id:
                 return
@@ -278,12 +316,15 @@ class MongoStore:
                 raise ValidationError(
                     "The drive belongs to a different storage channel"
                 )
-            self.db.catalog.update_one(
+            self._catalog_session.change(
+                "catalog",
+                "update_one",
                 {"_id": "catalog"},
                 {"$set": {"storage_channel_id": channel_id}},
-                session=self._session,
             )
             self._catalog_session.bump()
+
+        self._catalog_session.run(change)
 
     def has_file_operation(self, operation_id, *, message_id=None):
         _validate_id(operation_id)
@@ -301,6 +342,12 @@ class MongoStore:
                 "nodes", {"_id": operation["node_id"]}, {"message_id": 1}
             )
             return node is not None and node.get("message_id") == message_id
+
+    def resolve_ids(self, item_ids) -> dict[str, str]:
+        """Current path of each item that still exists, in one round trip."""
+        with self._transaction():
+            chains = self._graph.chains(set(item_ids))
+            return {identity: chain_path(chain) for identity, chain in chains.items()}
 
     def resolve_id(self, item_id):
         _validate_id(item_id, allow_root=True)
@@ -436,9 +483,6 @@ class MongoStore:
     def set_starred(self, path, starred):
         return self._listings.set_starred(path, starred)
 
-    def list_starred(self, query=""):
-        return self.list_marked_page("starred", query)["contents"]
-
     # ---------------------------------------------------- reading progress
 
     def reader_progress(self, item_id, kind="video"):
@@ -480,6 +524,10 @@ class MongoStore:
     def mark_opened(self, item_id):
         """Record that the owner opened a file, for Recent."""
         self._listings.mark_opened(item_id)
+
+    def preview_states(self, item_ids):
+        """Which stored previews these files have, without checking their folders."""
+        return self._listings.preview_states(item_ids)
 
     def list_recent(self, *, limit=50, after=None, group=None):
         """Files by latest activity (opened or uploaded), one cursor page."""
@@ -532,14 +580,26 @@ class MongoStore:
         replace_existing=False,
         password_hash=None,
     ):
-        return self._shares.create_share(
+        return self.create_share_record(
             path,
             expires_at=expires_at,
             token_factory=token_factory,
             label=label,
             replace_existing=replace_existing,
             password_hash=password_hash,
-        )
+        )[0]
+
+    def create_share_record(self, path, **options) -> tuple[str, dict[str, Any]]:
+        """Create a link; returns its token and its entry in Shared Links."""
+        return self._shares.create_share(path, **options)
+
+    def share(self, share_id, *, token_factory=None) -> dict[str, Any] | None:
+        """One active link as listed, or None."""
+        return self._shares.share(share_id, token_factory=token_factory)
+
+    def is_public(self, *paths: str) -> bool:
+        """Whether an active link covers any of these folders."""
+        return self._shares.is_public(*paths)
 
     def list_shares(self, path=None, *, include_expired=False, token_factory=None):
         return self.list_shares_page(
@@ -589,6 +649,10 @@ class MongoStore:
             path, token, event_id, share_unlock=share_unlock
         )
 
+    def save_share_opens(self):
+        """Save visits that are still collected in memory."""
+        self._shares.save_opens()
+
     def authorize_directory(self, path, token, *, share_unlock=None):
         return self._shares.authorize_directory(path, token, share_unlock=share_unlock)
 
@@ -599,6 +663,17 @@ class MongoStore:
 
     def validate_deletion(self, path):
         return self._deletions.validate_deletion(path)
+
+    def validate_deletions(self, paths):
+        return self._deletions.validate_deletions(paths)
+
+    def begin_deletions(self, paths, *, channel_id=None):
+        """Start deleting a selection permanently, all of it or nothing."""
+        return self._deletions.begin_deletions(paths, channel_id=channel_id)
+
+    def withdraw_deletions(self, intent_ids):
+        """Take back new intents that no transfer works on."""
+        return self._deletions.withdraw_deletions(intent_ids)
 
     def begin_deletion(self, path, *, channel_id=None):
         return self._deletions.begin_deletion(path, channel_id=channel_id)

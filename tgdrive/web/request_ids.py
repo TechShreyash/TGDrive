@@ -31,7 +31,7 @@ class TransferStart:
     record: TransferRecord | None = None
     cancelled: bool = False
     error: str | None = None
-    updated_at: float = field(default_factory=time.monotonic)
+    updated_at: float = field(default_factory=time.time)
 
     @property
     def active(self) -> bool:
@@ -52,7 +52,11 @@ class TransferStart:
 
 
 class TransferStarts:
-    """Single-event-loop state; active records are never expired or evicted."""
+    """Single-event-loop state; active records are never expired or evicted.
+
+    Ages use the wall clock, like the ``updated_at`` of the transfer records that
+    they are compared with.
+    """
 
     def __init__(self, *, ttl_seconds: int = 3600, max_entries: int = 1000) -> None:
         self._ttl = ttl_seconds
@@ -60,7 +64,7 @@ class TransferStarts:
         self._entries: dict[str, TransferStart] = {}
 
     def _prune(self) -> None:
-        deadline = time.monotonic() - self._ttl
+        deadline = time.time() - self._ttl
         for key, entry in list(self._entries.items()):
             updated = entry.record.updated_at if entry.record else entry.updated_at
             if not entry.active and updated <= deadline:
@@ -93,12 +97,12 @@ class TransferStarts:
 
     def bind(self, entry: TransferStart, record: TransferRecord) -> bool:
         entry.record = record
-        entry.updated_at = time.monotonic()
+        entry.updated_at = time.time()
         return entry.cancelled
 
     def fail(self, entry: TransferStart, detail: str) -> None:
         entry.error = detail[:500]
-        entry.updated_at = time.monotonic()
+        entry.updated_at = time.time()
 
     def get(self, request_id: str) -> TransferStart:
         self._prune()
@@ -113,5 +117,5 @@ class TransferStarts:
         if entry.record is not None and entry.record.terminal:
             return entry
         entry.cancelled = True
-        entry.updated_at = time.monotonic()
+        entry.updated_at = time.time()
         return entry

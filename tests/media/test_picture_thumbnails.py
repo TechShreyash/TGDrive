@@ -6,13 +6,15 @@ import asyncio
 import shutil
 import struct
 import subprocess
+import sys
 import zlib
 from pathlib import Path
 
 import pytest
 
 from tests.support.heic_samples import RGB, write_tiled_heic
-from tgdrive.media.generated_thumbnails import NoArtwork, generate
+from tgdrive.media import thumbnail_worker
+from tgdrive.media.generated_thumbnails import NoArtwork, _log_failure, generate
 from tgdrive.media.thumbnail_worker import render
 
 FFMPEG = shutil.which("ffmpeg") or ""
@@ -152,6 +154,59 @@ def test_48_megapixel_transparent_png_renders_within_the_worker_limit(
     thumbnail = asyncio.run(generate(picture, picture.name))
     assert thumbnail is not None
     assert _near(_pixels(thumbnail, 480, 360), 480, 240, 180, BLUE)
+
+    # Keep room to spare, so another FFmpeg build or server fits as well. With an
+    # allocator arena for each thread this picture needed 767 of the 768 MiB.
+    smaller = thumbnail_worker.ADDRESS_SPACE_BYTES - 100 * 1024**2
+    result = _run_worker(picture, f"worker.ADDRESS_SPACE_BYTES = {smaller}")
+    assert result.stdout.startswith(b"\xff\xd8\xff"), result.stderr
+
+
+def _run_worker(picture: Path, change: str) -> subprocess.CompletedProcess[bytes]:
+    """Run the real worker process after one change to its settings."""
+    script = (
+        "from tgdrive.media import thumbnail_worker as worker\n"
+        f"{change}\n"
+        "worker.main()\n"
+    )
+    command = [sys.executable, "-c", script, str(picture), picture.suffix]
+    return subprocess.run(command, capture_output=True, check=False)  # noqa: S603
+
+
+def test_worker_names_the_cause_when_memory_runs_out(tmp_path: Path) -> None:
+    picture = tmp_path / "private-name.png"
+    _large_png(picture, 8064, 6048, (*BLUE, 255))
+    result = _run_worker(picture, "worker.IMAGE_MAX_ALLOC = 64 * 1024**2")
+    assert result.stdout == b""
+    assert b"Cannot allocate memory" in result.stderr
+    assert b"private-name" not in result.stderr
+
+
+@pytest.mark.parametrize("name", ["private-name.png", "private-name.pdf"])
+def test_a_failed_render_is_logged_without_private_data(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, name: str
+) -> None:
+    picture = tmp_path / name
+    picture.write_bytes(b"private text")
+    assert asyncio.run(generate(picture, picture.name)) is None
+    [record] = [r for r in caplog.records if "No preview" in r.getMessage()]
+    message = record.getMessage()
+    assert message.startswith(f"No preview for a {picture.suffix} file: ")
+    assert "exit status" in message
+    assert "private" not in message and str(tmp_path) not in message
+
+
+def test_a_crashed_worker_never_logs_its_traceback(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    traceback = b'Traceback (most recent call last):\n  File "/data/private.png"\n'
+    _log_failure(".png", traceback, 1)
+    _log_failure(".png", b"", 0)
+    _log_failure(".mp3", b"", thumbnail_worker.NO_ARTWORK_EXIT)
+    [record] = caplog.records
+    assert record.getMessage() == (
+        "No preview for a .png file: the renderer stopped with exit status 1"
+    )
 
 
 def test_animated_webp_shows_its_first_frame(tmp_path: Path) -> None:

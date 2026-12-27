@@ -32,6 +32,27 @@ export const EMPTY_MARKED_STATE: MarkedListingState = {
     error: "",
 };
 
+/** A remembered listing on its restored page, waiting for its refresh. */
+export function resumeMarkedState(
+    state: MarkedListingState,
+    page: number,
+    focusId: string,
+): MarkedListingState {
+    const focused = focusId
+        ? state.pages.findIndex((rows) => rows.some(({ id }) => id === focusId))
+        : -1;
+    return {
+        ...state,
+        page: Math.max(
+            0,
+            focused < 0 ? Math.min(page, state.pages.length - 1) : focused,
+        ),
+        pending: "refresh",
+        retryRefresh: false,
+        error: "",
+    };
+}
+
 export interface MarkedListingTransport {
     markedPage: (
         view: MarkedView,

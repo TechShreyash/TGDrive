@@ -110,6 +110,70 @@ def test_resumable_multiple_files_navigation_and_mobile_layout(
     expect(page.locator(".transfer-batch")).to_have_count(0)
 
 
+def test_uploads_wait_for_the_connection_and_then_continue(
+    server: Server, desktop: tuple[Any, Any]
+) -> None:
+    context, page = desktop
+    login(page, server.url)
+    names = [f"offline-{index}.txt" for index in range(6)]
+    panel = page.locator("#transfer-dialog")
+    notice = panel.locator(".transfer-connection-notice")
+    context.set_offline(True)
+    try:
+        upload(page, names)
+        expect(notice).to_contain_text("continue automatically")
+        expect(panel.locator(".transfer-item[data-status=queued]")).to_have_count(6)
+        page.screenshot(path=ARTIFACTS / "uploads-wait-for-connection.png")
+    finally:
+        context.set_offline(False)
+    started = server.wait_started(6)
+    assert {item["name"] for item in started} == set(names)
+    expect(notice).to_have_count(0)
+    expect(panel.locator(".transfer-item[data-status=error]")).to_have_count(0)
+
+
+def test_upload_starts_again_after_a_restart_ended_its_receipt(
+    server: Server, desktop: tuple[Any, Any]
+) -> None:
+    _, page = desktop
+    login(page, server.url)
+    ended: list[str] = []
+
+    def end_first_receipt(route):
+        receipt = route.request.url.rsplit("/", 1)[-1]
+        if (
+            not ended
+            and route.request.method == "PATCH"
+            and route.request.headers.get("upload-offset") != "0"
+        ):
+            ended.append(receipt)
+        if receipt in ended:
+            route.fulfill(
+                status=410,
+                json={
+                    "detail": "TGDrive stopped before this transfer finished.",
+                    "code": "UPLOAD_INTERRUPTED",
+                },
+            )
+        else:
+            route.continue_()
+
+    page.route("**/api/v1/uploads/*", end_first_receipt)
+    page.locator("#file-input").set_input_files(
+        {
+            "name": "restarted.bin",
+            "mimeType": "application/octet-stream",
+            "buffer": b"r" * (10 * 1024 * 1024),
+        }
+    )
+    started = server.wait_started(1)
+    assert ended and started[0]["id"] not in ended
+    expect(row(page, "restarted.bin")).to_have_count(1)
+    expect(row(page, "restarted.bin")).to_have_attribute("data-status", "uploading")
+    server.finish(started[0]["id"])
+    expect(row(page, "restarted.bin")).to_have_attribute("data-status", "completed")
+
+
 def test_reload_reselect_checks_original_and_resumes_acknowledged_bytes(
     server: Server, desktop: tuple[Any, Any]
 ) -> None:
@@ -126,17 +190,14 @@ def test_reload_reselect_checks_original_and_resumes_acknowledged_bytes(
             route.request.method == "PATCH"
             and route.request.headers.get("upload-offset") != "0"
         ):
-            route.abort()
+            # A refusal ends the attempt. A lost connection would keep retrying.
+            route.fulfill(status=409, json={"detail": "Synthetic interruption"})
         else:
             route.continue_()
 
     page.route("**/api/v1/uploads/*", interrupt_after_first_chunk)
     page.locator("#file-input").set_input_files(payload)
-    # Network interruptions retry after 2, 4 and 8 seconds. Let those attempts
-    # exhaust before testing reload/reselection; do not block their hashing.
-    expect(row(page, "resumable.bin")).to_have_attribute(
-        "data-status", "error", timeout=25000
-    )
+    expect(row(page, "resumable.bin")).to_have_attribute("data-status", "error")
     assert server.control()["started"] == []
     page.unroute("**/api/v1/uploads/*", interrupt_after_first_chunk)
     page.add_init_script("""

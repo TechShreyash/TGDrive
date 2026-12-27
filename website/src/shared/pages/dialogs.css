@@ -665,6 +665,27 @@ input.switch:checked::before {
     background: var(--hover);
     color: var(--ink);
 }
+.toast .toast-action {
+    min-height: 34px;
+    padding: 4px 10px;
+    border-radius: 10px;
+    color: var(--action);
+    font-size: inherit;
+    font-weight: 650;
+}
+.dialog-loading {
+    position: fixed;
+    inset: 0;
+    z-index: 90;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    color: var(--ink);
+    background: color-mix(in srgb, var(--surface) 60%, transparent);
+    /* A script that is already on its way should not flash a message. */
+    animation: refresh-fade var(--dur-2) var(--ease-out) 150ms backwards;
+}
 .toast.toast-error {
     border-color: color-mix(in srgb, var(--danger) 30%, transparent);
     background: light-dark(#fff3f4, #3a1f24);
@@ -746,6 +767,12 @@ input.switch:checked::before {
     }
     .toast span {
         max-width: calc(100vw - 136px);
+    }
+    .toast:has(.toast-action) span {
+        max-width: calc(100vw - 206px);
+    }
+    .toast .toast-action {
+        min-height: 44px;
     }
     .toast .icon-button {
         width: 44px;

@@ -1,115 +1,18 @@
 import { describe, expect, it, vi } from "vitest";
-import {
-    ApiError,
-    type MarkedCounts,
-    type MarkedQuery,
-    type MarkedView,
-} from "../../shared/api";
-import type {
-    DriveItem,
-    NodePage,
-    NodeQuery,
-    SearchResults,
-} from "../../shared/types";
+import { ApiError, type MarkedQuery, type MarkedView } from "../../shared/api";
+import type { NodePage, NodeQuery } from "../../shared/types";
 import {
     computeListingKeys,
     createDriveListing,
     deriveDisplayDirectory,
-    type DriveListingQuery,
     type DriveListingTransport,
 } from "./driveListing";
-
-function makeItem(
-    id: string,
-    name = id,
-    type: "file" | "folder" = "file",
-): DriveItem {
-    return {
-        id,
-        name,
-        path: "/",
-        type,
-        size: type === "file" ? 10 : undefined,
-    };
-}
-
-function deferred<T>() {
-    let resolve!: (value: T) => void;
-    let reject!: (reason?: unknown) => void;
-    const promise = new Promise<T>((res, rej) => {
-        resolve = res;
-        reject = rej;
-    });
-    return { promise, resolve, reject };
-}
-
-function baseQuery(
-    overrides: Partial<DriveListingQuery> = {},
-): DriveListingQuery {
-    return {
-        view: "files",
-        path: "/",
-        auth: "",
-        authenticated: true,
-        recoveryOnly: false,
-        publicShareLocked: false,
-        folderSort: "name",
-        folderOrder: "asc",
-        markedSort: "name",
-        markedOrder: "asc",
-        searchSort: "name",
-        searchOrder: "asc",
-        searchOffset: 0,
-        scopedQuery: "",
-        folderFilter: "all",
-        savedPage: 0,
-        positionKey: { page: 0 },
-        highlightId: "",
-        historicalItem: "",
-        ...overrides,
-    };
-}
-
-function fakeTransport(
-    overrides: Partial<DriveListingTransport> = {},
-): DriveListingTransport {
-    return {
-        nodes: vi.fn(async (): Promise<NodePage> => ({
-            items: [],
-            total: 0,
-            offset: 0,
-            next_cursor: null,
-            folder: {
-                ...makeItem("root", "My Files", "folder"),
-                breadcrumbs: [],
-            },
-        })),
-        recent: vi.fn(async () => ({ items: [], next_cursor: null })),
-        sharedNodes: vi.fn(async (): Promise<NodePage> => ({
-            items: [],
-            total: 0,
-            offset: 0,
-            next_cursor: null,
-        })),
-        search: vi.fn(async (): Promise<SearchResults> => ({
-            query: "",
-            items: [],
-            total: 0,
-            has_more: false,
-            next_offset: null,
-        })),
-        markedPage: vi.fn(async () => ({
-            items: [],
-            next_cursor: null,
-            revision: 1,
-        })),
-        markedCounts: vi.fn(async (): Promise<MarkedCounts> => ({
-            total: 0,
-            type_counts: {},
-        })),
-        ...overrides,
-    };
-}
+import {
+    baseQuery,
+    deferred,
+    fakeTransport,
+    makeItem,
+} from "./listingTestHarness";
 
 describe("DriveListing controller", () => {
     it("loads folder pages, fetches sparse pages on demand, and looks up around/preview items", async () => {

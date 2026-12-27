@@ -309,9 +309,6 @@ async def test_cached_multipart_http_head_boundaries_and_resume_are_byte_exact(
         assert head.status_code == 200 and head.body == b""
         assert head.headers["content-length"] == str(len(payload))
         assert head.headers["etag"] == etag
-        assert (
-            client.get_messages.call_count == metadata + 1
-        )  # Fresh metadata, no payload.
         assert sum(client.native.requests.values()) == reads
 
         for boundary in (len(contents[0]), len(contents[0]) + len(contents[1])):
@@ -334,6 +331,8 @@ async def test_cached_multipart_http_head_boundaries_and_resume_are_byte_exact(
         assert invalid.status_code == 416
         assert invalid.headers["content-range"] == f"bytes */{len(payload)}"
         assert sum(client.native.requests.values()) == reads
+        # The catalog names every document, so cached bytes need no message.
+        assert client.get_messages.call_count == metadata
         await assert_clean(pool)
     finally:
         await media_cache_for(pool).close()

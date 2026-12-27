@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 
-from tgdrive.storage.demo_files import check_path, check_transfer
+from tgdrive.storage.demo_files import check_path, check_transfer, restricted_writes
 from tgdrive.storage.mongo_store import MongoStore
 from tgdrive.transfers.tasks import TransferRecord, TransferRegistry
 from tgdrive.web.request_ids import RequestIdNotFound, TransferStart, TransferStarts
@@ -42,6 +43,15 @@ class TransferManagerPort(Protocol):
     def cancel_job(self, job_id: str) -> Awaitable[TransferRecord]: ...
 
 
+async def check_writable(check: Callable[..., None], *args: Any) -> None:
+    """Run a demo write check in a worker, because it reads the catalog.
+
+    The checks apply only to demo visitors, so other requests skip the worker too.
+    """
+    if restricted_writes.get():
+        await asyncio.to_thread(check, *args)
+
+
 async def _claim_and_start(
     store: MongoStore,
     manager: TransferManagerPort,
@@ -52,7 +62,7 @@ async def _claim_and_start(
     fingerprint: tuple[str, ...],
     start: Callable[[], Awaitable[TransferRecord]],
 ) -> dict[str, Any]:
-    check_path(store, path)
+    await check_writable(check_path, store, path)
     entry: TransferStart | None = None
     if client_request_id:
         entry, created = starts.claim(client_request_id, fingerprint)
@@ -147,14 +157,14 @@ async def cancel_transfer_operation(
             existing = None
         # Refuse a committed upload before setting any cancellation intent.
         if existing is not None and existing.record is not None:
-            check_transfer(store, existing.record)
+            await check_writable(check_transfer, store, existing.record)
             await manager.cancel_job(existing.record.id)
         entry = starts.cancel(payload.client_request_id)
         snapshot = entry.snapshot()
     else:
         if payload.id is None:
             raise HTTPException(422, "Transfer ID or client_request_id is required")
-        check_transfer(store, manager.registry.get(payload.id))
+        await check_writable(check_transfer, store, manager.registry.get(payload.id))
         snapshot = (await manager.cancel_job(payload.id)).as_dict()
     return {"status": "ok", "id": snapshot["id"], "data": snapshot}
 
@@ -186,7 +196,7 @@ def register_transfer_routes(
         )
 
     @app.post("/api/v1/transfers/requests/lookup", dependencies=admin)
-    def lookup_transfer_v1(payload: TransferLookupRequest) -> dict[str, Any]:
+    async def lookup_transfer_v1(payload: TransferLookupRequest) -> dict[str, Any]:
         return lookup_transfer_by_request(starts, payload)
 
     @app.post("/api/v1/transfers/cancel", dependencies=admin)

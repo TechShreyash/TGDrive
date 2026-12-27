@@ -95,24 +95,21 @@ class HistoryStorage:
         mongo = self.initialize()
         # Absolute replacements make a retry idempotent, including an unknown
         # write outcome. The lifetime checkpoint is never incremented twice.
+        # So these need no transaction, and changes to files do not wait for
+        # them. Ownership is checked before each one: the local deadline leaves
+        # a command enough time to finish before another process can take over.
         from pymongo import ReplaceOne
 
-        def checkpoint(session):
-            mongo.fence(session)
-            if rows:
-                mongo.db.telemetry_minutes.bulk_write(
-                    [ReplaceOne({"_id": r["at"]}, r, upsert=True) for r in rows],
-                    ordered=False,
-                    session=session,
-                )
-            mongo.db.telemetry_state.replace_one(
-                {"_id": "lifetime"}, state, upsert=True, session=session
+        if rows:
+            mongo.check_owner()
+            mongo.db.telemetry_minutes.bulk_write(
+                [ReplaceOne({"_id": r["at"]}, r, upsert=True) for r in rows],
+                ordered=False,
             )
-            mongo.db.telemetry_minutes.delete_many(
-                {"at": {"$lt": cutoff}}, session=session
-            )
-
-        mongo.transaction(checkpoint)
+        mongo.check_owner()
+        mongo.db.telemetry_state.replace_one({"_id": "lifetime"}, state, upsert=True)
+        mongo.check_owner()
+        mongo.db.telemetry_minutes.delete_many({"at": {"$lt": cutoff}})
 
     def compact(self, now):
         """Merge each finished hour older than the minute window into one row."""

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
     deviceUploadMessage,
     deviceUploadProgress,
+    leavingStopsUpload,
     needsDeviceUpload,
 } from "./deviceUploadStatus";
 import type { Transfer } from "./transfers";
@@ -69,6 +70,21 @@ describe("device upload readiness", () => {
         expect(
             deviceUploadMessage([local({ state: "error", jobId: "accepted" })]),
         ).toBe("You can close this tab");
+    });
+
+    it("guards the page only while this tab holds a file it can still send", () => {
+        const file = new File(["data"], "Photo.jpg");
+        for (const state of ["queued", "verifying", "receiving"] as const)
+            expect(leavingStopsUpload(local({ state, file }))).toBe(true);
+        expect(leavingStopsUpload(local({ state: "error", file }))).toBe(false);
+        expect(leavingStopsUpload(local({ state: "awaiting_file" }))).toBe(
+            false,
+        );
+        expect(
+            leavingStopsUpload(
+                local({ state: "uploading", jobId: "accepted", file }),
+            ),
+        ).toBe(false);
     });
 
     it("counts only uncancelled device files and confirms a whole batch together", () => {

@@ -25,6 +25,7 @@ import {
     transferTaskId,
     olderJobState,
     transferRecordId,
+    settlesRestart,
     uploadRestartFailed,
 } from "./transferTasks";
 import { sampleProgress, type ProgressSample } from "./progress";
@@ -131,6 +132,10 @@ export const BROWSER_RECEIVE_INITIAL_CONCURRENCY =
     INITIAL_DEVICE_UPLOAD_CONCURRENCY;
 const PROGRESS_UPDATE_MS = 250;
 const JOB_POLL_INTERVAL_MS = 1500;
+const HIDDEN_JOB_POLL_INTERVAL_MS = 5000;
+/** One dropped request is routine. Three in a row are worth a notice. */
+const POLL_FAILURES_BEFORE_NOTICE = 3;
+const CANCEL_CONCURRENCY = 4;
 export interface UploadEntry {
     file: File;
     destination: string;
@@ -163,6 +168,20 @@ export function canCancelTransfer(item: Transfer): boolean {
         !["completed", "cancelled"].includes(item.state)
     );
 }
+function pageIsHidden(): boolean {
+    return (
+        typeof document !== "undefined" && document.visibilityState === "hidden"
+    );
+}
+function jobPollInterval(): number {
+    return pageIsHidden() ? HIDDEN_JOB_POLL_INTERVAL_MS : JOB_POLL_INTERVAL_MS;
+}
+function restartsHere(item: Transfer, job: Job): boolean {
+    return (
+        job.interrupted_upload_recovery === "start_again" &&
+        settlesRestart(item)
+    );
+}
 function transferFileIsVisible(item: Transfer): boolean {
     return item.state === "completed" || item.stage === "backup_pending";
 }
@@ -191,6 +210,9 @@ export class TransferManager {
     private pollGeneration = 0;
     private pollController: AbortController | undefined;
     private lastPollAt = 0;
+    private pollFailures = 0;
+    /** Cancellation is on its way, so an older server state must not replace it. */
+    private cancelRequests = new Set<string>();
     private refreshRequested = false;
     private historyRevision = 0;
     private remoteStarts = new Map<
@@ -227,6 +249,11 @@ export class TransferManager {
             publish: (persist, changed) => this.publish(persist, changed),
             reconcileDeviceTransfer: (item) =>
                 this.reconcileDeviceTransfer(item),
+            supersedeReceipt: (id) => {
+                this.recovery.dismiss(id);
+                // Save the dismissal together with the next row update.
+                this.recovery.historyStorageDirty = true;
+            },
             refreshJobs: () => this.refreshJobs(),
             scheduleJobsRefresh: () => this.scheduleJobsRefresh(),
             hasActiveWork: () => this.hasActiveWork(),
@@ -238,6 +265,15 @@ export class TransferManager {
     }
     set recoveryWarning(value: string) {
         this.recovery.warning = value;
+    }
+    /** Panel-wide connection state. A failed check is not an error of each file. */
+    get connectionNotice(): string {
+        return (
+            this.receipts.connectionNotice ||
+            (this.pollFailures >= POLL_FAILURES_BEFORE_NOTICE
+                ? "TGDrive is not answering. Progress updates when the connection is back."
+                : "")
+        );
     }
     subscribe = (listener: () => void) => {
         this.listeners.add(listener);
@@ -304,19 +340,15 @@ export class TransferManager {
         this.timer = setTimeout(
             () => void this.poll(),
             this.hasActiveWork()
-                ? JOB_POLL_INTERVAL_MS
-                : typeof document !== "undefined" &&
-                    document.visibilityState === "hidden"
+                ? jobPollInterval()
+                : pageIsHidden()
                   ? 60000
                   : 30000,
         );
     }
     private pollVisibilityChanged = (event: Event) => {
         if (!this.enabled || this.polling) return;
-        if (
-            typeof document !== "undefined" &&
-            document.visibilityState === "hidden"
-        ) {
+        if (pageIsHidden()) {
             if (event.type === "visibilitychange" && !this.hasActiveWork())
                 this.scheduleNextPoll();
             return;
@@ -330,7 +362,7 @@ export class TransferManager {
         clearTimeout(this.timer);
         this.timer = setTimeout(
             () => void this.poll(),
-            Math.max(0, this.lastPollAt + JOB_POLL_INTERVAL_MS - Date.now()),
+            Math.max(0, this.lastPollAt + jobPollInterval() - Date.now()),
         );
     }
     async retryDeletion(id: string) {
@@ -741,7 +773,7 @@ export class TransferManager {
             throw new Error(
                 "Choose the same file name and size as the original upload.",
             );
-        this.receipts.clearRetryState(key);
+        this.receipts.retryNow(key);
         this.update(key, {
             file,
             state: "queued",
@@ -826,7 +858,7 @@ export class TransferManager {
                 finishedAt: undefined,
                 phase: "Waiting to check the original file",
             });
-            this.receipts.clearRetryState(item.key);
+            this.receipts.retryNow(item.key);
             matched += 1;
             selected.delete(key);
         }
@@ -856,6 +888,14 @@ export class TransferManager {
             errors,
         };
     }
+    /** This browser already sent the file again with another receipt. */
+    isSuperseded(job: Job): boolean {
+        return (
+            job.interrupted_upload_recovery === "start_again" &&
+            this.recovery.isDismissed(job.id)
+        );
+    }
+
     /** A finished history page can see a new outcome before the jobs poll. */
     observeHistoryJobs(jobs: Job[]) {
         const records = new Map(jobs.map((job) => [job.id, job]));
@@ -863,7 +903,7 @@ export class TransferManager {
         let filesChanged = false;
         for (const item of this.items) {
             const job = records.get(transferRecordId(item));
-            if (!job) continue;
+            if (!job || restartsHere(item, job)) continue;
             const newer = olderJobState(item.jobUpdatedAt, job.updated_at);
             const archived =
                 job.retained === false &&
@@ -907,7 +947,7 @@ export class TransferManager {
                 this.update(key, { ...fromJob(job, item.kind), jobId: job.id });
             void this.poll();
         } else if (item.file) {
-            this.receipts.clearRetryState(key);
+            this.receipts.retryNow(key);
             this.update(key, {
                 state: "queued",
                 error: undefined,
@@ -936,13 +976,26 @@ export class TransferManager {
             !canCancelTransfer(item)
         )
             return;
-        this.receipts.clearRetryState(item.key);
         this.update(key, {
             state: "cancelling",
             phase: "Cancelling and cleaning up",
             error: undefined,
         });
         item.controller?.abort();
+        await this.confirmCancellation(item);
+    }
+    private async confirmCancellation(item: Transfer) {
+        this.cancelRequests.add(item.key);
+        try {
+            await this.requestCancellation(item);
+        } finally {
+            this.cancelRequests.delete(item.key);
+        }
+    }
+    /** Ends an item already shown as cancelling, on the server and in every tab. */
+    private async requestCancellation(item: Transfer) {
+        const key = item.key;
+        this.receipts.clearRetryState(key);
         const cancel = async () => {
             if (
                 !this.reconcileDeviceTransfer(item) ||
@@ -1003,7 +1056,12 @@ export class TransferManager {
                 }
                 // The server has no such transfer (e.g. a record left in this
                 // browser from an earlier installation), so nothing is running.
-                if (error instanceof ApiError && error.status === 404) {
+                // A proxy's 404 has no TGDrive error code and proves nothing.
+                if (
+                    error instanceof ApiError &&
+                    error.status === 404 &&
+                    error.code
+                ) {
                     this.update(key, {
                         state: "cancelled",
                         phase: "Cancelled",
@@ -1082,24 +1140,66 @@ export class TransferManager {
         this.publish();
     }
     private async cancelItems(items: Transfer[]) {
+        let saved: RecoverySnapshot | undefined;
+        try {
+            saved = this.recovery.readRecords();
+        } catch {
+            /* Without readable records every file takes the confirmed path below. */
+        }
+        const records = new Map(saved?.rows.map((row) => [row.key, row]));
+        const remaining: Transfer[] = [];
         for (const item of items) {
+            const record = records.get(item.key);
+            item.error = undefined;
+            // Nothing was sent and no other tab took the file over.
+            if (
+                this.receipts.isUntouched(item) &&
+                record &&
+                !record.uploadId &&
+                !record.jobId
+            ) {
+                this.receipts.clearRetryState(item.key);
+                Object.assign(item, {
+                    state: "cancelled",
+                    phase: "Cancelled",
+                    file: undefined,
+                    finishedAt: Date.now(),
+                });
+                continue;
+            }
             item.state = "cancelling";
             item.phase = "Cancelling and cleaning up";
             item.controller?.abort();
+            this.cancelRequests.add(item.key);
+            remaining.push(item);
         }
-        this.publish();
-        const errors: unknown[] = [];
-        for (const item of items) {
-            try {
-                await this.cancel(item.key);
-            } catch (error) {
-                errors.push(error);
-            }
-        }
-        if (errors.length)
+        this.publish(true, items);
+        const failed = await this.settleEach(remaining, (item) =>
+            this.confirmCancellation(item),
+        );
+        if (failed)
             throw new Error(
                 "Some cancellations are not confirmed. Check the affected files and try again.",
             );
+    }
+    /** One refused file must not leave the rest untouched. Returns the failures. */
+    private async settleEach(
+        items: Transfer[],
+        work: (item: Transfer) => Promise<void>,
+    ): Promise<number> {
+        const queue = items.values();
+        let failed = 0;
+        await Promise.all(
+            Array.from({ length: CANCEL_CONCURRENCY }, async () => {
+                for (const item of queue)
+                    try {
+                        await work(item);
+                    } catch {
+                        failed++;
+                    }
+            }),
+        );
+        return failed;
     }
     async cancelBatch(batchId: string) {
         await this.cancelItems(
@@ -1110,11 +1210,21 @@ export class TransferManager {
         );
     }
     async retryBatch(batchId: string) {
-        for (const item of this.items.filter(
+        const items = this.items.filter(
             (item) =>
                 transferTaskId(item) === batchId && canRetryTransfer(item),
-        ))
-            await this.retry(item.key);
+        );
+        const failed = await this.settleEach(items, (item) =>
+            this.retry(item.key),
+        );
+        if (failed)
+            throw new Error(
+                failed +
+                    " of " +
+                    items.length +
+                    (items.length === 1 ? " file" : " files") +
+                    " could not be retried. Check the affected files and try again.",
+            );
     }
     async cancelAll(keys?: string[]) {
         const selected = keys ? new Set(keys) : null;
@@ -1154,6 +1264,7 @@ export class TransferManager {
         try {
             const payload = await this.api.jobs(controller.signal);
             if (generation !== this.pollGeneration) return;
+            this.pollFailures = 0;
             let filesChanged = false;
             const deletionChanged = this.deletions.reconcilePolledJobs(
                 payload.jobs,
@@ -1183,6 +1294,16 @@ export class TransferManager {
                     (item) => item.jobId === job.id || item.uploadId === job.id,
                 );
                 if (job.history_cleared && !item && !cleanupPending) continue;
+                if (item && restartsHere(item, job)) continue;
+                // This status was read before the cancellation reached the server.
+                if (
+                    item &&
+                    this.cancelRequests.has(item.key) &&
+                    !["completed", "cancelled", "cancelling"].includes(
+                        fromJob(job).state ?? "",
+                    )
+                )
+                    continue;
                 if (
                     olderJobState(job.updated_at, item?.jobUpdatedAt) ||
                     (item?.historyOnly &&
@@ -1260,10 +1381,8 @@ export class TransferManager {
                 );
         } catch {
             if (generation !== this.pollGeneration) return;
+            this.pollFailures++;
             this.deletions.recordPollError();
-            for (const item of this.items)
-                if (item.jobId && !terminal.has(item.state))
-                    item.error = "Progress connection lost. Trying again…";
             this.publish(false);
         } finally {
             if (generation === this.pollGeneration) {

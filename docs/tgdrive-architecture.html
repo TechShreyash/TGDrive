@@ -1084,7 +1084,7 @@
               edges: ['e-ext-ingest'],
               badge: { x: 930, y: 100 },
               plain: 'The server fetches remote files directly: URLs open up to 8 warm slow links (64 KiB/s) before promoting to fast parallel ranges (2→4→8 streams), while Torrents run an isolated aria2c engine.',
-              tech: 'tgdrive/transfers/remote_scheduler.py (strong ETag parallel ranges, 16-response cap, 120s stall timeout, 4 retries) & torrent_proxy.py (ADR 0004: HTTP/S trackers & web seeds routed through loopback SSRF proxy blocking private/CGNAT IPs; UDP/DHT direct; stops seeding on finish).'
+              tech: 'tgdrive/transfers/remote_scheduler.py (version-bound parallel ranges, 16-response cap, 120s stall timeout, 4 retries) & torrent_proxy.py (ADR 0004: HTTP/S trackers & web seeds routed through loopback SSRF proxy blocking private/CGNAT IPs; UDP/DHT direct; stops seeding on finish).'
             },
             {
               n: '2',
@@ -1698,7 +1698,7 @@
           path: 'MONGODB_URI (Replica Set Required)',
           color: 'var(--chart-4)',
           plain: 'The single source of truth for the entire drive: every file/folder node, ordered Telegram part mapping, share link, durable transfer job, ownership lease, and backup journal.',
-          why: 'Why designed this way: Requiring a replica set enables multi-document majority transactions and zstd/zlib wire compression, keeping folder trees, counters, and transfer state strictly consistent.',
+          why: 'Why designed this way: Requiring a replica set enables multi-document majority transactions, keeping folder trees, counters, and transfer state strictly consistent.',
           modules: [
             'Catalog & Shares: catalog, nodes, shares, share_open_events',
             'Transfers & Purge: receipts, jobs, preparations, operations, transfer_tasks, deletions',
@@ -1706,7 +1706,7 @@
             'Recovery & Telemetry: backups, replica_state, replica_copies, telemetry_minutes, telemetry_state'
           ],
           limits: [
-            'PyMongo: WriteConcern/ReadConcern majority, compressors="zstd,zlib", maxPoolSize=12',
+            'PyMongo: WriteConcern/ReadConcern majority, maxPoolSize=40, zstd/zlib compression for a distant database',
             'Schema version 5 (v2.0–2.2 Schema 4 upgraded automatically on startup)',
             'TTL indexes expire old deletions, preparations & links after 7 or 30 days'
           ],

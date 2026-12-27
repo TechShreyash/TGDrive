@@ -8,11 +8,39 @@ import {
     type SetStateAction,
 } from "react";
 import { api, ApiError, errorMessage } from "../shared/api";
+import type { ToastMessage } from "../shared/components";
 import { itemPath, type DriveItem, type View } from "../shared/types";
 import { transfers } from "../features/transfers/transfers";
 import type { DriveListingController } from "../features/files/driveListing";
 import { isPublicExposureError } from "../features/files/PublicExposureNotice";
 import type { ActionDialogState } from "../features/files/ActionDialog";
+
+const DELETE_BATCH = 100;
+
+/**
+ * Deleting reports each item, so a long list is sent in parts. A part that
+ * fails is reported like any item that could not be processed.
+ */
+export async function bulkDelete(paths: string[]) {
+    const results: Awaited<ReturnType<typeof api.bulk>>["results"] = [];
+    for (let start = 0; start < paths.length; start += DELETE_BATCH) {
+        const part = paths.slice(start, start + DELETE_BATCH);
+        try {
+            const response = await api.bulk(part, "delete");
+            results.push(...(response.results ?? []));
+        } catch (cause) {
+            if (!start) throw cause;
+            const error = errorMessage(cause);
+            results.push(
+                ...paths
+                    .slice(start)
+                    .map((path) => ({ path, status: "error", error })),
+            );
+            break;
+        }
+    }
+    return { results };
+}
 
 export interface MarkedVisit {
     key: string | undefined;
@@ -24,8 +52,15 @@ export interface UseCatalogActionsOptions {
     isMarked: boolean;
     markedSelectionKey: string | undefined;
     activeDialog: RefObject<ActionDialogState | null>;
-    listing: Pick<DriveListingController, "dropItems" | "clearSelection">;
-    notify: (message: string, error?: boolean) => void;
+    listing: Pick<
+        DriveListingController,
+        "dropItems" | "updateItem" | "deselect" | "clearSelection"
+    >;
+    notify: (
+        message: string,
+        error?: boolean,
+        action?: ToastMessage["action"],
+    ) => void;
     reload: () => void;
     reloadAfterChange: () => void;
     invalidateMetadata: () => void;
@@ -55,6 +90,9 @@ export function useCatalogActions({
     useLayoutEffect(() => {
         activeMarkedVisit.current = markedVisit;
     }, [markedVisit]);
+
+    // Undo runs from a notice that can outlive the page it was shown on.
+    const undoTrash = useRef<(targets: DriveItem[]) => void>(() => {});
 
     const action = useCallback(
         async (
@@ -94,11 +132,11 @@ export function useCatalogActions({
                 targets.map((item) => [itemPath(item), item.name]),
             );
             try {
-                const response = await api.bulk(
-                    targets.map(itemPath),
-                    type,
-                    allowPublic,
-                );
+                const paths = targets.map(itemPath);
+                const response =
+                    type === "delete"
+                        ? await bulkDelete(paths)
+                        : await api.bulk(paths, type, allowPublic);
                 if (type === "delete") {
                     const accepted = new Set(
                         (response.results || [])
@@ -150,7 +188,8 @@ export function useCatalogActions({
                                 : "") +
                             (failed[0]?.error || "Refresh and try again."),
                     );
-                if (type !== "delete" && updateMarkedSelection()) {
+                const marked = updateMarkedSelection();
+                if (type === "trash" || (type === "restore" && marked)) {
                     const accepted = new Set(targets.map(itemPath));
                     const trashedFolders =
                         type === "trash"
@@ -168,16 +207,24 @@ export function useCatalogActions({
                                 )
                             );
                         },
-                        { clearSelection: true },
+                        { clearSelection: marked, updateMarked: marked },
                     );
                 }
-                notify(
-                    type === "trash"
-                        ? "Moved to trash. Public access has been removed."
-                        : type === "restore"
-                          ? "Restored to your drive."
-                          : "Deletion started.",
-                );
+                if (type === "trash")
+                    notify(
+                        "Moved to trash. Public access has been removed.",
+                        false,
+                        {
+                            label: "Undo",
+                            run: () => undoTrash.current(targets),
+                        },
+                    );
+                else
+                    notify(
+                        type === "restore"
+                            ? "Restored to your drive."
+                            : "Deletion started.",
+                    );
                 refreshAfterAction();
             } catch (error) {
                 if (type === "restore" && isPublicExposureError(error)) {
@@ -222,8 +269,13 @@ export function useCatalogActions({
         ],
     );
 
+    undoTrash.current = (targets) =>
+        void action("restore", targets).catch(() => {});
+
     const onStar = useCallback(
         (item: DriveItem) => {
+            // The star changes at once and goes back if the server refuses.
+            listing.updateItem(item.id, { starred: !item.starred });
             void api
                 .star(itemPath(item), !item.starred)
                 .then(() => {
@@ -245,7 +297,10 @@ export function useCatalogActions({
                         reloadAfterChange();
                     else reload();
                 })
-                .catch((error) => notify(errorMessage(error), true));
+                .catch((error) => {
+                    listing.updateItem(item.id, { starred: item.starred });
+                    notify(errorMessage(error), true);
+                });
         },
         [listing, markedVisit, notify, reload, reloadAfterChange, view],
     );
@@ -264,12 +319,14 @@ export function useCatalogActions({
             } else {
                 reloadMetadata();
             }
+            if (dialog.type === "move") listing.deselect(dialog.items);
             if (dialog.type !== "download-link")
                 setDialog((current) => (current === dialog ? null : current));
         },
         [
             invalidateMetadata,
             isMarked,
+            listing,
             markedVisit.view,
             reload,
             reloadMetadata,

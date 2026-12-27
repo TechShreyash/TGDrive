@@ -21,6 +21,10 @@ def configure(key) -> None:
     _key = bytes.fromhex(raw)
 
 
+def configured() -> bool:
+    return _key is not None
+
+
 def new_nonce() -> str:
     return secrets.token_hex(16)
 

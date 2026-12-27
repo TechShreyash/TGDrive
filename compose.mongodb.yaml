@@ -1,0 +1,72 @@
+# Adds MongoDB on the same server. This is the fastest setup, because every action
+# in TGDrive makes several database requests. Setup: docs/setup.md#mongodb-on-the-same-server
+# Always add it to your usual files, for example:
+#   docker compose -f compose.yaml -f compose.server.yaml -f compose.mongodb.yaml up -d
+services:
+    app:
+        depends_on:
+            mongodb:
+                condition: service_healthy
+        environment:
+            # Replaces MONGODB_URI from .env. The app gets only its own account.
+            MONGODB_URI: mongodb://tgdrive:${MONGODB_PASSWORD:?Set MONGODB_PASSWORD (openssl rand -hex 24)}@mongodb:27017/tgdrive?directConnection=true
+            MONGODB_DATABASE: tgdrive
+            MONGODB_ROOT_PASSWORD: ""
+
+    mongodb:
+        image: mongo:8.0
+        restart: ${TGDRIVE_RESTART_POLICY:-unless-stopped}
+        stop_grace_period: 60s
+        mem_limit: 1g
+        # MongoDB keeps one file open per collection, index and connection.
+        ulimits:
+            nofile: 64000
+        security_opt:
+            - no-new-privileges:true
+        environment:
+            # MongoDB keeps the values from its first start. Do not change them later.
+            MONGO_INITDB_ROOT_USERNAME: root
+            MONGO_INITDB_ROOT_PASSWORD: ${MONGODB_ROOT_PASSWORD:?Set MONGODB_ROOT_PASSWORD (openssl rand -hex 24)}
+            TGDRIVE_DB_PASSWORD: ${MONGODB_PASSWORD}
+        volumes:
+            - tgdrive-mongo-data:/data/db
+            - tgdrive-mongo-config:/data/configdb
+        # No port is published: only containers in this Compose project can connect.
+        # TGDrive needs transactions, so MongoDB must be a replica set. One member is
+        # enough. MongoDB asks for a key file when a replica set has passwords.
+        entrypoint:
+            - bash
+            - -c
+            - |
+                rm -f /tmp/tgdrive-ready
+                head -c 600 /dev/urandom | base64 -w0 > /tmp/keyfile
+                chmod 400 /tmp/keyfile && chown mongodb:mongodb /tmp/keyfile
+                cat > /tmp/setup.js <<'JS'
+                const admin = db.getSiblingDB("admin");
+                admin.auth(process.env.MONGO_INITDB_ROOT_USERNAME, process.env.MONGO_INITDB_ROOT_PASSWORD);
+                try { rs.status(); } catch (e) {
+                    if (e.codeName !== "NotYetInitialized") throw e;
+                    rs.initiate({ _id: "rs0", members: [{ _id: 0, host: "localhost:27017" }] });
+                }
+                while (!db.hello().isWritablePrimary) sleep(500);
+                const drive = db.getSiblingDB("tgdrive");
+                if (!drive.getUser("tgdrive"))
+                    drive.createUser({ user: "tgdrive", pwd: process.env.TGDRIVE_DB_PASSWORD, roles: ["readWrite"] });
+                JS
+                (until mongosh --quiet --host localhost /tmp/setup.js >/dev/null 2>&1; do sleep 3; done; touch /tmp/tgdrive-ready) &
+                exec docker-entrypoint.sh mongod --replSet rs0 --keyFile /tmp/keyfile --bind_ip_all --wiredTigerCacheSizeGB 0.25
+        healthcheck:
+            test: [CMD, bash, -c, "test -f /tmp/tgdrive-ready && echo > /dev/tcp/127.0.0.1/27017"]
+            interval: 10s
+            timeout: 5s
+            retries: 5
+            start_period: 120s
+        logging:
+            driver: local
+            options:
+                max-size: "10m"
+                max-file: "3"
+
+volumes:
+    tgdrive-mongo-data:
+    tgdrive-mongo-config:

@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import re
+import tomllib
 from pathlib import Path
 
 import pytest
+from packaging.specifiers import SpecifierSet
 
 from scripts.check_release_version import check_version
 
@@ -76,3 +79,30 @@ def test_release_tag_must_match_version(tmp_path: Path) -> None:
     for tag in ("v2.0.1", "2.0.0"):
         with pytest.raises(ValueError, match=r"Release tag must be v2\.0\.0"):
             check_version(tmp_path, tag)
+
+
+def test_runtime_versions_agree_across_the_project() -> None:
+    root = Path(__file__).resolve().parents[2]
+    python = (root / ".python-version").read_text().strip()
+    node = (root / ".nvmrc").read_text().strip()
+    dockerfile = (root / "Dockerfile").read_text()
+    guide = (root / "docs/development.md").read_text()
+    workflows = "".join(
+        path.read_text() for path in (root / ".github/workflows").glob("*.yml")
+    )
+
+    assert set(re.findall(r"^FROM python:([\d.]+)-", dockerfile, re.M)) == {python}
+    assert re.findall(r"node:([\d.]+)-", dockerfile) == [node]
+    assert set(re.findall(r'node-version: "([\d.]+)"', workflows)) == {node}
+    assert not re.search(r"--python \d", workflows), "Jobs read .python-version"
+    assert f'versions: ["> {python}"]' in (root / ".github/dependabot.yml").read_text()
+    assert f"| App Python | {python} |" in guide
+    assert f"| Frontend Node | {node} LTS |" in guide
+
+    # Dependabot cannot resolve updates against one exact Python version.
+    project = tomllib.loads((root / "pyproject.toml").read_text())["project"]
+    supported = SpecifierSet(project["requires-python"])
+    major, minor, patch = map(int, python.split("."))
+    assert supported.contains(python)
+    assert supported.contains(f"{major}.{minor}.{patch + 1}")
+    assert not supported.contains(f"{major}.{minor + 1}.0")

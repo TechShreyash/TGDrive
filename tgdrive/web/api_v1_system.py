@@ -78,6 +78,8 @@ def build_system_router(context: WebContext) -> APIRouter:
             "demo": bool(getattr(runtime, "synthetic", False)),
             "max_file_size": await current_upload_limit(settings, pool),
             "staging_budget_bytes": settings.staging_budget_bytes,
+            # True when an update of the container deletes the data directory.
+            "temporary_data": bool(getattr(runtime, "temporary_data", False)),
             "metadata_revision": context.store(request).revision,
             "backup": history,
             "recovery": await asyncio.to_thread(

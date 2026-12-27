@@ -51,7 +51,9 @@ async def test_one_bot_serves_distinct_anonymous_files_and_drops_cancelled_waite
 ):
     class SustainedReadAhead(_AdaptiveReadAhead):
         def __init__(self, maximum):
-            super().__init__(maximum)
+            # A still clock takes no rate sample. With the real one, a slow run
+            # shrinks this window and reads the cancelled blocks a second time.
+            super().__init__(maximum, clock=lambda: 0.0)
             self.window = self.maximum
 
     monkeypatch.setattr(

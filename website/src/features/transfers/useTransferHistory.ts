@@ -192,7 +192,8 @@ export function useTransferHistory({
     const pageItems = new Map(
         localItems.map((item) => [item.key, latest.get(item.key) || item]),
     );
-    const visibleJobIds = new Set(jobs.map((job) => job.id));
+    const shownJobs = jobs.filter((job) => !transfers.isSuperseded(job));
+    const visibleJobIds = new Set(shownJobs.map((job) => job.id));
     for (const item of items) {
         if (visibleJobIds.has(transferRecordId(item)))
             pageItems.set(item.key, item);
@@ -200,7 +201,7 @@ export function useTransferHistory({
     for (const item of matchHistoryTasks(liveHistoryRows(items), query))
         pageItems.set(item.key, item);
     const visible = visibleHistory(
-        jobs,
+        shownJobs,
         [...pageItems.values()],
         filter,
         true,

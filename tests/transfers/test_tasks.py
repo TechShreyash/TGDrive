@@ -4,12 +4,15 @@ import asyncio
 import errno
 import logging
 import time
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
+from pymongo.errors import ConnectionFailure
 
 import tgdrive.transfers.tasks as tasks_module
 from tests.support.mongo_fixtures import FakeMongoBackend
+from tgdrive.storage.mongo import DatabaseUnavailable
+from tgdrive.transfers.task_history_index import TaskHistoryIndex
 from tgdrive.transfers.tasks import (
     TransferNotFound,
     TransferRegistry,
@@ -597,3 +600,89 @@ async def test_other_durable_jobs_are_not_auto_retried_by_upload_loop(
         assert "retry_attempt" not in record.context
     finally:
         registry.close()
+
+
+def test_group_insert_is_one_commit_and_never_replaces_a_stored_job(monkeypatch):
+    backend = FakeMongoBackend()
+    index = TaskHistoryIndex(backend, backend.db.jobs)
+    commits = []
+    transaction = backend.transaction
+
+    def counted(callback):
+        commits.append(True)
+        return transaction(callback)
+
+    monkeypatch.setattr(backend, "transaction", counted)
+    group = [{"_id": f"job-{number}", "data": {"new": True}} for number in range(3)]
+    assert index.save_new_group(group)
+    assert len(commits) == 1
+    assert len(list(backend.db.jobs.find())) == 3
+    again = [{"_id": "job-2", "data": {}}, {"_id": "job-3", "data": {}}]
+    assert not index.save_new_group(again)
+    assert backend.db.jobs.find_one({"_id": "job-3"}) is None
+
+
+async def test_group_creation_keeps_jobs_that_already_exist():
+    backend = FakeMongoBackend()
+    registry = TransferRegistry(mongo=backend.db.jobs, mongo_backend=backend)
+    existing = await registry.create(
+        "queued", transfer_id="job-1", context={"kind": "upload", "name": "kept"}
+    )
+    jobs = [(f"job-{index}", 1, {"kind": "upload"}) for index in range(3)]
+    await registry.create_group("queued", jobs)
+    assert registry.get("job-1") is existing
+    assert existing.context["name"] == "kept"
+    saved = {row["_id"]: row["data"] for row in backend.db.jobs.find()}
+    assert set(saved) == {"job-0", "job-1", "job-2"}
+    assert saved["job-2"]["lifecycle"]["kind"] == "upload"
+    # A later save replaces the stored row instead of inserting it again.
+    await registry.update("job-2", status=TransferStatus.COMPLETED)
+    assert backend.db.jobs.find_one({"_id": "job-2"})["data"]["status"] == "completed"
+
+
+async def test_failed_group_creation_leaves_no_unsaved_jobs(monkeypatch):
+    registry = TransferRegistry(mongo=FakeMongoBackend().db.jobs)
+    save = AsyncMock(side_effect=ConnectionFailure("offline"))
+    monkeypatch.setattr(registry._history_store, "save_new_group", save)
+    with pytest.raises(DatabaseUnavailable):
+        await registry.create_group("queued", [("job-0", 1, {"kind": "upload"})])
+    assert registry.staging_records() == []
+
+
+async def test_group_creation_makes_what_fits_and_archives_finished_jobs():
+    registry = TransferRegistry(max_entries=3)
+    done = await registry.create("queued", transfer_id="done")
+    await registry.update(done.id, status=TransferStatus.COMPLETED)
+    await registry.create("queued", transfer_id="busy", context={"kind": "upload"})
+    jobs = [(f"job-{index}", 1, {"kind": "upload"}) for index in range(4)]
+    await registry.create_group("queued", jobs)
+    assert {row.id for row in registry.list()} == {"busy", "job-0", "job-1"}
+    with pytest.raises(RuntimeError, match="too many active transfers"):
+        await registry.create_group("queued", jobs[2:])
+
+
+@pytest.mark.parametrize(
+    "context",
+    [
+        {"kind": "upload", "source_kind": "remote", "local_path": "/a", "size": 5},
+        {"kind": "upload", "torrent_parent_id": "parent", "torrent_file_index": 0},
+        {"kind": "upload", "archive_parent_id": "parent", "archive_file_index": 0},
+        {"kind": "upload", "source_kind": "archive", "archive_ready": True},
+    ],
+)
+async def test_staged_imports_retry_a_temporary_upload_error(monkeypatch, context):
+    monkeypatch.setattr(tasks_module, "UPLOAD_RETRY_DELAYS", (0.0, 0.0, 0.0))
+    registry = TransferRegistry()
+    record = await registry.create("queued", total=5, context=context)
+    attempts = 0
+
+    async def work(item):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise ConnectionError("transient transport drop")
+        await registry.update(item.id, status=TransferStatus.COMPLETED)
+
+    await registry.spawn(record.id, work)
+    assert attempts == 2
+    assert record.status is TransferStatus.COMPLETED

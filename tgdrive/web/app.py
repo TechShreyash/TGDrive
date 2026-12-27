@@ -39,9 +39,16 @@ from tgdrive.core.security import (
     SESSION_COOKIE,
     LoginLimiter,
     SessionManager,
+    client_group,
     credential_session_key,
     demo_admin_session_key,
     verify_password,
+)
+from tgdrive.core.workers import (
+    close_worker_pools,
+    hash_thread,
+    install_default_pool,
+    write_thread,
 )
 from tgdrive.media.port import MediaQueueFull
 from tgdrive.media.posters import load_poster, load_storyboard
@@ -60,9 +67,14 @@ from tgdrive.telegram.client_pool import (
 from tgdrive.telegram.connection_errors import TelegramConnectionError
 from tgdrive.transfers.manager import BackupPending, TransferManager
 from tgdrive.transfers.remote import RemoteError, RemoteTooLarge, UnsafeRemoteURL
-from tgdrive.transfers.tasks import TransferNotFound
+from tgdrive.transfers.tasks import TransferCapacityError, TransferNotFound
 from tgdrive.web.admission import enforce_route_admission
 from tgdrive.web.api_v1 import register_routes_with_context
+from tgdrive.web.compression import (
+    ASSET_CACHE,
+    CompressedStaticFiles,
+    JsonCompressionMiddleware,
+)
 from tgdrive.web.context import AppWebContext
 from tgdrive.web.demo_access import session_access
 from tgdrive.web.file_delivery import (
@@ -90,11 +102,15 @@ from tgdrive.web.request_ids import (
     TransferStarts,
 )
 from tgdrive.web.schemas import LoginRequest
+from tgdrive.web.service_gate import ServiceGate, ServiceGateMiddleware
 from tgdrive.web.transfer_api import register_transfer_routes
 
 __all__ = ["RECENT_WRITE_SECONDS", "create_app", "require_admin"]
 
 logger = logging.getLogger(__name__)
+# How long, and how many at once, sign-ins wait for the one password check.
+LOGIN_WAIT_SECONDS = 2.0
+LOGIN_QUEUE = 8
 PROJECT_DIR = Path(__file__).resolve().parents[2]
 WEBSITE_DIR = PROJECT_DIR / "website"
 STATIC_DIR = (
@@ -262,10 +278,11 @@ def create_app(
     # Argon2 is deliberately expensive. Bound its memory/CPU use and keep it off
     # the HTTP event loop so a login does not stall streams and health checks.
     login_lock = asyncio.Lock()
+    login_queue = asyncio.Semaphore(LOGIN_QUEUE)
     opened_tracker = OpenedTracker()
 
     @asynccontextmanager
-    async def lifespan(_app: FastAPI):
+    async def services(_app: FastAPI):
         from tgdrive.observability.traffic import checkpoint_history, sample_performance
 
         @journalled
@@ -308,6 +325,7 @@ def create_app(
             await app_runtime.start()
             sampler = None
             try:
+                await owned_worker(sessions.reload)
                 await _app.state.thumbnail_rebuild.restore()
                 demo_store = app_runtime.store if settings.demo_mode else None
                 if demo_store is not None:
@@ -321,11 +339,26 @@ def create_app(
                     ),
                     name="tgdrive-performance-sampler",
                 )
+                _app.state.event_loop.start()
                 yield
             finally:
+                _app.state.event_loop.stop()
                 await close(sampler)
         finally:
             sessions.close()
+            await owned_worker(close_worker_pools)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        install_default_pool()
+        stop_process = _app.state.stop_process
+        if stop_process is None:
+            async with services(_app):
+                yield
+            return
+        app_runtime.stop_process = stop_process
+        async with gate.background_start(services(_app), on_failure=stop_process):
+            yield
 
     app = FastAPI(
         title="TGDrive",
@@ -336,6 +369,10 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.settings = settings
+    gate = app.state.gate = ServiceGate()
+    # The container launcher replaces this with a function that stops the server.
+    # It also makes the web port open before the drive is ready.
+    app.state.stop_process = None
     app.state.runtime = app_runtime
     app.state.sessions = sessions
     app.state.login_limiter = limiter
@@ -487,6 +524,16 @@ def create_app(
     ) -> JSONResponse:
         return _json_error(str(exc), 503)
 
+    @app.exception_handler(TransferCapacityError)
+    async def transfer_limit_reached(
+        _request: Request, exc: TransferCapacityError
+    ) -> JSONResponse:
+        return JSONResponse(
+            {"status": str(exc), "detail": str(exc), "code": exc.code},
+            status_code=429,
+            headers={"Retry-After": str(exc.retry_after)},
+        )
+
     @app.exception_handler(RequestValidationError)
     async def request_validation_handler(
         _request: Request, exc: RequestValidationError
@@ -534,17 +581,20 @@ def create_app(
     async def health_live() -> dict[str, str]:
         return {"status": "ok"}
 
-    @app.get("/health/ready")
     @app.get("/healthz")
+    async def health_served(request: Request) -> dict[str, str]:
+        # Docker and the proxy drop a server that fails this check, so it must
+        # not depend on MongoDB or Telegram: during an outage the owner still
+        # needs the pages that explain it. /health/ready reports the outage.
+        admission = drive_admission(_runtime(request), check_replica=False)
+        return {"status": "recovery" if admission.pauses_admission else "ok"}
+
+    @app.get("/health/ready")
     async def health_ready(request: Request) -> JSONResponse:
         current_runtime = _runtime(request)
         state = await asyncio.to_thread(admission_status, current_runtime)
         if state == "recovery":
-            # Keep the owner recovery UI reachable through container health checks.
-            return JSONResponse(
-                status_code=200 if request.scope["route"].path == "/healthz" else 503,
-                content={"status": state},
-            )
+            return JSONResponse({"status": state}, status_code=503)
         ready = state == "ok" and bool(getattr(current_runtime, "ready", False))
         pool_health = getattr(getattr(current_runtime, "pool", None), "health", None)
         if ready and callable(pool_health):
@@ -577,25 +627,37 @@ def create_app(
             ).recovery_only,
         }
 
+    def login_blocked(client_key: str) -> JSONResponse | None:
+        decision = limiter.check(client_key)
+        if decision.allowed:
+            return None
+        logger.warning(
+            "Owner login blocked after repeated failures; retry in %s s",
+            decision.retry_after,
+        )
+        return JSONResponse(
+            status_code=429,
+            headers={"Retry-After": str(decision.retry_after)},
+            content={
+                "status": "Too many login attempts",
+                "detail": "Too many login attempts",
+            },
+        )
+
     @app.post("/api/checkPassword")
     async def check_password(payload: LoginRequest, request: Request) -> JSONResponse:
-        client_key = request.client.host if request.client else "unknown"
-        decision = limiter.check(client_key)
-        if not decision.allowed:
-            logger.warning(
-                "Owner login blocked after repeated failures; retry in %s s",
-                decision.retry_after,
-            )
-            return JSONResponse(
-                status_code=429,
-                headers={"Retry-After": str(decision.retry_after)},
-                content={
-                    "status": "Too many login attempts",
-                    "detail": "Too many login attempts",
-                },
-            )
-        expected = password_hash
-        if login_lock.locked():
+        client_key = client_group(request.client.host if request.client else "unknown")
+        blocked = login_blocked(client_key)
+        if blocked is not None:
+            return blocked
+        try:
+            # People signing in at the same moment wait for each other; a flood of
+            # attempts is refused so it cannot build a long queue.
+            if login_queue.locked():
+                raise TimeoutError
+            async with login_queue, asyncio.timeout(LOGIN_WAIT_SECONDS):
+                await login_lock.acquire()
+        except TimeoutError:
             return JSONResponse(
                 status_code=429,
                 headers={"Retry-After": "1"},
@@ -605,16 +667,23 @@ def create_app(
                     "code": "LOGIN_BUSY",
                 },
             )
-        async with login_lock:
-            valid = await asyncio.to_thread(verify_password, payload.password, expected)
+        try:
+            # Earlier attempts from this visitor may have failed during the wait.
+            blocked = login_blocked(client_key)
+            if blocked is not None:
+                return blocked
+            valid = await hash_thread(verify_password, payload.password, password_hash)
             demo_admin = False
             if not valid and demo_password_hash is not None:
-                demo_admin = await asyncio.to_thread(
+                demo_admin = await hash_thread(
                     verify_password, payload.password, demo_password_hash
                 )
                 valid = demo_admin
+            if not valid:
+                limiter.failure(client_key)
+        finally:
+            login_lock.release()
         if not valid:
-            limiter.failure(client_key)
             # No address: proxies make it meaningless and it is personal data.
             logger.warning("Owner login failed: wrong password")
             return _json_error("Invalid password", 401)
@@ -623,7 +692,7 @@ def create_app(
         response = JSONResponse({"status": "ok"})
         response.set_cookie(
             SESSION_COOKIE,
-            await asyncio.to_thread(
+            await write_thread(
                 sessions.create,
                 demo_admin=demo_admin,
                 recovery_shell=drive_admission(
@@ -642,7 +711,7 @@ def create_app(
     async def logout(request: Request) -> JSONResponse:
         # Invalid cookies must not turn this public route into database work.
         if _is_admin(request):
-            await asyncio.to_thread(sessions.revoke, request.cookies[SESSION_COOKIE])
+            await write_thread(sessions.revoke, request.cookies[SESSION_COOKIE])
         response = JSONResponse({"status": "ok"})
         response.delete_cookie(
             SESSION_COOKIE,
@@ -703,12 +772,15 @@ def create_app(
     if (WEBSITE_DIR / "dist" / "assets").exists():
         app.mount(
             "/assets",
-            StaticFiles(directory=WEBSITE_DIR / "dist" / "assets"),
+            # Vite puts a content hash in every name, so a file never changes.
+            CompressedStaticFiles(
+                directory=WEBSITE_DIR / "dist" / "assets", cache_control=ASSET_CACHE
+            ),
             name="assets",
         )
     app.mount(
         "/static",
-        StaticFiles(directory=STATIC_DIR, check_dir=True),
+        CompressedStaticFiles(directory=STATIC_DIR, check_dir=True),
         name="static",
     )
     notices = WEBSITE_DIR / "dist" / "third-party"
@@ -724,7 +796,7 @@ def create_app(
         UploadGuardMiddleware,
         sessions=sessions,
         upload_limit=settings.upload_limit,
-        max_concurrent=settings.max_concurrent_transfers,
+        max_concurrent=lambda: settings.max_concurrent_transfers,
         bandwidth=getattr(app_runtime, "bandwidth", None),
     )
     from tgdrive.web.file_bandwidth import FileBandwidthMiddleware
@@ -732,9 +804,16 @@ def create_app(
     app.add_middleware(
         FileBandwidthMiddleware, bandwidth=getattr(app_runtime, "bandwidth", None)
     )
+    from tgdrive.observability.server_timings import (
+        EventLoopMonitor,
+        RequestTimingMiddleware,
+        RouteTimings,
+    )
     from tgdrive.observability.traffic import TrafficCounters, TrafficMiddleware
 
     app.state.traffic = TrafficCounters()
+    app.state.route_timings = RouteTimings()
+    app.state.event_loop = EventLoopMonitor()
     app.state.file_requests = FileRequests()
     from tgdrive.observability.telemetry_history import TelemetryHistory
 
@@ -747,5 +826,8 @@ def create_app(
     )
     app.add_middleware(SameOriginMiddleware)
     app.add_middleware(ApiBodyGuardMiddleware, sessions=sessions)
+    app.add_middleware(JsonCompressionMiddleware)
+    app.add_middleware(RequestTimingMiddleware, routes=app.state.route_timings)
+    app.add_middleware(ServiceGateMiddleware, gate=gate)
     app.add_middleware(SecurityHeadersMiddleware, secure=settings.cookie_secure)
     return app

@@ -755,21 +755,20 @@ def test_database_status_retains_independent_confirmation_without_history_lookup
     assert result["last_success_at"] == confirmed_at
 
 
-def test_owner_renewal_waits_for_open_catalog_transactions():
-    from tgdrive.storage.mongo import MongoBackend
-
+def test_owner_renewal_does_not_wait_for_open_catalog_transactions():
     backend = MongoBackend("mongodb://synthetic.invalid", "tgdrive")
     backend._stop = Mock(wait=Mock(side_effect=[False, True]))
     held = []
 
     def renew():
-        # A renewal inside a transaction would WriteConflict that transaction.
+        # A transaction holds the ownership document from its first statement, so a
+        # renewal waits for it in MongoDB and must not queue behind the lock too.
         held.append(cast(OwnedLock, backend._write_lock)._is_owned())
         return UpdateResult({"n": 1, "nModified": 0, "ok": 1.0}, True)
 
     backend._renew = renew
     backend._renew_loop()
-    assert held == [True] and not backend._lost
+    assert held == [False] and not backend.ownership_lost
     backend.client.close()
 
 
@@ -1375,32 +1374,35 @@ async def test_newer_verified_backup_leaves_older_historic_archives_unchanged(
         reopened.close()
 
 
-def test_mutations_read_current_pending_deletions():
+def test_mutations_see_every_pending_deletion_and_read_the_list_once():
     from tests.support.mongo_fixtures import new_store
+    from tgdrive.core.errors import ValidationError
 
     store = new_store()
     reads = []
     original = store.db.deletions.find
 
-    def find(*args, **kwargs):
-        if args[1:] == ({"root_id": 1},):  # The pending-roots list query.
-            reads.append(args)
-        return original(*args, **kwargs)
+    def find(query, *args, **kwargs):
+        if query == {"state": {"$in": ["pending", "failed"]}}:
+            reads.append(query)
+        return original(query, *args, **kwargs)
 
     store.db.deletions.find = find
     folder = store.create_folder("/", "A")
     store.create_folder("/", "B")
     store.create_folder("/", "C")
-    assert len(reads) >= 3
+    assert len(reads) == 1
     store.set_trashed("/" + folder["id"], True)
-    store.begin_deletion("/" + folder["id"])
-    # An unrelated read must not seed shared mutation state.
+    intent = store.begin_deletion("/" + folder["id"])
+    # Only a commit changes the list, so the next reader asks for it again.
     assert store._graph.active_deletion_roots() == [folder["id"]]
-    from tgdrive.core.errors import ValidationError
-
+    assert len(reads) == 2
     with pytest.raises(ValidationError, match="pending permanent deletion"):
         store.set_trashed("/" + folder["id"], False)
     assert store._graph.active_deletion_roots() == [folder["id"]]
+    assert len(reads) == 2
+    store.finish_deletion(intent["id"])
+    assert store._graph.active_deletion_roots() == []
     store.close()
 
 

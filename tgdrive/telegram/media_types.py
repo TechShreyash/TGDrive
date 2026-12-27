@@ -253,7 +253,9 @@ class TelegramMessage:
         self.photo: SimpleNamespace | None = None
         self.document: SimpleNamespace | None = None
         self.media = SimpleNamespace(value="photo" if message.photo else "document")
-        if message.file:
+        # Telethon also reports the preview picture of a link as the file.
+        link = isinstance(getattr(message, "media", None), types.MessageMediaWebPage)
+        if message.file and not link:
             media = SimpleNamespace(
                 file_size=message.file.size, file_name=message.file.name
             )

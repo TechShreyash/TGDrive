@@ -1,36 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
 import {
     displayText,
+    imagePlaceholder,
     loadPreview,
     nativePreviewKind,
     previewRetryDelay,
 } from "./Preview";
-import { fileUrl } from "../../shared/types";
+import { fileUrl, type DriveItem } from "../../shared/types";
 import { api } from "../../shared/api";
-const viewerLoaders = vi.hoisted(
-    () => [] as Parameters<(typeof import("react"))["lazy"]>[0][],
-);
-vi.mock("react", async (importOriginal) => {
-    const react = await importOriginal<typeof import("react")>();
-    return {
-        ...react,
-        lazy(load: Parameters<typeof react.lazy>[0]) {
-            viewerLoaders.push(load);
-            return react.lazy(load);
-        },
-    };
-});
-vi.mock("./pdf/PdfPreview", () => {
-    throw new Error("The PDF viewer chunk is unavailable.");
-});
-vi.mock("./archives/ArchivePreview", () => {
-    throw new Error("The archive viewer chunk is unavailable.");
-});
-vi.mock("./MarkdownPreview", () => {
-    throw new Error("The Markdown viewer chunk is unavailable.");
-});
 afterEach(() => vi.unstubAllGlobals());
 describe("bounded safe previews", () => {
     it("retries a full Telegram queue twice without shortening its retry delay", () => {
@@ -160,17 +137,6 @@ describe("bounded safe previews", () => {
         expect(await pending).toBeInstanceOf(Error);
         expect(expired).not.toHaveBeenCalled();
     });
-
-    it("keeps recovery controls available when a document viewer chunk rejects", async () => {
-        expect(viewerLoaders).toHaveLength(3);
-        for (const load of viewerLoaders) {
-            const viewer = await load();
-            const html = renderToStaticMarkup(createElement(viewer.default));
-            expect(html).toContain("Viewer could not load");
-            expect(html).toContain("Reload Viewer");
-            expect(html).toContain("download the original");
-        }
-    });
     it("formats valid JSON while preserving incomplete JSON and markup as text", () => {
         expect(displayText('{"ok":true}', "json")).toBe('{\n  "ok": true\n}');
         expect(displayText('{"incomplete":', "json")).toBe('{"incomplete":');
@@ -179,6 +145,21 @@ describe("bounded safe previews", () => {
         );
         expect(nativePreviewKind("drawing.svg")).toBe("image");
         expect(nativePreviewKind("clip.MP4")).toBe("video");
+    });
+    it("shows the stored thumbnail while a large picture loads", () => {
+        const item = {
+            id: "photo",
+            name: 'My "photo".jpg',
+            path: "/folder",
+            type: "file",
+            size: 12 * 1024 ** 2,
+        } as DriveItem;
+        expect(imagePlaceholder(item, "scoped token")).toBe(
+            'url("/api/v1/thumbnail?path=%2Ffolder%2Fphoto&auth=scoped+token")',
+        );
+        expect(
+            imagePlaceholder({ ...item, size: 200 * 1024 }, ""),
+        ).toBeUndefined();
     });
     it("keeps original download policy separate from preview/playback", () => {
         const url = new URL(

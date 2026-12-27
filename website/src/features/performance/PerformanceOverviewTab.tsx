@@ -48,6 +48,7 @@ export default function PerformanceOverviewTab({
     snapshot,
     current,
     snapshotCurrent,
+    active,
     resourcesCurrent,
     diagnosisCurrent,
     drive,
@@ -57,6 +58,8 @@ export default function PerformanceOverviewTab({
     snapshot?: PerformanceSnapshot;
     current: boolean;
     snapshotCurrent: boolean;
+    /** Whether this tab is selected. Its charts are not refreshed otherwise. */
+    active: boolean;
     resourcesCurrent: boolean;
     diagnosisCurrent: boolean;
     drive?: PerformanceSnapshot["drive"];
@@ -108,7 +111,7 @@ export default function PerformanceOverviewTab({
     usePolledResource(
         loadHistory,
         range === "custom" ? null : HISTORY_POLL_MS,
-        range !== "custom" || customBounds !== null,
+        active && (range !== "custom" || customBounds !== null),
         undefined,
         { backoffMs: 5000 },
     );

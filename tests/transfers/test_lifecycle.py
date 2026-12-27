@@ -386,3 +386,10 @@ def test_structural_stage_covers_bot_cleanup_password_and_retryability() -> None
     assert torrent_select["stage_state"] == "waiting"
     assert torrent_select["wait_reason"] == "file_selection"
     assert torrent_select["is_retryable"] is False
+
+
+def test_unset_workspace_flags_are_not_stored() -> None:
+    lifecycle = lifecycle_from_dict({"kind": "torrent", "source_kind": "torrent"})
+    assert not [
+        key for key, value in lifecycle_to_dict(lifecycle).items() if value is False
+    ]

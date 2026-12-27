@@ -1,0 +1,124 @@
+name: Weekly security audit
+
+# Advisories appear between pushes. This checks what people run: dev, the latest
+# release and the published images. GitHub runs schedules from the default branch.
+on:
+    schedule:
+        - cron: "30 3 * * 1"
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+concurrency:
+    group: weekly-audit
+    cancel-in-progress: false
+
+env:
+    UV_VERSION: "0.13.4"
+
+jobs:
+    release:
+        name: Find the latest release
+        runs-on: ubuntu-24.04
+        timeout-minutes: 5
+        outputs:
+            tag: ${{ steps.latest.outputs.tag }}
+        steps:
+            - id: latest
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: echo "tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" >> "$GITHUB_OUTPUT"
+
+    dependencies:
+        name: Locked packages on ${{ matrix.ref }}
+        needs: release
+        strategy:
+            fail-fast: false
+            matrix:
+                ref:
+                    - dev
+                    - ${{ needs.release.outputs.tag }}
+        runs-on: ubuntu-24.04
+        timeout-minutes: 15
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  ref: ${{ matrix.ref }}
+                  persist-credentials: false
+            - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+              with:
+                  python-version-file: .python-version
+            - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+              with:
+                  version: ${{ env.UV_VERSION }}
+            - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+              with:
+                  node-version: "24.23.0"
+            - name: Audit the Python packages in the image
+              run: |
+                  uv export --frozen --no-dev --no-emit-project --quiet -o "$RUNNER_TEMP/requirements.txt"
+                  uv run --frozen --all-groups pip-audit --strict --disable-pip --require-hashes \
+                    --requirement "$RUNNER_TEMP/requirements.txt"
+            - name: Audit the frontend packages
+              if: ${{ !cancelled() }}
+              run: npm audit --prefix website --package-lock-only --audit-level=high
+
+    image:
+        name: Debian packages in ${{ matrix.image }}
+        strategy:
+            fail-fast: false
+            matrix:
+                image: ["tgdrive:latest", "tgdrive-deployment:dev"]
+        runs-on: ubuntu-24.04
+        timeout-minutes: 15
+        permissions:
+            packages: read
+        steps:
+            - name: Look for missing Debian security updates
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  NAME: ${{ matrix.image }}
+              run: |
+                  printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+                  image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$NAME"
+                  if ! docker pull --quiet "$image" 2>pull.err; then
+                    cat pull.err >&2
+                    if grep -Eiq 'not found|manifest unknown|name unknown|denied' pull.err; then
+                      echo "::warning::$image is not published or not readable, so it was not checked."
+                      exit 0
+                    fi
+                    exit 1
+                  fi
+                  docker run --rm --user 0 --entrypoint sh "$image" -ec '
+                    apt-get update -qq
+                    apt-get --simulate upgrade' > upgrade.txt
+                  if grep '^Inst .*Debian-Security' upgrade.txt; then
+                    echo "::error::$image lacks the Debian security updates listed above. Build a new image."
+                    exit 1
+                  fi
+
+    report:
+        name: Report a failed audit
+        needs: [release, dependencies, image]
+        if: failure()
+        runs-on: ubuntu-24.04
+        timeout-minutes: 5
+        permissions:
+            issues: write
+        steps:
+            - name: Open one issue, or add to the open one
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  GH_REPO: ${{ github.repository }}
+                  TITLE: The weekly security audit failed
+                  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+              run: |
+                  body="A known vulnerability or a missing security update was found: $RUN_URL"
+                  number=$(gh issue list --state open --limit 200 --json number,title \
+                    --jq 'map(select(.title == env.TITLE))[0].number // empty')
+                  if [ -n "$number" ]; then
+                    gh issue comment "$number" --body "$body"
+                  else
+                    gh issue create --title "$TITLE" --body "$body"
+                  fi

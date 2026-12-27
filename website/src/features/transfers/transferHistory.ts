@@ -7,6 +7,7 @@ import {
     folderUploadFields,
     isArchiveTransfer,
     olderJobState,
+    settlesRestart,
     transferRecordId,
     uploadRestartFailed,
 } from "./transferTasks";
@@ -58,7 +59,7 @@ export function mergeHistory(
             const historical = records.get(key);
             if (
                 historical &&
-                (uploadRestartFailed(historical) ||
+                ((uploadRestartFailed(historical) && !settlesRestart(item)) ||
                     olderJobState(item.jobUpdatedAt, historical.jobUpdatedAt))
             ) {
                 records.set(key, {

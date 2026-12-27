@@ -8,36 +8,22 @@ import json
 import logging
 import math
 import time
-from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine
+from collections.abc import Callable, Coroutine
 from contextlib import suppress
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from tgdrive.core import encryption
 from tgdrive.core.concurrency import journalled, owned_worker
-from tgdrive.media.media_cache import DiskMediaCache, write_checked_atomic
+from tgdrive.media.media_cache import (
+    DiskMediaCache,
+    disk_call,
+    write_checked_atomic,
+)
 from tgdrive.media.port import MEDIA_BLOCK_BYTES
 from tgdrive.storage import pacing
 
 BLOCK = MEDIA_BLOCK_BYTES
 logger = logging.getLogger(__name__)
-
-
-class CachedSourceUnavailable(Exception):
-    """A cache-only derivative must stop rather than fetch missing payloads."""
-
-
-@dataclass(frozen=True)
-class CachedSourceVersion:
-    file_id: str
-    revision: int
-    generation: int
-
-    @property
-    def data_revision(self) -> tuple[str, int] | None:
-        # Registering metadata/HEAD alone must not invalidate a cached miss.
-        return (self.file_id, self.revision) if self.revision else None
 
 
 class MediaBlockIndex:
@@ -63,9 +49,6 @@ class MediaBlockIndex:
         self.metadata_task: asyncio.Task[None] | None = None
         self.metadata_seen: set[str] = set()
         self.load()
-        self.data_revision = max(
-            (row.get("_data_revision", 0) for row in self.files.values()), default=0
-        )
 
     def load(self) -> None:
         if self.directory is None or self.disk is None:
@@ -102,10 +85,6 @@ class MediaBlockIndex:
                     and math.isfinite(downloaded)
                     and downloaded >= 0
                     else 0
-                )
-                revision = row.get("_data_revision", 0)
-                row["_data_revision"] = (
-                    revision if type(revision) is int and revision >= 0 else 0
                 )
                 if not isinstance(row.get("purpose"), str) or row["purpose"] not in {
                     "original",
@@ -211,7 +190,6 @@ class MediaBlockIndex:
             "parts": parts or [],
             "last_access": time.time(),
             "last_download": row.get("last_download", 0),
-            "_data_revision": row.get("_data_revision", 0),
             "_representations": row.get("_representations", {}),
         }
         self.bind_file(self.files[identity])
@@ -266,8 +244,6 @@ class MediaBlockIndex:
         owner = self.files.get(block["file_id"]) if block else None
         if owner is not None:
             owner["last_download"] = time.time()
-            self.data_revision += 1
-            owner["_data_revision"] = self.data_revision
             self.dirty = True
 
     def backfill_metadata(
@@ -322,8 +298,7 @@ class MediaBlockIndex:
         after_id = None
         try:
             while not is_closed() and generation == current_generation():
-                # One find and up to 64 single-document cursor batches.
-                await pacing.background.wait(65)
+                await pacing.background.wait()
                 last_id, matches = await owned_worker(
                     store.cache_metadata_page, after_id, wanted
                 )
@@ -366,124 +341,6 @@ class MediaBlockIndex:
             with suppress(asyncio.CancelledError):
                 await task
 
-    def cached_source_version(
-        self,
-        *,
-        channel_id: Any,
-        message_id: Any,
-        size: Any,
-        parts: Any = None,
-        generation: int,
-    ) -> CachedSourceVersion | None:
-        identity = self.file_identity(channel_id, message_id, size, parts)
-        row = self.files.get(identity)
-        if row is None:
-            return None
-        return CachedSourceVersion(identity, row.get("_data_revision", 0), generation)
-
-    async def cached_file_blocks(
-        self,
-        *,
-        channel_id: Any,
-        message_id: Any,
-        size: Any,
-        parts: Any = None,
-        version: CachedSourceVersion | None,
-        max_bytes: int,
-        authorize: Callable[[], Awaitable[None]] | None = None,
-        is_closed: Callable[[], bool],
-        current_generation: Callable[[], int],
-        disk_ready: Callable[[list[Any]], Awaitable[set[Any]]],
-        has_memory_or_pending: Callable[[Any], bool],
-        read_block: Callable[[Any, int], Awaitable[bytes | None]],
-    ) -> AsyncGenerator[bytes]:
-        """Yield a complete original from retained blocks; never start/join origin I/O.
-
-        Readiness is checked before the first yield, then actual disk reads verify
-        every digest. Eviction, clearing or source replacement aborts the copy.
-        """
-        from tgdrive.storage.file_parts import validate_parts
-
-        async def current() -> None:
-            if authorize is not None:
-                await authorize()
-            if (
-                is_closed()
-                or version is None
-                or self.cached_source_version(
-                    channel_id=channel_id,
-                    message_id=message_id,
-                    size=size,
-                    parts=parts,
-                    generation=current_generation(),
-                )
-                != version
-            ):
-                raise CachedSourceUnavailable
-
-        await current()
-        if not 0 < size <= max_bytes:
-            raise CachedSourceUnavailable
-        assert version is not None
-        documents = (
-            validate_parts(parts, size=size, message_id=message_id)
-            if parts
-            else [{"message_id": message_id, "offset": 0, "size": size}]
-        )
-        row = self.files[version.file_id]
-        plan: list[tuple[dict[str, Any], list[tuple[tuple[Any, ...], int]]]] = []
-        for part in documents:
-            representation = row.get("_representations", {}).get(
-                str(part["message_id"])
-            )
-            if (
-                not isinstance(representation, (list, tuple))
-                or len(representation) not in (3, 4)
-                or not all(
-                    isinstance(value, (str, int, type(None)))
-                    for value in representation
-                )
-                or representation[-1] != part["size"]
-            ):
-                raise CachedSourceUnavailable
-            blocks: list[tuple[tuple[Any, ...], int]] = []
-            for index in range(math.ceil(part["size"] / BLOCK)):
-                expected = min(BLOCK, part["size"] - index * BLOCK)
-                key = (channel_id, part["message_id"], *representation, index)
-                start = part["offset"] + index * BLOCK
-                if self.blocks.get(key) != {
-                    "file_id": version.file_id,
-                    "start": start,
-                    "end": start + expected,
-                }:
-                    raise CachedSourceUnavailable
-                blocks.append((key, expected))
-            plan.append((part, blocks))
-        keys = [key for _, blocks in plan for key, _ in blocks]
-        disk_keys = await disk_ready(keys)
-        await current()
-        # Expire RAM hits here as well; an old inventory entry is not proof that
-        # the complete original is still retained.
-        if any(not has_memory_or_pending(key) and key not in disk_keys for key in keys):
-            raise CachedSourceUnavailable
-        for part, blocks in plan:
-            checksum = hashlib.sha256()
-            position = 0
-            for key, expected in blocks:
-                await current()
-                payload = await read_block(key, expected)
-                await current()
-                if payload is None or len(payload) != expected:
-                    raise CachedSourceUnavailable
-                # The cache holds Telegram's bytes; derivatives need plaintext.
-                payload = encryption.crypt(part.get("nonce"), position, payload)
-                position += expected
-                checksum.update(payload)
-                yield payload
-                await current()
-            if part.get("sha256") and checksum.hexdigest() != part["sha256"]:
-                raise CachedSourceUnavailable
-
     async def persist(
         self,
         *,
@@ -507,9 +364,7 @@ class MediaBlockIndex:
             self.dirty = False
             written = False
             try:
-                disk_keys = set(
-                    await asyncio.to_thread(self.disk.ready, list(self.blocks))
-                )
+                disk_keys = set(await disk_call(self.disk.ready, list(self.blocks)))
                 blocks = [
                     {"key": key, **row}
                     for key, row in self.blocks.items()
@@ -520,7 +375,7 @@ class MediaBlockIndex:
                     "files": [row for key, row in self.files.items() if key in owners],
                     "blocks": blocks,
                 }
-                await asyncio.to_thread(
+                await disk_call(
                     write_index or self.write_index,
                     value,
                     outstanding_bytes=outstanding_bytes,

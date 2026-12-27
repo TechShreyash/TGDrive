@@ -9,6 +9,10 @@ from tgdrive.core.errors import ValidationError
 app_client = fixtures.app_client
 
 
+def starred(store, query=""):
+    return store.list_marked_page("starred", query)["contents"]
+
+
 def check_starred(store):
     folder = store.create_folder("/", "Projects")
     parent = "/" + folder["id"]
@@ -16,27 +20,27 @@ def check_starred(store):
     target = parent + "/" + file["id"]
     store.set_starred(parent, True)
     store.set_starred(target, True)
-    assert set(store.list_starred()) == {folder["id"], file["id"]}
-    assert store.list_starred("REPORT")[file["id"]]["parent_names"] == ["Projects"]
+    assert set(starred(store)) == {folder["id"], file["id"]}
+    assert starred(store, "REPORT")[file["id"]]["parent_names"] == ["Projects"]
     revision = store.revision
     store.set_starred(target, True)
     assert store.revision == revision
     store.rename(target, "Revised.pdf")
     destination = store.create_folder("/", "Destination")
     store.move(target, "/" + destination["id"])
-    row = store.list_starred()[file["id"]]
+    row = starred(store)[file["id"]]
     assert row["name"] == "Revised.pdf" and row["parent_names"] == ["Destination"]
     clone = store_from_payload(store.export())
     try:
-        assert set(clone.list_starred()) == {folder["id"], file["id"]}
+        assert set(starred(clone)) == {folder["id"], file["id"]}
     finally:
         clone.close()
     store.set_trashed("/" + destination["id"], True)
-    assert file["id"] not in store.list_starred()
+    assert file["id"] not in starred(store)
     store.set_trashed("/" + destination["id"], False)
-    assert file["id"] in store.list_starred()
+    assert file["id"] in starred(store)
     store.set_starred(store.resolve_id(file["id"]), False)
-    assert set(store.list_starred()) == {folder["id"]}
+    assert set(starred(store)) == {folder["id"]}
     with pytest.raises(ValidationError):
         store.set_starred(parent, 1)
 

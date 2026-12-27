@@ -355,3 +355,80 @@ async def test_workspace_child_runner_clamps_concurrency_and_ignores_bool(
     manager.pool.capacity = 8
     manager.settings.max_concurrent_transfers = 3
     assert await runner._target_concurrency() == 3
+
+
+async def _run_files(tmp_path: Path, failing: set[int], count: int):
+    """Run ``count`` child uploads where the chosen ones fail on every try."""
+    manager = _make_stub_manager(tmp_path, capacity=1)
+    parent = await manager.registry.create(
+        "uploading", total=count, context={"kind": "extract", "source_kind": "extract"}
+    )
+    started: list[int] = []
+
+    async def resume(record: TransferRecord) -> None:
+        index = record.context["archive_file_index"]
+
+        async def work(rec: TransferRecord) -> None:
+            started.append(index)
+            failed = index in failing
+            await manager.registry.update(
+                rec.id,
+                status=TransferStatus.ERROR if failed else TransferStatus.COMPLETED,
+                error=f"file {index} was refused" if failed else None,
+            )
+
+        manager.registry.spawn(record.id, work)
+
+    manager._resume = resume  # type: ignore[method-assign]
+    completed: list[int] = []
+
+    def runner() -> WorkspaceChildRunner:
+        def spec(index: int) -> WorkspaceChildSpec:
+            async def resolve_child() -> TransferRecord:
+                return await manager.registry.create(
+                    "queued",
+                    total=1,
+                    transfer_id=f"{parent.id}_{index}",
+                    context={
+                        "kind": "upload",
+                        "archive_parent_id": parent.id,
+                        "archive_file_index": index,
+                        "size": 1,
+                    },
+                )
+
+            return WorkspaceChildSpec(index=index, size=1, resolve_child=resolve_child)
+
+        return WorkspaceChildRunner(
+            manager,
+            parent,
+            [spec(index) for index in range(count)],
+            completed=completed,
+            initial_completed_bytes=len(completed),
+            resume_child=resume,
+        )
+
+    return runner, started, completed
+
+
+async def test_a_failed_file_does_not_hold_back_the_files_after_it(tmp_path: Path):
+    runner, started, completed = await _run_files(tmp_path, {1}, 4)
+    with pytest.raises(TransferError, match=r"3 of 4 files were saved.*file 1 was"):
+        await runner().run()
+    assert started == [0, 1, 2, 3]
+    assert completed == [0, 2, 3]
+
+
+async def test_a_row_of_failures_stops_new_files_and_retry_puts_them_last(
+    tmp_path: Path,
+):
+    failing = set(range(5))
+    runner, started, completed = await _run_files(tmp_path, failing, 8)
+    with pytest.raises(TransferError, match="0 of 8 files were saved"):
+        await runner().run()
+    assert started == [0, 1, 2, 3, 4]
+    started.clear()
+    failing.clear()
+    assert await runner().run() == 8
+    assert started == [5, 6, 7, 0, 1, 2, 3, 4]
+    assert sorted(completed) == list(range(8))

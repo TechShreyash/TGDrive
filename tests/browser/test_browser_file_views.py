@@ -619,7 +619,7 @@ def test_long_file_cards_and_compact_list_thumbnails(server, desktop, width, the
     expect(tile).to_have_css("transform", "none")
     card = first.bounding_box()
     preview = tile.bounding_box()
-    assert abs(preview["width"] / preview["height"] - 16 / 9) < 0.03
+    assert abs(preview["width"] / preview["height"] - 16 / 10) < 0.03
     badge_box = badge.bounding_box()
     assert preview["y"] <= badge_box["y"]
     assert badge_box["y"] + badge_box["height"] <= preview["y"] + preview["height"]
@@ -867,7 +867,7 @@ def test_grid_fills_available_width_without_stretching_sparse_folders(
             assert bounds["y"] >= first["y"] + first["height"]
         thumbnail = card.locator(".file-tile-preview").bounding_box()
         assert thumbnail["width"] / thumbnail["height"] == pytest.approx(
-            16 / 9, abs=0.03
+            16 / 10, abs=0.03
         )
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 

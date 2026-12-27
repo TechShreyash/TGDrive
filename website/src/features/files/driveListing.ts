@@ -6,6 +6,7 @@ import {
     type MarkedQuery,
     type MarkedView,
 } from "../../shared/api";
+import { backoffDelay } from "../../shared/backoff";
 import type {
     Directory,
     DriveItem,
@@ -20,14 +21,17 @@ import { filterGroup, type FileFilter } from "./fileFilters";
 import {
     applyPage,
     emptyFolderPages,
+    firstRows,
     folderComplete,
     loadPrefix,
+    nextRequest,
     pageRequest,
     reconcilePages,
     removeRows,
     type FetchPage,
     type FolderPages,
 } from "./folderPages";
+import { createListingCache } from "./listingCache";
 import {
     createListingRefreshQueue,
     reconcileDirectory,
@@ -36,12 +40,17 @@ import {
 import {
     createMarkedListing,
     EMPTY_MARKED_STATE,
+    resumeMarkedState,
     type MarkedListingState,
 } from "./markedListing";
 import { apiSort, type FileSort, type SortOrder } from "./fileSorting";
 
 export const LISTING_RETRY_NOTICE =
     "Could not update your files. Retrying automatically.";
+
+const CACHED_LISTINGS = 20;
+/** A prefetch this recent counts as the listing's own first request. */
+const PREFETCH_FRESH_MS = 5000;
 
 export interface DriveListingQuery {
     view: View;
@@ -101,13 +110,20 @@ export interface DriveListingSnapshot {
     marked: MarkedListingState;
     search: SearchListingState;
     selectionReset: number;
+    /** Matches the items last removed; a selection must let go of them. */
+    removed: ((item: DriveItem) => boolean) | null;
 }
 
 export interface DriveListingTransport {
-    nodes: (query: NodeQuery, signal?: AbortSignal) => Promise<NodePage>;
+    nodes: (
+        query: NodeQuery,
+        signal?: AbortSignal,
+        quiet?: boolean,
+    ) => Promise<NodePage>;
     recent: (
         query: { type?: NodeType; cursor?: string; limit: 25 | 50 | 100 },
         signal?: AbortSignal,
+        quiet?: boolean,
     ) => Promise<Pick<NodePage, "items" | "next_cursor">>;
     sharedNodes: (
         query: NodeQuery,
@@ -147,8 +163,8 @@ export interface DriveListingCallbacks {
 }
 
 export const defaultDriveListingTransport: DriveListingTransport = {
-    nodes: (query, signal) => api.nodes(query, signal),
-    recent: (query, signal) => api.recent(query, signal),
+    nodes: (query, signal, quiet) => api.nodes(query, signal, quiet),
+    recent: (query, signal, quiet) => api.recent(query, signal, quiet),
     sharedNodes: (query, auth, signal) => api.sharedNodes(query, auth, signal),
     search: (query, offset, sort, signal, order) =>
         api.search(query, offset, sort, signal, order),
@@ -176,6 +192,7 @@ const INITIAL_SNAPSHOT: DriveListingSnapshot = {
     marked: EMPTY_MARKED_STATE,
     search: EMPTY_SEARCH_STATE,
     selectionReset: 0,
+    removed: null,
 };
 
 export function folderDirectory(pages: FolderPages): Directory {
@@ -323,12 +340,64 @@ interface PageSource {
     onError: (error: unknown) => void;
 }
 
+/** A listing that is not on screen, kept so that opening it shows it at once. */
+type CachedListing = Pick<
+    DriveListingSnapshot,
+    "pages" | "marked" | "plainDirectory" | "search"
+> & {
+    /** Set by a prefetch: when its response arrived. */
+    fetchedAt?: number;
+};
+
+interface Prefetch {
+    key: string;
+    controller: AbortController;
+    /** Null when it failed or was cancelled. */
+    result: Promise<FolderPages | null>;
+}
+
+/** Requests for one folder or Recent, under one sort and type filter. */
+function folderFetcher(
+    transport: DriveListingTransport,
+    query: DriveListingQuery,
+    keys: DriveListingKeys,
+    signal: AbortSignal,
+    quiet?: boolean,
+): FetchPage {
+    const type = query.folderFilter === "all" ? undefined : query.folderFilter;
+    if (keys.isRecent)
+        return (request) =>
+            transport.recent(
+                { type, cursor: request.cursor, limit: 100 },
+                signal,
+                quiet,
+            );
+    const base = {
+        parent_id: keys.isPublic
+            ? "/" +
+              (query.path.slice(7).split("/").filter(Boolean).at(-1) || "")
+            : query.path,
+        sort: apiSort(query.folderSort),
+        order: query.folderOrder,
+        type,
+    } satisfies Omit<NodeQuery, "limit">;
+    return (request) =>
+        keys.isPublic
+            ? transport.sharedNodes({ ...base, ...request }, query.auth, signal)
+            : transport.nodes({ ...base, ...request }, signal, quiet);
+}
+
 export interface DriveListingController {
     subscribe: (listener: () => void) => () => void;
     getSnapshot: () => DriveListingSnapshot;
     syncQuery: (query: DriveListingQuery) => void;
+    /** Load a folder that is likely to be opened next. */
+    prefetch: (query: DriveListingQuery) => void;
+    /** Refresh after a change. Every other remembered listing is dropped. */
     reload: (options?: { catalogChanged?: boolean }) => Promise<boolean>;
     ensurePage: (page: number) => Promise<void>;
+    /** Load the rest of the open folder and return all its rows. */
+    loadAll: () => Promise<DriveItem[] | null>;
     fetchAround: (targetId: string) => Promise<number | null>;
     lookupItem: (itemId: string) => Promise<DriveItem | null>;
     nextMarkedPage: () => Promise<void>;
@@ -338,6 +407,10 @@ export interface DriveListingController {
         matches: (item: DriveItem) => boolean,
         options?: { clearSelection?: boolean; updateMarked?: boolean },
     ) => void;
+    /** Show an accepted or expected change before the next refresh. */
+    updateItem: (id: string, change: Partial<DriveItem>) => void;
+    /** Take items that moved elsewhere out of the selection. */
+    deselect: (items: readonly DriveItem[]) => void;
     clearSelection: () => void;
     dispose: () => void;
 }
@@ -359,6 +432,19 @@ export function createDriveListing(
     let queue: ReturnType<typeof createListingRefreshQueue> | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let pageSource: PageSource | null = null;
+    let prefetching: Prefetch | null = null;
+    let retryNoticed = false;
+    const cache = createListingCache<CachedListing>(CACHED_LISTINGS);
+
+    const cancelPrefetch = (keep?: string) => {
+        if (!prefetching || prefetching.key === keep) return;
+        prefetching.controller.abort();
+        prefetching = null;
+    };
+    const forget = () => {
+        cache.clear();
+        cancelPrefetch();
+    };
 
     const emit = (next: DriveListingSnapshot) => {
         if (next === snapshot) return;
@@ -404,6 +490,7 @@ export function createDriveListing(
         queue?.dispose();
         queue = null;
         if (resetIdentity) {
+            forget();
             activeQuery = null;
             activeKeys = null;
             loadedListing = null;
@@ -414,10 +501,20 @@ export function createDriveListing(
         query: DriveListingQuery,
         keys: DriveListingKeys,
     ) => {
+        // Taken before the listing being left can push it out.
+        const remembered = cache.take(keys.listingKey);
+        if (loadedListing && loadedListing === snapshot.displayedKey) {
+            const { pages, marked, plainDirectory, search } = snapshot;
+            cache.set(loadedListing, { pages, marked, plainDirectory, search });
+        }
         teardownActive(false);
         activeQuery = query;
         activeKeys = keys;
 
+        const signedOut = query.authenticated === false && !keys.isPublic;
+        if (signedOut || query.recoveryOnly || query.publicShareLocked)
+            forget();
+        else cancelPrefetch(keys.listingKey);
         if (
             query.recoveryOnly ||
             (!query.authenticated && !keys.isPublic) ||
@@ -426,7 +523,12 @@ export function createDriveListing(
         ) {
             loadedListing = null;
             patchSnapshot((current) => ({
-                ...current,
+                ...(signedOut
+                    ? {
+                          ...INITIAL_SNAPSHOT,
+                          selectionReset: current.selectionReset,
+                      }
+                    : current),
                 displayedKey: "",
                 loading: false,
             }));
@@ -436,6 +538,77 @@ export function createDriveListing(
         const localController = new AbortController();
         controller = localController;
         const { isPublic, isSearch, isRecent, isPaged, listingKey } = keys;
+        const fetchPage = isPaged
+            ? folderFetcher(transport, query, keys, localController.signal)
+            : null;
+        let retries = 0;
+        // Only this listing's own remembered rows are shown, and only when they
+        // hold the page being opened. They stay until its first response
+        // confirms or replaces them.
+        const prefetched =
+            remembered?.fetchedAt !== undefined &&
+            Date.now() - remembered.fetchedAt < PREFETCH_FRESH_MS;
+        const cachedPage =
+            restoredPosition === query.positionKey ? 0 : query.savedPage;
+        const cached =
+            remembered &&
+            !(isPaged && pageRequest(remembered.pages, cachedPage))
+                ? remembered
+                : undefined;
+        let confirming = Boolean(cached);
+        let early: Promise<FolderPages | null> | null = cached
+            ? null
+            : prefetched
+              ? Promise.resolve(remembered.pages)
+              : prefetching?.key === listingKey
+                ? prefetching.result
+                : null;
+
+        const createPageSource = (fetch: FetchPage): PageSource => ({
+            fetch,
+            pending: new Set(),
+            onError(error) {
+                const shareFailure = isPublic
+                    ? publicShareFailure(error)
+                    : null;
+                if (shareFailure && shareFailure.kind !== "retry") {
+                    failed(error, false);
+                } else {
+                    patchSnapshot((current) => ({
+                        ...current,
+                        pageError: shareFailure?.message ?? errorMessage(error),
+                    }));
+                }
+            },
+        });
+
+        const retryLater = (error: unknown) => {
+            if (!retryNoticed) {
+                retryNoticed = true;
+                callbacks.onBackgroundRetryNotice?.(LISTING_RETRY_NOTICE);
+            }
+            const wait = backoffDelay(++retries);
+            const retryAfter =
+                error instanceof ApiError ? error.retryAfter * 1000 : 0;
+            const retry = () => {
+                // A hidden tab waits until it is looked at again.
+                if (typeof document !== "undefined" && document.hidden)
+                    document.addEventListener("visibilitychange", retry, {
+                        once: true,
+                        signal: localController.signal,
+                    });
+                else void queue?.request();
+            };
+            retryTimer = setTimeout(retry, Math.max(wait, retryAfter));
+        };
+        const confirmed = () => {
+            retries = 0;
+            retryNoticed = false;
+            confirming = false;
+            loadedListing = listingKey;
+            restoredPosition = query.positionKey;
+            callbacks.onBackgroundRetryNotice?.(null);
+        };
 
         const failed = (error: unknown, background: boolean) => {
             if (
@@ -447,6 +620,7 @@ export function createDriveListing(
             if (shareFailure && shareFailure.kind !== "retry") {
                 localController.abort();
                 pageSource = null;
+                forget();
                 patchSnapshot((current) => ({ ...current, loading: false }));
                 callbacks.onShareAuthFailure?.(
                     query.auth,
@@ -469,10 +643,7 @@ export function createDriveListing(
                 return false;
             }
             if (background && temporary) {
-                callbacks.onBackgroundRetryNotice?.(LISTING_RETRY_NOTICE);
-                retryTimer = setTimeout(() => {
-                    void reload();
-                }, 3000);
+                retryLater(error);
                 return false;
             }
             loadedListing = null;
@@ -494,10 +665,11 @@ export function createDriveListing(
             if (localController.signal.aborted) return false;
             clearTimeout(retryTimer);
             const background = loadedListing === listingKey;
-            const savedPage =
-                !background && restoredPosition !== query.positionKey
-                    ? query.savedPage
-                    : 0;
+            const savedPage = confirming
+                ? cachedPage
+                : !background && restoredPosition !== query.positionKey
+                  ? query.savedPage
+                  : 0;
             const { changingType } = deriveListingTransition(
                 snapshot.displayedKey,
                 keys,
@@ -511,110 +683,59 @@ export function createDriveListing(
                 pageError: "",
             }));
 
-            if (isPaged) {
-                pageSource = background ? pageSource : null;
-                const base = {
-                    parent_id: isPublic
-                        ? "/" +
-                          (query.path
-                              .slice(7)
-                              .split("/")
-                              .filter(Boolean)
-                              .at(-1) || "")
-                        : query.path,
-                    sort: apiSort(query.folderSort),
-                    order: query.folderOrder,
-                    type:
-                        query.folderFilter === "all"
-                            ? undefined
-                            : query.folderFilter,
-                } satisfies Omit<NodeQuery, "limit">;
-                const fetchPage: FetchPage = (request) =>
-                    isRecent
-                        ? transport.recent(
-                              {
-                                  type: base.type,
-                                  cursor: request.cursor,
-                                  limit: 100,
-                              },
-                              localController.signal,
-                          )
-                        : isPublic
-                          ? transport.sharedNodes(
-                                { ...base, ...request },
-                                query.auth,
-                                localController.signal,
-                            )
-                          : transport.nodes(
-                                { ...base, ...request },
-                                localController.signal,
-                            );
+            if (fetchPage) {
+                if (!background) pageSource = null;
+                const target = query.highlightId;
                 const loadFolder = async () => {
-                    let next = await loadPrefix(
-                        background ? snapshot.pages : emptyFolderPages,
-                        fetchPage,
-                        isRecent ? (savedPage + 1) * 100 : undefined,
-                    );
-                    const target = query.highlightId;
-                    if (
+                    let around: number | undefined;
+                    const wanted = (pages: FolderPages) =>
+                        Math.min(
+                            background ? folderPage : (around ?? savedPage),
+                            Math.max(0, Math.ceil(pages.total / 100) - 1),
+                        );
+                    const first = await early;
+                    early = null;
+                    if (first) cache.take(listingKey);
+                    const start = background ? folderPage : savedPage;
+                    // Only the first rows and the open page are refreshed.
+                    // Other pages load again when they are visited.
+                    let next =
+                        first ??
+                        (await loadPrefix(
+                            fetchPage,
+                            isRecent ? (start + 1) * 100 : firstRows(start),
+                        ));
+                    const findTarget =
                         !background &&
-                        isRecent &&
                         target &&
-                        next.cursor &&
-                        !next.rows.some((row) => row?.id === target)
-                    ) {
+                        !next.rows.some((item) => item?.id === target);
+                    if (findTarget && isRecent && next.cursor) {
                         const req = { cursor: next.cursor, limit: 100 };
                         const adjacent = await fetchPage(req).catch(() => null);
                         if (adjacent) next = applyPage(next, req, adjacent);
                     }
-                    let wanted = Math.min(
-                        background ? folderPage : savedPage,
-                        Math.max(0, Math.ceil(next.total / 100) - 1),
-                    );
-                    if (
-                        !background &&
-                        !changingType &&
-                        !isRecent &&
-                        target &&
-                        !next.rows.some((item) => item?.id === target)
-                    ) {
+                    if (findTarget && !isRecent && !changingType) {
                         const found = await fetchPage({
                             around: target,
                             limit: 1,
                         }).catch(() => null);
                         if (found?.index !== undefined)
-                            wanted = Math.floor(found.index / 100);
+                            around = Math.floor(found.index / 100);
                     }
-                    const req = pageRequest(next, wanted);
-                    if (req) next = applyPage(next, req, await fetchPage(req));
+                    // The open page can change while these requests run.
+                    for (let attempt = 0; attempt < 3; attempt++) {
+                        const req = pageRequest(next, wanted(next));
+                        if (!req) break;
+                        next = applyPage(next, req, await fetchPage(req));
+                    }
                     return next;
                 };
                 try {
                     const next = await loadFolder();
                     if (localController.signal.aborted) return false;
-                    loadedListing = listingKey;
-                    restoredPosition = query.positionKey;
-                    callbacks.onBackgroundRetryNotice?.(null);
+                    confirmed();
                     const merged = reconcilePages(snapshot.pages, next);
-                    pageSource = {
-                        fetch: fetchPage,
-                        pending: new Set(),
-                        onError(error) {
-                            const shareFailure = isPublic
-                                ? publicShareFailure(error)
-                                : null;
-                            if (shareFailure && shareFailure.kind !== "retry") {
-                                failed(error, false);
-                            } else {
-                                patchSnapshot((current) => ({
-                                    ...current,
-                                    pageError:
-                                        shareFailure?.message ??
-                                        errorMessage(error),
-                                }));
-                            }
-                        },
-                    };
+                    pageSource = createPageSource(fetchPage);
                     patchSnapshot((current) => ({
                         ...current,
                         pages: merged,
@@ -636,9 +757,7 @@ export function createDriveListing(
                 update: (current: DriveListingSnapshot) => DriveListingSnapshot,
             ) => {
                 if (localController.signal.aborted) return false;
-                loadedListing = listingKey;
-                restoredPosition = query.positionKey;
-                callbacks.onBackgroundRetryNotice?.(null);
+                confirmed();
                 patchSnapshot((current) => ({
                     ...update(current),
                     displayedKey: listingKey,
@@ -662,7 +781,9 @@ export function createDriveListing(
                                     : query.folderFilter,
                         },
                         localController.signal,
-                        background && mutation === displayedMarkedMutation,
+                        background &&
+                            !confirming &&
+                            mutation === displayedMarkedMutation,
                         false,
                         savedPage,
                         query.historicalItem,
@@ -713,7 +834,72 @@ export function createDriveListing(
         };
 
         queue = createListingRefreshQueue(runLoad);
-        void queue.request();
+        if (cached) {
+            loadedListing = listingKey;
+            folderPage = cachedPage;
+            if (fetchPage) pageSource = createPageSource(fetchPage);
+            patchSnapshot((current) => ({
+                ...current,
+                displayedKey: listingKey,
+                loading: false,
+                loadFailure: null,
+                filterFailure: "",
+                pageError: "",
+                pages: cached.pages,
+                plainDirectory: cached.plainDirectory,
+                search: cached.search,
+                marked: keys.isMarked
+                    ? resumeMarkedState(
+                          cached.marked,
+                          cachedPage,
+                          query.historicalItem,
+                      )
+                    : current.marked,
+            }));
+        }
+        if (cached && prefetched) confirmed();
+        else void queue.request();
+    };
+
+    const prefetch = (query: DriveListingQuery) => {
+        const keys = computeListingKeys(query);
+        const key = keys.listingKey;
+        if (
+            !keys.isPaged ||
+            keys.isPublic ||
+            query.recoveryOnly ||
+            loadedListing === key ||
+            prefetching?.key === key ||
+            cache.has(key)
+        )
+            return;
+        cancelPrefetch();
+        const controller = new AbortController();
+        const { signal } = controller;
+        const started: Prefetch = {
+            key,
+            controller,
+            result: loadPrefix(
+                folderFetcher(transport, query, keys, signal, true),
+                keys.isRecent ? 100 : undefined,
+            )
+                .then((pages) => {
+                    if (signal.aborted) return null;
+                    cache.set(key, {
+                        pages,
+                        marked: EMPTY_MARKED_STATE,
+                        plainDirectory: { contents: {} },
+                        search: EMPTY_SEARCH_STATE,
+                        fetchedAt: Date.now(),
+                    });
+                    return pages;
+                })
+                .catch(() => null)
+                .finally(() => {
+                    if (prefetching === started) prefetching = null;
+                }),
+        };
+        prefetching = started;
     };
 
     const syncQuery = (query: DriveListingQuery) => {
@@ -732,6 +918,7 @@ export function createDriveListing(
 
     const reload = (options?: { catalogChanged?: boolean }) => {
         if (options?.catalogChanged) markedMutation++;
+        forget();
         return queue ? queue.request() : Promise.resolve(false);
     };
 
@@ -758,6 +945,26 @@ export function createDriveListing(
         } finally {
             source.pending.delete(key);
         }
+    };
+
+    const loadAll = async (): Promise<DriveItem[] | null> => {
+        const source = pageSource;
+        const key = loadedListing;
+        if (!source || !key) return null;
+        for (;;) {
+            const req = nextRequest(snapshot.pages);
+            if (!req || folderComplete(snapshot.pages)) break;
+            const before = snapshot.pages.loaded;
+            const result = await source.fetch(req);
+            if (loadedListing !== key) return null;
+            patchSnapshot((current) => ({
+                ...current,
+                pages: applyPage(current.pages, req, result),
+            }));
+            // A refresh replaced the prefix; continue from the new one.
+            if (snapshot.pages.loaded <= before && !result.items.length) break;
+        }
+        return snapshot.pages.rows.filter((item) => item !== undefined);
     };
 
     const fetchAround = async (targetId: string): Promise<number | null> => {
@@ -787,6 +994,7 @@ export function createDriveListing(
         matches: (item: DriveItem) => boolean,
         options?: { clearSelection?: boolean; updateMarked?: boolean },
     ) => {
+        forget();
         if (options?.updateMarked !== false) {
             marked.drop(matches);
         }
@@ -811,11 +1019,50 @@ export function createDriveListing(
                     nextSearchItems.length === current.search.items.length
                         ? current.search
                         : { ...current.search, items: nextSearchItems },
+                removed: matches,
                 selectionReset: options?.clearSelection
                     ? current.selectionReset + 1
                     : current.selectionReset,
             };
         });
+    };
+
+    const updateItem = (id: string, change: Partial<DriveItem>) => {
+        forget();
+        const update = <T extends DriveItem | undefined>(item: T): T =>
+            item?.id === id ? { ...item, ...change } : item;
+        patchSnapshot((current) => {
+            const listed = current.plainDirectory.contents[id];
+            return {
+                ...current,
+                pages: {
+                    ...current.pages,
+                    // `map` keeps the holes that offset pages leave.
+                    rows: current.pages.rows.map(update),
+                },
+                plainDirectory: listed
+                    ? {
+                          ...current.plainDirectory,
+                          contents: {
+                              ...current.plainDirectory.contents,
+                              [id]: { ...listed, ...change },
+                          },
+                      }
+                    : current.plainDirectory,
+                search: {
+                    ...current.search,
+                    items: current.search.items.map(update),
+                },
+            };
+        });
+    };
+
+    const deselect = (items: readonly DriveItem[]) => {
+        const ids = new Set(items.map((item) => item.id));
+        patchSnapshot((current) => ({
+            ...current,
+            removed: (item) => ids.has(item.id),
+        }));
     };
 
     return {
@@ -825,14 +1072,18 @@ export function createDriveListing(
         },
         getSnapshot: () => snapshot,
         syncQuery,
+        prefetch,
         reload,
         ensurePage,
+        loadAll,
         fetchAround,
         lookupItem,
         nextMarkedPage: marked.next,
         previousMarkedPage: marked.previous,
         restoreMarkedPage: marked.restoreVisitedPage,
         dropItems,
+        updateItem,
+        deselect,
         clearSelection,
         dispose: teardownActive,
     };

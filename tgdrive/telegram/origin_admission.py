@@ -10,6 +10,10 @@ from typing import Any
 from tgdrive.core.concurrency import FairAdmissionTurns, fair_group_ranks
 from tgdrive.media.port import MediaQueueFull
 
+# Read-ahead can keep every slot busy. An upload that waited this long takes turns
+# with needed reads instead, so it always starts; previews still go first.
+UPLOAD_AGE_SECONDS = 5.0
+
 
 class OriginAdmissionQueue:
     """Priority, fairness, cooldown-aware turn tracking for pooled Telegram I/O."""
@@ -115,6 +119,13 @@ class OriginAdmissionQueue:
             self._last_group = object()
         self._durations.append(elapsed)
 
+    def _rank(self, row: dict[str, Any]) -> int:
+        aged = (
+            not row["download"]
+            and time.monotonic() - row["queued_at"] >= UPLOAD_AGE_SECONDS
+        )
+        return self._turns.rank("demand" if aged else row["priority"])
+
     def turn_checker(
         self,
         ticket: object,
@@ -161,7 +172,7 @@ class OriginAdmissionQueue:
             first = min(
                 ready,
                 key=lambda row: (
-                    self._turns.rank(row["priority"]),
+                    self._rank(row),
                     active_groups[row["fair_group"]],
                     ranks[row["fair_group"]],
                 ),
@@ -179,7 +190,7 @@ class OriginAdmissionQueue:
         return sorted(
             self._waiters,
             key=lambda row: (
-                self._turns.rank(row["priority"]),
+                self._rank(row),
                 active[row["fair_group"]],
                 ranks[row["fair_group"]],
             ),

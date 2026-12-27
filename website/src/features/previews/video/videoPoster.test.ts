@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { loadVideoPoster, videoPosterUrl } from "./videoPoster";
+import {
+    browserPlayerUrl,
+    loadVideoPoster,
+    videoPosterUrl,
+} from "./videoPoster";
 
 const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0xff, 0xd9]);
 afterEach(() => vi.unstubAllGlobals());
@@ -38,6 +42,45 @@ describe("optional stored video posters", () => {
                 headers: { Accept: "image/jpeg" },
             }),
         );
+    });
+
+    it("still accepts a poster that needs longer than the player", async () => {
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(
+                (_url: string, { signal }: RequestInit) =>
+                    new Promise((resolve, reject) => {
+                        signal!.addEventListener("abort", () =>
+                            reject(signal!.reason),
+                        );
+                        setTimeout(
+                            () =>
+                                resolve(
+                                    new Response(jpeg, {
+                                        headers: {
+                                            "Content-Type": "image/jpeg",
+                                        },
+                                    }),
+                                ),
+                            450,
+                        );
+                    }),
+            ),
+        );
+        await expect(
+            loadVideoPoster("/api/v1/poster", new AbortController().signal),
+        ).resolves.toBeInstanceOf(Blob);
+    });
+
+    it("offers the browser's own player only for formats it may play", () => {
+        expect(browserPlayerUrl("Clip.MP4", "/a/id", "share token")).toBe(
+            "/stream?path=%2Fa%2Fid&auth=share+token",
+        );
+        expect(browserPlayerUrl("clip.webm", "/id", "")).toBe(
+            "/stream?path=%2Fid",
+        );
+        expect(browserPlayerUrl("clip.mkv", "/id", "")).toBeUndefined();
+        expect(browserPlayerUrl("mp4", "/id", "")).toBeUndefined();
     });
 
     it.each([204, 401, 403, 404, 503])(

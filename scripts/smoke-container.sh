@@ -32,7 +32,7 @@ test "$(docker image inspect --format '{{.Config.User}}' "$image")" = '10001:100
 test "$(docker image inspect --format '{{.Config.WorkingDir}}' "$image")" = '/app'
 test "$(docker image inspect --format '{{json .Config.Cmd}}' "$image")" = \
     '["/app/.venv/bin/python","-m","tgdrive.server"]'
-docker image inspect --format '{{json .Config.Healthcheck.Test}}' "$image" | grep -q /healthz
+docker image inspect --format '{{json .Config.Healthcheck.Test}}' "$image" | grep -q /health/live
 
 probe=/tmp/tgdrive-smoke/sitecustomize.py
 container=$(docker create --pull never --platform "$platform" --network none \

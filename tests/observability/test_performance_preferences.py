@@ -711,6 +711,7 @@ async def test_max_concurrent_transfers_clamps_env_and_applies_live(
     manager = SimpleNamespace(
         _semaphore=ResizableSemaphore(2),
         _torrent_slots=ResizableSemaphore(2),
+        _archive_slots=ResizableSemaphore(1),
         uploads=SimpleNamespace(slots=ResizableSemaphore(2)),
         remote=SimpleNamespace(scheduler=scheduler),
     )
@@ -725,27 +726,28 @@ async def test_max_concurrent_transfers_clamps_env_and_applies_live(
         assert initial["max_concurrent_transfers"] == 8
         assert manager._semaphore.limit == 8
         assert manager._torrent_slots.limit == 8
+        assert manager._archive_slots.limit == 2
         assert manager.uploads.slots.limit == 8
         assert chunk_receivers.limit == 8
         assert scheduler.full_speed_limit == 8
 
         updated = await service.save(
-            {"max_concurrent_transfers": 4}, expected=initial["revision"]
+            {"max_concurrent_transfers": 3}, expected=initial["revision"]
         )
-        assert updated["max_concurrent_transfers"] == 4
-        assert service.settings.max_concurrent_transfers == 4
-        assert manager._semaphore.limit == 4
-        assert manager._torrent_slots.limit == 4
-        assert manager.uploads.slots.limit == 4
-        assert chunk_receivers.limit == 4
-        assert scheduler.full_speed_limit == 4
+        assert updated["max_concurrent_transfers"] == 3
+        assert service.settings.max_concurrent_transfers == 3
+        assert manager._semaphore.limit == 3
+        assert manager._torrent_slots.limit == 3
+        assert manager.uploads.slots.limit == 3
+        assert chunk_receivers.limit == 6
+        assert scheduler.full_speed_limit == 3
 
         # Unrelated governor-style _apply update must not reset the scheduler.
         await service._apply(
             service.value.model_copy(update={"remote_download_concurrency": 2})
         )
-        assert scheduler.full_speed_limit == 4
-        assert manager._semaphore.limit == 4
+        assert scheduler.full_speed_limit == 3
+        assert manager._semaphore.limit == 3
 
         from pydantic import ValidationError
 

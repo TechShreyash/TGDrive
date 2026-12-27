@@ -47,6 +47,7 @@ test-results/
 # Downloaded manual samples have separate, unverified redistribution terms.
 testfiles/
 
-# Private local planning and request tracking
+# Private local planning, agent transcripts and request tracking
 /.spec/
+/session-*.md
 /docs/request-tracker.md

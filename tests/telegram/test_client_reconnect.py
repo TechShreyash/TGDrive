@@ -244,7 +244,7 @@ async def test_provider_flood_wait_is_not_clamped_to_transport_backoff(
         await pool.stop()
 
 
-async def test_bot_actions_wait_for_verification_without_registering_twice(
+async def test_bot_messages_wait_for_verification_without_registering_twice(
     tmp_path, monkeypatch
 ):
     client, _waits = client_for(tmp_path, monkeypatch, updates=True)
@@ -275,9 +275,11 @@ async def test_bot_actions_wait_for_verification_without_registering_twice(
         await dispatch(event)
         mode._help.assert_not_awaited()
         release.set()
-        await eventually(lambda: client.is_connected)
+        # The held message is answered once the account is verified again.
+        await eventually(lambda: mode._help.await_count == 1)
+        assert client.is_connected
         await dispatch(event)
-        mode._help.assert_awaited_once()
+        assert mode._help.await_count == 2
         assert register.call_count == 1
     finally:
         release.set()

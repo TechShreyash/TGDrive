@@ -3,6 +3,7 @@ import {
     botCleanupPending,
     isServerImport,
     transferTaskId,
+    uploadRestartFailed,
 } from "./transferTasks";
 import type { Transfer, TransferState } from "./transfers";
 
@@ -30,6 +31,18 @@ export function isRecoveryRecord(
         typeof row.destination === "string" &&
         Number.isFinite(row.size)
     );
+}
+
+/** Undefined: not this browser's upload. Null: removed on purpose. */
+function savedTransfer(
+    key: string,
+    value: unknown,
+): Transfer | null | undefined | "invalid" {
+    if (value === null || value === undefined) return value;
+    if (typeof value !== "object") return "invalid";
+    const row = value as Transfer;
+    if (row.kind === "delete" || row.initiatedHere !== true) return undefined;
+    return isRecoveryRecord(value, key) ? value : "invalid";
 }
 
 export function safeTransferMetadata(transfers: Transfer[]) {
@@ -157,31 +170,33 @@ export class TransferRecoveryStore {
         this.storage = storage;
     }
 
-    readRecords(): RecoverySnapshot {
-        // The current v2 array is a read-only seed until its rows are updated or cleared.
-        let seed: Transfer[] = [];
-        let invalid = false;
+    /** The current v2 array is a read-only seed until its rows are updated or cleared. */
+    private readSeed(): { seed: Transfer[]; invalid: boolean } {
         try {
             const value: unknown = JSON.parse(
                 this.storage.getItem(STORAGE_KEY) || "[]",
             );
             if (!Array.isArray(value))
                 throw new Error("Invalid recovery array");
-            seed = value.filter((row) => row && typeof row.key === "string");
-            invalid = seed.length !== value.length;
+            const seed = value.filter(
+                (row) => row && typeof row.key === "string",
+            );
+            return { seed, invalid: seed.length !== value.length };
         } catch {
-            invalid = true;
+            return { seed: [], invalid: true };
         }
+    }
+
+    readRecords(): RecoverySnapshot {
+        const saved = this.readSeed();
         const rows = new Map<string, Transfer>();
-        const add = (key: string, value: Transfer | null) => {
-            if (value === null) rows.delete(key);
-            else if (!value || typeof value !== "object") invalid = true;
-            else if (value.kind !== "delete" && value.initiatedHere === true) {
-                if (isRecoveryRecord(value, key)) rows.set(key, value);
-                else invalid = true;
-            }
+        const add = (key: string, value: unknown) => {
+            const record = savedTransfer(key, value);
+            if (record === "invalid") saved.invalid = true;
+            else if (record) rows.set(key, record);
+            else if (record === null) rows.delete(key);
         };
-        for (const row of seed) add(row.key, row);
+        for (const row of saved.seed) add(row.key, row);
         for (let index = 0; index < this.storage.length; index++) {
             const key = this.storage.key(index);
             if (!key?.startsWith(STORAGE_PREFIX)) continue;
@@ -191,10 +206,36 @@ export class TransferRecoveryStore {
                     JSON.parse(this.storage.getItem(key)!),
                 );
             } catch {
+                saved.invalid = true;
+            }
+        }
+        return { rows: [...rows.values()], ...saved };
+    }
+
+    /** Same answer as `readRecords` for one row, without reading the others. */
+    private readRecord(key: string): { row?: Transfer; invalid: boolean } {
+        const own = this.storage.getItem(STORAGE_PREFIX + key);
+        let invalid = false;
+        if (own !== null) {
+            try {
+                const record = savedTransfer(key, JSON.parse(own));
+                if (record === null) return { invalid: false };
+                if (record && record !== "invalid")
+                    return { row: record, invalid: false };
+                invalid = record === "invalid";
+            } catch {
                 invalid = true;
             }
         }
-        return { rows: [...rows.values()], seed, invalid };
+        const saved = this.readSeed();
+        const record = savedTransfer(
+            key,
+            saved.seed.findLast((row) => row.key === key),
+        );
+        return {
+            ...(record && record !== "invalid" ? { row: record } : {}),
+            invalid: invalid || saved.invalid || record === "invalid",
+        };
     }
 
     restore(): Transfer[] {
@@ -278,8 +319,8 @@ export class TransferRecoveryStore {
         try {
             if (records) saved = records.get(item.key);
             else {
-                const recovery = this.readRecords();
-                saved = recovery.rows.find((row) => row.key === item.key);
+                const recovery = this.readRecord(item.key);
+                saved = recovery.row;
                 invalidRecords = recovery.invalid;
             }
             unreadable =
@@ -309,6 +350,12 @@ export class TransferRecoveryStore {
             return { alive: false, removed: true };
         }
         const serialized = JSON.stringify(saved);
+        if (item.file && !item.jobId && uploadRestartFailed(saved)) {
+            // A tab without the file saw the interrupted job first. This tab
+            // can still send the file again, so its own state stays.
+            this.persisted.set(item.key, serialized);
+            return { alive: true, removed: false };
+        }
         // Restoring a row changes its UI state, not the stored version seen by this tab.
         if (
             serialized !== this.persisted.get(item.key) &&

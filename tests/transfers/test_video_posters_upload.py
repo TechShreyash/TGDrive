@@ -330,16 +330,14 @@ async def test_cancellation_deletes_original_poster_and_owned_image_sources(
         await multipart_tests.dispose(manager)
 
 
-async def test_restart_discards_local_poster_staging_without_telegram_calls(
-    tmp_path, images
-):
+async def test_restart_continues_with_the_staged_poster(tmp_path, images):
     manager, ledger = await manager_for(tmp_path)
     ledger.hold_poster = True
     source = multipart_tests.staged(manager, PAYLOAD)
     record = await manager.enqueue_upload(source, "/", "clip.mp4", len(PAYLOAD))
     await asyncio.wait_for(ledger.both_dispatched.wait(), 2)
     poster = record.context["multipart_plan"]["poster"]
-    identity = poster["sender"], poster["random_id"], poster["sha256"]
+    identity = poster["random_id"], poster["sha256"]
     record_id = record.id
     await manager.close()
     requests, messages = dict(ledger.requests), dict(ledger.messages)
@@ -364,15 +362,16 @@ async def test_restart_discards_local_poster_staging_without_telegram_calls(
     try:
         await recovered.recover()
         record = recovered.registry.get(record_id)
-        assert record.status == TransferStatus.ERROR
-        assert record.task is None
-        with pytest.raises(ValueError, match="Start a new upload"):
-            await recovered.retry_job(record_id)
+        assert record.task is not None
+        await asyncio.wait_for(record.task, 2)
+        assert record.status == TransferStatus.COMPLETED
         poster = record.context["multipart_plan"]["poster"]
-        assert (poster["sender"], poster["random_id"], poster["sha256"]) == identity
-        assert ledger.messages == messages
-        assert ledger.requests == requests
-        assert recovered.store.list_directory("/") == {}
+        assert (poster["random_id"], poster["sha256"]) == identity
+        # Nothing that Telegram has already is sent again under another identity.
+        assert requests.items() <= ledger.requests.items()
+        assert messages.items() <= ledger.messages.items()
+        assert len(ledger.requests) == len(ledger.messages)
+        assert len(recovered.store.list_directory("/")) == 1
         assert images.await_count == 1
         assert not source.exists()
         assert not any(

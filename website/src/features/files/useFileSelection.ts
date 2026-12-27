@@ -46,6 +46,19 @@ const fileSelection = definePrimitive({
     slots: (slot) => ({ root: slot({}) }),
 });
 
+/** The selection without items that were just moved, trashed or deleted. */
+export function withoutRemoved(
+    selected: Set<string>,
+    records: ReadonlyMap<string, DriveItem>,
+    removed: (item: DriveItem) => boolean,
+): Set<string> {
+    const next = [...selected].filter((id) => {
+        const item = records.get(id);
+        return !item || !removed(item);
+    });
+    return next.length === selected.size ? selected : new Set(next);
+}
+
 export type SelectionMode = "manual" | "shortcut" | null;
 
 export function useFileSelection({
@@ -54,7 +67,9 @@ export function useFileSelection({
     listingKey,
     selectionKey,
     selectionReset,
+    removed,
     keepsSelection,
+    rowsComplete,
     isPublic,
     page,
     filter,
@@ -70,7 +85,12 @@ export function useFileSelection({
     listingKey: string;
     selectionKey: string;
     selectionReset?: number;
+    /** Matches the items that were just moved, trashed or deleted. */
+    removed?: ((item: DriveItem) => boolean) | null;
+    /** Whether a selection outlives the page it was made on. */
     keepsSelection: boolean;
+    /** Whether `allItems` is everything, so a missing item no longer exists. */
+    rowsComplete: boolean;
     isPublic: boolean;
     page: number;
     filter: string;
@@ -180,18 +200,26 @@ export function useFileSelection({
         return () => document.removeEventListener("keydown", escape);
     }, []);
 
+    const records = useRef(selectedRecords);
+    records.current = selectedRecords;
     useEffect(() => {
-        if (keepsSelection) return;
+        if (!removed) return;
+        setSelected((current) =>
+            withoutRemoved(current, records.current, removed),
+        );
+    }, [removed]);
+
+    useEffect(() => {
+        if (keepsSelection && !rowsComplete) return;
         // Retain browsing state on refresh, dropping only selections that disappeared.
         const ids = new Set(allItems.map((item) => item.id));
         setSelected((current) => {
             const next = new Set([...current].filter((id) => ids.has(id)));
             return next.size === current.size ? current : next;
         });
-    }, [allItems, keepsSelection]);
+    }, [allItems, keepsSelection, rowsComplete]);
 
     useEffect(() => {
-        if (!keepsSelection) return;
         setSelectedRecords((previous) => {
             const next = new Map<string, DriveItem>();
             for (const id of selected) {
@@ -205,7 +233,7 @@ export function useFileSelection({
                 ? previous
                 : next;
         });
-    }, [allItems, keepsSelection, selected]);
+    }, [allItems, selected]);
 
     const selectedIds = useMemo(() => [...selected], [selected]);
     const visibleIds = visibleItems.map((item) => item.id);
@@ -215,7 +243,7 @@ export function useFileSelection({
         onValueChange: (ids, details) => {
             const event = details.event;
             const acrossPages =
-                keepsSelection && event instanceof MouseEvent && event.shiftKey
+                keepsSelection && event && "shiftKey" in event && event.shiftKey
                     ? selectedIds.filter((id) => !visibleIds.includes(id))
                     : [];
             setSelected(new Set([...acrossPages, ...ids]));
@@ -244,6 +272,33 @@ export function useFileSelection({
         },
         [selection],
     );
+
+    /** Space on a row: like Ctrl-click. */
+    const pressItem = useCallback(
+        (item: DriveItem) => {
+            toggleItem(item.id);
+            setSelectionMode((mode) => mode ?? "shortcut");
+        },
+        [toggleItem],
+    );
+
+    /** Shift with an arrow key: like Shift-click. */
+    const extendSelection = useCallback(
+        (from: DriveItem, to: DriveItem, event: Event) => {
+            const anchor = selection.anchor();
+            if (!anchor || !visibleIds.includes(anchor))
+                selection.setAnchor(from.id);
+            selection.extend(to.id, { reason: "item-press", event });
+            setSelectionMode((mode) => mode ?? "shortcut");
+        },
+        [selection, visibleIds],
+    );
+
+    const selectItems = useCallback((items: readonly DriveItem[]) => {
+        setSelected(new Set(items.map((item) => item.id)));
+        setSelectedRecords(new Map(items.map((item) => [item.id, item])));
+        setSelectionMode((mode) => mode ?? "shortcut");
+    }, []);
 
     const chooseItem = useCallback(
         (id: string) => {
@@ -365,6 +420,9 @@ export function useFileSelection({
         exitSelection,
         cancelTouchHold,
         toggleItem,
+        pressItem,
+        extendSelection,
+        selectItems,
         chooseItem,
         openPrimary,
         clickItem,

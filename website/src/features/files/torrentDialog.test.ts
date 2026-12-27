@@ -8,9 +8,10 @@ it("explains the destination and file choice in the torrent import dialog", () =
         createElement(ActionDialog, {
             dialog: { type: "torrent" },
             destination: "/",
-            auth: "",
             onClose: () => {},
             onChanged: () => {},
+            onShared: () => {},
+            onFolderCreated: () => {},
             onNotice: () => {},
             onDelete: async () => {},
             onRestore: async () => {},

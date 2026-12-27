@@ -126,7 +126,8 @@ export async function request<T>(
         throw new ApiError(
             detail,
             response.status,
-            typeof data.code === "string" ? data.code : detail,
+            // Only TGDrive's own JSON error has a code; an empty reply does not.
+            typeof data.code === "string" ? data.code : text ? detail : "",
             Math.max(0, Number(response.headers.get("Retry-After")) || 0),
         );
     }
@@ -181,6 +182,16 @@ export function createTransferApiClient(fetcher: Fetcher = fetch) {
                 cache: "no-store",
                 signal,
             }),
+        job: (id: string, signal?: AbortSignal) =>
+            send<Job>("/api/v1/jobs/" + encodeURIComponent(id), undefined, {
+                signal,
+            }),
+        /** The cheapest reply that proves TGDrive itself is answering. */
+        live: (signal?: AbortSignal) =>
+            send<{ status: string }>("/health/live", undefined, {
+                cache: "no-store",
+                signal,
+            }),
         clearTransferHistory: (excludeFolders: string[] = []) =>
             send<{ cleared: number }>(
                 "/api/v1/transfers/history",
@@ -210,11 +221,13 @@ export function createTransferApiClient(fetcher: Fetcher = fetch) {
             parent_id: string,
             total_size: number,
             folderUpload?: FolderUploadMetadata,
+            client_request_id?: string,
         ) =>
             send<UploadSnapshot>("/api/v1/uploads", {
                 name,
                 parent_id,
                 total_size,
+                client_request_id,
                 ...(folderUpload ? { folder_upload: folderUpload } : {}),
             }),
         uploadHead: async (
@@ -342,6 +355,31 @@ const defaultTransferApi = createTransferApiClient((url, options) =>
     fetch(url, options),
 );
 
+interface SelectionResult {
+    results?: {
+        path: string;
+        id?: string;
+        error?: string;
+        status?: string;
+    }[];
+}
+
+/** The server changes at most this many items in one request. */
+const MAX_SELECTED_ITEMS = 1000;
+
+/** Send a large selection in parts. Repeating a part changes nothing again. */
+async function inParts(
+    paths: string[],
+    send: (paths: string[]) => Promise<SelectionResult>,
+) {
+    const results: NonNullable<SelectionResult["results"]> = [];
+    for (let start = 0; start < paths.length; start += MAX_SELECTED_ITEMS) {
+        const part = await send(paths.slice(start, start + MAX_SELECTED_ITEMS));
+        results.push(...(part.results ?? []));
+    }
+    return { results };
+}
+
 export const api = {
     botUploadSettings: (signal?: AbortSignal) =>
         request<BotUploadSettings>("/api/v1/settings/bot-mode", undefined, {
@@ -359,11 +397,11 @@ export const api = {
         ),
     markedPage: (
         view: MarkedView,
-        query: MarkedQuery & { cursor?: string },
+        query: MarkedQuery & { cursor?: string; limit?: number },
         signal?: AbortSignal,
     ) =>
         request<Pick<NodePage, "items" | "next_cursor"> & { revision: number }>(
-            `/api/v1/${view}?${nodeParams({ ...query, limit: MARKED_PAGE_SIZE })}`,
+            `/api/v1/${view}?${nodeParams({ ...query, limit: query.limit ?? MARKED_PAGE_SIZE })}`,
             undefined,
             { signal },
         ),
@@ -432,18 +470,21 @@ export const api = {
         sessionGeneration++;
         return result;
     },
-    nodes: (query: NodeQuery, signal?: AbortSignal) =>
+    /** `quiet` requests run ahead of need, so a refusal must not sign out. */
+    nodes: (query: NodeQuery, signal?: AbortSignal, quiet = false) =>
         request<NodePage>("/api/v1/nodes?" + nodeParams(query), undefined, {
             signal,
+            notifySessionExpiry: !quiet,
         }),
     recent: (
         query: { type?: NodeType; cursor?: string; limit: 25 | 50 | 100 },
         signal?: AbortSignal,
+        quiet = false,
     ) =>
         request<Pick<NodePage, "items" | "next_cursor">>(
             "/api/v1/recent?" + nodeParams(query),
             undefined,
-            { signal },
+            { signal, notifySessionExpiry: !quiet },
         ),
     sharedNodes: (query: NodeQuery, auth: string, signal?: AbortSignal) => {
         if (!auth)
@@ -507,33 +548,27 @@ export const api = {
         action: "trash" | "restore" | "delete",
         allow_public_exposure = false,
     ) =>
-        request<{
-            results?: {
-                path: string;
-                id?: string;
-                error?: string;
-                status?: string;
-            }[];
-        }>("/api/v1/nodes/bulk", { paths, action, allow_public_exposure }),
+        inParts(paths, (part) =>
+            request("/api/v1/nodes/bulk", {
+                paths: part,
+                action,
+                allow_public_exposure,
+            }),
+        ),
     move: (
         paths: string[],
         destination: string,
         conflict: string,
         allow_public_exposure = false,
     ) =>
-        request<{
-            results?: {
-                path: string;
-                id?: string;
-                error?: string;
-                status?: string;
-            }[];
-        }>("/api/v1/nodes/move", {
-            paths,
-            destination,
-            conflict,
-            allow_public_exposure,
-        }),
+        inParts(paths, (part) =>
+            request("/api/v1/nodes/move", {
+                paths: part,
+                destination,
+                conflict,
+                allow_public_exposure,
+            }),
+        ),
     shares: async (signal?: AbortSignal) => {
         const shares: Share[] = [];
         const params = new URLSearchParams({ limit: "200" });

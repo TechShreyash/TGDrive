@@ -1,5 +1,17 @@
 import { readBoundedResponse } from "../previewIO";
 
+/** The page that plays this video with the browser's own player, if it may. */
+export function browserPlayerUrl(
+    name: string,
+    path: string,
+    auth: string,
+): string | undefined {
+    if (!/\.(mp4|m4v|webm|mov)$/i.test(name)) return undefined;
+    return (
+        "/stream?" + new URLSearchParams({ path, ...(auth ? { auth } : {}) })
+    );
+}
+
 export function videoPosterUrl(path: string, auth: string): string {
     return (
         "/api/v1/poster?" +
@@ -7,13 +19,17 @@ export function videoPosterUrl(path: string, auth: string): string {
     );
 }
 
+const POSTER_TIMEOUT_MS = 15_000;
+
 /** A missing or unusable stored poster leaves frame decoding to the player. */
 export async function loadVideoPoster(
     url: string,
     signal: AbortSignal,
 ): Promise<Blob | null> {
-    // Give stored posters time to arrive without gating player startup on a slow request.
-    const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(350)]);
+    const requestSignal = AbortSignal.any([
+        signal,
+        AbortSignal.timeout(POSTER_TIMEOUT_MS),
+    ]);
     try {
         const response = await fetch(url, {
             credentials: "same-origin",

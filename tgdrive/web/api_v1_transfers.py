@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable, Mapping
-from typing import Literal
+from collections.abc import Awaitable, Callable, Mapping
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
@@ -25,10 +25,16 @@ from tgdrive.telegram.client_pool import current_upload_limit
 from tgdrive.transfers.task_history import HistoryPage
 from tgdrive.transfers.tasks import TransferRecord
 from tgdrive.transfers.transfer_locations import enrich_locations, locate_transfer
-from tgdrive.transfers.uploads import CHUNK_SIZE, ResumableUploads, UploadError
+from tgdrive.transfers.uploads import (
+    CHUNK_SIZE,
+    ResumableUploads,
+    UploadError,
+    chunk_receiver_limit,
+)
 from tgdrive.web.archive_api import ArchivePassword
 from tgdrive.web.context import WebContext
 from tgdrive.web.schemas import FolderUploadMetadata, TransferTaskHistoryRequest
+from tgdrive.web.transfer_api import check_writable
 
 logger = logging.getLogger("tgdrive.web.api_v1")
 
@@ -78,34 +84,49 @@ async def _enrich_history_jobs(
     await asyncio.to_thread(enrich_locations, store, jobs)
 
 
-def make_job_snapshot(
-    context: WebContext,
-) -> Callable[..., dict[str, object]]:
-    def job_snapshot(
-        record: TransferRecord,
-        request: Request,
-        queues: Mapping[str, object] | None = None,
+# Their rows name the folder that receives the result.
+_LOCATED_KINDS = {"archive", "extract", "pdf_password"}
+JobSnapshot = Callable[[TransferRecord, Request], Awaitable[dict[str, object]]]
+
+
+def _shows_location(record: TransferRecord) -> bool:
+    lc = record.lifecycle
+    return (lc.source_kind or lc.kind) in _LOCATED_KINDS
+
+
+def _job_row(record: TransferRecord, queue: object) -> dict[str, object]:
+    committed = record.committed
+    snapshot = committed.as_dict()
+    lc = committed.lifecycle
+    result: dict[str, object] = snapshot | {
+        "name": lc.name or "Transfer",
+        "kind": lc.source_kind or lc.kind or "upload",
+        "queue": queue,
+        "destination": lc.destination or "/",
+        "history_cleared": committed.history_hidden,
+    }
+    if snapshot["wait_reason"] == "intake_review" and not restricted_writes.get():
+        result["bot_intake_review_required"] = True
+    return result
+
+
+async def _add_locations(
+    context: WebContext, request: Request, rows: list[dict[str, object]]
+) -> None:
+    """Read the folders of all rows together, away from the event loop."""
+    located = [row for row in rows if row["kind"] in _LOCATED_KINDS]
+    if located:
+        await asyncio.to_thread(enrich_locations, context.store(request), located)
+
+
+def make_job_snapshot(context: WebContext) -> JobSnapshot:
+    async def job_snapshot(
+        record: TransferRecord, request: Request
     ) -> dict[str, object]:
-        committed = record.committed
-        if queues is None:
-            estimate = getattr(context.runtime(request).pool, "queue_estimate", None)
-            queue = estimate(committed.id) if callable(estimate) else None
-        else:
-            queue = queues.get(committed.id)
-        snapshot = committed.as_dict()
-        lc = committed.lifecycle
-        result: dict[str, object] = snapshot | {
-            "name": lc.name or "Transfer",
-            "kind": lc.source_kind or lc.kind or "upload",
-            "queue": queue,
-            "destination": lc.destination or "/",
-            "history_cleared": committed.history_hidden,
-        }
-        if result["kind"] in {"archive", "extract", "pdf_password"}:
-            result["location"] = locate_transfer(context.store(request), result)
-        if snapshot["wait_reason"] == "intake_review" and not restricted_writes.get():
-            result["bot_intake_review_required"] = True
-        return result
+        estimate = getattr(context.runtime(request).pool, "queue_estimate", None)
+        row = _job_row(record, estimate(record.id) if callable(estimate) else None)
+        await _add_locations(context, request, [row])
+        return row
 
     return job_snapshot
 
@@ -113,7 +134,7 @@ def make_job_snapshot(
 def build_transfers_router(
     context: WebContext,
     *,
-    job_snapshot: Callable[..., dict[str, object]],
+    job_snapshot: JobSnapshot,
 ) -> APIRouter:
     router = APIRouter()
     settings = context.settings
@@ -123,7 +144,9 @@ def build_transfers_router(
         runtime = context.runtime(request)
         limiter = getattr(runtime, "chunk_receivers", None)
         if limiter is None:
-            limiter = ResizableSemaphore(settings.max_concurrent_transfers)
+            limiter = ResizableSemaphore(
+                chunk_receiver_limit(settings.max_concurrent_transfers)
+            )
             if hasattr(runtime, "__dict__"):
                 runtime.chunk_receivers = limiter
         return limiter
@@ -138,12 +161,12 @@ def build_transfers_router(
     async def create_upload(
         payload: UploadCreate, request: Request
     ) -> dict[str, object]:
-        check_path(context.store(request), payload.parent_id)
+        await check_writable(check_path, context.store(request), payload.parent_id)
         limit = await current_upload_limit(
             settings, getattr(context.runtime(request), "pool", None)
         )
         await context.require_admin(request)  # Recheck after awaiting live health.
-        check_path(context.store(request), payload.parent_id)
+        await check_writable(check_path, context.store(request), payload.parent_id)
         if payload.total_size > limit:
             raise UploadError(
                 f"File exceeds the currently available {limit}-byte upload limit", 413
@@ -186,8 +209,10 @@ def build_transfers_router(
         ):
             raise HTTPException(415, "Use application/octet-stream")
         if restricted_writes.get():
-            check_receipt(
-                context.store(request), uploads(request).get_unchecked(upload_id)
+            await check_writable(
+                check_receipt,
+                context.store(request),
+                uploads(request).get_unchecked(upload_id),
             )
         async with chunk_receivers(request):
             body = bytearray()
@@ -206,8 +231,10 @@ def build_transfers_router(
                 logger.debug("Client disconnected during upload chunk id=%s", upload_id)
                 return Response(status_code=499)
             await context.require_admin(request)
-            check_receipt(
-                context.store(request), uploads(request).get_unchecked(upload_id)
+            await check_writable(
+                check_receipt,
+                context.store(request),
+                uploads(request).get_unchecked(upload_id),
             )
             item = await uploads(request).append(upload_id, offset, body)
         return Response(status_code=204, headers={"Upload-Offset": str(item["offset"])})
@@ -217,28 +244,56 @@ def build_transfers_router(
     )
     async def complete_upload(upload_id: str, request: Request) -> dict[str, object]:
         await context.require_admin(request)
-        check_receipt(context.store(request), uploads(request).get_unchecked(upload_id))
+        await check_writable(
+            check_receipt,
+            context.store(request),
+            uploads(request).get_unchecked(upload_id),
+        )
         record = await uploads(request).complete(upload_id)
-        return {"id": record.id, "job": job_snapshot(record, request)}
+        return {"id": record.id, "job": await job_snapshot(record, request)}
 
     @router.post("/api/v1/uploads/{upload_id}/cancel", dependencies=admin)
     async def cancel_upload(upload_id: str, request: Request) -> dict[str, object]:
-        check_receipt(context.store(request), uploads(request).get_unchecked(upload_id))
+        await check_writable(
+            check_receipt,
+            context.store(request),
+            uploads(request).get_unchecked(upload_id),
+        )
         return await uploads(request).cancel(upload_id)
 
     @router.get("/api/v1/jobs", dependencies=admin)
-    async def jobs(request: Request, response: Response) -> dict[str, object]:
+    async def jobs(
+        request: Request,
+        response: Response,
+        since: str = Query(default="", max_length=64),
+    ) -> dict[str, object]:
         response.headers["Cache-Control"] = "no-store"
+        # The list stays available while the drive itself waits for recovery.
+        store = getattr(context.runtime(request), "store", None)
+        cursor, _, catalog = since.partition(".")
+        catalog_revision = str(getattr(store, "revision", 0))
+
+        def folder_may_have_moved(record: TransferRecord) -> bool:
+            return catalog != catalog_revision and _shows_location(record)
+
+        changes = context.transfers(request).registry.changes(
+            cursor, include=folder_may_have_moved
+        )
         records = [
-            record
-            for record in context.transfers(request).registry.list()
-            if record.workspace_parent_id is None
+            record for record in changes.records if record.workspace_parent_id is None
         ]
         estimate = getattr(context.runtime(request).pool, "queue_estimates", None)
-        queues = (
-            estimate(record.id for record in records) if callable(estimate) else None
+        queues: Any = (
+            estimate(record.id for record in records) if callable(estimate) else {}
         )
-        return {"jobs": [job_snapshot(record, request, queues) for record in records]}
+        rows = [_job_row(record, queues.get(record.id)) for record in records]
+        await _add_locations(context, request, rows)
+        return {
+            "jobs": rows,
+            "revision": f"{changes.cursor}.{catalog_revision}",
+            "removed": list(changes.removed),
+            "complete": changes.complete,
+        }
 
     @router.get("/api/v1/transfers/history", dependencies=admin)
     async def transfer_history(
@@ -333,14 +388,18 @@ def build_transfers_router(
         job_id: str, request: Request, response: Response
     ) -> dict[str, object]:
         response.headers["Cache-Control"] = "no-store"
-        return job_snapshot(context.transfers(request).registry.get(job_id), request)
+        return await job_snapshot(
+            context.transfers(request).registry.get(job_id), request
+        )
 
     @router.post("/api/v1/jobs/{job_id}/cancel", dependencies=admin)
     async def cancel_job(job_id: str, request: Request) -> dict[str, object]:
         manager = context.transfers(request)
-        check_transfer(context.store(request), manager.registry.get(job_id))
+        await check_writable(
+            check_transfer, context.store(request), manager.registry.get(job_id)
+        )
         try:
-            return job_snapshot(await manager.cancel_job(job_id), request)
+            return await job_snapshot(await manager.cancel_job(job_id), request)
         except ValueError as exc:
             if getattr(exc, "code", None) == "BACKUP_PENDING":
                 raise
@@ -351,12 +410,14 @@ def build_transfers_router(
         job_id: str, payload: TorrentFileChoice, request: Request
     ) -> dict[str, object]:
         manager = context.transfers(request)
-        check_transfer(context.store(request), manager.registry.get(job_id))
+        await check_writable(
+            check_transfer, context.store(request), manager.registry.get(job_id)
+        )
         try:
             record = await manager.select_torrent_files(job_id, payload.files)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
-        return job_snapshot(record, request)
+        return await job_snapshot(record, request)
 
     @router.post("/api/v1/jobs/{job_id}/review-bot-intake", dependencies=admin)
     async def review_bot_intake(job_id: str, request: Request) -> dict[str, object]:
@@ -366,7 +427,7 @@ def build_transfers_router(
             record = await context.transfers(request).review_bot_intake(job_id)
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
-        return job_snapshot(record, request)
+        return await job_snapshot(record, request)
 
     @router.post("/api/v1/jobs/{job_id}/retry", dependencies=admin)
     async def retry_job(
@@ -374,7 +435,7 @@ def build_transfers_router(
     ) -> dict[str, object]:
         manager = context.transfers(request)
         record = manager.registry.get(job_id)
-        check_transfer(context.store(request), record)
+        await check_writable(check_transfer, context.store(request), record)
         password = (
             payload.password.get_secret_value()
             if payload and payload.password is not None
@@ -399,7 +460,7 @@ def build_transfers_router(
                     password=password,
                     new_password=new_password,
                 )
-            return job_snapshot(retried, request)
+            return await job_snapshot(retried, request)
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 

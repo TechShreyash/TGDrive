@@ -1,9 +1,8 @@
 """MongoDB-only startup must not replace saved or partially lost drive state."""
 
-from threading import RLock
 from types import SimpleNamespace
 from typing import cast
-from unittest.mock import MagicMock, Mock
+from unittest.mock import Mock
 
 import pytest
 from pymongo.errors import InvalidURI
@@ -13,6 +12,7 @@ from tgdrive.recovery.mongo_backup import COLLECTIONS
 from tgdrive.storage.mongo import (
     DatabaseUnavailable,
     MongoBackend,
+    _compression,
     database_is_empty,
     for_settings,
     initialize_if_empty,
@@ -137,24 +137,17 @@ def test_recovery_shell_session_survives_clean_catalog_initialization(
     assert SessionManager(b"k" * 32, 300, mongo_backend=backend).verify(token)
 
 
-def test_archive_restore_pause_blocks_old_writers_but_allows_restore_transaction():
-    backend = object.__new__(MongoBackend)
-    backend._write_lock = RLock()
-    backend._writes_paused = False
-    session = Mock()
-    backend.client = MagicMock()
-    backend.client.start_session.return_value.__enter__.return_value = session
-    backend.pause_writes()
-
-    with pytest.raises(DatabaseUnavailable, match="restore has paused"):
-        backend.transaction(Mock())
-    with pytest.raises(DatabaseUnavailable, match="restore has paused"):
-        backend.write(Mock(), "replace_one", {}, {})
-    backend.client.start_session.assert_not_called()
-
-    restore = Mock()
-    backend.transaction(restore, allow_paused=True)
-    assert session.with_transaction.call_args.args[0] is restore
-
-    with pytest.raises(DatabaseUnavailable, match="restore has paused"):
-        backend.transaction(Mock())
+@pytest.mark.parametrize(
+    ("uri", "compressed"),
+    [
+        ("mongodb://user:pw@mongodb:27017/drive?replicaSet=rs0", False),
+        ("mongodb://localhost,127.0.0.1:27018,[::1]:27019", False),
+        ("mongodb://10.0.0.5", False),
+        ("mongodb://db-1,db.example.com", True),
+        ("mongodb://8.8.8.8:27017", True),
+        ("mongodb+srv://user:pw@cluster0.example.net/drive", True),
+        ("mongodb+srv://cluster0.example.net/?compressors=zlib", False),
+    ],
+)
+def test_only_a_distant_database_connection_is_compressed(uri, compressed):
+    assert ("compressors" in _compression(uri)) is compressed

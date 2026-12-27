@@ -48,7 +48,6 @@ class FakeTransfers:
 
     def __init__(self) -> None:
         self.registry = TransferRegistry()
-        self.deleted_messages: list[int] = []
         self.remote_requests: list[tuple[str, str, str | None]] = []
         self.remote_modes: list[bool] = []
 
@@ -69,9 +68,6 @@ class FakeTransfers:
 
     async def cancel_job(self, job_id: str):
         return await self.registry.cancel(job_id)
-
-    async def delete_telegram_messages(self, message_ids: list[int]) -> None:
-        self.deleted_messages.extend(message_ids)
 
     async def receive_browser_upload(
         self,

@@ -229,7 +229,7 @@ export default function Preloads({
     onError?: (message: string) => void;
     onNotice?: (message: string, error?: boolean) => void;
     query?: string;
-} = {}) {
+}) {
     const [snapshot, setSnapshot] = useState<PreloadSnapshot | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState("");
