@@ -388,10 +388,17 @@ def test_progress_summaries_use_one_snapshot_batch_and_follow_visibility(
         assert store.reader_progress_summaries(
             [identity, identity, text, folder["id"], "missing"], kind=kind
         ) == {identity: saved}
-        assert len(calls) == 2 and calls[-1] == "ancestors"
+        assert len(calls) == 1  # The parent folder is remembered from the move.
         assert calls[0][0] == "nodes"
         expected_field = "video_progress" if kind == "video" else "pdf_progress"
-        assert set(calls[0][2]) == {"_id", "name", "kind", expected_field}
+        assert set(calls[0][2]) == {
+            "_id",
+            "name",
+            "kind",
+            "parent_id",
+            "trashed",
+            expected_field,
+        }
         monkeypatch.setattr(store._catalog_session, "find", find)
         monkeypatch.setattr(store.db.nodes, "aggregate", aggregate)
         store.set_trashed("/" + folder["id"], True)

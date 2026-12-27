@@ -11,7 +11,11 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 import tgdrive.transfers.uploads as upload_module
-from tests.support.mongo_fixtures import new_store, register_test_backend
+from tests.support.mongo_fixtures import (
+    commit_unseen_change,
+    new_store,
+    register_test_backend,
+)
 from tests.transfers.test_multipart_transfers import (
     dispose,
     manager_for,
@@ -374,6 +378,7 @@ def test_store_destination_binding_uses_one_ancestry_read_during_move(monkeypatc
                 store.move(parent, other)
             return rows
 
+        commit_unseen_change(store)  # Otherwise the folder is remembered.
         monkeypatch.setattr(store.db.nodes, "aggregate", move_after_read)
         assert store.upload_destination(target, directory_id=identity) == {
             "id": identity,

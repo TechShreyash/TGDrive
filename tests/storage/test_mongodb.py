@@ -10,17 +10,30 @@ import os
 import secrets
 from contextlib import closing, contextmanager
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from pymongo import InsertOne
 
 from tests.support.mongo_fixtures import new_store, store_from_payload
-from tgdrive.core.errors import DuplicateNameError, NotFoundError, ValidationError
+from tgdrive.core.errors import (
+    DuplicateNameError,
+    NotFoundError,
+    TrashedItemError,
+    ValidationError,
+)
 from tgdrive.core.security import InvalidSession, SessionManager
 from tgdrive.storage.catalog_shares import ShareDenied, SharePasswordRequired
-from tgdrive.storage.mongo import DatabaseUnavailable, MongoBackend, configure
+from tgdrive.storage.mongo import (
+    DatabaseUnavailable,
+    MongoBackend,
+    OwnershipHeld,
+    _OwnershipRefused,
+    configure,
+)
 from tgdrive.storage.mongo_store import MongoStore
 from tgdrive.telegram.client_identity import IdentityCache
 from tgdrive.transfers.tasks import TransferRegistry, TransferStatus
@@ -273,7 +286,7 @@ def test_pending_deletion_survives_an_unrelated_precommit_receipt_read(
 
 
 @pytest.mark.parametrize("mutation", ["move", "delete"])
-def test_search_hydration_uses_the_candidate_snapshot(store, monkeypatch, mutation):
+def test_search_locations_use_the_candidate_snapshot(store, monkeypatch, mutation):
     import threading
     from concurrent.futures import ThreadPoolExecutor
 
@@ -281,19 +294,15 @@ def test_search_hydration_uses_the_candidate_snapshot(store, monkeypatch, mutati
     second = store.create_folder("/", "Second")
     item = store.add_file(path(first), "snapshot result.txt", 77, 3)
     entered, release = threading.Event(), threading.Event()
-    original = store._catalog_session.find
+    original = store._graph.chains
 
-    def hold_hydration(collection, query, projection=None, **options):
-        if (
-            collection == "nodes"
-            and isinstance(query.get("_id"), dict)
-            and "$in" in query["_id"]
-        ):
+    def hold_locations(identities):
+        if threading.current_thread() is not threading.main_thread():
             entered.set()
-            assert release.wait(5), "The test did not release search hydration"
-        return original(collection, query, projection, **options)
+            assert release.wait(5), "The test did not release the folder lookup"
+        return original(identities)
 
-    monkeypatch.setattr(store._catalog_session, "find", hold_hydration)
+    monkeypatch.setattr(store._graph, "chains", hold_locations)
     with ThreadPoolExecutor(max_workers=1) as workers:
         search = workers.submit(store.search_page, "snapshot result")
         try:
@@ -317,7 +326,7 @@ def test_search_hydration_uses_the_candidate_snapshot(store, monkeypatch, mutati
 
 
 @pytest.mark.parametrize("listing_style", ["paged", "legacy"])
-def test_shared_listing_has_one_catalog_snapshot_when_a_folder_moves(
+def test_shared_listing_never_mixes_two_states_when_a_folder_moves(
     store, monkeypatch, listing_style
 ):
     import threading
@@ -356,11 +365,13 @@ def test_shared_listing_has_one_catalog_snapshot_when_a_folder_moves(
             store.move(path(secret), path(moved))
         finally:
             release.set()
-        items, home = listing.result(timeout=3)
-    assert home == path(shared)
-    assert [row["id"] for row in items] == [public_file["id"]]
+        # The folder left the shared one while its contents were being read. The
+        # request starts over, so the private file is never listed.
+        with pytest.raises(ShareDenied):
+            listing.result(timeout=3)
     with pytest.raises(ShareDenied):
         shared_items("/" + child["id"])
+    assert store.get_file("/" + public_file["id"])["message_id"] == 77
 
 
 def test_performance_history_survives_restart_without_local_sqlite(
@@ -759,14 +770,14 @@ def test_readers_see_only_committed_writes(store, backend):
 
     entered = threading.Event()
     proceed = threading.Event()
-    original = backend.fence
+    original = backend._commit
 
     def delayed(session):
         entered.set()
         assert proceed.wait(5)
         return original(session)
 
-    backend.fence = delayed
+    backend._commit = delayed
     try:
         with ThreadPoolExecutor(max_workers=1) as executor:
             task = executor.submit(store.create_folder, "/", "Pending")
@@ -778,7 +789,7 @@ def test_readers_see_only_committed_writes(store, backend):
                 proceed.set()
             node = task.result(timeout=10)
     finally:
-        backend.fence = original
+        backend._commit = original
     assert node["id"] in store.get_directory("/")["contents"]
 
 
@@ -991,7 +1002,6 @@ async def test_operator_performance_policy_survives_new_service_with_mongodb(
 def test_multiple_independent_share_links_survive_mongo_reopen_and_snapshot(
     store, backend
 ):
-    from datetime import UTC, datetime, timedelta
 
     folder = store.create_folder("/", "Reading")
     target = path(folder)
@@ -1106,6 +1116,7 @@ def test_share_opens_concurrently_deduplicate_and_restore_legacy_counts(store, b
         assert legacy.list_shares()[0]["open_count"] == 0
         assert legacy.list_shares()[0]["opens_since"] is None
         legacy.record_share_open(item, token, "1" * 32)
+        legacy.save_share_opens()
         assert legacy.list_shares()[0]["open_count"] == 1
         assert legacy.list_shares()[0]["opens_since"]
     finally:
@@ -1118,6 +1129,8 @@ def test_share_opens_concurrently_deduplicate_and_restore_legacy_counts(store, b
                 lambda event: store.record_share_open(item, token, event), identities
             )
         )
+    assert store.list_shares()[0]["open_count"] == 12
+    store.save_share_opens()
     assert backend.db.share_open_events.count_documents({}) == 12
     assert (
         backend.db.share_open_events.index_information()["expire_at_1"][
@@ -1144,10 +1157,10 @@ def test_share_opens_concurrently_deduplicate_and_restore_legacy_counts(store, b
 
 
 def test_starred_mongo_paths_snapshot_and_restart(store, backend):
-    from tests.web.test_starred import check_starred
+    from tests.web.test_starred import check_starred, starred
 
     check_starred(store)
-    assert len(MongoStore(backend).list_starred()) == 1
+    assert len(starred(MongoStore(backend))) == 1
 
 
 def test_marked_and_share_pages_keep_mongodb_reads_bounded(tmp_path, monkeypatch):
@@ -1856,3 +1869,306 @@ def test_trash_revokes_links_across_large_subtree_batches(
     assert len(store.list_shares(outside)) == outside_links
     for token in kept:
         assert store.get_file(outside, share_token=token)["message_id"] == 4
+
+
+# ---------------------------------------------- ownership rules on the server
+
+
+@pytest.fixture
+def modern(backend):
+    """Single-command writes, which need MongoDB 8."""
+    version = backend.client.server_info()["versionArray"]
+    if version[0] < 8:
+        assert backend.single_commands is False
+        pytest.skip("This server uses transactions for every write")
+    assert backend.single_commands is True
+    return backend
+
+
+def lease(backend, **fields):
+    backend.db.runtime.update_one({"_id": "owner"}, {"$set": fields})
+
+
+def owned_insert(backend, identity):
+    statement = InsertOne({"_id": identity}, namespace=f"{backend.db.name}.jobs")
+    with backend.client.start_session() as session:
+        return backend._owned_command(session, statement)
+
+
+def test_the_server_refuses_a_single_write_without_enough_ownership(modern):
+    backend = modern
+    jobs, runtime = backend.db.jobs, backend.db.runtime
+    owner = runtime.find_one({"_id": "owner"})
+    now = datetime.now(UTC)
+    owned_insert(backend, "owned")
+    # Only the lease is short, already over, missing, or another process has it.
+    for state in (
+        {"expires_at": now + timedelta(seconds=5)},
+        {"expires_at": now - timedelta(days=1)},
+        {"expires_at": None},
+        {"token": "f" * 32},
+        {"token": None},
+    ):
+        lease(backend, **state)
+        with pytest.raises(_OwnershipRefused):
+            owned_insert(backend, "refused")
+        runtime.replace_one({"_id": "owner"}, owner)
+    runtime.delete_one({"_id": "owner"})
+    with pytest.raises(_OwnershipRefused):
+        owned_insert(backend, "refused")
+    assert runtime.find_one({"_id": "owner"}) is None
+    runtime.insert_one(owner)
+    owned_insert(backend, "again")
+    assert {row["_id"] for row in jobs.find({})} == {"owned", "again"}
+    # The check itself never changes the record.
+    assert runtime.find_one({"_id": "owner"}) == owner
+
+
+def test_a_repeated_command_checks_ownership_again(modern):
+    """The driver may send a command twice; the check is not remembered as done."""
+    backend = modern
+    name = backend.db.name
+    check = backend._ownership_check()
+    statements = [
+        {
+            "update": 0,
+            "filter": check._filter,
+            "updateMods": check._doc,
+            "multi": False,
+            "upsert": True,
+        },
+        {"insert": 1, "document": {"_id": "late"}},
+    ]
+
+    def send(session, operations):
+        # Always the same number, exactly like a repeated command.
+        return backend.client.admin.command(
+            {
+                "bulkWrite": 1,
+                "ops": operations,
+                "nsInfo": [{"ns": f"{name}.runtime"}, {"ns": f"{name}.jobs"}],
+                "ordered": True,
+                "errorsOnly": True,
+                "txnNumber": session._server_session.transaction_id,
+                "writeConcern": {"w": "majority"},
+            },
+            session=session,
+        )
+
+    with backend.client.start_session() as session:
+        backend._owned_command(session)
+        session._server_session.inc_transaction_id()
+        assert send(session, statements[:1])["nErrors"] == 0
+        lease(backend, token="another-process")
+        assert send(session, statements)["nErrors"] == 1
+    assert backend.db.jobs.count_documents({}) == 0
+
+
+def test_an_older_command_of_a_settled_session_is_refused(modern):
+    """This is what makes a lost answer safe: nothing of it can arrive later."""
+    from bson import Int64
+    from pymongo.errors import OperationFailure
+
+    backend = modern
+    with backend.client.start_session() as session:
+        backend._owned_command(session)
+        late = {
+            "insert": "jobs",
+            "documents": [{"_id": "late"}],
+            "txnNumber": Int64(session._server_session._transaction_id - 1),
+        }
+        backend._owned_command(session)
+        with pytest.raises(OperationFailure):
+            backend.db.command(late, session=session)
+    assert backend.db.jobs.count_documents({}) == 0
+
+
+def test_a_single_write_does_not_disturb_an_open_transaction(modern, store):
+    backend = modern
+    with store.metadata_batch():
+        store.create_folder("/", "First")
+        for number in range(3):
+            owned_insert(backend, f"job {number}")
+            backend.write(
+                backend.db.jobs,
+                "update_one",
+                {"_id": f"job {number}"},
+                {"$set": {"state": "running"}},
+            )
+        store.create_folder("/", "Second")
+    assert store.list_page("/")["total"] == 2
+    assert backend.db.jobs.count_documents({"state": "running"}) == 3
+
+
+def test_an_open_transaction_delays_renewal_and_takeover(store, backend):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    other = MongoBackend(mongo_uri(), backend.db.name)
+    opened, release = threading.Event(), threading.Event()
+
+    def long_change():
+        with store.metadata_batch():
+            folder = store.create_folder("/", "Long")
+            opened.set()
+            assert release.wait(10)
+            return folder
+
+    # The saved lease has run out, so without the transaction it could be taken.
+    lease(backend, expires_at=datetime(2000, 1, 1, tzinfo=UTC))
+    try:
+        with ThreadPoolExecutor(max_workers=3) as workers:
+            change = workers.submit(long_change)
+            assert opened.wait(5)
+            renewal = workers.submit(backend._renew_lease)
+            takeover = workers.submit(other.acquire)
+            with pytest.raises(TimeoutError):
+                takeover.result(timeout=1)
+            release.set()
+            folder = change.result(timeout=10)
+            assert renewal.result(timeout=10) is True
+            with pytest.raises(OwnershipHeld):
+                takeover.result(timeout=10)
+    finally:
+        release.set()
+        other.client.close()
+    backend.check_owner()
+    assert store.list_page("/")["items"][0]["id"] == folder["id"]
+
+
+def test_an_expired_lease_is_renewed_but_a_takeover_is_final(store, backend):
+    lost = backend.on_ownership_lost = Mock()
+    lease(backend, expires_at=datetime(2000, 1, 1, tzinfo=UTC))
+    backend._healthy_until = 0.0
+    with pytest.raises(DatabaseUnavailable, match="resume when"):
+        store.create_folder("/", "Too early")
+    assert backend._renew_lease() is True
+    store.create_folder("/", "After the outage")
+    lost.assert_not_called()
+
+    lease(backend, token="another-process")
+    assert backend._renew_lease() is False
+    lost.assert_called_once_with()
+    for write in (
+        lambda: store.create_folder("/", "Refused"),
+        lambda: backend.write(backend.db.jobs, "insert_one", {"_id": "refused"}),
+    ):
+        with pytest.raises(DatabaseUnavailable):
+            write()
+    assert store.list_page("/")["total"] == 1
+    assert backend.db.jobs.count_documents({}) == 0
+
+
+def test_a_commit_whose_answer_is_lost_is_neither_repeated_nor_missed(store, backend):
+    from tgdrive.storage.mongo import CommitUnknown
+
+    commit = backend._commit
+    for saved in (True, False):
+
+        def unanswered(session, saved=saved):
+            backend._commit = commit
+            if saved:
+                commit(session)
+            else:
+                session.abort_transaction()
+            raise CommitUnknown("The answer was lost")
+
+        backend._commit = unanswered
+        store.create_folder("/", f"Saved {saved}")
+    assert [row["name"] for row in store.list_page("/")["items"]] == [
+        "Saved False",
+        "Saved True",
+    ]
+    assert store.statistics()["folders"] == 2
+
+
+def test_large_selections_need_few_commands_and_keep_the_totals(tmp_path, monkeypatch):
+    from tests.support.mixed_workload_probe import MongoCommands
+    from tgdrive.storage import mongo
+    from tgdrive.storage.catalog_schema import recount_totals
+
+    commands = MongoCommands()
+    mongo_client = mongo.MongoClient
+    monkeypatch.setattr(
+        mongo,
+        "MongoClient",
+        lambda *args, **options: mongo_client(
+            *args, event_listeners=[commands], **options
+        ),
+    )
+    with (
+        isolated_backend(tmp_path) as backend,
+        closing(MongoStore.create(backend)) as store,
+    ):
+        commands.database = backend.db.name
+        target = path(store.create_folder("/", "Target"))
+        with store.metadata_batch():
+            selected = [
+                path(store.add_file("/", f"File {n}.txt", n + 1, 1)) for n in range(400)
+            ]
+            nested = path(store.create_folder("/", "Nested"))
+            selected.append(nested)
+            store.add_file(nested, "File 1.txt", 900, 1)
+        links = [store.create_share(row) for row in selected[:20]]
+
+        def bounded(change, limit=20):
+            before = commands.snapshot()
+            result = change()
+            sent = (commands.snapshot() - before).total()
+            assert sent <= limit, commands.snapshot() - before
+            assert store.statistics() == recount_totals(backend)
+            assert MongoStore(backend).statistics() == store.statistics()
+            return result
+
+        bounded(lambda: store.set_trashed_many(selected, True))
+        assert store.statistics()["trashed_files"] == 401
+        for row, token in zip(selected, links, strict=False):
+            with pytest.raises((ShareDenied, TrashedItemError)):
+                store.get_file(row, share_token=token)
+        for number in range(3):
+            store.add_file("/", f"file {number}.TXT", 1000 + number, 1)
+        restored = bounded(lambda: store.set_trashed_many(selected, False))
+        assert [row["name"] for row in restored[:4]] == [
+            "File 0 (1).txt",
+            "File 1 (1).txt",
+            "File 2 (1).txt",
+            "File 3.txt",
+        ]
+        moved = bounded(lambda: store.move_many(selected, target))
+        assert all(row and row["path"] == target for row in moved)
+        assert store.list_page(target)["total"] == 401
+        selected = ["/" + row.rsplit("/", 1)[-1] for row in selected]
+        store.set_trashed_many(selected, True)
+        intents = bounded(lambda: store.begin_deletions(selected))
+        assert [len(row["message_ids"]) for row in intents] == [1] * 401
+
+
+def test_startup_repairs_totals_and_opens_without_an_impossible_index(
+    store, backend, caplog
+):
+    folder = path(store.create_folder("/", "Folder"))
+    store.set_trashed(path(store.add_file(folder, "One.txt", 1, 5)), True)
+    second = store.add_file(folder, "Two.txt", 2, 7)
+    correct = store.statistics()
+    backend.db.nodes.drop_index("active_sibling_names")
+    twin = backend.db.nodes.find_one({"_id": second["id"]}) | {"_id": "twin"}
+    backend.db.nodes.insert_one(twin)
+    backend.db.catalog.update_one(
+        {"_id": "catalog"},
+        {"$set": {"folders": -118}, "$unset": {"totals_version": ""}},
+    )
+    before = sorted(backend.db.nodes.find({}), key=lambda row: row["_id"])
+    with closing(MongoStore(backend)) as reopened:
+        assert reopened.statistics() == correct | {
+            "files": correct["files"] + 1,
+            "total_bytes": correct["total_bytes"] + 7,
+        }
+        assert reopened.list_page(folder)["total"] == 2
+        assert "nodes.active_sibling_names" in caplog.text
+        assert sorted(backend.db.nodes.find({}), key=lambda r: r["_id"]) == before
+        # Names stay unique for every new change, and the index returns later.
+        with pytest.raises(DuplicateNameError):
+            reopened.create_folder(folder, "two.TXT")
+        reopened.rename("/twin", "Three.txt")
+    MongoStore(backend).close()
+    assert "active_sibling_names" in backend.db.nodes.index_information()

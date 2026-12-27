@@ -724,7 +724,7 @@ def test_repeated_words_with_only_an_earlier_last_term_rank_out_of_order(store):
     ]
 
 
-def test_search_looks_up_all_matching_folders_in_one_query(store):
+def test_search_looks_up_all_matching_folders_once(store):
     folders = [store.create_folder("/", f"Season {index}") for index in range(30)]
     for index, folder in enumerate(folders):
         store.add_file(full(folder), f"episode {index}.mkv", index + 1, 1)
@@ -736,9 +736,12 @@ def test_search_looks_up_all_matching_folders_in_one_query(store):
         return original(pipeline, **kwargs)
 
     store.db.nodes.aggregate = counted
+    store = MongoStore(store.backend)  # Remembers no folder yet.
     page = store.search_page("episode", limit=50)
     assert len(page["items"]) == 30
     assert len(calls) == 1  # One batched ancestor lookup, not one per folder.
+    assert store.search_page("episode", limit=50) == page
+    assert len(calls) == 1  # The folders are remembered until something changes.
     assert {tuple(row["parent_names"]) for row in page["items"]} == {
         (f"Season {index}",) for index in range(30)
     }
