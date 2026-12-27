@@ -166,10 +166,11 @@ def test_upload_starts_again_after_a_restart_ended_its_receipt(
             "buffer": b"r" * (10 * 1024 * 1024),
         }
     )
+    # Playwright answers the held requests only while it waits for the page.
+    expect(row(page, "restarted.bin")).to_have_attribute("data-status", "uploading")
     started = server.wait_started(1)
     assert ended and started[0]["id"] not in ended
     expect(row(page, "restarted.bin")).to_have_count(1)
-    expect(row(page, "restarted.bin")).to_have_attribute("data-status", "uploading")
     server.finish(started[0]["id"])
     expect(row(page, "restarted.bin")).to_have_attribute("data-status", "completed")
 

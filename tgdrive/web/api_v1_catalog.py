@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable
-from typing import Annotated, Literal
+from functools import partial
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
@@ -92,6 +93,15 @@ async def rename_node(store: MongoStore, path: str, name: str) -> dict[str, str]
     return {"status": "ok"}
 
 
+def with_shared(
+    store: MongoStore, read: Callable[..., dict[str, Any]], *args: Any, **options: Any
+) -> dict[str, Any]:
+    """One listing for the owner, with the items marked that a link covers."""
+    page = read(*args, **options)
+    store.mark_shared(page["items"] if "items" in page else page["contents"].values())
+    return page
+
+
 async def folder_page(
     context: WebContext,
     request: Request,
@@ -113,13 +123,19 @@ async def folder_page(
         or sort not in {"name", "size", "type", "date"}
     ):
         raise HTTPException(422, "Invalid pagination or sort")
+    store = context.store(request)
+    read = (
+        partial(with_shared, store, store.list_page)
+        if share_token is None
+        else partial(
+            store.list_page, share_token=share_token, share_unlock=share_unlock
+        )
+    )
     # One indexed MongoDB page off the event loop; no folder is read whole.
     try:
         return await asyncio.to_thread(
-            context.store(request).list_page,
+            read,
             parent_id,
-            share_token=share_token,
-            share_unlock=share_unlock,
             offset=offset,
             limit=limit,
             sort=sort,
@@ -172,10 +188,13 @@ def build_catalog_router(context: WebContext) -> APIRouter:
     ) -> dict[str, object]:
         if limit not in SEARCH_PAGE_SIZES:
             raise HTTPException(422, "Results per page must be 25, 50 or 100")
+        store = context.store(request)
         try:
             return describe(
                 await asyncio.to_thread(
-                    context.store(request).search_page,
+                    with_shared,
+                    store,
+                    store.search_page,
                     q,
                     offset=offset,
                     limit=limit,
@@ -198,10 +217,13 @@ def build_catalog_router(context: WebContext) -> APIRouter:
         response.headers["Cache-Control"] = "no-store"
         if limit not in SEARCH_PAGE_SIZES:
             raise HTTPException(422, "Results per page must be 25, 50 or 100")
+        store = context.store(request)
         try:
             return describe(
                 await asyncio.to_thread(
-                    context.store(request).list_recent,
+                    with_shared,
+                    store,
+                    store.list_recent,
                     limit=limit,
                     after=cursor,
                     group=type,
@@ -216,6 +238,12 @@ def build_catalog_router(context: WebContext) -> APIRouter:
         response.headers["Cache-Control"] = "no-store"
         store = context.store(request)
         q, limit, cursor = options.q, options.limit, options.cursor
+
+        def read(listing: Callable[..., Any], *args: Any, **choices: Any) -> Any:
+            if view == "trash":  # Nothing in Trash is public.
+                return listing(*args, **choices)
+            return with_shared(store, listing, *args, **choices)
+
         try:
             if options.counts:
                 return await asyncio.to_thread(
@@ -231,7 +259,8 @@ def build_catalog_router(context: WebContext) -> APIRouter:
                 or options.type is not None
             )
             if sorted_page:
-                page = await asyncio.to_thread(
+                page: dict[str, Any] = await asyncio.to_thread(
+                    read,
                     store.sorted_marked_page,
                     view,
                     q,
@@ -243,6 +272,7 @@ def build_catalog_router(context: WebContext) -> APIRouter:
                 )
             else:
                 page = await asyncio.to_thread(
+                    read,
                     store.list_marked_page,
                     view,
                     q,

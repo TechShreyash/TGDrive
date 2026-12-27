@@ -1,6 +1,6 @@
 import type { Share } from "../../shared/types";
 
-export function shareExpired(share: Share) {
+export function shareExpired(share: Pick<Share, "expires_at">) {
     return (
         share.expires_at != null &&
         new Date(

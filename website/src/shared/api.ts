@@ -234,12 +234,14 @@ export function createTransferApiClient(fetcher: Fetcher = fetch) {
             total_size: number,
             folderUpload?: FolderUploadMetadata,
             client_request_id?: string,
+            replaces_upload_id?: string,
         ) =>
             send<UploadSnapshot>("/api/v1/uploads", {
                 name,
                 parent_id,
                 total_size,
                 client_request_id,
+                replaces_upload_id,
                 ...(folderUpload ? { folder_upload: folderUpload } : {}),
             }),
         uploadHead: async (

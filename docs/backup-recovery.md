@@ -81,15 +81,35 @@ archive excludes original file bytes, unfinished staging, browser sessions,
 and diagnostic telemetry. Keep database-native or provider backups too if
 you need separate database history.
 
-Standalone backups run once a day by default. The next interval begins after
-the current backup confirms. **Check Again** refreshes status. Recovery or
-paused independent protection can block a manual backup.
-[Schedule setting](reference.md#persistence-and-initialization)
+Backups follow your changes. One is made about 10 minutes after the changes
+stop, and at most about once an hour while the drive is busy. A drive without
+changes is also saved once a day, because settings and reading positions can
+still have changed. [Schedule setting](reference.md#persistence-and-initialization)
 
-A standalone upload can reach 100% while verification and publication are
-pending. If pinning fails, TGDrive retains the last confirmed time and retries
-the same verified message when permissions and Telegram cooldown allow. The
-retry state survives restart with the same MongoDB.
+**Back Up Now** makes one at once. A long backup continues after the button is
+ready again; **Check Again** shows its state. Recovery or paused independent
+protection can block a manual backup.
+
+With a backup channel, one backup covers both channels. If the backup channel is
+paused, reports an error or is more than an hour late, TGDrive makes a backup in
+the main channel without it.
+
+An upload can reach 100% while verification and publication are pending. If
+pinning fails, TGDrive retains the last confirmed time and retries the same
+verified message when permissions and Telegram cooldown allow. The retry state
+survives a restart with the same MongoDB. A backup that can never finish, for
+example because its bot was removed, makes way for a new one. The last confirmed
+backup stays available until a new one is confirmed, also after an update.
+
+Before TGDrive pins a new backup, it looks at the pinned one. It stops with a
+message if that backup is newer or belongs to another drive, because a second
+installation may be using the channel. Stop the second one. If this is the right
+installation, unpin that message in Telegram; backups then continue.
+
+TGDrive also checks what a restore would need. Once a week it opens the pinned
+backup like a restore does, without changing anything, and it looks for files
+whose messages are gone from Telegram. Both run slowly in the background. If the
+pinned backup cannot be opened, TGDrive makes a new one.
 
 A pin check describes the state at the time of verification. A changed pin or
 lost Telegram access can make automatic discovery unverified while a downloaded
@@ -163,7 +183,7 @@ resource requirements.
 
    | Source or status | Action |
    | --- | --- |
-   | **Backup found** | Check the date and file count, then choose **Restore drive**. TGDrive verifies the recorded Telegram parts before restoring the catalog. |
+   | **Backup found** | Check the date and file count, then choose **Restore drive**. TGDrive checks the recorded Telegram messages and lists missing files; they never stop the restore. |
    | Downloaded archive | Open **Restore backup**, select the `.tgdb` and choose **Inspect backup**. If the saved bot token was revoked, supply a working token under **Channel access changed?**. |
    | **Telegram backup not confirmed** | Read the reason shown on the recovery screen. Check the bot's channel permissions and the original key, then restart TGDrive or inspect a saved recovery file. If Telegram has paused requests, restart after the time shown. |
 
@@ -173,6 +193,21 @@ resource requirements.
    and prepare database restore**. Wait for **Recovered drive verified** and
    choose **Activate recovered drive** after typing the channel ID again.
 4. Restart TGDrive when prompted. [Verify the recovered drive](#verify-the-recovered-drive).
+
+A file whose messages are gone from Telegram stays in the drive, with its name
+and folder, but it cannot be opened. TGDrive shows how many there are and their
+names; **Download report** has up to 1,000 of them. All other files are restored.
+A restore checks the first 20,000 stored messages, and the rest is checked in the
+background after the restart.
+
+The restored drive is written next to the old data and takes its place in one
+short step. If the server stops before that step, nothing has changed. If it stops
+after it, the next start finishes the restore.
+
+> [!WARNING]
+> Keep `DATA_DIR` on a persistent volume. TGDrive warns at startup when a
+> container would lose it with the next update. If a prepared restore is lost this
+> way, TGDrive says so, changes nothing, and you can start the restore again.
 
 Startup checks the current storage channel pin. It opens **Storage recovery**
 when the pin identifies a backup, the check is inconclusive, or saved drive
@@ -194,6 +229,7 @@ If the main drive itself needs recovery, its recovery restrictions apply.
 
 A recognized `drive.json` pin directs
 [version-compatible recovery](#upgrade-or-restore-an-older-drive).
+`RECOVERY_FILE_NEWER` means that a newer TGDrive made the file; update first.
 `BACKUP_KEY_MISMATCH` covers authentication failures, including a mismatched
 key or altered ciphertext. `RECOVERY_FILE_INVALID` identifies malformed
 structure or authenticated invalid metadata. Resource rejection has its own
@@ -268,8 +304,14 @@ point if the main channel is lost. Both channels still depend on Telegram.
 
 TGDrive checks bot/channel access, but cannot verify separate human ownership.
 Media copies happen inside Telegram without downloading original files. New
-changes are grouped
-for up to 60 seconds. Encrypted files stay encrypted in the copy.
+changes are copied on the [backup schedule](#how-backups-work). Encrypted files
+stay encrypted in the copy.
+
+If Telegram no longer has a file, the backup is still made. **Backups** names the
+files that could not be copied; every other file is protected.
+
+A channel that already holds an older backup of this same drive can be set up
+again. The files in it are used again instead of being copied a second time.
 [Pacing and verification](architecture.md#independent-backup-pacing-and-verification).
 
 ### Main channel lost
@@ -282,6 +324,8 @@ for up to 60 seconds. Encrypted files stay encrypted in the copy.
    then **Copy to new main channel**.
 3. Wait for **Recovered drive verified**, type the channel ID and choose
    **Activate recovered drive**. Restart when asked.
+4. Set `STORAGE_CHANNEL` in your deployment to the new main channel. TGDrive
+   remembers it in `DATA_DIR`, but a new server knows only your settings.
 
 The backup channel's files stay in place and keep their backup role.
 [Verify the recovered drive](#verify-the-recovered-drive).
@@ -297,9 +341,12 @@ backup channel**. Wait for **Backup confirmed**. Nothing is erased in Telegram.
 confirmed. Progress is saved in MongoDB, so a restart or a new server continues
 the same work. Telegram wait times survive restarts and apply to startup backup
 discovery and manual recovery requests. Before advancing the recovery point,
-TGDrive verifies the copied files, checks the encrypted archive checksums, and
-checks the pins.
-A failed check keeps the last confirmed backup visible.
+TGDrive verifies the newly copied files, checks the encrypted archive checksums,
+and checks the pins. Older copies are looked at again about once a week; one that
+is gone is copied again.
+A failed check keeps the last confirmed backup visible. TGDrive tries again by
+itself, with longer waits after each failure. Only a problem that needs you, such
+as a missing permission, waits for **Retry**.
 
 **Activity and report → Download report** omits tokens and keys, but file names
 and channel IDs can still be private.
@@ -342,8 +389,8 @@ For an intentional fresh start, use this order:
    and create and verify its own backup before relying on it. Preserve the old
    recovery materials until you have verified the outcome.
 
-Do not assume an old independent backup channel can be reused: use a new
-private backup channel for the new drive, or inspect its recovery point first.
+A new drive cannot use the backup channel of an old one, because the old backup
+there would be replaced. Use a new private backup channel.
 Starting an empty drive does not import or erase the old files.
 
 ## Upgrade or restore an older drive
@@ -351,22 +398,36 @@ Starting an empty drive does not import or erase the old files.
 | Your starting point | Key and first step |
 | --- | --- |
 | Surviving v2.0–v2.2 MongoDB catalog | Save the confirmed legacy archive and its matching recovery key first. Generate a v2.3 `ENCRYPTION_KEY` at the [in-place upgrade](operations.md#upgrade-from-22-or-earlier). |
-| v2.2 archive | Use its original exported recovery key, previously stored as `MONGODB_BACKUP_KEY`. Restore under v2.2 before upgrading that database. |
+| v2.0, v2.1 or v2.2 archive (`.tgdb`) | Use its original recovery key: the exported key, or the former `MONGODB_BACKUP_KEY`. Open it directly in this version, as below. |
 | v2.3 archive | Restore with the original v2.3 `ENCRYPTION_KEY` through the [current restore procedure](#restore-after-losing-mongodb). |
 
-For a v2.2 archive:
+For a v2.0, v2.1 or v2.2 archive:
 
 1. Preserve the original archive, matching key, and old deployment. Stop the old
    instance before recovery work against its channels.
-2. Use **tagged v2.2.0** and its [backup guide](https://github.com/TechShreyash/TGDrive/blob/v2.2.0/docs/backup-recovery.md).
-   Restore with the original recovery key into a separate empty MongoDB,
-   with independent private volumes and access to the surviving channel.
-3. [Verify the v2.2 recovery](https://github.com/TechShreyash/TGDrive/blob/v2.2.0/docs/backup-recovery.md#verify-your-recovery-kit-periodically).
-   To move to v2.3, stop v2.2 and [upgrade the restored database](operations.md#upgrade-from-22-or-earlier).
-   Label each key by version and store it separately from its archive.
-4. Confirm a new v2.3 restore point before retiring old resources. Keep the
-   v2.2 archive and matching key for [rollback](operations.md#upgrade-and-rollback).
+2. Start this version with an empty dedicated MongoDB, a new `ENCRYPTION_KEY`, the
+   same storage channel and an explicit owner password. The backup pinned in the
+   channel has its own key, so TGDrive opens **Storage recovery**.
+3. Under **Restore backup**, select the `.tgdb`, open **Backup from TGDrive 2.0,
+   2.1 or 2.2?** and enter the original recovery key. Choose **Inspect backup** and
+   continue with [the restore](#restore-after-losing-mongodb).
+4. Files, folders, Trash, stars and share links are restored and brought to the
+   current format. Files that were stored without encryption stay readable. New
+   uploads and new backups use the new `ENCRYPTION_KEY`.
+5. Confirm a new restore point before retiring old resources. Keep the old archive
+   and its key for [rollback](operations.md#upgrade-and-rollback).
 
-Current archive activation requires catalog schema 5. A recognized v2.2
-archive reports `LEGACY_BACKUP_REQUIRES_UPGRADE`. Keep the archive and follow
-the matching restore procedure above.
+`LEGACY_BACKUP_REQUIRES_UPGRADE` means that the file is from one of these versions
+and still needs its original key. A pinned `drive.json` from 2.0 or 2.1 is only a
+list of files, not a backup; use the `.tgdb` file instead.
+
+### Go back to an earlier 2.3 version
+
+An earlier 2.3 version opens a complete backup made by this one. It refuses
+a backup that lists files without a copy, with `RECOVERY_FILE_INVALID` and
+"Authenticated recovery metadata is invalid; nothing changed." It never restores
+such a drive as if it were complete. Use this version to restore that file.
+
+Let a restore finish before you change the version. If an earlier version opened
+the drive after a restore was interrupted, its files are kept, and this version
+removes the unfinished restore at its next start.

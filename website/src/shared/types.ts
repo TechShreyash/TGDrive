@@ -13,6 +13,8 @@ export interface DriveItem {
     demo_files?: boolean;
     /** Changes with the stored thumbnail; absent when there is none. */
     thumbnail_version?: string;
+    /** Owner only: an active link covers this item, itself or a folder above. */
+    shared?: { by: "link" | "folder"; expires_at: string | null };
 }
 export interface Breadcrumb {
     id: string;
@@ -111,6 +113,8 @@ export interface Job {
         | "original_required"
         | "restore_staging"
         | "start_again";
+    /** The upload that sent this interrupted file again. */
+    replaced_by?: string;
     archive_password_required?: boolean;
     pdf_password_operation?: PdfPasswordOperation;
     folder_upload?: FolderUploadMetadata;

@@ -11,6 +11,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from starlette.responses import JSONResponse, Response, StreamingResponse
+from starlette.staticfiles import StaticFiles
 
 from tests.support.app_fixtures import app_client as app_client
 from tests.support.app_fixtures import login
@@ -18,6 +19,7 @@ from tgdrive.web import compression
 from tgdrive.web.compression import (
     ASSET_CACHE,
     CompressedStaticFiles,
+    InterfacePage,
     JsonCompressionMiddleware,
     accepted_encoding,
 )
@@ -120,6 +122,65 @@ def test_ranges_small_files_and_images_stay_as_they_are(assets):
     font, _ = raw(assets, "/assets/fonts/text.woff2", **accept)
     assert font.headers["cache-control"] == "public, max-age=2592000"
     assert assets.get("/assets/missing-Zz99.js").status_code == 404
+
+
+def test_known_files_are_answered_without_searching_the_folder_again(
+    assets, tmp_path, monkeypatch
+):
+    lookups = []
+    original = StaticFiles.lookup_path
+
+    def counted(self, path):
+        lookups.append(path)
+        return original(self, path)
+
+    monkeypatch.setattr(StaticFiles, "lookup_path", counted)
+    path, file = "/assets/small-Cd34.js", tmp_path / "small-Cd34.js"
+    first = assets.get(path)
+    again = assets.get(path)
+    assert (first.content, again.content) == (b"1;", b"1;")
+    assert again.headers == first.headers
+    assert lookups == ["small-Cd34.js"]
+    assert assets.post(path).status_code == 405
+    # A changed file is served with its new content, length and tag.
+    file.write_bytes(b"changed;")
+    changed = assets.get(path, headers={"If-None-Match": first.headers["etag"]})
+    assert (changed.status_code, changed.content) == (200, b"changed;")
+    file.unlink()
+    assert assets.get(path).status_code == 404
+    file.mkdir()
+    assert assets.get(path).status_code == 404
+    # Other spellings of a name do not take more memory.
+    lookups.clear()
+    for odd in ("fonts/%2e%2e/", "%2e/", "/", "fonts/%2e%2e//%2e/", ""):
+        assert assets.get(f"/assets/{odd}index-Ab12.js").content == SCRIPT
+    assert lookups == ["index-Ab12.js"]
+    # Nothing that was refused is remembered.
+    (tmp_path.parent / "secret.txt").write_text("private")
+    for _ in range(2):
+        assert assets.get("/assets/%2e%2e/secret.txt").status_code == 404
+
+
+def test_the_interface_page_is_read_again_only_when_it_changes(tmp_path, monkeypatch):
+    file = tmp_path / "dist" / "index.html"
+    page = InterfacePage(file)
+    assert page.content() is None
+    file.parent.mkdir()
+    file.write_text("one")
+    reads = []
+    original = type(file).read_bytes
+
+    def counted(self):
+        reads.append(self)
+        return original(self)
+
+    monkeypatch.setattr(type(file), "read_bytes", counted)
+    assert [page.content() for _ in range(3)] == [b"one"] * 3
+    file.write_text("second")
+    assert [page.content() for _ in range(3)] == [b"second"] * 3
+    assert len(reads) == 2
+    file.unlink()
+    assert page.content() is None
 
 
 @pytest.fixture

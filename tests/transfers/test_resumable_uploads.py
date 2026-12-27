@@ -21,7 +21,7 @@ from pymongo.errors import ConnectionFailure
 
 import tgdrive.transfers.uploads as module
 from tests.support.mongo_fixtures import new_store, register_test_backend
-from tgdrive.storage.mongo import for_directory
+from tgdrive.storage.mongo import DatabaseUnavailable, for_directory
 from tgdrive.storage.store import folder_upload_at_destination
 from tgdrive.transfers.tasks import (
     TransferCapacityError,
@@ -1374,3 +1374,108 @@ async def test_request_ids_are_forgotten_with_their_receipts(tmp_path, monkeypat
     monkeypatch.setattr(module.time, "time", lambda: deadline + 1)
     assert uploads._all() == []
     assert uploads._requests == {}
+
+
+async def interrupt(tmp_path, identity, uploads, manager):
+    """Stop TGDrive while this receipt still receives bytes."""
+    uploads.close()
+    manager.registry.close()
+    restarted, manager = make(tmp_path)
+    await restarted.settle_interrupted()
+    failed = manager.registry.get(identity)
+    assert failed.as_dict()["interrupted_upload_recovery"] == "start_again"
+    return restarted, manager
+
+
+async def test_file_sent_again_replaces_every_earlier_interrupted_try(tmp_path):
+    uploads, manager = make(tmp_path)
+    first = uploads.create("one.bin", "/", 3)
+    uploads, manager = await interrupt(tmp_path, first["id"], uploads, manager)
+    second = await uploads.create_async("one.bin", "/", 3, replaces=first["id"])
+    uploads, manager = await interrupt(tmp_path, second["id"], uploads, manager)
+    third = await uploads.create_async("one.bin", "/", 3, replaces=second["id"])
+    await uploads.append(third["id"], 0, b"one")
+    # Nothing replaces the failed upload before all bytes have arrived.
+    ended = [manager.registry.get(row["id"]) for row in (first, second)]
+    assert {job.status for job in ended} == {TransferStatus.ERROR}
+    record = await uploads.complete(third["id"])
+    for job in ended:
+        row = job.as_dict()
+        assert (row["status"], row["phase"]) == ("cancelled", "replaced")
+        assert row["replaced_by"] == record.id and row["error"] is None
+        assert "interrupted_upload_recovery" not in row
+        assert not row["is_retryable"]
+        with pytest.raises(ValueError, match="Start a new upload"):
+            await manager.registry.retry(job.id)
+    manager.registry.close()
+    reopened = Manager(tmp_path).registry
+    assert reopened.get(first["id"]).as_dict()["replaced_by"] == record.id
+
+
+@pytest.mark.parametrize("difference", ["name", "size", "folder", "completed"])
+async def test_only_the_same_interrupted_file_can_be_replaced(tmp_path, difference):
+    uploads, manager = make(tmp_path)
+    first = uploads.create("one.bin", "/", 3)
+    if difference == "completed":
+        await uploads.append(first["id"], 0, b"one")
+        await uploads.complete(first["id"])
+        await manager.registry.update(first["id"], status=TransferStatus.COMPLETED)
+    else:
+        uploads, manager = await interrupt(tmp_path, first["id"], uploads, manager)
+    before = manager.registry.get(first["id"]).as_dict()
+    name = "two.bin" if difference == "name" else "one.bin"
+    data = b"four" if difference == "size" else b"one"
+    folder = (
+        "/" + manager.store.create_folder("/", "Other")["id"]
+        if difference == "folder"
+        else "/"
+    )
+    item = await uploads.create_async(name, folder, len(data), replaces=first["id"])
+    await uploads.append(item["id"], 0, data)
+    assert (await uploads.complete(item["id"])).status is TransferStatus.QUEUED
+    assert manager.registry.get(first["id"]).as_dict() == before
+
+
+async def test_a_file_is_accepted_when_its_old_try_cannot_be_marked(tmp_path, caplog):
+    uploads, manager = make(tmp_path)
+    first = uploads.create("one.bin", "/", 3)
+    uploads, manager = await interrupt(tmp_path, first["id"], uploads, manager)
+    item = await uploads.create_async("one.bin", "/", 3, replaces=first["id"])
+    await uploads.append(item["id"], 0, b"one")
+    manager.registry.mark_replaced = AsyncMock(side_effect=DatabaseUnavailable("down"))
+    assert (await uploads.complete(item["id"])).id == item["id"]
+    assert manager.registry.get(first["id"]).status is TransferStatus.ERROR
+    assert "Could not mark an interrupted upload as sent again" in caplog.text
+
+
+async def test_a_replaced_file_of_a_folder_leaves_the_folder(tmp_path):
+    uploads, manager = make(tmp_path)
+    root = "/" + manager.store.create_folder("/", "Photos")["id"]
+    folder = {
+        "id": "folder-session-0001",
+        "name": "Photos",
+        "root_path": root,
+        "created_at": 1.0,
+    }
+    first = uploads.create("one.bin", root, 3, folder_upload=folder)
+    uploads, manager = await interrupt(tmp_path, first["id"], uploads, manager)
+    # The test store of a new manager starts empty.
+    manager.store.db.nodes.rows.extend(
+        [
+            {
+                "_id": root[1:],
+                "parent_id": "root",
+                "name": "Photos",
+                "kind": "folder",
+                "trashed": False,
+            }
+        ]
+    )
+    item = await uploads.create_async(
+        "one.bin", root, 3, folder_upload=folder, replaces=first["id"]
+    )
+    await uploads.append(item["id"], 0, b"one")
+    record = await uploads.complete(item["id"])
+    page = await manager.registry.task_history()
+    assert [job["id"] for job in page["jobs"]] == [record.id]
+    assert manager.registry.get(first["id"]).history_hidden
