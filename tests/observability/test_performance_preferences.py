@@ -711,6 +711,7 @@ async def test_max_concurrent_transfers_clamps_env_and_applies_live(
     manager = SimpleNamespace(
         _semaphore=ResizableSemaphore(2),
         _torrent_slots=ResizableSemaphore(2),
+        _archive_slots=ResizableSemaphore(1),
         uploads=SimpleNamespace(slots=ResizableSemaphore(2)),
         remote=SimpleNamespace(scheduler=scheduler),
     )
@@ -725,6 +726,7 @@ async def test_max_concurrent_transfers_clamps_env_and_applies_live(
         assert initial["max_concurrent_transfers"] == 8
         assert manager._semaphore.limit == 8
         assert manager._torrent_slots.limit == 8
+        assert manager._archive_slots.limit == 2
         assert manager.uploads.slots.limit == 8
         assert chunk_receivers.limit == 8
         assert scheduler.full_speed_limit == 8

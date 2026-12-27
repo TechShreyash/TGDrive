@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
+from collections.abc import Callable
 from urllib.parse import urlsplit
 
 from starlette.datastructures import MutableHeaders
@@ -13,6 +13,7 @@ from starlette.requests import cookie_parser
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from tgdrive.core.concurrency import ResizableSemaphore
 from tgdrive.core.security import SESSION_COOKIE, InvalidSession, SessionManager
 
 logger = logging.getLogger(__name__)
@@ -215,13 +216,14 @@ class UploadGuardMiddleware:
         *,
         sessions: SessionManager,
         upload_limit: int,
-        max_concurrent: int,
+        max_concurrent: Callable[[], int],
         bandwidth=None,
     ) -> None:
         self.app = app
         self.sessions = sessions
         self.body_limit = upload_limit + 2 * 1024**2
-        self.slots = asyncio.Semaphore(max_concurrent)
+        self.max_concurrent = max_concurrent
+        self.slots = ResizableSemaphore(max_concurrent())
         self.bandwidth = bandwidth
 
     @staticmethod
@@ -298,6 +300,8 @@ class UploadGuardMiddleware:
                 response_started = True
             await send(message)
 
+        # Follow the setting: it can change while the server runs.
+        self.slots.set_limit(self.max_concurrent())
         async with self.slots:
             try:
                 from tgdrive.web.file_bandwidth import PacedReceive
@@ -373,7 +377,12 @@ class SecurityHeadersMiddleware:
                         "max-age=31536000; includeSubDomains",
                     )
                 path = scope.get("path", "")
-                if path.startswith("/api/"):
+                if path.startswith("/api/") or (
+                    # During an update a page can ask for a file that this
+                    # version does not have. Caches must not remember that.
+                    path.startswith(("/assets/", "/static/"))
+                    and message["status"] >= 400
+                ):
                     headers.setdefault("Cache-Control", "no-store")
                 elif path.startswith("/static/"):
                     headers.setdefault("Cache-Control", "public, max-age=3600")

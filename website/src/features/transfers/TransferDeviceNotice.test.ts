@@ -6,7 +6,7 @@ import { BatchTransfer } from "./BatchTransfer";
 import { CollapsedTransferSummary } from "./TransferPanelSummary";
 import { summarizeBatches } from "./transferBatches";
 import { deviceUploadMessage } from "./deviceUploadStatus";
-import type { Transfer } from "./transfers";
+import { transfers, type Transfer } from "./transfers";
 import { getTimezone, setTimezone } from "../../shared/types";
 
 const local = (change: Partial<Transfer> = {}): Transfer => ({
@@ -413,9 +413,7 @@ describe("visible device receipt feedback", () => {
         const pending = renderBatches([first, second]);
         expect(pending.match(/data-stage="device"/g)).toHaveLength(2);
         expect(pending.match(/<progress/g)).toHaveLength(2);
-        expect(pending).toContain(
-            'class="transfer-batch-status" aria-live="polite">Received',
-        );
+        expect(pending).toContain('class="transfer-batch-status">Received');
         expect(pending).toContain('class="transfer-phase">Received');
         expect(pending).toContain("20 B/s");
         expect(pending).not.toContain("Telegram");
@@ -539,6 +537,44 @@ describe("visible device receipt feedback", () => {
         expect(html).toContain("Keep this tab open");
         expect(html).not.toContain("You can close this tab");
         expect(html).not.toContain("transfer-child");
+    });
+
+    it("draws a large selection in pages and nothing while collapsed", () => {
+        const items = Array.from({ length: 120 }, (_, index) =>
+            local({ key: "file-" + index, name: "file-" + index }),
+        );
+        const open = render(items);
+        expect(open.split('<article class="transfer-item"')).toHaveLength(101);
+        expect(open).toContain("Show more (20 remaining)");
+        expect(open).toContain("120");
+        const collapsed = render(items, false, "shares");
+        expect(collapsed).not.toContain("<article");
+        expect(collapsed).toContain('id="transfer-list"');
+    });
+
+    it("names the folder in its cancel button and announces no file counts", () => {
+        const folder = { batchId: "holiday", relativePath: "Holiday/a.jpg" };
+        const html = renderBatches([
+            local({ ...folder, key: "sent", state: "uploading", jobId: "job" }),
+            local({ ...folder, key: "waiting" }),
+        ]);
+        expect(html).toContain('aria-label="Cancel Upload of Holiday"');
+        expect(html).toContain("1 of 2 received");
+        const announced = html.match(
+            /<span class="sr-only" role="status">([^<]*)</,
+        );
+        expect(announced?.[1]).toBe("Holiday: Uploading from device");
+        expect(html).not.toContain("aria-live");
+    });
+
+    it("shows a lost connection once for the whole panel", () => {
+        const notice = vi
+            .spyOn(transfers, "connectionNotice", "get")
+            .mockReturnValue("The connection to TGDrive was lost.");
+        const html = render([local(), local({ key: "second" })]);
+        expect(html.split("connection to TGDrive was lost")).toHaveLength(2);
+        expect(html).not.toContain("transfer-error");
+        notice.mockRestore();
     });
 
     it("offers to close the tab only after every standalone upload is accepted", () => {

@@ -40,9 +40,21 @@ class LegacyRecoveryFile(ValueError):
         )
 
 
+class NewerRecoveryFile(ValueError):
+    """The authenticated file uses something this version does not know yet."""
+
+    def __init__(self):
+        super().__init__(
+            "This backup was made by a newer TGDrive version. Update TGDrive, "
+            "then open it again; nothing was changed."
+        )
+
+
 def validate_catalog_record(catalog):
     """Apply the same catalog metadata and version rules for both V2 readers."""
     version = catalog.get("schema_version")
+    if type(version) is int and version > SCHEMA_VERSION:
+        raise NewerRecoveryFile
     if version == 4:
         raise LegacyRecoveryFile(
             "This is a TGDrive 2.2 recovery file. Preserve it and its original "
@@ -134,10 +146,11 @@ def _credentials(value):
         "managed_document",
         "preferences",
     }
+    if isinstance(value, dict) and set(value) - required:
+        raise NewerRecoveryFile
     if (
         not isinstance(value, dict)
         or not required <= set(value)
-        or set(value) - required
         or type(value["api_id"]) is not int
         or not 0 < value["api_id"] <= 2147483647
         or not isinstance(value["api_hash"], str)
@@ -463,7 +476,7 @@ def decode_recovery_file(content, key):
                 raise ValueError
             result["recovery_token"] = token
         return result
-    except LegacyRecoveryFile:
+    except LegacyRecoveryFile, NewerRecoveryFile:
         raise
     except Exception:
         raise ValueError(

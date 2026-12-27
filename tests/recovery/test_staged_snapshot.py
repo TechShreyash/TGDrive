@@ -4,6 +4,7 @@ import copy
 import hashlib
 import io
 import json
+import sqlite3
 import stat
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -19,7 +20,10 @@ from tests.support.mongo_fixtures import FakeMongoBackend
 from tests.support.recovery_fixtures import settings as recovery_settings
 from tgdrive.recovery import staged_snapshot
 from tgdrive.recovery.mongo_backup import COLLECTIONS
-from tgdrive.recovery.recovery_file import LegacyRecoveryFile, snapshot_catalog
+from tgdrive.recovery.recovery_file import (
+    NewerRecoveryFile,
+    snapshot_catalog,
+)
 from tgdrive.replication.replica_settings import credentials_from_snapshot
 from tgdrive.storage.mongo import MongoBackend
 from tgdrive.storage.mongo_store import MongoStore
@@ -507,12 +511,50 @@ def test_disk_reserve_is_checked_before_and_during_staging(
     assert calls == (4 if late else 1)
 
 
-def test_legacy_schema_retains_the_version_matched_recovery_guidance(
-    tmp_path, snapshot
-):
-    snapshot["database"]["catalog"][0]["schema_version"] = 4
-    with pytest.raises(LegacyRecoveryFile, match=r"tagged v2\.2"):
-        stage(tmp_path, snapshot)
+def test_catalog_from_2_2_is_upgraded_while_it_is_staged(tmp_path, snapshot):
+    from tgdrive.core.encryption import key_record
+
+    database = snapshot["database"]
+    current = file_node(snapshot).copy()
+    database["catalog"][0]["schema_version"] = 4
+    for row in database["nodes"]:
+        for name in ("tokens", "group", "natural_name"):
+            row.pop(name)
+    database["settings"] = [
+        {"_id": "bootstrap", "document": {"MONGODB_BACKUP_KEY": "a" * 64}}
+    ]
+    credentials = snapshot["credentials"]
+    credentials["mongodb_backup_key"] = "a" * 64
+    credentials["preferences"]["transfer-preferences.json"] = {"uploads_per_bot": 1}
+    path = tmp_path / "snapshot.json"
+    path.write_text(json_util.dumps(snapshot), encoding="utf-8")
+    staged = staged_snapshot.stage_snapshot(
+        path, tmp_path / "snapshot.sqlite", encryption_record=key_record("e" * 64)
+    )
+    assert staged.catalog["schema_version"] == 5
+    [node] = [row for row in staged.records("nodes") if row["kind"] == "file"]
+    assert node == current
+    assert "mongodb_backup_key" not in staged.header["credentials"]
+    assert set(staged.header["credentials"]["preferences"]) == {
+        "performance-preferences.json",
+        "bot-preferences.json",
+    }
+    assert {row["_id"]: row["document"] for row in staged.records("settings")} == {
+        "bootstrap": {},
+        "encryption": key_record("e" * 64)["document"],
+    }
+
+
+def test_current_backup_never_receives_this_servers_key_record(tmp_path, snapshot):
+    """A missing record must still stop the restore of a newer drive."""
+    from tgdrive.core.encryption import key_record
+
+    path = tmp_path / "snapshot.json"
+    path.write_text(json_util.dumps(snapshot), encoding="utf-8")
+    staged = staged_snapshot.stage_snapshot(
+        path, tmp_path / "snapshot.sqlite", encryption_record=key_record("e" * 64)
+    )
+    assert "encryption" not in {row["_id"] for row in staged.records("settings")}
 
 
 def test_preparation_receipts_validate_their_own_historical_ancestry(
@@ -654,12 +696,14 @@ def test_stateless_node_cursor_can_advance_on_different_workers(tmp_path, snapsh
         ThreadPoolExecutor(max_workers=1) as first,
         ThreadPoolExecutor(max_workers=1) as second,
     ):
-        while found := first.submit(result.node_after, sequence, BACKUP).result():
-            sequence, row = found
-            rows.append(row)
-            if found := second.submit(result.node_after, sequence, BACKUP).result():
-                sequence, row = found
-                rows.append(row)
+        while found := first.submit(
+            result.nodes_after, sequence, BACKUP, limit=2
+        ).result():
+            rows.extend(row for _, row in found)
+            sequence = found[-1][0]
+            found = second.submit(result.nodes_after, sequence, BACKUP).result()
+            rows.extend(row for _, row in found)
+            sequence = found[-1][0] if found else sequence
         assert rows == list(result.nodes(BACKUP))
 
 
@@ -703,16 +747,14 @@ def test_node_iterator_closes_nested_records_before_returning_to_another_thread(
         records.append(iterator)
         return iterator
 
-    def failed_remap(db, row, channel):
+    def failed_remap(self, db, row, channel):
         if row["_id"] != "root":
             raise ValueError("Synthetic remapping failure")
-        return remap(db, row, channel)
+        return remap(self, db, row, channel)
 
     monkeypatch.setattr(staged_snapshot.StagedSnapshot, "records", tracked)
     if failure:
-        monkeypatch.setattr(
-            staged_snapshot.StagedSnapshot, "_remap_node", staticmethod(failed_remap)
-        )
+        monkeypatch.setattr(staged_snapshot.StagedSnapshot, "_remap_node", failed_remap)
 
     def consume():
         iterator = result.nodes(BACKUP)
@@ -911,3 +953,95 @@ def test_recovery_validates_batched_deletion_membership(tmp_path, snapshot, dama
     portable = snapshot_catalog(records)["deletions"][0]
     assert portable["message_ids"] == [41]
     assert portable["pending_message_ids"] == []
+
+
+def multipart(snapshot):
+    """Give the fixture's file two parts and a preview, all copied."""
+    node = file_node(snapshot)
+    node.update(
+        parts=[
+            {"index": 0, "offset": 0, "message_id": 41, "size": 1, "sha256": "a" * 64},
+            {"index": 1, "offset": 1, "message_id": 42, "size": 2, "sha256": "b" * 64},
+        ],
+        thumbnail={"message_id": 43, "size": 5, "sha256": "c" * 64},
+    )
+    snapshot["replica"]["messages"] = {"41": 141, "42": 142, "43": 143}
+    return node
+
+
+def test_messages_without_a_copy_are_listed_and_keep_a_unique_stand_in(
+    tmp_path, snapshot
+):
+    multipart(snapshot)
+    snapshot["replica"].update(messages={"41": 141}, missing=[42, 43])
+    result = stage(tmp_path, snapshot)
+    assert result.header["replica"] == {"channel": BACKUP}
+    assert list(result.copied()) == [(41, 141)]
+    assert list(result.missing()) == [42, 43]
+    [copied] = [row for row in result.nodes(BACKUP) if row["kind"] == "file"]
+    assert copied["message_id"] == copied["parts"][0]["message_id"] == 141
+    stand_in = copied["parts"][1]["message_id"]
+    assert staged_snapshot.is_missing_message(stand_in)
+    assert "thumbnail" not in copied, "TGDrive can draw a missing preview again"
+    # The original channel's branch is not changed by what its copy lacks.
+    [original] = [row for row in result.nodes() if row["kind"] == "file"]
+    assert original["thumbnail"]["message_id"] == 43
+    with pytest.raises(KeyError):
+        result.mapping(42)
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [[42], [42, 43, 41], [42, 43, 99], [42, 43, 43], [42, "43"], [42, True], {}],
+    ids=["incomplete", "also-copied", "unknown", "twice", "text", "flag", "object"],
+)
+def test_wrong_list_of_missing_messages_is_refused(tmp_path, snapshot, missing):
+    multipart(snapshot)
+    snapshot["replica"].update(messages={"41": 141}, missing=missing)
+    with pytest.raises((ValueError, sqlite3.Error)):
+        stage(tmp_path, snapshot)
+    assert not (tmp_path / "snapshot.sqlite").exists()
+
+
+def test_index_staged_by_an_earlier_release_still_opens(tmp_path, snapshot):
+    result = stage(tmp_path, snapshot)
+    with closing(sqlite3.connect(result.path)) as db:
+        db.execute("DROP TABLE missing")
+        db.commit()
+    reopened = staged_snapshot.StagedSnapshot(result.path)
+    assert list(reopened.missing()) == []
+    assert list(reopened.nodes(BACKUP)) == list(reopened.nodes(BACKUP))
+    with pytest.raises(KeyError):
+        reopened.mapping(99)
+
+
+@pytest.mark.parametrize(
+    "change", ["version", "collection", "envelope", "replica", "schema", "credentials"]
+)
+def test_backup_from_a_newer_release_is_named_instead_of_called_damaged(
+    tmp_path, snapshot, change
+):
+    if change == "version":
+        snapshot["version"] = 3
+    elif change == "collection":
+        snapshot["database"]["surprise"] = []
+    elif change == "envelope":
+        snapshot["surprise"] = True
+    elif change == "replica":
+        snapshot["replica"]["surprise"] = []
+    elif change == "schema":
+        snapshot["database"]["catalog"][0]["schema_version"] += 1
+    else:
+        snapshot["credentials"]["surprise"] = True
+    with pytest.raises(NewerRecoveryFile, match="newer TGDrive"):
+        stage(tmp_path, snapshot)
+
+
+def test_collection_added_later_is_optional_in_older_backups(
+    tmp_path, snapshot, monkeypatch
+):
+    monkeypatch.setattr(
+        "tgdrive.recovery.mongo_backup.COLLECTIONS", (*COLLECTIONS, "added_later")
+    )
+    result = stage(tmp_path, snapshot)
+    assert list(result.records("added_later")) == []

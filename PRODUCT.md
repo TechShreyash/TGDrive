@@ -28,7 +28,7 @@ needs it.
 
 - **Files.** Keep the folder path, search, and New easy to find. Make the active
   List or Grid choice obvious. Keep long filenames from displacing file actions.
-  Use 16:9 Grid previews with the filename and actions. Put dates and sizes in List.
+  Use 16:10 Grid previews with the filename and actions. Put dates and sizes in List.
 - **Transfers.** Show the filename, state, and next action. Make failures easy
   to find and explain what the user can do about them. Keep transfer notices
   clear of file controls and phone navigation.

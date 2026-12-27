@@ -127,10 +127,16 @@ class BotCommandRouter:
         )
 
     async def folder_query(self, _client: Any, message: Message) -> None:
+        words = message.text.split()
+        link = any(word.startswith(("http://", "https://")) for word in words)
         await message.reply_text(
             "<b>Send a file to save it</b>\n"
             "Files, photos, video and audio are supported.\n"
-            "Text is not saved. Use Help for commands.",
+            + (
+                "To save a link, open TGDrive and choose New → Upload from URL."
+                if link
+                else "Text is not saved. Use Help for commands."
+            ),
             reply_markup=self.menu(),
             parse_mode="html",
         )

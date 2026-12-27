@@ -17,6 +17,8 @@ import pytest
         ("uv.lock", True),
         ("website/package-lock.json", True),
         ("website/vendor/manifest.json", True),
+        ("compose.mongodb.yaml", True),
+        ("scripts/smoke-mongodb.sh", True),
         ("README.md", False),
         ("tgdrive/web/app.py", False),
     ],
@@ -138,6 +140,71 @@ def test_focused_browser_checks_cover_every_pushed_commit(
     )
 
     assert (tmp_path / "paths").read_text(encoding="utf-8").splitlines() == expected
+
+
+@pytest.mark.parametrize(
+    ("runs", "skip", "allowed", "message"),
+    [
+        (["completed success url"], "false", True, "CI passed: url"),
+        (
+            ["in_progress null url", "", "completed success url"],
+            "false",
+            True,
+            "CI passed: url",
+        ),
+        (["completed failure url"], "false", False, "CI ended with 'failure'"),
+        (["completed cancelled url"], "false", False, "CI ended with 'cancelled'"),
+        (["missing null null"], "false", False, "CI has not run for this commit"),
+        ([], "true", True, "CI was not checked"),
+    ],
+)
+def test_deployment_image_needs_passing_ci(
+    tmp_path: Path, runs: list[str], skip: str, allowed: bool, message: str
+) -> None:
+    workflow = (
+        Path(__file__).resolve().parents[2]
+        / ".github/workflows/build-deployment-image.yml"
+    ).read_text(encoding="utf-8")
+    step = workflow.split("name: Require a passing CI run for this commit\n", 1)[1]
+    script = dedent(step.split("run: |\n", 1)[1].split("\n            - id:", 1)[0])
+    replies = tmp_path / "replies"
+    replies.write_text("".join(run + "\n" for run in runs), encoding="utf-8")
+    # Give one prepared answer per call. An empty answer is a failed request.
+    gh = tmp_path / "gh"
+    gh.write_text(
+        """#!/bin/bash
+[[ "$*" == *"ci.yml/runs?branch=dev&head_sha=abc&"* ]] || exit 9
+reply=$(head -n 1 "$REPLIES")
+sed -i 1d "$REPLIES"
+[[ -n "$reply" ]] || exit 1
+echo "$reply"
+""",
+        encoding="utf-8",
+    )
+    gh.chmod(0o755)
+    summary = tmp_path / "summary"
+
+    result = subprocess.run(  # noqa: S603 - trusted workflow script with a stub client
+        ["bash", "-e", "-c", script],  # noqa: S607 - standard Bash executable
+        env={
+            **os.environ,
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "GITHUB_REPOSITORY": "owner/repo",
+            "GITHUB_SHA": "abc",
+            "GITHUB_STEP_SUMMARY": str(summary),
+            "REPLIES": str(replies),
+            "SKIP_CI_CHECK": skip,
+            "WAIT_SECONDS": "0",
+        },
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+
+    assert (result.returncode == 0) is allowed, result.stderr
+    written = summary.read_text(encoding="utf-8") if summary.exists() else ""
+    assert message in (written if allowed else result.stdout)
+    assert replies.read_text(encoding="utf-8") == ""
 
 
 def test_browser_workflow_patterns_match_tracked_files() -> None:

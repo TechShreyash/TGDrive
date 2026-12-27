@@ -5,22 +5,25 @@ import { api } from "../../shared/api";
 import {
     dateTimeInputToISO,
     formatTimestamp,
-    getTimezone,
     itemPath,
     type DriveItem,
 } from "../../shared/types";
 import { ErrorNotice, FileIcon, Modal, Spinner } from "../../shared/components";
+import { useTimezone } from "../../shared/useTimezone";
 import { embedUrl } from "../shares/embedLinks";
-import { shareUrl } from "../shares/SharesView";
+import { shareUrl } from "../shares/shareLinks";
 import { useDialogAction } from "./useDialogAction";
 
 export default function ShareDialog({
     item,
     onClose,
+    onShared,
     onNotice,
 }: {
     item: DriveItem;
     onClose: () => void;
+    /** Reports a new link while the dialog stays open to show it. */
+    onShared: () => void;
     onNotice: (message: string, error?: boolean) => void;
 }) {
     const [expires, setExpires] = useState("7");
@@ -30,6 +33,7 @@ export default function ShareDialog({
     const [link, setLink] = useState("");
     const [expiry, setExpiry] = useState<string | null>(null);
     const { busy, error, close, run } = useDialogAction(onClose);
+    const { timezone, ready: timezoneReady } = useTimezone();
     const isSharedFolder = item.type === "folder";
 
     const copyLink = (url: string, embed = false) =>
@@ -73,6 +77,7 @@ export default function ShareDialog({
                                     : undefined,
                                 sharePassword || undefined,
                             );
+                            onShared();
                             setLink(
                                 shareUrl(
                                     result.auth,
@@ -128,17 +133,28 @@ export default function ShareDialog({
                     {expires === "custom" && (
                         <>
                             <label htmlFor="share-custom-expiry">
-                                Expiry date and time ({getTimezone()})
+                                Expiry date and time ({timezone})
                             </label>
                             <input
                                 id="share-custom-expiry"
                                 type="datetime-local"
                                 required
                                 value={customExpiry}
+                                disabled={!timezoneReady}
+                                aria-describedby={
+                                    timezoneReady
+                                        ? undefined
+                                        : "share-expiry-wait"
+                                }
                                 onChange={(event) =>
                                     setCustomExpiry(event.target.value)
                                 }
                             />
+                            {!timezoneReady && (
+                                <p id="share-expiry-wait" className="muted">
+                                    Waiting for the drive’s timezone…
+                                </p>
+                            )}
                         </>
                     )}
                     <ErrorNotice message={error} />
@@ -151,7 +167,12 @@ export default function ShareDialog({
                         >
                             Cancel
                         </button>
-                        <button className="primary-button" disabled={busy}>
+                        <button
+                            className="primary-button"
+                            disabled={
+                                busy || (expires === "custom" && !timezoneReady)
+                            }
+                        >
                             {busy ? <Spinner /> : <Link size={16} />} Create
                             Share Link
                         </button>

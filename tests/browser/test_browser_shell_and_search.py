@@ -109,7 +109,8 @@ def test_mouse_double_click_and_mobile_tap_preserve_focus(
     expect(page.get_by_role("heading", name="My Files", exact=True)).to_be_visible()
     expect(page.get_by_role("button", name="sample.json", exact=True)).to_have_count(0)
     expect(page.get_by_role("checkbox")).to_have_count(0)
-    assert directory_requests == []
+    # Resting on a folder may load it ahead of time, but does not open it.
+    assert set(directory_requests) <= {folder_path}
     history_length = page.evaluate("history.length")
     folder.dblclick()
     primary = page.get_by_role("button", name="sample.json", exact=True)

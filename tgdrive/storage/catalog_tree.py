@@ -7,11 +7,14 @@ import hashlib
 import hmac
 import re
 import secrets
-from contextlib import closing
+from collections import defaultdict
+from collections.abc import Collection, Sequence
 from datetime import UTC, datetime
-from itertools import batched, chain, islice
+from itertools import batched, chain
 from pathlib import Path
 from typing import Any
+
+from pymongo import DeleteMany, InsertOne, UpdateMany, UpdateOne
 
 from tgdrive.core.errors import (
     DriveError,
@@ -28,13 +31,14 @@ from tgdrive.storage import store as _store_mod
 from tgdrive.storage.catalog_common import (
     RECORD_RETENTION,
     CatalogGraph,
+    Chain,
     activity_now,
     chain_path,
     ensure_visible,
     is_hidden,
     node_record,
 )
-from tgdrive.storage.catalog_session import CatalogSession
+from tgdrive.storage.catalog_session import CatalogSession, Statement
 from tgdrive.storage.demo_files import DEMO_FILES_ID, DEMO_FILES_NAME
 from tgdrive.storage.file_parts import (
     validate_parts,
@@ -82,107 +86,185 @@ class CatalogTreeDomain:
             query["_id"] = {"$ne": exclude}
         return self._session.find_one("nodes", query, {"_id": 1}) is None
 
-    def available_name(
-        self, parent: str, name: str, kind: str, exclude: str = ""
-    ) -> str:
-        if self.unique_name(parent, name, exclude):
-            return name
-        suffix = Path(name).suffix if kind == "file" else ""
-        stem = name[: -len(suffix)] if suffix else name
+    def available_name(self, parent: str, name: str, kind: str) -> str:
+        free = self.available_names([(parent, name, kind)])[0]
+        assert free is not None
+        return free
+
+    def _taken(self, clauses: Sequence[dict[str, Any]]) -> dict[str, set[str]]:
+        """Names in use that match these ``parent_id`` and ``name_key`` clauses."""
+        taken: dict[str, set[str]] = defaultdict(set)
+        for batch in batched(clauses, 200, strict=False):
+            for row in self._session.find(
+                "nodes",
+                {"$or": [clause | {"trashed": False} for clause in batch]},
+                {"parent_id": 1, "name_key": 1},
+            ):
+                taken[row["parent_id"]].add(row["name_key"])
+        return taken
+
+    def available_names(
+        self, wanted: Sequence[tuple[str, str, str]], *, rename: bool = True
+    ) -> list[str | None]:
+        """A free name for each ``(parent, name, kind)``, in at most two queries.
+
+        Items also avoid each other's names. The first item to ask for a free
+        name gets it; the others are numbered, or ``None`` without ``rename``.
+        """
+        keys: dict[str, set[str]] = defaultdict(set)
+        for parent, name, _ in wanted:
+            keys[parent].add(_name_key(name))
+        taken = self._taken(
+            [
+                {"parent_id": parent, "name_key": {"$in": sorted(names)}}
+                for parent, names in keys.items()
+            ]
+        )
+        result: list[str | None] = []
+        for parent, name, _ in wanted:
+            key = _name_key(name)
+            free = key not in taken[parent]
+            taken[parent].add(key)
+            result.append(name if free else None)
+        clashes = [index for index, name in enumerate(result) if name is None]
+        if not clashes or not rename:
+            return result
+
+        def split(index: int) -> tuple[str, str, str]:
+            parent, name, kind = wanted[index]
+            suffix = Path(name).suffix if kind == "file" else ""
+            return parent, name[: -len(suffix)] if suffix else name, suffix
+
         # One indexed query for every "stem (n)" sibling instead of a probe per n.
-        prefix = _name_key(stem[: MAX_NAME_LENGTH - 12])
-        query: dict[str, Any] = {
-            "parent_id": parent,
-            "trashed": False,
-            "name_key": {"$regex": "^" + re.escape(prefix)},
+        prefixes = {
+            (parent, _name_key(stem[: MAX_NAME_LENGTH - 12]))
+            for parent, stem, _ in map(split, clashes)
         }
-        if exclude:
-            query["_id"] = {"$ne": exclude}
-        taken = {
-            row["name_key"]
-            for row in self._session.find("nodes", query, {"name_key": 1})
-        }
-        index = 1
-        while True:
-            label = f" ({index})"
-            # A cut extension may end in whitespace, which names cannot.
-            ending = suffix[: MAX_NAME_LENGTH - len(label) - 1].rstrip()
-            value = stem[: MAX_NAME_LENGTH - len(label) - len(ending)] + label + ending
-            if _name_key(value) not in taken:
-                return value
-            index += 1
+        numbered = self._taken(
+            [
+                {"parent_id": parent, "name_key": {"$regex": "^" + re.escape(prefix)}}
+                for parent, prefix in sorted(prefixes)
+            ]
+        )
+        for parent, names in numbered.items():
+            taken[parent] |= names
+        counters: dict[tuple[str, str, str], int] = {}
+        for index in clashes:
+            parent, stem, suffix = key = split(index)
+            number = counters.get(key, 1)
+            while True:
+                label = f" ({number})"
+                # A cut extension may end in whitespace, which names cannot.
+                ending = suffix[: MAX_NAME_LENGTH - len(label) - 1].rstrip()
+                value = (
+                    stem[: MAX_NAME_LENGTH - len(label) - len(ending)] + label + ending
+                )
+                number += 1
+                if _name_key(value) not in taken[parent]:
+                    break
+            counters[key] = number
+            taken[parent].add(_name_key(value))
+            result[index] = value
+        return result
 
     def subtree_totals(self, identity: str) -> tuple[int, int, int]:
         """Files, folders and bytes under a node, including the node itself."""
         node = self._graph.get(identity)
         if node is None:
             raise NotFoundError("Catalog item is unavailable")
-        files = int(node["kind"] == "file")
-        folders = int(node["kind"] == "folder")
-        size = node["size"] if files else 0
-        if folders:
-            for row in self._graph.walk(identity, {"_id": 1, "kind": 1, "size": 1}):
-                if row["kind"] == "file":
-                    files += 1
-                    size += row["size"]
-                else:
-                    folders += 1
+        return self.totals([node])
+
+    def totals(
+        self, nodes: Collection[dict[str, Any]], *, skip=None
+    ) -> tuple[int, int, int]:
+        """Files, folders and bytes in these separate subtrees together.
+
+        Totals count each item once, so a change to a visible folder must
+        ``skip`` what was put in Trash separately: it was moved over then.
+        """
+        files = folders = size = 0
+        below = self._graph.walk(
+            [node["_id"] for node in nodes if node["kind"] == "folder"],
+            {"_id": 1, "kind": 1, "size": 1, "trashed": 1},
+            skip=skip,
+        )
+        for row in chain(nodes, below):
+            if row["kind"] == "file":
+                files += 1
+                size += row["size"]
+            else:
+                folders += 1
         return files, folders, size
 
-    def revoke_under(self, identity: str) -> None:
-        """Revoke subtree links without scanning a large unrelated share catalog."""
-        batch_size = self._graph.batch_size
-        with closing(self._graph.walk(identity)) as descendants:
-            identities = chain((identity,), (row["_id"] for row in descendants))
-            first = list(islice(identities, batch_size + 1))
-            if len(first) > batch_size:
-                with closing(
-                    self._session.find("shares", {}, {"node_id": 1}).limit(
-                        batch_size + 1
-                    )
-                ) as cursor:
-                    shares = list(cursor)
-                if len(shares) <= batch_size:
-                    chains = self._graph.chains({row["node_id"] for row in shares})
-                    removed = [
-                        row["_id"]
-                        for row in shares
-                        if any(
-                            ancestor["_id"] == identity
-                            for ancestor in chains.get(row["node_id"], ())
-                        )
-                    ]
-                    if removed:
-                        self._session.db.shares.delete_many(
-                            {"_id": {"$in": removed}}, session=self._session.session
-                        )
-                    return
-            for batch in batched(chain(first, identities), batch_size, strict=False):
-                self._session.db.shares.delete_many(
-                    {"node_id": {"$in": list(batch)}}, session=self._session.session
+    def revoke_under(self, nodes: Collection[dict[str, Any]]) -> list[tuple]:
+        """Statements that revoke every link to these items and their contents.
+
+        Links to a very large subtree are revoked right away, in batches.
+        """
+        session, batch_size = self._session, self._graph.batch_size
+        identities = [node["_id"] for node in nodes]
+        folders = [node["_id"] for node in nodes if node["kind"] == "folder"]
+
+        def revoke(query: dict[str, Any]) -> tuple[str, Statement]:
+            return "shares", DeleteMany(query, namespace=session.namespace("shares"))
+
+        if not folders:
+            return [revoke({"node_id": {"$in": identities}})]
+        # Usually there are few links, so ask where they are, not what is below.
+        shares = list(session.find("shares", {}, {"node_id": 1}).limit(batch_size + 1))
+        if len(shares) <= batch_size:
+            selected = set(identities)
+            chains = self._graph.chains({row["node_id"] for row in shares})
+            removed = [
+                row["_id"]
+                for row in shares
+                if any(
+                    ancestor["_id"] in selected
+                    for ancestor in chains.get(row["node_id"], ())
                 )
+            ]
+            return [revoke({"_id": {"$in": removed}})] if removed else []
+        below = (row["_id"] for row in self._graph.walk(folders))
+        for batch in batched(chain(identities, below), batch_size, strict=False):
+            session.change("shares", "delete_many", {"node_id": {"$in": list(batch)}})
+        return []
 
     def ensure_demo_files(self) -> dict[str, Any]:
-        with self._session.transaction(write=True):
-            node = self._graph.get(DEMO_FILES_ID)
-            if node is not None:
-                if node["kind"] != "folder":
-                    raise ValidationError(
-                        "The reserved Demo Files identity is not a folder"
-                    )
-                return node_record(node, self._graph.path(DEMO_FILES_ID))
-            if not self.unique_name(ROOT_ID, DEMO_FILES_NAME):
-                raise DuplicateNameError(
-                    "A different item named Demo Files already exists. "
-                    "Disable demo mode and rename that item before enabling it again."
+        return self._session.run(self._ensure_demo_files)
+
+    def _ensure_demo_files(self) -> dict[str, Any]:
+        node = self._graph.get(DEMO_FILES_ID)
+        if node is not None:
+            if node["kind"] != "folder":
+                raise ValidationError(
+                    "The reserved Demo Files identity is not a folder"
                 )
-            self._graph.ensure_mutable(self._graph.resolve("/")[2])
-            node = PortableCatalog.node_document(
-                DEMO_FILES_ID, ROOT_ID, DEMO_FILES_NAME, "folder"
+            return node_record(node, self._graph.path(DEMO_FILES_ID))
+        if not self.unique_name(ROOT_ID, DEMO_FILES_NAME):
+            raise DuplicateNameError(
+                "A different item named Demo Files already exists. "
+                "Disable demo mode and rename that item before enabling it again."
             )
-            self._session.db.nodes.insert_one(node, session=self._session.session)
-            self._session.bump(folders=1)
-            return node_record(node, "/" + DEMO_FILES_ID)
+        self._graph.ensure_mutable(self._graph.resolve("/")[2])
+        node = PortableCatalog.node_document(
+            DEMO_FILES_ID, ROOT_ID, DEMO_FILES_NAME, "folder"
+        )
+        self._insert([node], folders=1)
+        return node_record(node, "/" + DEMO_FILES_ID)
+
+    def _insert(
+        self, rows: list[dict[str, Any]], *others: tuple[str, dict], **counters: int
+    ) -> None:
+        """Add new nodes, related records and their totals together."""
+        self._session.apply(
+            [
+                (name, InsertOne(row, namespace=self._session.namespace(name)))
+                for name, row in (*(("nodes", row) for row in rows), *others)
+            ],
+            nodes=(),  # A new ID was never remembered.
+            listed=False,
+            **counters,
+        )
 
     def transfer_location(
         self,
@@ -357,9 +439,12 @@ class CatalogTreeDomain:
         preview_failures: dict[str, str] | None = _UNSET,
     ) -> dict[str, Any]:
         """Update sidecar preview pointers on a file without deleting old messages."""
-        with self._session.transaction(write=True):
+
+        def change() -> dict[str, Any]:
             # Light nodes omit preview pointers, which would read here as removed.
-            node, resolved_path, chain_nodes = self._graph.resolve(path, full=True)
+            node, resolved_path, chain_nodes = self._graph.resolve(
+                path, full=True, fresh=True
+            )
             if node["kind"] != "file":
                 raise NotFileError("Preview pointers apply only to files")
             self._graph.ensure_mutable(chain_nodes)
@@ -414,11 +499,28 @@ class CatalogTreeDomain:
             if to_unset:
                 update["$unset"] = to_unset
             if update:
-                self._session.db.nodes.update_one(
-                    {"_id": node["_id"]}, update, session=self._session.session
-                )
-                self._session.bump()
+                self._update(node["_id"], update, listed=False)
             return self._graph.file_record(node, resolved_path)
+
+        return self._session.run(change)
+
+    def _update(
+        self, identity: str, update: dict[str, Any], *, listed: bool = True
+    ) -> None:
+        self._session.apply(
+            [
+                (
+                    "nodes",
+                    UpdateOne(
+                        {"_id": identity},
+                        update,
+                        namespace=self._session.namespace("nodes"),
+                    ),
+                )
+            ],
+            nodes=[identity],
+            listed=listed,
+        )
 
     def create_folder(self, parent_path: str, name: str) -> dict[str, Any]:
         return self._add_node(parent_path, name, None)
@@ -441,7 +543,8 @@ class CatalogTreeDomain:
         name = _normalize_name(name)
         if operation_id is not None:
             _validate_id(operation_id)
-        with self._session.transaction(write=True):
+
+        def change() -> dict[str, Any]:
             if operation_id is not None:
                 previous = self._session.find_one("operations", {"_id": operation_id})
                 if previous is not None:
@@ -467,21 +570,22 @@ class CatalogTreeDomain:
                             "Operation already committed different media"
                         )
                     return result
-            parent, parent_path, chain_nodes = self._graph.resolve(parent_path)
+            parent, folder_path, chain_nodes = self._graph.resolve(parent_path)
             if parent["kind"] != "folder":
                 raise NotDirectoryError("Destination must be a folder")
             ensure_visible(chain_nodes)
             self._graph.ensure_mutable(chain_nodes)
             kind = "folder" if message_id is None else "file"
+            free_name = name
             if keep_both:
-                name = self.available_name(parent["_id"], name, kind)
+                free_name = self.available_name(parent["_id"], name, kind)
             elif not self.unique_name(parent["_id"], name):
                 raise DuplicateNameError("An item with this name already exists")
             identity = secrets.token_urlsafe(16)
             row = PortableCatalog.node_document(
                 identity,
                 parent["_id"],
-                name,
+                free_name,
                 kind,
                 message_id=message_id,
                 size=size,
@@ -500,26 +604,32 @@ class CatalogTreeDomain:
                 row["preview_failures"] = copy.deepcopy(preview_failures)
             if kind == "file":
                 row["active_at"] = activity_now()  # Shows in Recent.
-            self._session.db.nodes.insert_one(row, session=self._session.session)
-            if operation_id is not None:
-                self._session.db.operations.insert_one(
-                    {
-                        "_id": operation_id,
-                        "operation_id": operation_id,
-                        "node_id": identity,
-                    },
-                    session=self._session.session,
+            operation = (
+                ()
+                if operation_id is None
+                else (
+                    (
+                        "operations",
+                        {
+                            "_id": operation_id,
+                            "operation_id": operation_id,
+                            "node_id": identity,
+                        },
+                    ),
                 )
+            )
             if kind == "file":
-                self._session.bump(files=1, total_bytes=size)
+                self._insert([row], *operation, files=1, total_bytes=size)
             else:
-                self._session.bump(folders=1)
-            path = _join_path(parent_path, identity)
+                self._insert([row], *operation, folders=1)
+            path = _join_path(folder_path, identity)
             return (
                 self._graph.file_record(row, path)
                 if message_id is not None
                 else node_record(row, path)
             )
+
+        return self._session.run(change)
 
     def prepare_folder_tree(
         self, destination: str, root_name: str, folders: Any, client_request_id: str
@@ -532,7 +642,8 @@ class CatalogTreeDomain:
             )
         fingerprint = hashlib.sha256(_manifest_json(manifest).encode()).hexdigest()
         batch_size = self._graph.batch_size
-        with self._session.transaction(write=True):
+
+        def change() -> dict[str, Any]:
             prior = self._session.find_one("preparations", {"_id": request_id})
             if prior:
                 if not hmac.compare_digest(prior["fingerprint"], fingerprint):
@@ -540,13 +651,15 @@ class CatalogTreeDomain:
                 result = prior["result"]
                 mapping: dict[str, str] = {}
                 try:
-                    for relative, path in result["folders"].items():
-                        identity = path.rsplit("/", 1)[-1]
-                        node, current_path, chain_nodes = self._graph.resolve(
-                            "/" + identity
-                        )
+                    prepared = result["folders"].items()
+                    current = self._graph.resolve_all(
+                        ["/" + path.rsplit("/", 1)[-1] for _, path in prepared]
+                    )
+                    self._graph.ensure_mutable(*(row[2] for row in current))
+                    for (relative, path), (node, current_path, chain_nodes) in zip(
+                        prepared, current, strict=True
+                    ):
                         ensure_visible(chain_nodes)
-                        self._graph.ensure_mutable(chain_nodes)
                         parent_id = _parent_path(path).rsplit("/", 1)[-1] or ROOT_ID
                         expected = (
                             relative.rsplit("/", 1)[-1]
@@ -597,25 +710,29 @@ class CatalogTreeDomain:
                 mapping["/".join(segments)] = _join_path(parent_path, identity)
                 if not segments:
                     root = node_record(node, mapping[""])
-            for start in range(0, len(rows), batch_size):
-                self._session.db.nodes.insert_many(
-                    rows[start : start + batch_size], session=self._session.session
-                )
             result = {"root": root, "folders": mapping}
-            self._session.db.preparations.insert_one(
-                {
-                    "_id": request_id,
-                    "request_id": request_id,
-                    "fingerprint": fingerprint,
-                    "manifest": manifest,
-                    "result": result,
-                    "created_at": _store_mod._utc_now(),
-                    "expire_at": datetime.now(UTC) + RECORD_RETENTION,
-                },
-                session=self._session.session,
-            )
-            self._session.bump(folders=len(rows))
+            preparation = {
+                "_id": request_id,
+                "request_id": request_id,
+                "fingerprint": fingerprint,
+                "manifest": manifest,
+                "result": result,
+                "created_at": _store_mod._utc_now(),
+                "expire_at": datetime.now(UTC) + RECORD_RETENTION,
+            }
+            *earlier, last = range(0, len(rows), batch_size)
+            for start in earlier:
+                self._session.change(
+                    "nodes",
+                    "insert_many",
+                    rows[start : start + batch_size],
+                    nodes=(),
+                    listed=False,
+                )
+            self._insert(rows[last:], ("preparations", preparation), folders=len(rows))
             return copy.deepcopy(result)
+
+        return self._session.run(change)
 
     def bind_folder_upload(
         self, parent_path: str, metadata: dict[str, Any]
@@ -679,7 +796,8 @@ class CatalogTreeDomain:
 
     def rename(self, path: str, new_name: str) -> dict[str, Any]:
         name = _normalize_name(new_name)
-        with self._session.transaction(write=True):
+
+        def change() -> dict[str, Any]:
             node, resolved_path, chain_nodes = self._graph.resolve(path)
             if node["_id"] == ROOT_ID:
                 raise RootMutationError("The root folder cannot be renamed")
@@ -693,106 +811,184 @@ class CatalogTreeDomain:
                 raise DuplicateNameError("An item with this name already exists")
             if node["name"] != name:
                 names = PortableCatalog.name_fields(name, node["kind"])
-                self._session.db.nodes.update_one(
-                    {"_id": node["_id"]},
-                    {"$set": names},
-                    session=self._session.session,
-                )
+                self._update(node["_id"], {"$set": names})
                 node.update(names)
-                self._session.bump()
             return node_record(node, resolved_path)
 
+        return self._session.run(change)
+
     def set_trashed(self, path: str, trashed: bool) -> dict[str, Any]:
-        with self._session.transaction(write=True):
-            return self._set_trashed(path, trashed)
+        return self.set_trashed_many([path], trashed)[0]
 
-    def set_trashed_many(self, paths: list[str], trashed: bool) -> list[dict[str, Any]]:
-        with self._session.transaction(write=True):
-            return [self._set_trashed(path, trashed) for path in paths]
-
-    def _set_trashed(self, path: str, trashed: bool) -> dict[str, Any]:
+    def set_trashed_many(
+        self, paths: Sequence[str], trashed: bool
+    ) -> list[dict[str, Any]]:
+        """Trash or restore a selection together, whatever its size."""
         if type(trashed) is not bool:
             raise ValidationError("trashed must be a boolean")
-        node, resolved_path, chain_nodes = self._graph.resolve(path)
-        if node["_id"] == ROOT_ID:
+        return self._session.run(lambda: self._set_trashed(paths, trashed))
+
+    def _set_trashed(self, paths: Sequence[str], trashed: bool) -> list[dict[str, Any]]:
+        selection = self._graph.resolve_all(paths)
+        nodes = {node["_id"]: node for node, _, _ in selection}
+        if ROOT_ID in nodes:
             raise RootMutationError("The root folder cannot be trashed")
-        self._graph.ensure_mutable(chain_nodes, descendants=True)
-        if not trashed:
-            ensure_visible(chain_nodes[:-1])
-        if node["trashed"] != trashed:
-            name = (
-                node["name"]
-                if trashed
-                else self.available_name(
-                    node["parent_id"], node["name"], node["kind"], node["_id"]
+        self._graph.ensure_mutable(*(row[2] for row in selection), descendants=True)
+        changed = {key for key, node in nodes.items() if node["trashed"] != trashed}
+        # The topmost changed items, whose contents become hidden or visible.
+        tops: dict[str, dict[str, Any]] = {}
+        for node, _, chain_nodes in selection:
+            above = chain_nodes[:-1]
+            if not trashed:
+                # A folder may be restored together with the items inside it.
+                ensure_visible([row for row in above if row["_id"] not in changed])
+            if (
+                node["_id"] in changed
+                and changed.isdisjoint(row["_id"] for row in above)
+                and not is_hidden(above)
+            ):
+                tops[node["_id"]] = node
+        if changed:
+            # In the selected order, which decides who keeps a contested name.
+            self._save_trashed(
+                [node for key, node in nodes.items() if key in changed], tops, trashed
+            )
+        return [node_record(nodes[node["_id"]], path) for node, path, _ in selection]
+
+    def _save_trashed(
+        self,
+        changed: list[dict[str, Any]],
+        tops: dict[str, dict[str, Any]],
+        trashed: bool,
+    ) -> None:
+        identities = {node["_id"] for node in changed}
+
+        def separate(row: dict[str, Any]) -> bool:
+            # Trashed on its own, so it was and stays in Trash either way.
+            return row["trashed"] and row["_id"] not in identities
+
+        files, folders, size = self.totals(tops.values(), skip=separate)
+        sign = 1 if trashed else -1
+        # Restoring an older catalog item must not revive any stale links.
+        revoked = self.revoke_under(changed)
+        names: Sequence[str | None] = (
+            [node["name"] for node in changed]
+            if trashed
+            else self.available_names(
+                [(node["parent_id"], node["name"], node["kind"]) for node in changed]
+            )
+        )
+        # Only the selected items change; their contents are hidden through them.
+        self._session.apply(
+            [*self._place(changed, names, {"trashed": trashed}), *revoked],
+            nodes=identities,
+            revisions=len(changed),
+            files=-sign * files,
+            total_bytes=-sign * size,
+            folders=-sign * folders,
+            trashed_files=sign * files,
+            trashed_bytes=sign * size,
+        )
+
+    def _place(
+        self,
+        nodes: Sequence[dict[str, Any]],
+        names: Sequence[str | None],
+        fields: dict[str, Any],
+    ) -> list[tuple[str, Statement]]:
+        """Statements that set the same fields on each item, and its new name."""
+        namespace = self._session.namespace("nodes")
+        kept: list[str] = []
+        statements: list[tuple[str, Statement]] = []
+        for node, name in zip(nodes, names, strict=True):
+            assert name is not None
+            if name == node["name"]:
+                kept.append(node["_id"])
+            else:
+                renamed = PortableCatalog.name_fields(name, node["kind"])
+                statements.append(
+                    (
+                        "nodes",
+                        UpdateOne(
+                            {"_id": node["_id"]},
+                            {"$set": fields | renamed},
+                            namespace=namespace,
+                        ),
+                    )
                 )
+                node.update(renamed)
+            node.update(fields)
+        if kept:
+            query = {"_id": {"$in": kept}}
+            statements.append(
+                ("nodes", UpdateMany(query, {"$set": fields}, namespace=namespace))
             )
-            # Only the selected item changes; descendants are hidden through it.
-            names = PortableCatalog.name_fields(name, node["kind"])
-            self._session.db.nodes.update_one(
-                {"_id": node["_id"]},
-                {"$set": {"trashed": trashed, **names}},
-                session=self._session.session,
-            )
-            node.update(trashed=trashed, **names)
-            counters: dict[str, int] = {}
-            if not is_hidden(chain_nodes[:-1]):
-                files, folders, size = self.subtree_totals(node["_id"])
-                sign = 1 if trashed else -1
-                counters = {
-                    "files": -sign * files,
-                    "total_bytes": -sign * size,
-                    "folders": -sign * folders,
-                    "trashed_files": sign * files,
-                    "trashed_bytes": sign * size,
-                }
-            # Restoring an older catalog item must not revive any stale links.
-            self.revoke_under(node["_id"])
-            self._session.bump(**counters)
-        return node_record(node, resolved_path)
+        return statements
 
     def move(
         self, path: str, destination: str, *, conflict: str = "keep_both"
     ) -> dict[str, Any] | None:
-        with self._session.transaction(write=True):
-            return self._move(path, destination, conflict=conflict)
+        return self.move_many([path], destination, conflict=conflict)[0]
 
     def move_many(
-        self, paths: list[str], destination: str, *, conflict: str = "keep_both"
+        self, paths: Sequence[str], destination: str, *, conflict: str = "keep_both"
     ) -> list[dict[str, Any] | None]:
-        with self._session.transaction(write=True):
-            return [self._move(path, destination, conflict=conflict) for path in paths]
-
-    def _move(
-        self, path: str, destination: str, *, conflict: str = "keep_both"
-    ) -> dict[str, Any] | None:
+        """Move a selection together; ``None`` marks an item that was skipped."""
         if conflict not in {"keep_both", "skip"}:
             raise ValidationError("Invalid conflict policy")
-        node, resolved_path, chain_nodes = self._graph.resolve(path)
-        parent, resolved_dest, parent_chain = self._graph.resolve(destination)
-        if node["_id"] == ROOT_ID:
+        return self._session.run(
+            lambda: self._move(paths, destination, rename=conflict == "keep_both")
+        )
+
+    def _move(
+        self, paths: Sequence[str], destination: str, *, rename: bool
+    ) -> list[dict[str, Any] | None]:
+        *selection, target = self._graph.resolve_all([*paths, destination])
+        parent, parent_path, parent_chain = target
+        chains: list[Chain] = [chain_nodes for _, _, chain_nodes in selection]
+        if any(node["_id"] == ROOT_ID for node, _, _ in selection):
             raise RootMutationError("The root folder cannot be moved")
         if parent["kind"] != "folder":
             raise NotDirectoryError("Destination must be a folder")
-        ensure_visible(chain_nodes)
-        ensure_visible(parent_chain)
-        self._graph.ensure_mutable(chain_nodes, descendants=True)
+        for chain_nodes in (*chains, parent_chain):
+            ensure_visible(chain_nodes)
+        self._graph.ensure_mutable(*chains, descendants=True)
         self._graph.ensure_mutable(parent_chain)
-        if node["_id"] in {row["_id"] for row in parent_chain}:
+        nodes = {node["_id"]: node for node, _, _ in selection}
+        if any(row["_id"] in nodes for row in parent_chain):
             raise InvalidPathError("A folder cannot move into its subtree")
-        if node["parent_id"] == parent["_id"]:
-            return node_record(node, resolved_path)
-        name = node["name"]
-        if not self.unique_name(parent["_id"], name):
-            if conflict == "skip":
-                return None
-            name = self.available_name(parent["_id"], name, node["kind"])
-        names = PortableCatalog.name_fields(name, node["kind"])
-        self._session.db.nodes.update_one(
-            {"_id": node["_id"]},
-            {"$set": {"parent_id": parent["_id"], **names}},
-            session=self._session.session,
+        paths_after = {node["_id"]: path for node, path, _ in selection}
+        moving = [node for node in nodes.values() if node["parent_id"] != parent["_id"]]
+        names = self.available_names(
+            [(parent["_id"], node["name"], node["kind"]) for node in moving],
+            rename=rename,
         )
-        node.update(parent_id=parent["_id"], **names)
-        self._session.bump()
-        return node_record(node, _join_path(resolved_dest, node["_id"]))
+        moved = [
+            (node, name)
+            for node, name in zip(moving, names, strict=True)
+            if name is not None
+        ]
+        skipped = {
+            node["_id"]
+            for node, name in zip(moving, names, strict=True)
+            if name is None
+        }
+        if moved:
+            identities = [node["_id"] for node, _ in moved]
+            self._session.apply(
+                self._place(
+                    [node for node, _ in moved],
+                    [name for _, name in moved],
+                    {"parent_id": parent["_id"]},
+                ),
+                nodes=identities,
+                revisions=len(moved),
+            )
+            for identity in identities:
+                paths_after[identity] = _join_path(parent_path, identity)
+        return [
+            None
+            if node["_id"] in skipped
+            else node_record(nodes[node["_id"]], paths_after[node["_id"]])
+            for node, _, _ in selection
+        ]

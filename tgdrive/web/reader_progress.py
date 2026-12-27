@@ -10,7 +10,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from tgdrive.core.concurrency import owned_worker
+from tgdrive.core.concurrency import owned_write
 from tgdrive.settings.managed_settings import SettingsProblem
 from tgdrive.storage.reader_progress import (
     MAX_PDF_PAGES,
@@ -149,7 +149,7 @@ def register_reader_progress_routes(app, *, require_admin, get_store) -> None:
                 "Reopen this file to check for newer progress.",
                 code=f"{spec.code_prefix}_REOPEN_REQUIRED",
             )
-        value = await owned_worker(
+        value = await owned_write(
             get_store(request).begin_reader_progress,
             file_id,
             payload.expected_generation,
@@ -179,7 +179,7 @@ def register_reader_progress_routes(app, *, require_admin, get_store) -> None:
                     }
                 ]
             )
-        value = await owned_worker(
+        value = await owned_write(
             get_store(request).save_reader_progress,
             file_id,
             payload.session_id,

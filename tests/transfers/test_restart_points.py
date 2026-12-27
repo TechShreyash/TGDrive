@@ -338,7 +338,7 @@ async def accepted(tmp_path, monkeypatch):
         backend.telegram, backend.staging = telegram, process.staging
         manager = process.manager
         # Files above 10 bytes need two messages.
-        cast(SimpleNamespace, manager.settings).bot_upload_limit = 10
+        vars(manager.settings)["bot_upload_limit"] = 10
         upload, add_file = manager._upload_path, manager.store.add_file
         save_failure = manager.registry._save_failure
 

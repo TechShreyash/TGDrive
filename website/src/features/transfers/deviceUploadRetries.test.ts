@@ -21,7 +21,8 @@ async function deviceUpload() {
     let jobs: Job[] = [];
     let createStatus = 201;
     let headFailure: unknown;
-    let headInterrupted = false;
+    let reachable = true;
+    const creationIds: unknown[] = [];
     let inspectionOffset: number | undefined;
     let completionFailure = false;
     const requests: string[] = [];
@@ -40,20 +41,23 @@ async function deviceUpload() {
         const method = options.method || "GET";
         requests.push(method + " " + url);
         if (url === "/api/v1/jobs") return Response.json({ jobs });
-        if (url === "/api/v1/uploads")
+        if (url === "/health/live") {
+            if (!reachable) throw new TypeError("Failed to fetch");
+            return Response.json({ status: "ok" });
+        }
+        if (url === "/api/v1/uploads") {
+            creationIds.push(
+                JSON.parse(String(options.body)).client_request_id,
+            );
             return createStatus === 201
                 ? Response.json(receipt(), { status: 201 })
                 : Response.json(
                       { detail: "Creation interrupted" },
                       { status: createStatus },
                   );
+        }
         if (method === "HEAD") {
             if (headFailure) throw headFailure;
-            if (headInterrupted)
-                return new Response(null, {
-                    status: 410,
-                    headers: { "Upload-Error": "UPLOAD_INTERRUPTED" },
-                });
             expect(options.signal).toBeInstanceOf(AbortSignal);
             return new Response(null, {
                 headers: {
@@ -139,14 +143,15 @@ async function deviceUpload() {
         setJobs: (value: Job[]) => {
             jobs = value;
         },
+        creationIds,
         failCreation: (status: number) => {
             createStatus = status;
         },
+        setReachable: (value: boolean) => {
+            reachable = value;
+        },
         failHead: (error: unknown) => {
             headFailure = error;
-        },
-        interruptHead: () => {
-            headInterrupted = true;
         },
         commitBeforeInspection: (value: number) => {
             inspectionOffset = value;
@@ -184,27 +189,6 @@ afterEach(async () => {
 });
 
 describe("device receipt retries", () => {
-    it.each(["HEAD", "PATCH"])(
-        "shows a verified %s interruption as Failed without retrying the old receipt",
-        async (method) => {
-            const upload = await deviceUpload();
-            await upload.start();
-            if (method === "HEAD") {
-                await upload.fail(503);
-                upload.interruptHead();
-                await vi.advanceTimersByTimeAsync(2000);
-            } else {
-                await upload.fail(410, 0, "UPLOAD_INTERRUPTED");
-            }
-            expect(upload.manager.snapshot()[0]).toMatchObject({
-                jobId: "receipt",
-                state: "error",
-                phase: "Failed · interrupted by restart",
-                interruptedUploadRecovery: "start_again",
-            });
-            expect(upload.pending).toHaveLength(0);
-        },
-    );
     it.each([0, 408, 500, 502, 503, 504])(
         "reconciles a known receipt after a transient %s failure without recreating it",
         async (status) => {
@@ -309,10 +293,12 @@ describe("device receipt retries", () => {
         expect(upload.pending[0]?.offset).toBe(0);
     });
 
-    it("stops after three retries without acknowledged progress and resets on manual retry", async () => {
+    it("retries for four minutes without acknowledged progress and resets on manual retry", async () => {
         const upload = await deviceUpload();
         await upload.start();
-        for (const delay of [2000, 4000, 8000]) {
+        for (const delay of [
+            2000, 4000, 8000, 16000, 30000, 60000, 60000, 60000,
+        ]) {
             await upload.fail();
             await vi.advanceTimersByTimeAsync(delay - 1);
             expect(upload.pending).toHaveLength(0);
@@ -321,7 +307,7 @@ describe("device receipt retries", () => {
         }
         await upload.fail();
         expect(upload.manager.snapshot()[0]?.state).toBe("error");
-        await vi.advanceTimersByTimeAsync(30_000);
+        await vi.advanceTimersByTimeAsync(90_000);
         expect(upload.pending).toHaveLength(0);
         await upload.manager.retry(upload.manager.snapshot()[0]?.key ?? "");
         await upload.flush();
@@ -360,9 +346,9 @@ describe("device receipt retries", () => {
         ).toHaveLength(0);
     });
 
-    it("does not replay receipt creation when its result is uncertain", async () => {
+    it("does not replay a receipt creation that the server refused", async () => {
         const upload = await deviceUpload();
-        upload.failCreation(503);
+        upload.failCreation(500);
         await upload.start();
         await vi.advanceTimersByTimeAsync(30_000);
         expect(upload.manager.snapshot()[0]).toMatchObject({ state: "error" });
@@ -373,6 +359,26 @@ describe("device receipt retries", () => {
             ),
         ).toHaveLength(1);
         expect(upload.pending).toHaveLength(0);
+    });
+
+    it("repeats an unanswered creation with its request id once the server is back", async () => {
+        const upload = await deviceUpload();
+        upload.failCreation(521);
+        upload.setReachable(false);
+        await upload.start();
+        await vi.advanceTimersByTimeAsync(300_000);
+        // Nothing but the light check is sent while the server is away.
+        expect(upload.creationIds).toHaveLength(1);
+        expect(upload.manager.snapshot()[0]).toMatchObject({
+            state: "queued",
+            stage: "retry_wait",
+        });
+        upload.failCreation(201);
+        upload.setReachable(true);
+        await vi.advanceTimersByTimeAsync(30_000);
+        const key = upload.manager.snapshot()[0]?.key;
+        expect(upload.creationIds).toEqual([key, key]);
+        expect(upload.pending).toHaveLength(1);
     });
 
     it("retries a timed-out offset request through the same bounded retry policy", async () => {

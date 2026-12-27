@@ -6,6 +6,7 @@ from tgdrive.core.security import (
     InvalidSession,
     LoginLimiter,
     SessionManager,
+    client_group,
     safe_name,
     verify_password,
 )
@@ -61,6 +62,60 @@ def test_login_limiter_bounds_unique_client_state() -> None:
     limiter.failure("third", now=1.0)
 
     assert limiter.check("first", now=2.0).allowed
+
+
+def test_login_attempts_are_counted_per_visitor() -> None:
+    assert client_group("192.0.2.1") == "192.0.2.1"
+    assert client_group("2001:db8:1:2:aaaa::1") == "2001:db8:1:2::/64"
+    assert client_group("2001:db8:1:2:bbbb::9") == "2001:db8:1:2::/64"
+    assert client_group("2001:db8:1:3::1") != "2001:db8:1:2::/64"
+    assert client_group("::ffff:192.0.2.1") == "192.0.2.1"
+    assert client_group("unknown") == "unknown"
+
+
+def test_sign_in_saves_once_and_clears_expired_sessions_together() -> None:
+    from tests.support.mongo_fixtures import FakeMongoBackend
+
+    backend = FakeMongoBackend()
+    writes: list[str] = []
+    save, transaction = backend.write, backend.transaction
+
+    def write(collection, method, *args, **kwargs):
+        writes.append(method)
+        return save(collection, method, *args, **kwargs)
+
+    def in_transaction(operation):
+        writes.append("transaction")
+        return transaction(operation)
+
+    backend.write, backend.transaction = write, in_transaction
+    manager = SessionManager(b"k" * 32, ttl_seconds=300, mongo_backend=backend)
+    first = manager.create(now=1_000)
+    assert writes == ["insert_one"]
+    # A restarted server must clear rows that expired while it was stopped.
+    manager = SessionManager(b"k" * 32, ttl_seconds=300, mongo_backend=backend)
+    second = manager.create(now=1_300)
+    assert writes == ["insert_one", "transaction"]
+    assert backend.db.sessions.count_documents({}) == 1
+    assert manager.verify(second, now=1_301)["iat"] == 1_300
+    with pytest.raises(InvalidSession):
+        manager.verify(first, now=1_301)
+
+
+def test_reload_follows_changes_made_by_the_previous_instance() -> None:
+    from tests.support.mongo_fixtures import FakeMongoBackend
+
+    backend = FakeMongoBackend()
+    old = SessionManager(b"k" * 32, ttl_seconds=300, mongo_backend=backend)
+    revoked = old.create(now=1_000)
+    new = SessionManager(b"k" * 32, ttl_seconds=300, mongo_backend=backend)
+    old.revoke(revoked)
+    added = old.create(now=1_001)
+    assert new.verify(revoked, now=1_002)
+    new.reload()
+    with pytest.raises(InvalidSession, match="revoked"):
+        new.verify(revoked, now=1_002)
+    assert new.verify(added, now=1_002)["iat"] == 1_001
 
 
 def test_safe_name_removes_paths_controls_and_dangerous_empty_names() -> None:

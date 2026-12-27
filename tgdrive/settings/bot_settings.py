@@ -14,12 +14,19 @@ from tgdrive.core.errors import (
     NotFoundError,
     TrashedItemError,
 )
+from tgdrive.core.errors import ValidationError as DriveValidationError
+from tgdrive.core.workers import write_thread
 from tgdrive.settings.managed_settings import SettingsProblem
-from tgdrive.storage.store import _normalize_path
+from tgdrive.storage.store import ROOT_ID, _name_key, _normalize_path
 
 DEFAULT_FOLDER_NAME = "TGDriveBotModeFiles"
 SETTINGS_LOCATION = "/?view=settings&section=transfers#bot-mode"
-_MISSING = (NotDirectoryError, NotFoundError, TrashedItemError)
+_MISSING = (
+    NotDirectoryError,
+    NotFoundError,
+    TrashedItemError,
+    DriveValidationError,  # The folder is being deleted for good.
+)
 
 
 class BotUploadPreferences(BaseModel):
@@ -54,12 +61,9 @@ class BotUploadPreferences(BaseModel):
 
 
 def folder_label(store, path):
-    store.get_directory(path)
-    names = ["My Files"]
-    parts = path.strip("/").split("/") if path != "/" else []
-    for index in range(len(parts)):
-        names.append(store.get_directory("/" + "/".join(parts[: index + 1]))["name"])
-    label = " / ".join(names)
+    """The names from My Files to a usable folder, without reading its contents."""
+    store.upload_destination(path)
+    label = store.transfer_location(None, path)["folder_label"]
     return label if len(label) <= 600 else "…" + label[-599:]
 
 
@@ -102,15 +106,21 @@ class BotSettings:
         store = self.runtime.store
         path = self.value.folder_path
         if path is None:
-            for item in store.list_directory("/").values():
-                if item["name"].casefold() == DEFAULT_FOLDER_NAME.casefold():
-                    if item["type"] != "folder":
-                        raise SettingsProblem(
-                            f"A file named {DEFAULT_FOLDER_NAME} already exists. "
-                            "Choose a bot upload folder on the website."
-                        )
-                    path = f"/{item['id']}"
-                    break
+            item = store.db.nodes.find_one(
+                {
+                    "parent_id": ROOT_ID,
+                    "name_key": _name_key(DEFAULT_FOLDER_NAME),
+                    "trashed": False,
+                },
+                {"kind": 1},
+            )
+            if item is not None:
+                if item["kind"] != "folder":
+                    raise SettingsProblem(
+                        f"A file named {DEFAULT_FOLDER_NAME} already exists. "
+                        "Choose a bot upload folder on the website."
+                    )
+                path = f"/{item['_id']}"
         if path is None:
             return None, f"My Files / {DEFAULT_FOLDER_NAME}"
         return path, folder_label(store, path)
@@ -147,7 +157,7 @@ class BotSettings:
             if value.folder_path is not None:
                 try:
                     await asyncio.to_thread(
-                        self.runtime.store.get_directory, value.folder_path
+                        self.runtime.store.upload_destination, value.folder_path
                     )
                 except _MISSING:
                     raise SettingsProblem(
@@ -157,7 +167,7 @@ class BotSettings:
             @journalled
             async def commit():
                 try:
-                    await asyncio.to_thread(self._write, value)
+                    await write_thread(self._write, value)
                 except Exception:
                     raise SettingsProblem(
                         "Could not save the bot upload folder. Try again.", status=503
@@ -196,7 +206,7 @@ class BotSettings:
                 nonlocal path, label
                 if path is None:
                     try:
-                        folder = await asyncio.to_thread(
+                        folder = await write_thread(
                             self.runtime.store.create_folder, "/", DEFAULT_FOLDER_NAME
                         )
                         path = f"/{folder['id']}"
@@ -205,7 +215,7 @@ class BotSettings:
                 if self.value.folder_path is None:
                     value = self.value.model_copy(update={"folder_path": path})
                     try:
-                        await asyncio.to_thread(self._write, value)
+                        await write_thread(self._write, value)
                     except Exception:
                         raise SettingsProblem(
                             "Could not save the bot upload folder.", status=503

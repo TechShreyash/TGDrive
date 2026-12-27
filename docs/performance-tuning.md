@@ -19,6 +19,7 @@ raising limits just to fill a meter can add contention and speculative reads.
 - [How cache helps](#how-cache-helps)
   - [Cache capacity and preloading](#cache-capacity-and-preloading)
 - [Find the bottleneck](#find-the-bottleneck)
+- [Database distance](#database-distance)
 - [What a server upgrade changes](#what-a-server-upgrade-changes)
 - [Bots and request concurrency](#bots-and-request-concurrency)
 
@@ -91,7 +92,7 @@ the stored size in Telegram, and Trash totals. The catalog inventory has its
 own sample. Open Trash to review deleted items.
 **Tuning** shows applied rules, links to the relevant settings, and
 **All-time totals** when recorded history is available.
-Hover or tap a chart to inspect a sample. With keyboard focus on a chart, use Left or Right to step between samples, Home or End to jump and Escape to clear. Rolling history updates every minute. A custom range keeps its selected dates.
+Hover or tap a chart to inspect a sample. With keyboard focus on a chart, use Left or Right to step between samples, Home or End to jump and Escape to clear. Rolling history updates every minute while **Overview** is open. A custom range keeps its selected dates.
 Current transfer counts update separately through the live transfer view.
 Memory and cache details, applied limits, and totals appear directly in their
 sections. Use the info button beside a chart title for its measurement scope.
@@ -237,7 +238,44 @@ or the viewer's connection; unmeasured capacity stays unknown.
 | Telegram slots are busy and queues grow, with server headroom | Separate demand from background preloads, then add eligible bots or a Premium account in Connections. |
 | Telegram reports FloodWait or reduces effective request limits | Observe the retry deadline and reduce pressure. More queued work or higher limits do not shorten the wait. |
 | The server is delivering quickly but one viewer buffers | Inspect that viewer's connection, browser, codec support and decoding load. Server CPU and bots cannot guarantee client playback. |
-| CPU and network look quiet but requests remain slow | Check Connections, logs, proxy behavior and MongoDB health. The website does not measure every dependency's latency. |
+| CPU and network look quiet but requests remain slow | Measure the [database distance](#database-distance). Then check Connections, logs, proxy behavior and MongoDB health. The website does not measure every dependency's latency. |
+
+## Database distance
+
+If every page is slow, even with no transfers, check the distance to MongoDB first. Each
+action makes several database requests one after another, and each one waits for a full
+trip to the database and back:
+
+| Action | Requests | At 1 ms | At 20 ms | At 60 ms |
+| --- | --- | --- | --- | --- |
+| Open a folder | 4 | 4 ms | 80 ms | 240 ms |
+| Move a file | 13 | 13 ms | 260 ms | 780 ms |
+| Upload a small file | 87 | 87 ms | 1.7 s | 5.2 s |
+
+The request counts come from one measured version. The times are the counts multiplied by
+the distance, without the work itself.
+
+TGDrive compresses this traffic only when the database is outside the server's own network.
+For a slow private connection, such as a VPN, add `compressors=zstd` to `MONGODB_URI`.
+
+To measure the distance, run this on the TGDrive server. It prints the time of one
+request in milliseconds:
+
+~~~bash
+docker compose exec -T app /app/.venv/bin/python - <<'PY'
+import os, time
+from pymongo import MongoClient
+db = MongoClient(os.environ["MONGODB_URI"]).admin
+db.command("ping")
+start = time.perf_counter()
+for _ in range(20):
+    db.command("ping")
+print(round((time.perf_counter() - start) * 50, 1), "ms")
+PY
+~~~
+
+Under 5 ms is good. Above 15 ms, move the database closer: choose the Atlas region
+nearest to the server, or run [MongoDB on the same server](setup.md#mongodb-on-the-same-server).
 
 ## What a server upgrade changes
 

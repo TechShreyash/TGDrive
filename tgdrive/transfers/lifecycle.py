@@ -27,6 +27,7 @@ _COMMON_DEFAULT_SKIP_FALSE = frozenset(
         "archive_extracted",
         "select_files",
         "torrent_downloaded",
+        "source_stalled",
         "single_threaded",
         "bot_copy_deleted",
         "deletion_cleanup_started",
@@ -108,6 +109,7 @@ class WorkspaceJob(_LifecycleBase):
     torrent_completed: list[int] | None = None
     source_attempt: int | None = None
     source_retry_at: float | None = None
+    source_stalled: bool = False
 
 
 @dataclass(frozen=True, slots=True)

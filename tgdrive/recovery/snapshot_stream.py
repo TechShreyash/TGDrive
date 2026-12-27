@@ -15,6 +15,7 @@ from pathlib import Path
 
 from bson import BSON, json_util
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+from pymongo.errors import OperationFailure
 
 from tgdrive.recovery.backup import BackupError
 from tgdrive.recovery.recovery_file import (
@@ -34,7 +35,10 @@ from tgdrive.storage.capacity import (
 )
 
 IO_CHUNK_BYTES = 64 * 1024
-CURSOR_BATCH_RECORDS = 100
+# MongoDB keeps one consistent view for about five minutes. Reading many rows per
+# reply is what lets a large drive finish inside it; a batch takes a few MB.
+CURSOR_BATCH_RECORDS = 3000
+_SNAPSHOT_TOO_OLD = 239
 
 
 class _Writer:
@@ -139,7 +143,8 @@ def _capture(backend, stream, settings, max_records, max_database_bytes):
                 )
                 try:
                     for row in cursor:
-                        size += len(BSON.encode(row))
+                        if max_database_bytes is not None:
+                            size += len(BSON.encode(row))
                         count += 1
                         if (max_records is not None and count > max_records) or (
                             max_database_bytes is not None and size > max_database_bytes
@@ -171,6 +176,41 @@ def _capture(backend, stream, settings, max_records, max_database_bytes):
         stream.json(credentials_from_snapshot(settings, {"settings": credential_rows}))
         stream.write(b"}")
     return metadata["revision"], counts
+
+
+def write_snapshot_json(
+    backend,
+    stream,
+    directory,
+    settings,
+    *,
+    max_records: int | None = None,
+    max_database_bytes: int | None = None,
+    max_expanded_bytes: int | None = None,
+    outstanding_bytes=0,
+):
+    """Write one consistent view of the drive to an open private file."""
+    writer = _Writer(
+        stream,
+        directory,
+        settings.min_free_bytes,
+        max_expanded_bytes,
+        probe_directory=probe_for_directory(settings, directory),
+        outstanding_bytes=outstanding_bytes,
+    )
+    try:
+        captured = _capture(backend, writer, settings, max_records, max_database_bytes)
+    except OperationFailure as error:
+        if error.code == _SNAPSHOT_TOO_OLD:
+            raise BackupError(
+                "Reading the drive took longer than MongoDB keeps one consistent "
+                "view (SnapshotTooOld, usually after 5 minutes). Check the MongoDB "
+                "connection speed; TGDrive will try again."
+            ) from None
+        raise
+    writer.flush()
+    os.fsync(stream.fileno())
+    return captured
 
 
 def write_recovery_snapshot(
@@ -207,19 +247,16 @@ def write_recovery_snapshot(
         plaintext = Path(filename)
         temporaries.append(plaintext)
         with os.fdopen(descriptor, "wb", buffering=0) as destination:
-            writer = _Writer(
+            revision, counts = write_snapshot_json(
+                backend,
                 destination,
                 path.parent,
-                settings.min_free_bytes,
-                max_expanded_bytes,
-                probe_directory=probe_for_directory(settings, path.parent),
+                settings,
+                max_records=max_records,
+                max_database_bytes=max_database_bytes,
+                max_expanded_bytes=max_expanded_bytes,
                 outstanding_bytes=outstanding_bytes,
             )
-            revision, counts = _capture(
-                backend, writer, settings, max_records, max_database_bytes
-            )
-            writer.flush()
-            os.fsync(destination.fileno())
         validate_snapshot(plaintext)
         digest = _encrypt_snapshot(
             plaintext,
@@ -297,13 +334,20 @@ def write_staged_json(
     mapping=None,
     replica_channel=None,
     replica_mapping=None,
+    replica_missing=(),
     credentials=None,
     recovery_token=None,
     max_expanded_bytes: int | None = MAX_EXPANDED_BYTES,
     outstanding_bytes=0,
 ):
-    """Render bounded staged rows, optionally rebasing verified message locations."""
+    """Render bounded staged rows, optionally rebasing verified message locations.
+
+    ``replica_missing`` lists catalog messages without a copy in the replica. The
+    field is written only when it is needed, so a complete backup stays readable
+    by earlier 2.3 releases.
+    """
     from tgdrive.recovery.mongo_backup import COLLECTIONS
+    from tgdrive.recovery.staged_snapshot import relocate_file
 
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -312,9 +356,10 @@ def write_staged_json(
     counts = dict.fromkeys(COLLECTIONS, 0)
     rebased = target_channel is not None or node_channel is not None
     resources = ExitStack()
-    close_mapping = getattr(replica_mapping, "close", None)
-    if close_mapping is not None:
-        resources.callback(close_mapping)
+    for source in (mapping, replica_mapping, replica_missing):
+        close_source = getattr(source, "close", None)
+        if close_source is not None:
+            resources.callback(close_source)
     try:
         with os.fdopen(descriptor, "wb", buffering=0) as target:
             writer = _Writer(
@@ -368,19 +413,8 @@ def write_staged_json(
                         row["storage_channel_id"] = target_channel or node_channel
                         row["backed_up_revision"] = row["revision"]
                         row.pop("replica_activation_id", None)
-                    if (
-                        name == "nodes"
-                        and row["kind"] == "file"
-                        and mapping is not None
-                    ):
-                        row["message_id"] = mapping(int(row["message_id"]))
-                        for part in row.get("parts") or []:
-                            part["message_id"] = mapping(int(part["message_id"]))
-                        for key in ("poster", "thumbnail", "storyboard"):
-                            if row.get(key):
-                                row[key]["message_id"] = mapping(
-                                    int(row[key]["message_id"])
-                                )
+                    if name == "nodes" and mapping is not None:
+                        row = relocate_file(row, mapping)
                     if counts[name]:
                         writer.write(b",")
                     writer.json(row)
@@ -403,7 +437,12 @@ def write_staged_json(
                     writer.json(str(source))
                     writer.write(b":")
                     writer.json(destination)
-                writer.write(b"}}")
+                writer.write(b"}")
+                index = -1
+                for index, source in enumerate(replica_missing):
+                    writer.write(b"," if index else b',"missing":[')
+                    writer.json(source)
+                writer.write(b"]}" if index >= 0 else b"}")
             writer.write(b"}")
             writer.flush()
             os.fsync(target.fileno())
@@ -463,6 +502,8 @@ def decrypt_snapshot(
     max_recovery_bytes=MAX_RECOVERY_BYTES,
     max_expanded_bytes: int | None = MAX_EXPANDED_BYTES,
     outstanding_bytes=0,
+    magic=MAGIC,
+    compressed_content=True,
 ):
     """Authenticate all ciphertext before decompressing into private staged JSON.
 
@@ -485,19 +526,19 @@ def decrypt_snapshot(
             info = os.fstat(source.fileno())
             if (
                 not stat.S_ISREG(info.st_mode)
-                or info.st_size < len(MAGIC) + 28
+                or info.st_size < len(magic) + 28
                 or (
                     max_recovery_bytes is not None and info.st_size > max_recovery_bytes
                 )
-                or source.read(len(MAGIC)) != MAGIC
+                or source.read(len(magic)) != magic
             ):
                 raise ValueError("Invalid recovery file")
             nonce = source.read(12)
             source.seek(-16, os.SEEK_END)
             tag = source.read(16)
-            source.seek(len(MAGIC) + 12)
+            source.seek(len(magic) + 12)
             cipher = Cipher(algorithms.AES(key), modes.GCM(nonce, tag)).decryptor()
-            cipher.authenticate_additional_data(MAGIC)
+            cipher.authenticate_additional_data(magic)
             descriptor, filename = tempfile.mkstemp(
                 prefix=".recovery-compressed-", dir=destination.parent
             )
@@ -512,7 +553,7 @@ def decrypt_snapshot(
                     probe_directory=probe_for_directory(settings, destination.parent),
                     outstanding_bytes=outstanding_bytes,
                 )
-                remaining = info.st_size - len(MAGIC) - 28
+                remaining = info.st_size - len(magic) - 28
                 while remaining:
                     block = source.read(min(IO_CHUNK_BYTES, remaining))
                     if not block:
@@ -525,6 +566,10 @@ def decrypt_snapshot(
                     raise ValueError("Recovery file changed during authentication")
                 writer.flush()
                 os.fsync(target.fileno())
+        if not compressed_content:
+            os.replace(compressed, destination)
+            _sync_directory(destination.parent)
+            return writer.size
         descriptor, filename = tempfile.mkstemp(
             prefix=".recovery-json-", dir=destination.parent
         )

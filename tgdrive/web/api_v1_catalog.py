@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StrictBool
 
+from tgdrive.core.errors import NotFoundError
 from tgdrive.core.errors import ValidationError as DriveValidationError
 from tgdrive.storage.catalog_common import MAX_CURSOR_LENGTH
 from tgdrive.storage.catalog_listings import (
@@ -21,7 +22,7 @@ from tgdrive.storage.catalog_listings import (
     MarkedView,
     StaleMarkedCursor,
 )
-from tgdrive.storage.demo_files import annotate, check_path
+from tgdrive.storage.demo_files import annotate, check_path, check_paths
 from tgdrive.storage.mongo_store import MongoStore
 from tgdrive.storage.store import (
     MAX_NAME_LENGTH,
@@ -33,6 +34,8 @@ from tgdrive.web.context import WebContext
 from tgdrive.web.schemas import FolderCreateRequest, FolderTreeRequest, RenameRequest
 
 logger = logging.getLogger("tgdrive.web.api_v1")
+# A selection changes in one transaction, so its size is limited.
+MAX_SELECTED_ITEMS = 1000
 # Fixed choices keep pages predictable; the cap of 1,000 matches is 10 pages.
 SEARCH_PAGE_SIZES = (25, 50, 100)
 
@@ -54,21 +57,24 @@ class MarkedQuery(BaseModel):
 
 
 class MoveItems(BaseModel):
-    paths: list[str] = Field(min_length=1)
+    paths: list[str] = Field(min_length=1, max_length=MAX_SELECTED_ITEMS)
     destination: str = Field(min_length=1)
     conflict: Literal["keep_both", "skip"] = "keep_both"
     allow_public_exposure: bool = False
 
 
 class BulkItems(BaseModel):
-    paths: list[str] = Field(min_length=1)
+    paths: list[str] = Field(min_length=1, max_length=MAX_SELECTED_ITEMS)
     action: Literal["trash", "restore", "delete"]
     allow_public_exposure: bool = False
 
 
 async def create_folder_node(store: MongoStore, path: str, name: str) -> dict[str, str]:
-    check_path(store, path)
-    created = await asyncio.to_thread(store.create_folder, path, name)
+    def create() -> dict[str, object]:
+        check_path(store, path)
+        return store.create_folder(path, name)
+
+    created = await asyncio.to_thread(create)
     return {
         "status": "ok",
         "id": str(created["id"]),
@@ -78,8 +84,11 @@ async def create_folder_node(store: MongoStore, path: str, name: str) -> dict[st
 
 
 async def rename_node(store: MongoStore, path: str, name: str) -> dict[str, str]:
-    check_path(store, path, descendants=True)
-    await asyncio.to_thread(store.rename, path, name)
+    def rename() -> None:
+        check_path(store, path, descendants=True)
+        store.rename(path, name)
+
+    await asyncio.to_thread(rename)
     return {"status": "ok"}
 
 
@@ -123,26 +132,25 @@ async def folder_page(
         raise HTTPException(422, str(error)) from None
 
 
-def _public_destination(store: MongoStore, path: str) -> bool:
-    destination = store.upload_destination(path)["path"]
-    return any(
-        destination == share["path"].rstrip("/")
-        or destination.startswith(share["path"].rstrip("/") + "/")
-        for share in store.list_shares()
-    )
-
-
 def _selection(paths: list[str]) -> list[str]:
-    selected = sorted(dict.fromkeys("/" + path.strip("/") for path in paths), key=len)
-    return [
-        path
-        for path in selected
-        if not any(
-            path.startswith(parent.rstrip("/") + "/")
-            for parent in selected
-            if parent != path
-        )
-    ]
+    """The distinct paths, without those inside another selected folder."""
+    selected = dict.fromkeys("/" + path.strip("/") for path in paths)
+    inside: set[str] = set()
+    folder = None
+    # With "/" sorted first, a folder comes directly before everything in it.
+    for path in sorted(selected, key=lambda path: path.replace("/", "\0")):
+        if folder is not None and path.startswith(folder):
+            inside.add(path)
+        else:
+            folder = path.rstrip("/") + "/"
+    return sorted((path for path in selected if path not in inside), key=len)
+
+
+def _confirm_exposure(detail: str) -> JSONResponse:
+    return JSONResponse(
+        {"detail": detail, "code": "PUBLIC_EXPOSURE_CONFIRMATION_REQUIRED"},
+        status_code=409,
+    )
 
 
 def build_catalog_router(context: WebContext) -> APIRouter:
@@ -276,9 +284,12 @@ def build_catalog_router(context: WebContext) -> APIRouter:
     ) -> dict[str, object]:
         response.headers["Cache-Control"] = "no-store"
         store = context.store(request)
-        check_path(store, body.path)
-        result = await asyncio.to_thread(store.set_starred, body.path, body.starred)
-        return {"item": result}
+
+        def star() -> dict[str, object]:
+            check_path(store, body.path)
+            return store.set_starred(body.path, body.starred)
+
+        return {"item": await asyncio.to_thread(star)}
 
     @router.get("/api/v1/trash", dependencies=admin, response_model=None)
     async def search_trash(
@@ -337,15 +348,18 @@ def build_catalog_router(context: WebContext) -> APIRouter:
         payload: FolderTreeRequest, request: Request
     ) -> Response | dict[str, object]:
         store = context.store(request)
-        check_path(store, payload.destination)
-        try:
-            return await asyncio.to_thread(
-                store.prepare_folder_tree,
+
+        def prepare() -> dict[str, object]:
+            check_path(store, payload.destination)
+            return store.prepare_folder_tree(
                 payload.destination,
                 payload.root_name,
                 payload.folders,
                 payload.client_request_id,
             )
+
+        try:
+            return await asyncio.to_thread(prepare)
         except FolderTreeConflictError as exc:
             return JSONResponse(
                 {"detail": str(exc), "code": "FOLDER_TREE_CONFLICT"}, status_code=409
@@ -355,28 +369,28 @@ def build_catalog_router(context: WebContext) -> APIRouter:
     def move_items(
         payload: MoveItems, request: Request
     ) -> Response | dict[str, object]:
+        # A plain function, so FastAPI runs all of it in a worker thread.
         store = context.store(request)
-        check_path(store, payload.destination)
-        for path in payload.paths:
-            check_path(store, path, descendants=True)
-        with store.metadata_batch():
-            if (
-                _public_destination(store, payload.destination)
-                and not payload.allow_public_exposure
+        selected = _selection(payload.paths)
+        check_paths(store, [payload.destination])
+        check_paths(store, selected, descendants=True)
+
+        def move() -> list[dict[str, object] | None] | None:
+            if not payload.allow_public_exposure and store.is_public(
+                payload.destination
             ):
-                return JSONResponse(
-                    {
-                        "detail": "This destination is publicly shared. "
-                        "Confirm to expose these items.",
-                        "code": "PUBLIC_EXPOSURE_CONFIRMATION_REQUIRED",
-                    },
-                    status_code=409,
-                )
-            selected = _selection(payload.paths)
-            moved = store.move_many(
+                return None
+            return store.move_many(
                 selected, payload.destination, conflict=payload.conflict
             )
-            results = [
+
+        moved = store.metadata_change(move)
+        if moved is None:
+            return _confirm_exposure(
+                "This destination is publicly shared. Confirm to expose these items."
+            )
+        return {
+            "results": [
                 {
                     "path": path,
                     "status": "moved" if result else "skipped",
@@ -384,79 +398,76 @@ def build_catalog_router(context: WebContext) -> APIRouter:
                 }
                 for path, result in zip(selected, moved, strict=True)
             ]
-        return {"results": results}
+        }
 
     @router.post("/api/v1/nodes/bulk", dependencies=admin)
     async def bulk_items(payload: BulkItems, request: Request) -> Response:
         store = context.store(request)
-        selected = _selection(payload.paths)
-        for path in selected:
-            check_path(store, path, descendants=True)
-        results: list[dict[str, object]] = []
+        # One request waits on the database only in worker threads.
         if payload.action == "delete":
-            for path in selected:
-                await asyncio.to_thread(store.validate_deletion, path)
-            try:
-                records = await context.transfers(request).start_deletions(selected)
-            except PartialDeletionError as error:
-                records = error.accepted
-                logger.warning("Could not start the full deletion batch", exc_info=True)
-            logger.info("Permanent deletion started for %d item(s)", len(records))
-            for path, record in zip(selected, records, strict=False):
-                results.append({"path": path, "id": record.id, "status": "deleting"})
-            results.extend(
-                {"path": path, "status": "error", "error": "Deletion did not start."}
-                for path in selected[len(records) :]
+            return await delete_items(store, payload, request)
+        trashed = payload.action == "trash"
+
+        def restore_is_public(selected: list[str]) -> bool:
+            identities = [path.rsplit("/", 1)[-1] or ROOT_ID for path in selected]
+            current = store.resolve_ids(identities)
+            if any(identity not in current for identity in identities):
+                raise NotFoundError("Item not found")
+            return store.is_public(
+                *{path.rsplit("/", 1)[0] or "/" for path in current.values()}
             )
-        else:
 
-            def apply_metadata() -> JSONResponse | None:
-                with store.metadata_batch():
-                    if (
-                        payload.action == "restore"
-                        and not payload.allow_public_exposure
-                    ):
-                        for path in selected:
-                            current = store.resolve_id(
-                                ROOT_ID if path == "/" else path.rsplit("/", 1)[-1]
-                            )
-                            parent = current.rsplit("/", 1)[0] or "/"
-                            if _public_destination(store, parent):
-                                return JSONResponse(
-                                    {
-                                        "detail": (
-                                            "Restoring here makes content "
-                                            "publicly accessible."
-                                        ),
-                                        "code": "PUBLIC_EXPOSURE_CONFIRMATION_REQUIRED",
-                                    },
-                                    status_code=409,
-                                )
-                    store.set_trashed_many(selected, payload.action == "trash")
-                    results.extend(
-                        [
-                            {
-                                "path": path,
-                                "status": "trashed"
-                                if payload.action == "trash"
-                                else "restored",
-                            }
-                            for path in selected
-                        ]
-                    )
-                return None
+        def change() -> list[str] | None:
+            selected = _selection(payload.paths)
+            check_paths(store, selected, descendants=True)
 
-            response = await asyncio.to_thread(apply_metadata)
-            if response is None:
-                logger.info(
-                    "%s %d item(s)",
-                    "Trashed" if payload.action == "trash" else "Restored",
-                    len(selected),
-                )
-            if response is not None:
-                return response
+            def apply() -> list[str] | None:
+                if (
+                    not trashed
+                    and not payload.allow_public_exposure
+                    and restore_is_public(selected)
+                ):
+                    return None
+                store.set_trashed_many(selected, trashed)
+                return selected
+
+            return store.metadata_change(apply)
+
+        changed = await asyncio.to_thread(change)
+        if changed is None:
+            return _confirm_exposure(
+                "Restoring here makes content publicly accessible."
+            )
+        logger.info("%s %d item(s)", "Trashed" if trashed else "Restored", len(changed))
+        status = "trashed" if trashed else "restored"
         return JSONResponse(
-            {"results": results}, status_code=202 if payload.action == "delete" else 200
+            {"results": [{"path": path, "status": status} for path in changed]}
         )
+
+    async def delete_items(
+        store: MongoStore, payload: BulkItems, request: Request
+    ) -> Response:
+        def check() -> list[str]:
+            selected = _selection(payload.paths)
+            check_paths(store, selected, descendants=True)
+            store.validate_deletions(selected)
+            return selected
+
+        selected = await asyncio.to_thread(check)
+        try:
+            records = await context.transfers(request).start_deletions(selected)
+        except PartialDeletionError as error:
+            records = error.accepted
+            logger.warning("Could not start the full deletion batch", exc_info=True)
+        logger.info("Permanent deletion started for %d item(s)", len(records))
+        results = [
+            {"path": path, "id": record.id, "status": "deleting"}
+            for path, record in zip(selected, records, strict=False)
+        ]
+        results.extend(
+            {"path": path, "status": "error", "error": "Deletion did not start."}
+            for path in selected[len(records) :]
+        )
+        return JSONResponse({"results": results}, status_code=202)
 
     return router

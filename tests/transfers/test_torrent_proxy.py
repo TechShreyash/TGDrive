@@ -302,6 +302,48 @@ async def test_dns_rebinding_dials_only_validated_ip_without_reresolving(monkeyp
         assert calls == 2
 
 
+@pytest.mark.parametrize("silent", [False, True])
+async def test_unreachable_address_does_not_hide_a_working_one(monkeypatch, silent):
+    dialed: list[str] = []
+    real_open = asyncio.open_connection
+
+    async def open_connection(host, port, **kwargs):
+        dialed.append(host)
+        if host == "127.0.0.2":
+            if silent:
+                await asyncio.Future()
+            raise ConnectionRefusedError
+        return await real_open(host, port, **kwargs)
+
+    async def resolver(_host: str, _port: int) -> list[str]:
+        return ["127.0.0.2", "127.0.0.2", "127.0.0.1"]
+
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+        await writer.drain()
+        writer.close()
+        await writer.wait_closed()
+
+    upstream, upstream_port = await _start_http_server(handle)
+    async with (
+        upstream,
+        LoopbackValidatingProxy(
+            resolver=resolver, allow_private=True, connect_timeout_seconds=0.4
+        ) as proxy,
+    ):
+        assert proxy.port is not None
+        port = proxy.port
+        monkeypatch.setattr(asyncio, "open_connection", open_connection)
+        response = await _send_raw(
+            port,
+            f"GET http://two.example:{upstream_port}/ok HTTP/1.1\r\n"
+            f"Host: two.example:{upstream_port}\r\n\r\n".encode(),
+        )
+    assert response.startswith(b"HTTP/1.1 200 OK")
+    assert dialed == ["127.0.0.1", "127.0.0.2", "127.0.0.1"]
+
+
 async def test_rejects_oversized_request_line_and_headers():
     async with LoopbackValidatingProxy(
         max_request_line_bytes=128, max_header_bytes=256

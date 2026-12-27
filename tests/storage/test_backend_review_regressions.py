@@ -8,7 +8,11 @@ from unittest.mock import AsyncMock
 import pytest
 
 from tests.media.test_preloading import CHANNEL, finish, manager_for
-from tests.support.mongo_fixtures import FakeMongoBackend, new_store
+from tests.support.mongo_fixtures import (
+    FakeMongoBackend,
+    commit_unseen_change,
+    new_store,
+)
 from tgdrive.core.errors import CorruptStoreError
 from tgdrive.media.media_reader import BLOCK
 from tgdrive.media.thumbnail_rebuild import RebuildSource
@@ -43,6 +47,7 @@ def test_missing_root_refuses_directory_listing_and_preserves_surviving_nodes():
         folder = store.create_folder("/", "Preserved")
         store.add_file("/" + folder["id"], "preserved.bin", 77, 3)
         backend.db.nodes.delete_one({"_id": ROOT_ID})
+        commit_unseen_change(store)
         nodes = list(backend.db.nodes.find({}))
         metadata = list(backend.db.catalog.find({}))
 
@@ -90,7 +95,10 @@ async def test_thumbnail_authorization_does_not_block_the_event_loop(monkeypatch
         return data
 
     store = SimpleNamespace(
-        drive_id="drive", get_file=get_file, resolve_id=lambda identity: "/" + identity
+        drive_id="drive",
+        change_token=(0, 0),
+        get_file=get_file,
+        resolve_id=lambda identity: "/" + identity,
     )
     owner = SimpleNamespace(
         drive_id="drive", runtime=lambda: SimpleNamespace(store=store)

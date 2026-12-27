@@ -156,17 +156,17 @@ async def test_previous_version_can_read_every_saved_state(
     await process.start()
     backend.telegram, backend.staging = telegram, process.staging
     manager, uploads = process.manager, process.uploads
-    cast(SimpleNamespace, manager.settings).bot_upload_limit = 10
+    vars(manager.settings)["bot_upload_limit"] = 10
     for name, content in (("one.bin", b"small"), ("two.bin", b"two whole parts")):
         item = await uploads.create_async(name, "/", len(content))
         await uploads.append(item["id"], 0, content)
-        job = await uploads.complete(item["id"])
-        await job.task
+        await (await uploads.complete(item["id"])).task
     folder = await asyncio.to_thread(manager.store.create_folder, "/", "Old")
     path = "/" + folder["id"]
     await asyncio.to_thread(manager.store.add_file, path, "gone.bin", 900, 1)
     await asyncio.to_thread(manager.store.set_trashed, path, True)
     [deletion] = await manager.start_deletions([path])
+    assert deletion.task is not None
     await deletion.task
     await manager.registry.create_group(
         "queued", [("child", 1, {"kind": "upload", "archive_parent_id": "parent"})]
@@ -217,14 +217,14 @@ async def test_restored_backup_still_opens_a_file_deleted_after_it(
     backend.telegram, backend.staging = telegram, process.staging
     item = await process.uploads.create_async("kept.bin", "/", 5)
     await process.uploads.append(item["id"], 0, b"bytes")
-    job = await process.uploads.complete(item["id"])
-    await job.task
+    await (await process.uploads.complete(item["id"])).task
     store = process.manager.store
     [identity] = store.list_directory("/")
     before_trash = backend.moment()
     store.set_trashed("/" + identity, True)
     in_trash = backend.moment()
     [deletion] = await process.manager.start_deletions(["/" + identity])
+    assert deletion.task is not None
     await deletion.task
     assert deletion.status is TransferStatus.COMPLETED
     assert store.list_trash() == {}
@@ -235,9 +235,8 @@ async def test_restored_backup_still_opens_a_file_deleted_after_it(
     for name, backup in (("listed", before_trash), ("trashed", in_trash)):
         # A restore brings the rows back. The channel is as it is now.
         backup.messages = channel
-        telegram = StoppingTelegram()
         process = await restart_from(
-            monkeypatch, tmp_path / name, backup, telegram=telegram
+            monkeypatch, tmp_path / name, backup, telegram=StoppingTelegram()
         )
         try:
             await finish(process)
@@ -247,6 +246,7 @@ async def test_restored_backup_still_opens_a_file_deleted_after_it(
             [file] = [
                 row for row in process.backend.db.nodes.rows if row["kind"] == "file"
             ]
+            telegram = cast(StoppingTelegram, process.telegram)
             assert telegram.content(file) == b"bytes"
             assert store.pending_deletions() == []
             assert process.telegram.deleted == []

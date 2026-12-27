@@ -448,6 +448,24 @@ def test_flush_retry_does_not_resurrect_a_previously_compacted_minute(
     assert [row["values"]["cpu_percent"] for row in rows] == [[1800, 90], [1800, 90]]
 
 
+def test_telemetry_checkpoint_does_not_hold_up_catalog_changes(tmp_path, monkeypatch):
+    history = TelemetryHistory(tmp_path)
+    history.observe(sample(960), counters())
+    history.observe(sample(963), counters(1))
+    backend = history.storage.mongo
+    assert backend is not None
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("A checkpoint must not use the catalog write lock")
+
+    monkeypatch.setattr(backend, "transaction", refuse)
+    for _ in range(2):  # A repeated checkpoint changes nothing.
+        history.flush(force=True, now=964)
+        rows = list(backend.db.telemetry_minutes.find({}))
+        assert [row["at"] for row in rows] == [960]
+        assert backend.db.telemetry_state.find_one({"_id": "lifetime"}) is not None
+
+
 def test_telemetry_checkpoint_refuses_lost_ownership_before_writing(
     tmp_path, monkeypatch
 ):
@@ -459,10 +477,10 @@ def test_telemetry_checkpoint_refuses_lost_ownership_before_writing(
     backend = history.storage.mongo
     assert backend is not None
 
-    def lost_owner(_session):
+    def lost_owner():
         raise DatabaseUnavailable("Synthetic ownership loss")
 
-    monkeypatch.setattr(backend, "fence", lost_owner)
+    monkeypatch.setattr(backend, "check_owner", lost_owner)
     with pytest.raises(DatabaseUnavailable, match="ownership loss"):
         history.flush(force=True, now=964)
     assert list(backend.db.telemetry_minutes.find({})) == []

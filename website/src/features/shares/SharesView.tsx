@@ -14,28 +14,20 @@ import {
 } from "lucide-react";
 import { api, errorMessage, request } from "../../shared/api";
 import { useManualRefresh } from "../../shared/useManualRefresh";
+import { useTimezone } from "../../shared/useTimezone";
 import {
+    dateFormat,
     formatDate,
     formatTimestamp,
     formatDateTimeInput,
     dateTimeInputToISO,
-    getTimezone,
     type Share,
 } from "../../shared/types";
 import { FileIcon, Spinner, ErrorNotice, Modal } from "../../shared/components";
 import { embedUrl } from "./embedLinks";
+import { shareExpired, shareUrl } from "./shareLinks";
 import "./SharesView.css";
 
-export function shareExpired(share: Share) {
-    return (
-        share.expires_at != null &&
-        new Date(
-            typeof share.expires_at === "number"
-                ? share.expires_at * 1000
-                : share.expires_at,
-        ).getTime() <= Date.now()
-    );
-}
 export function shareCopyIssue(share: Share) {
     if (!share.id) return "Refresh Shared Links before managing this entry.";
     if (shareExpired(share)) return "This link has expired.";
@@ -47,10 +39,9 @@ function createdTime(share: Share) {
     const date = new Date(share.created_at);
     return Number.isNaN(date.getTime())
         ? "—"
-        : new Intl.DateTimeFormat(undefined, {
+        : dateFormat("date-time", {
               dateStyle: "medium",
               timeStyle: "medium",
-              timeZone: getTimezone(),
           }).format(date);
 }
 function expiryDescription(share: Share) {
@@ -69,16 +60,27 @@ function shareDescription(share: Share) {
         .filter(Boolean)
         .join(". ");
 }
-export function shareUrl(auth: string, nodeId: string, folder: boolean) {
-    return (
-        window.location.origin +
-        (folder ? "/" : "/embed") +
-        "?" +
-        new URLSearchParams({
-            path: folder ? "/share_" + nodeId : "/" + nodeId,
-            auth,
-        })
-    );
+const SHARES_PAGE = 100;
+
+/** Find where a shared item is now, without reading every share when it stayed. */
+export async function currentShareLocation(
+    share: Share,
+    signal: AbortSignal,
+): Promise<Share | undefined> {
+    if (share.folder_path && share.node_id) {
+        const { folder_path: parent_id, node_id: around } = share;
+        try {
+            const page = await api.nodes(
+                { parent_id, around, limit: 1 },
+                signal,
+            );
+            if (page.items.some((item) => item.id === around)) return share;
+        } catch {
+            if (signal.aborted) return undefined;
+            // The item moved, or its folder is gone. The full list knows.
+        }
+    }
+    return (await api.shares(signal)).shares.find((row) => row.id === share.id);
 }
 export default function SharesView({
     refresh,
@@ -105,6 +107,10 @@ export default function SharesView({
     const [filter, setFilter] = useState<"active" | "expired" | "all">(
         "active",
     );
+    const { timezone } = useTimezone();
+    const [limit, setLimit] = useState(SHARES_PAGE);
+    useEffect(() => setLimit(SHARES_PAGE), [filter, query]);
+    const list = useRef<HTMLUListElement>(null);
     const generation = useRef(0);
     const filterControls = useRef<HTMLDivElement>(null);
     const getActiveFilter = useCallback(
@@ -273,9 +279,7 @@ export default function SharesView({
         locateRequest.current = controller;
         setLocatingId(share.id);
         try {
-            const latest = (await api.shares(controller.signal)).shares.find(
-                (row) => row.id === share.id,
-            );
+            const latest = await currentShareLocation(share, controller.signal);
             if (controller.signal.aborted) return;
             if (!latest)
                 throw new Error(
@@ -426,8 +430,12 @@ export default function SharesView({
                         <span>Link opens</span>
                         <span>Actions</span>
                     </div>
-                    <ul className="shares-rows" aria-label="Shared Links">
-                        {visible.map((share, index) => {
+                    <ul
+                        ref={list}
+                        className="shares-rows"
+                        aria-label="Shared Links"
+                    >
+                        {visible.slice(0, limit).map((share, index) => {
                             const ended = shareExpired(share);
                             const name = share.name || "Shared Item";
                             const copyIssue = shareCopyIssue(share);
@@ -814,6 +822,32 @@ export default function SharesView({
                             );
                         })}
                     </ul>
+                    {visible.length > limit && (
+                        <div className="pagination">
+                            <span>
+                                Showing {limit} of {visible.length}
+                            </span>
+                            <button
+                                type="button"
+                                className="secondary-button"
+                                onClick={() => {
+                                    const next = limit + SHARES_PAGE;
+                                    setLimit(next);
+                                    // The button goes away with the last rows.
+                                    if (next >= visible.length)
+                                        requestAnimationFrame(() =>
+                                            list.current
+                                                ?.querySelectorAll<HTMLElement>(
+                                                    ".share-name",
+                                                )
+                                                [limit]?.focus(),
+                                        );
+                                }}
+                            >
+                                Show more links
+                            </button>
+                        </div>
+                    )}
                 </>
             )}
             <span className="sr-only" role="status">
@@ -874,6 +908,7 @@ export default function SharesView({
             )}
             {editing && (
                 <EditShare
+                    key={timezone}
                     share={editing}
                     getFallbackFocus={getActiveFilter}
                     onClose={() => setEditing(null)}
@@ -964,6 +999,7 @@ function EditShare({
     const [error, setError] = useState("");
     const [password, setPassword] = useState("");
     const [removePassword, setRemovePassword] = useState(false);
+    const { timezone, ready: timezoneReady } = useTimezone();
     const save = async () => {
         if (busy) return;
         setBusy(true);
@@ -1021,15 +1057,26 @@ function EditShare({
                 {!never && (
                     <>
                         <label htmlFor="edit-share-expiry">
-                            Expiry date and time ({getTimezone()})
+                            Expiry date and time ({timezone})
                         </label>
                         <input
                             id="edit-share-expiry"
                             type="datetime-local"
                             required
                             value={expiry}
+                            disabled={!timezoneReady}
+                            aria-describedby={
+                                timezoneReady
+                                    ? undefined
+                                    : "edit-share-expiry-wait"
+                            }
                             onChange={(event) => setExpiry(event.target.value)}
                         />
+                        {!timezoneReady && (
+                            <p id="edit-share-expiry-wait" className="muted">
+                                Waiting for the drive’s timezone…
+                            </p>
+                        )}
                     </>
                 )}
                 <PasswordInput

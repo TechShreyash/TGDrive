@@ -5,12 +5,16 @@ from __future__ import annotations
 import asyncio
 import re
 import threading
-from itertools import pairwise
+from itertools import chain, count, pairwise, repeat
+from random import Random
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
 from tests.transfers.test_remote import PUBLIC_DNS, FakeResolver, FakeResponse
 from tgdrive.transfers.remote import RemoteCancelled, RemoteClient, UnsafeRemoteURL
+from tgdrive.transfers.remote_partial import PartialFile
 from tgdrive.transfers.remote_ranges import RangeConcurrency, RangePolicy, _retry_after
 
 
@@ -129,7 +133,6 @@ async def test_parallel_workers_overlap_instead_of_serializing_range_requests(tm
         "changed_etag",
         "missing_etag",
         "compressed",
-        "short",
         "long",
     ],
 )
@@ -152,8 +155,6 @@ async def test_unsuitable_ranges_fall_back_once_without_mixing_bytes(tmp_path, f
             del response.headers["ETag"]
         elif failure == "compressed":
             response.headers["Content-Encoding"] = "gzip"
-        elif failure == "short":
-            response.content.chunks.clear()
         elif failure == "long":
             response.content.chunks.append(b"extra")
 
@@ -263,22 +264,251 @@ async def test_cancellation_drains_disk_workers_before_closing_staging(
     assert not list(tmp_path.iterdir())
 
 
+async def test_failed_range_is_repeated_alone(tmp_path):
+    failed = []
+
+    def interrupt(response):
+        if not failed:
+            failed.append(response.headers["Content-Range"])
+            response.content.chunks[0] = response.content.chunks[0][:3]
+
+    source = RangeSource(failure=interrupt)
+    result = await client_for(source).download("https://files.example/a", tmp_path)
+    assert result.path.read_bytes() == source.data
+    assert failed == ["bytes 8-15/128"]
+    # Nothing before the break is requested again, and no full request starts over.
+    assert source.full_requests == 1
+    starts = [
+        int(re.findall(r"\d+", headers["Range"])[0])
+        for _, headers in source.calls
+        if "Range" in headers
+    ]
+    assert starts.count(8) == 1
+
+
+async def test_refused_connections_leave_the_running_ones_alone(tmp_path, monkeypatch):
+    open_responses = refusals = 0
+
+    def allow_two(response):
+        nonlocal open_responses, refusals
+        if open_responses >= 1:
+            response.status = 429
+            refusals += 1
+            return
+        open_responses += 1
+        release = response.release
+
+        def released():
+            nonlocal open_responses
+            if not response.released:
+                open_responses -= 1
+            release()
+
+        response.release = released
+
+    source = RangeSource(failure=allow_two)
+    client = client_for(source)
+    # Ask for four connections at once instead of probing for them.
+    monkeypatch.setattr(
+        "tgdrive.transfers.remote_ranges.RangeConcurrency",
+        lambda maximum: SimpleNamespace(target=maximum, observe=lambda _rate: maximum),
+    )
+    progress = []
+    result = await client.download(
+        "https://files.example/a",
+        tmp_path,
+        progress=lambda current, _total: progress.append(current),
+        retry=lambda *_args: pytest.fail("no restart is needed"),
+    )
+    assert result.path.read_bytes() == source.data
+    assert 1 <= refusals <= 2
+    assert source.full_requests == 1
+    assert progress == sorted(progress)
+
+
+@pytest.mark.parametrize("quick_answers", [0, 1, 2, 100])
+async def test_forbidden_extra_connections_never_end_a_running_download(
+    tmp_path, monkeypatch, quick_answers
+):
+    def forbid(response):
+        response.status = 403
+
+    class SlowRefusals(RangeSource):
+        async def request(self, method, url, **kwargs):
+            if len(self.calls) > quick_answers:
+                # The full response reaches the end before this answer.
+                await asyncio.sleep(0.05)
+            return await super().request(method, url, **kwargs)
+
+    source = SlowRefusals(failure=forbid)
+    client = client_for(source, chunk_size=4)
+    client.range_policy = RangePolicy(
+        minimum_size=16, block_size=8, max_connections=4, sample_seconds=0.001
+    )
+    # Every look at the clock is minutes later, so a refused connection is soon
+    # tried again while the first response still runs.
+    clock = count(step=200)
+    monkeypatch.setattr(
+        "tgdrive.transfers.remote_ranges.time",
+        SimpleNamespace(monotonic=lambda: next(clock)),
+    )
+    result = await client.download("https://files.example/a", tmp_path)
+    assert result.path.read_bytes() == source.data
+    assert source.full_requests == 1
+    assert len(source.calls) > 2
+
+
+async def test_ranges_that_never_deliver_are_replaced_by_a_full_response(
+    tmp_path, monkeypatch
+):
+    def empty(response):
+        response.content.chunks.clear()
+
+    source = RangeSource(failure=empty)
+    request = source.request
+
+    async def interrupt_first_full_response(*args, **kwargs):
+        response = await request(*args, **kwargs)
+        if source.full_requests == 1 and "Range" not in kwargs["headers"]:
+            response.content.chunks[0] = response.content.chunks[0][:20]
+        return response
+
+    source.request = interrupt_first_full_response
+    client = client_for(source)
+    monkeypatch.setattr(client, "_wait_for_retry", AsyncMock())
+    result = await client.download("https://files.example/a", tmp_path)
+    assert result.path.read_bytes() == source.data
+    assert source.full_requests == 2
+    assert all(response.released for response in source.responses)
+
+
+class DatedSource(RangeSource):
+    """Identify the file only by ``Last-Modified``, taken from ``modified``."""
+
+    def __init__(self, modified):
+        super().__init__()
+        self.modified = modified
+        self.conditions = []
+
+    async def request(self, method, url, **kwargs):
+        headers = dict(kwargs["headers"])
+        self.conditions.append(headers.get("If-Range"))
+        if "If-Range" in headers:
+            headers["If-Range"] = '"version-1"'
+        response = await super().request(method, url, headers=headers)
+        del response.headers["ETag"]
+        response.headers.update(
+            {
+                "Accept-Ranges": "bytes",
+                "Date": "Sun, 01 Mar 2026 10:00:00 GMT",
+                "Last-Modified": next(self.modified),
+            }
+        )
+        return response
+
+
+async def test_old_last_modified_date_allows_parallel_ranges(tmp_path):
+    changed = "Sun, 01 Mar 2026 09:00:00 GMT"
+    source = DatedSource(repeat(changed))
+    result = await client_for(source).download("https://files.example/a", tmp_path)
+    assert result.path.read_bytes() == source.data
+    assert len(source.conditions) > 2
+    assert source.conditions[0] is None and set(source.conditions[1:]) == {changed}
+
+
+async def test_changed_last_modified_date_starts_again(tmp_path):
+    first = "Sun, 01 Mar 2026 09:00:00 GMT"
+    second = "Sun, 01 Mar 2026 09:30:00 GMT"
+    source = DatedSource(chain([first], repeat(second)))
+    result = await client_for(source).download("https://files.example/a", tmp_path)
+    assert result.path.read_bytes() == source.data
+    assert source.full_requests == 2
+
+
+async def test_recent_last_modified_date_cannot_prove_a_version(tmp_path):
+    source = DatedSource(repeat("Sun, 01 Mar 2026 09:59:30 GMT"))
+    result = await client_for(source).download("https://files.example/a", tmp_path)
+    assert result.path.read_bytes() == source.data
+    assert len(source.calls) == 1
+
+
+def test_partial_file_tracks_every_missing_byte(tmp_path):
+    random = Random(7)
+    partial = PartialFile(
+        path=tmp_path / "a",
+        file=None,
+        name="a",
+        url="https://files.example/a",
+        size=1000,
+        version=None,
+        content_type=None,
+    )
+    received = bytearray(1000)
+    takes = [partial.take, partial.take_last]
+    while partial.missing:
+        claims = [
+            claim
+            for _ in range(random.randint(1, 4))
+            if (claim := random.choice(takes)(random.randint(1, 90))) is not None
+        ]
+        random.shuffle(claims)
+        for start, end in claims:
+            stop = random.randint(start, end)
+            for index in range(start, stop):
+                received[index] += 1
+            partial.give_back(stop, end)
+        assert partial.missing == sorted(partial.missing)
+        assert all(left[1] < right[0] for left, right in pairwise(partial.missing))
+    assert set(received) == {1}
+
+
+def settle(controller, rate):
+    """Feed enough samples for one decision."""
+    for _ in range(4):
+        controller.observe(rate)
+    return controller.target
+
+
 def test_adaptive_width_retains_only_useful_extra_connections():
     controller = RangeConcurrency(8)
     assert controller.target == 2
-    assert controller.observe(10) == 4
-    assert controller.observe(18) == 8
-    assert controller.observe(19) == 4
-    assert controller.observe(18) == 4
-    assert controller.observe(5) == 4
-    assert controller.observe(5) == 2
+    assert settle(controller, 10) == 4
+    assert settle(controller, 18) == 8
+    assert settle(controller, 19) == 4
+    for _ in range(4):
+        controller.observe(18)
+    assert controller.target == 4
+    for _ in range(6):
+        controller.observe(5)
+    assert controller.target == 2
+
+
+def test_one_slow_second_does_not_decide_the_width():
+    controller = RangeConcurrency(8)
+    settle(controller, 10)
+    assert controller.target == 4
+    for rate in (1, 20, 4, 20):
+        controller.observe(rate)
+    assert controller.target == 8
+
+
+def test_settled_width_is_probed_again():
+    controller = RangeConcurrency(8)
+    settle(controller, 10)
+    assert settle(controller, 10) == 2
+    seconds = 0
+    while controller.target == 2:
+        controller.observe(10)
+        seconds += 1
+    assert 30 <= seconds <= 60
+    assert settle(controller, 20) == 8
 
 
 def test_adaptive_width_and_retry_after_are_bounded_and_validated():
     controller = RangeConcurrency(8)
-    assert controller.observe(10) == 4
-    assert controller.observe(20) == 8
-    assert controller.observe(40) == 8
+    assert settle(controller, 10) == 4
+    assert settle(controller, 20) == 8
+    assert settle(controller, 40) == 8
     assert _retry_after("120") == 120
     with pytest.raises(ValueError):
         RangePolicy(max_connections=0)

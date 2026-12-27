@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import math
 import os
@@ -10,7 +11,10 @@ import tempfile
 import threading
 import time
 from collections import OrderedDict
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
+from functools import partial
 from pathlib import Path
 
 from tgdrive.storage.capacity import (
@@ -21,6 +25,19 @@ from tgdrive.storage.capacity import (
     require_headroom,
     usable_headroom,
 )
+
+# Cache files have their own threads. Database calls wait in asyncio's default
+# pool, and a slow database must not delay bytes that are already on this disk.
+_DISK_THREADS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="media-disk")
+
+
+async def disk_call[**P, T](
+    function: Callable[P, T], *args: P.args, **kwargs: P.kwargs
+) -> T:
+    """Like asyncio.to_thread, for files in the media and preview caches."""
+    return await asyncio.get_running_loop().run_in_executor(
+        _DISK_THREADS, partial(function, *args, **kwargs)
+    )
 
 
 def write_checked_atomic(
@@ -351,8 +368,8 @@ class DiskMediaCache:
                 return [
                     identity
                     for identity in identities
-                    if self._key(identity) in self._entries
-                    and (self.directory / (self._key(identity) + ".block")).is_file()
+                    if (key := self._key(identity)) in self._entries
+                    and (self.directory / (key + ".block")).is_file()
                 ]
             except OSError:
                 return []

@@ -1,5 +1,6 @@
 """Owner-only ZIP creation and extraction endpoints."""
 
+import asyncio
 from typing import Annotated, Any, Literal
 
 from fastapi import Depends, Request
@@ -7,7 +8,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, SecretStr, StrictBool
 
 from tgdrive.storage.demo_files import check_path
-from tgdrive.transfers.archives import public_destination, start_pdf_password
+from tgdrive.transfers.archives import start_pdf_password
 
 PathValue = Annotated[str, Field(min_length=1)]
 ArchivePassword = Annotated[SecretStr, Field(min_length=1, max_length=255)]
@@ -43,14 +44,15 @@ def register_archive_routes(
 ):
     admin = [Depends(require_admin)]
 
-    def destination(payload, request):
+    async def destination(payload, request):
         store = get_store(request)
-        check_path(store, payload.destination)
-        binding = store.upload_destination(payload.destination)
-        if (
-            public_destination(store, binding["path"])
-            and not payload.allow_public_exposure
-        ):
+
+        def publicly_shared():
+            check_path(store, payload.destination)
+            path = store.upload_destination(payload.destination)["path"]
+            return not payload.allow_public_exposure and store.is_public(path)
+
+        if await asyncio.to_thread(publicly_shared):
             return JSONResponse(
                 {
                     "detail": (
@@ -65,7 +67,7 @@ def register_archive_routes(
 
     @app.post("/api/v1/archives", dependencies=admin, status_code=202)
     async def create_archive(payload: CreateArchive, request: Request) -> Any:
-        warning = destination(payload, request)
+        warning = await destination(payload, request)
         if warning is not None:
             return warning
         record = await get_manager(request).start_archive(
@@ -79,7 +81,7 @@ def register_archive_routes(
 
     @app.post("/api/v1/archives/extract", dependencies=admin, status_code=202)
     async def extract_archive(payload: ExtractArchive, request: Request) -> Any:
-        warning = destination(payload, request)
+        warning = await destination(payload, request)
         if warning is not None:
             return warning
         record = await get_manager(request).start_extraction(
@@ -93,7 +95,7 @@ def register_archive_routes(
 
     @app.post("/api/v1/pdfs/password", dependencies=admin, status_code=202)
     async def pdf_password(payload: PdfPasswordRequest, request: Request) -> Any:
-        warning = destination(payload, request)
+        warning = await destination(payload, request)
         if warning is not None:
             return warning
         record = await start_pdf_password(

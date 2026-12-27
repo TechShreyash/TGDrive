@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 # Native tools run with fixed argument lists and no shell; see render().
+import collections
 import contextlib
 import json
 import math
@@ -78,6 +79,50 @@ LOCAL_SECONDS = 60
 STALL_SECONDS = 30
 # shortcut: fixed hang guard per remote attempt, replace if real renders need longer.
 REMOTE_CEILING_SECONDS = 600
+# Starts the one stderr line that says why nothing was rendered.
+REASON = "tgdrive-preview: "
+# Causes that may be repeated in the server log, as FFmpeg and Poppler word them.
+# Their other output can hold file names or text from the file, so it never is.
+KNOWN_CAUSES = (
+    "Cannot allocate memory",
+    "Resource temporarily unavailable",
+    "Invalid data found when processing input",
+    "Error while decoding",
+    "Decoding error",
+    "Decoder not found",
+    "Encoder not found",
+    "Filter not found",
+    "Function not implemented",
+    "matches no streams",
+    "received no packets",
+    "End of file",
+    "Permission denied",
+    "No such file or directory",
+    "Input/output error",
+    "Incorrect password",
+    "May not be a PDF file",
+    "Couldn't read xref table",
+    "Couldn't find trailer dictionary",
+)
+# One worker process renders one file, so this holds only that file's attempts.
+failures: list[str] = []
+
+
+def note_failure(command, result=None) -> None:
+    """Remember why an attempt made no picture; without a result it timed out."""
+    if result is None:
+        cause = "timed out"
+    else:
+        output = (getattr(result, "stderr", None) or b"").decode(errors="replace")
+        known = [cause for cause in KNOWN_CAUSES if cause in output]
+        cause = ", ".join([f"exit status {result.returncode}", *known])
+    failures.append(f"{command[0]} {cause}")
+
+
+def report_failure() -> None:
+    if failures:
+        reason = "; ".join(dict.fromkeys(failures))
+        print(REASON + reason[:400], file=sys.stderr, flush=True)
 
 
 def video_duration(path: Path | str, suffix: str, *, remote=False) -> float | None:
@@ -348,16 +393,15 @@ def join_tiles(
             # Fixed tool/flags and a resolved path; no shell parses input.
             result = subprocess.run(  # noqa: S603  # nosec B603
                 command,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
+                capture_output=True,
                 timeout=max(0, deadline - time.monotonic()),
                 check=False,
-                # Per-thread malloc arenas reserve 64 MiB of address space each.
-                env={**os.environ, "MALLOC_ARENA_MAX": "1"},
             )
         except OSError, subprocess.TimeoutExpired:
+            note_failure(command)
             return None
         if result.returncode != 0 or len(result.stdout) != width * height * 3:
+            note_failure(command, result)
             return None
         pixels += result.stdout
     crop = ":".join(str(value // shrink) for value in grid["crop"])
@@ -385,17 +429,18 @@ def run_remote(command):
         stderr=subprocess.PIPE,
     ) as process:
         output = []
+        # Errors come last; earlier lines are progress reports.
+        messages = collections.deque(maxlen=16)
         last = [time.monotonic()]
 
-        def pump(stream, keep):
+        def pump(stream, kept):
             for chunk in iter(lambda: stream.read1(65536), b""):
                 last[0] = time.monotonic()
-                if keep:
-                    output.append(chunk)
+                kept.append(chunk)
 
         threads = [
-            threading.Thread(target=pump, args=(process.stdout, True), daemon=True),
-            threading.Thread(target=pump, args=(process.stderr, False), daemon=True),
+            threading.Thread(target=pump, args=(process.stdout, output), daemon=True),
+            threading.Thread(target=pump, args=(process.stderr, messages), daemon=True),
         ]
         for thread in threads:
             thread.start()
@@ -421,7 +466,7 @@ def run_remote(command):
         for thread in threads:
             thread.join()
         return subprocess.CompletedProcess(
-            command, process.returncode, b"".join(output)
+            command, process.returncode, b"".join(output), b"".join(messages)
         )
 
 
@@ -590,14 +635,15 @@ def render(
                     result = subprocess.run(  # noqa: S603  # nosec B603
                         command,
                         input=cover_input,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.DEVNULL,
+                        capture_output=True,
                         timeout=LOCAL_SECONDS,
                         check=False,
                     )
             except subprocess.TimeoutExpired:
+                note_failure(command)
                 break
             except OSError:
+                failures.append(f"{command[0]} could not start")
                 return b""
             data = result.stdout
             if not (
@@ -605,9 +651,12 @@ def render(
                 and data.startswith(b"\xff\xd8\xff")
                 and data.endswith(b"\xff\xd9")
             ):
+                note_failure(command, result)
                 break
             if len(data) <= limit:
                 return data
+        else:
+            failures.append("the picture stayed above its size limit")
     return b""
 
 
@@ -708,12 +757,12 @@ def render_storyboard(
             # Fixed tool/flags and a resolved staged path; no shell parses input.
             result = subprocess.run(  # noqa: S603  # nosec B603
                 command,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
+                capture_output=True,
                 timeout=remaining,
                 check=False,
             )
         except OSError, subprocess.TimeoutExpired:
+            note_failure(command)
             return "failed", b"", None
         data = result.stdout
         if (
@@ -721,6 +770,7 @@ def render_storyboard(
             or not data.startswith(b"\xff\xd8\xff")
             or not data.endswith(b"\xff\xd9")
         ):
+            note_failure(command, result)
             return "failed", b"", None
         if len(data) <= MAX_STORYBOARD_BYTES:
             return "ok", data, meta
@@ -747,7 +797,9 @@ def main():
         oom.write("1000")
     # Native tools inherit only a minimal environment, not Telegram credentials.
     os.environ.clear()
-    os.environ.update(PATH=os.defpath, LANG="C.UTF-8")
+    # Each thread's malloc arena would reserve 64 MiB of the address-space limit,
+    # which left almost none for a 48 MP picture.
+    os.environ.update(PATH=os.defpath, LANG="C.UTF-8", MALLOC_ARENA_MAX="1")
     if mode in {"remote", "background", "storyboard"} and hasattr(os, "nice"):
         os.nice(10)
     if storyboard:
@@ -760,6 +812,7 @@ def main():
             else b""
         )
         if status == "failed":
+            report_failure()
             sys.exit(1)
         sys.stdout.buffer.write(
             STORYBOARD_HEADER.pack(STORYBOARD_MAGIC, len(payload_meta), len(image))
@@ -794,6 +847,8 @@ def main():
         and has_no_artwork(sys.argv[1], sys.argv[2], remote=mode == "remote")
     ):
         sys.exit(NO_ARTWORK_EXIT)
+    if not (result[0] if isinstance(result, tuple) else result):
+        report_failure()
     if isinstance(result, tuple):
         thumbnail, poster = result
         sys.stdout.buffer.write(

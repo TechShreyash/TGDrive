@@ -8,9 +8,11 @@ import hmac
 import logging
 import mimetypes
 import time
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, FastAPI, HTTPException, Query, Request, Response
@@ -20,6 +22,9 @@ from tgdrive.core.errors import DriveError
 from tgdrive.core.runtime import drive_admission
 from tgdrive.core.security import SESSION_COOKIE, InvalidSession, SessionManager
 from tgdrive.media.archive_preview import ArchivePreviewCache
+from tgdrive.media.generated_thumbnails import preview_cache_dir
+from tgdrive.media.generated_thumbnails import read as read_preview_image
+from tgdrive.media.media_cache import disk_call
 from tgdrive.media.port import (
     MediaConflictError,
     MediaInvalidError,
@@ -32,6 +37,7 @@ from tgdrive.media.posters import (
     load_storyboard,
     load_thumbnail_document,
     poster_identity,
+    read_sidecar,
     thumbnail_identity,
 )
 from tgdrive.media.previews import describe_media, describe_preview
@@ -43,7 +49,8 @@ from tgdrive.media.thumbnails import (
     load_thumbnail,
 )
 from tgdrive.recovery.backup import RecoveryConflict
-from tgdrive.storage.catalog_shares import ShareDenied
+from tgdrive.storage.catalog_shares import CatalogShareDomain, ShareDenied
+from tgdrive.storage.mongo import DatabaseUnavailable
 from tgdrive.storage.mongo_store import MongoStore
 from tgdrive.web.context import WebContext
 from tgdrive.web.file_bandwidth import FILE_DELIVERY_CHECK
@@ -60,6 +67,10 @@ from tgdrive.web.share_links import share_unlock, unlock_cookie_name
 
 logger = logging.getLogger(__name__)
 RECENT_WRITE_SECONDS = 600
+# A catalog lookup is reused only while nothing changed, and never for longer.
+ACCESS_LOOKUP_SECONDS = 30
+MAX_ACCESS_GRANTS = 512
+_UNKNOWN: Any = object()
 
 
 @dataclass
@@ -123,6 +134,19 @@ class FileDeliveryHooks:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class FileGrant:
+    """One successful catalog lookup and the facts that must still hold."""
+
+    store: MongoStore
+    change_token: tuple[int, int]
+    checked_at: float
+    data: dict[str, Any]
+    shared: bool
+    expires_at: Any
+    password_hash: str | None
+
+
 def stored_file_identity(
     data: dict[str, Any],
 ) -> tuple[int, int, list[dict[str, Any]] | None]:
@@ -146,30 +170,42 @@ class FileDeliveryService:
         self.stream_fair_key = stream_fair_key
         self.opened_tracker = opened_tracker or OpenedTracker()
         self.zip_state = zip_state or ZipPreviewState()
+        self._grants: OrderedDict[tuple[str | None, str], FileGrant] = OrderedDict()
 
     def record_opened(self, store: MongoStore, item_id: str) -> None:
         self.opened_tracker.record(store, item_id)
 
-    def authorized_file(
-        self, request: Request, path: str, auth: str | None
-    ) -> tuple[str, dict[str, object]]:
-        context = self.context
-        store = context.store(request)
+    def _open_store(self, request: Request) -> MongoStore:
+        store = self.context.store(request)
         if drive_admission(
-            context.runtime(request), check_replica=False
+            self.context.runtime(request), check_replica=False
         ).blocks_media_and_shares:
             raise RecoveryConflict(
                 "File access is paused until this installation is recovered. "
                 "Preserve local data and recover the latest Telegram checkpoint."
             )
+        return store
+
+    def _look_up(self, request: Request, path: str, auth: str | None) -> FileGrant:
+        """Read the file and its access from the catalog, in one lookup."""
+        context = self.context
+        store = self._open_store(request)
         shared = auth is not None or not context.is_admin(request)
-        if path != "/":
-            path = "/" + path.rstrip("/").rsplit("/", 1)[-1]
+        unlock = share_unlock(request, context.settings, auth)
+        password_hash = None
+
+        def check_password(value: str) -> bool:
+            nonlocal password_hash
+            password_hash = value
+            return unlock is not None and unlock(value)
+
+        # Taken before the lookup: a change during it makes the grant stale.
+        change_token, checked_at = store.change_token, time.monotonic()
         try:
             data = store.get_file(
                 path,
                 share_token=(auth or "") if shared else None,
-                share_unlock=share_unlock(request, context.settings, auth),
+                share_unlock=check_password,
             )
         except ShareDenied, DriveError:
             if shared:
@@ -177,27 +213,104 @@ class FileDeliveryService:
                     status_code=403, detail="Invalid share link"
                 ) from None
             raise
+        return FileGrant(
+            store=store,
+            change_token=change_token,
+            checked_at=checked_at,
+            data=data,
+            shared=shared,
+            expires_at=data.pop("share_expires_at", _UNKNOWN) if shared else None,
+            password_hash=password_hash,
+        )
+
+    def _still_valid(
+        self, request: Request, auth: str | None, grant: FileGrant
+    ) -> bool:
+        """Repeat every check that needs no database; False asks for a lookup."""
+        store = self._open_store(request)
+        if (
+            store is not grant.store
+            or store.change_token != grant.change_token
+            or time.monotonic() - grant.checked_at >= ACCESS_LOOKUP_SECONDS
+            or drive_admission(
+                self.context.runtime(request), check_replica=False
+            ).pauses_admission
+        ):
+            return False
+        try:
+            # Without ownership, another process may be changing the catalog.
+            store.backend.check_owner()
+        except DatabaseUnavailable:
+            return False
+        if not grant.shared:
+            return auth is None and self.context.is_admin(request)
+        if (
+            grant.expires_at is _UNKNOWN
+            or CatalogShareDomain.unexpired_share({"expires_at": grant.expires_at})
+            is None
+        ):
+            return False
+        if grant.password_hash is None:
+            return True
+        unlock = share_unlock(request, self.context.settings, auth)
+        return unlock is not None and unlock(grant.password_hash)
+
+    def _set_fair_group(
+        self, request: Request, auth: str | None, data: dict[str, Any]
+    ) -> None:
         fair_scope = request.scope.get("tgdrive.media_fair_scope")
-        if fair_scope is not None:
-            token = request.cookies.get(SESSION_COOKIE)
-            nonce = None
-            if token:
-                with suppress(InvalidSession):
-                    nonce = self.sessions.verify(token).get("nonce")
-            identity = (
-                ("session", nonce)
-                if nonce is not None
-                else ("share", auth)
-                if auth is not None
-                else None
-            )
-            if identity is not None:
-                content = (identity, data["id"], data["message_id"], data["size"])
-                fair_scope.group = hmac.new(
-                    self.stream_fair_key, repr(content).encode(), hashlib.sha256
-                ).hexdigest()
-        path = data["path"].rstrip("/") + "/" + data["id"]
-        return path, data
+        if fair_scope is None or fair_scope.group is not None:
+            return
+        token = request.cookies.get(SESSION_COOKIE)
+        nonce = None
+        if token:
+            with suppress(InvalidSession):
+                nonce = self.sessions.verify(token).get("nonce")
+        identity = (
+            ("session", nonce)
+            if nonce is not None
+            else ("share", auth)
+            if auth is not None
+            else None
+        )
+        if identity is not None:
+            content = (identity, data["id"], data["message_id"], data["size"])
+            fair_scope.group = hmac.new(
+                self.stream_fair_key, repr(content).encode(), hashlib.sha256
+            ).hexdigest()
+
+    @staticmethod
+    def _lookup_path(path: str) -> str:
+        """An item is addressed by its ID alone, so a moved file still opens."""
+        return path if path == "/" else "/" + path.rstrip("/").rsplit("/", 1)[-1]
+
+    def authorized_file(
+        self, request: Request, path: str, auth: str | None
+    ) -> tuple[str, dict[str, object]]:
+        """Look the file up now, in the calling thread."""
+        data = self._look_up(request, self._lookup_path(path), auth).data
+        self._set_fair_group(request, auth, data)
+        return data["path"].rstrip("/") + "/" + data["id"], data
+
+    async def open_file(
+        self, request: Request, path: str, auth: str | None
+    ) -> tuple[str, dict[str, Any]]:
+        """Authorize this request now, without a lookup if nothing changed.
+
+        Runs on the event loop, which owns the grants. Callers must not modify
+        the returned record.
+        """
+        key = auth, self._lookup_path(path)
+        grant = self._grants.get(key)
+        if grant is None or not self._still_valid(request, auth, grant):
+            grant = await asyncio.to_thread(self._look_up, request, key[1], auth)
+            self._grants[key] = grant
+            if len(self._grants) > MAX_ACCESS_GRANTS:
+                self._grants.popitem(last=False)
+        self._grants.move_to_end(key)
+        data = grant.data
+        self._set_fair_group(request, auth, data)
+        return data["path"].rstrip("/") + "/" + data["id"], data
 
     def file_access_check(
         self,
@@ -212,10 +325,12 @@ class FileDeliveryService:
         expected = source_identity(file_data) if file_data is not None else None
 
         async def recheck() -> None:
-            _, current = await asyncio.to_thread(
-                self.authorized_file, request, path, auth
-            )
-            if expected is not None and source_identity(current) != expected:
+            _, current = await self.open_file(request, path, auth)
+            if (
+                expected is not None
+                and current is not file_data
+                and source_identity(current) != expected
+            ):
                 raise HTTPException(409, changed_detail)
 
         return recheck
@@ -251,10 +366,11 @@ def build_file_delivery_router(
         path: Annotated[str, Query(min_length=1)],
         auth: Annotated[str, Query(min_length=1, max_length=512)],
     ) -> dict[str, object]:
-        _, data = await asyncio.to_thread(service.authorized_file, request, path, auth)
+        _, data = await service.open_file(request, path, auth)
         return {
-            key: data[key] for key in ("id", "name", "type", "size", "upload_date")
-        } | {"path": ""}
+            "path": "",
+            **{key: data[key] for key in ("id", "name", "type", "size", "upload_date")},
+        }
 
     @router.get("/api/v1/preview")
     async def file_preview(
@@ -262,10 +378,7 @@ def build_file_delivery_router(
         path: Annotated[str, Query(min_length=1)],
         auth: Annotated[str | None, Query(max_length=512)] = None,
     ) -> dict[str, object]:
-        path, raw_data = await asyncio.to_thread(
-            service.authorized_file, request, path, auth
-        )
-        file_data = cast(dict[str, Any], raw_data)
+        path, file_data = await service.open_file(request, path, auth)
         if auth is None:
             service.record_opened(context.store(request), file_data["id"])
         recheck = service.file_access_check(request, path, auth)
@@ -298,10 +411,7 @@ def build_file_delivery_router(
         from tgdrive.media.archive_preview import parse_archive
         from tgdrive.media.file_range import read_range
 
-        path, raw_data = await asyncio.to_thread(
-            service.authorized_file, request, path, auth
-        )
-        data = cast(dict[str, Any], raw_data)
+        path, data = await service.open_file(request, path, auth)
         if auth is None:
             service.record_opened(context.store(request), data["id"])
         zip_state = service.zip_state
@@ -402,11 +512,9 @@ def build_file_delivery_router(
         request: Request,
         path: Annotated[str, Query(min_length=1)],
         auth: Annotated[str | None, Query(max_length=512)] = None,
+        version: Annotated[str | None, Query(pattern=r"^[0-9a-f]{16}$")] = None,
     ) -> Response:
-        path, raw_data = await asyncio.to_thread(
-            service.authorized_file, request, path, auth
-        )
-        file_data = cast(dict[str, Any], raw_data)
+        path, file_data = await service.open_file(request, path, auth)
         headers = {"Cache-Control": "private, no-cache", "Vary": "Cookie"}
 
         def file_identity(data: dict[str, Any]) -> object:
@@ -430,15 +538,34 @@ def build_file_delivery_router(
         )
         request.scope[FILE_DELIVERY_CHECK] = recheck
 
+        cache_dir = preview_cache_dir(settings.resolved_cache_dir)
+        thumb_doc = file_data.get("thumbnail")
+
+        async def read_local() -> Thumbnail | None:
+            if thumb_doc is not None:
+                return await read_sidecar(
+                    directory=cache_dir,
+                    channel_id=settings.storage_channel,
+                    sidecar=thumb_doc,
+                    max_bytes=app.state.thumbnails.max_image_bytes,
+                )
+            # Pre-v2.3 images. Startup moves them into the shared cache; the
+            # old folder is read only when that move was not possible.
+            for directory in (cache_dir, settings.resolved_cache_dir / "thumbnails"):
+                for source in (poster_identity(file_data), None):
+                    content = await disk_call(
+                        read_preview_image,
+                        directory,
+                        settings.storage_channel,
+                        file_data["message_id"],
+                        version=source,
+                    )
+                    if content:
+                        return Thumbnail(content, "image/jpeg")
+            return None
+
         async def load_cover() -> Thumbnail | None:
-            from tgdrive.media.generated_thumbnails import preview_cache_dir, read
-
-            cache_dir = preview_cache_dir(settings.resolved_cache_dir)
-            legacy_dir = settings.resolved_cache_dir / "thumbnails"
-            thumb_doc = file_data.get("thumbnail")
-
-            # 1. Stored Telegram Thumbnail document (verifies size, JPEG EOI,
-            # and sha256 on the unified disk LRU cache before Telegram).
+            """Ask Telegram, or return None for the 204 that means an icon."""
             if thumb_doc is not None:
                 return await resolved_hooks.load_thumbnail_document(
                     pool=pool,
@@ -448,37 +575,25 @@ def build_file_delivery_router(
                     authorize=recheck,
                     name=file_data["name"],
                 )
-
-            # 2. Pre-v2.3 images. Startup moves them into the shared cache; the
-            # old folder is read only when that move was not possible.
-            for directory in (cache_dir, legacy_dir):
-                for version in (poster_identity(file_data), None):
-                    content = await asyncio.to_thread(
-                        read,
-                        directory,
-                        settings.storage_channel,
-                        file_data["message_id"],
-                        version=version,
-                    )
-                    if content:
-                        return Thumbnail(content, "image/jpeg")
-
-            # 3. Native Telegram thumbnail.
-            provider = await resolved_hooks.load_thumbnail(
+            # Telegram makes no image from encrypted bytes, and TGDrive has
+            # already found no artwork in this file.
+            if (
+                any("nonce" in part for part in file_data.get("parts") or [])
+                or (file_data.get("preview_failures") or {}).get("thumbnail")
+                == "no_artwork"
+            ):
+                return None
+            return await resolved_hooks.load_thumbnail(
                 pool=pool,
                 channel_id=settings.storage_channel,
                 message_id=file_data["message_id"],
             )
-            if provider is not None:
-                return provider
-
-            # 4. 204 (icon fallback).
-            return None
 
         try:
             thumbnail = await app.state.thumbnails.get(
                 key,
                 load_cover,
+                read_local=read_local,
                 load_scope=service.image_load_scope(request, file_data["id"], auth),
             )
         except ThumbnailBusy:
@@ -498,6 +613,15 @@ def build_file_delivery_router(
             # Optional derivative absence is a successful icon fallback, not a
             # missing original. Keep real authorization/file failures distinct.
             return Response(status_code=204, headers=headers)
+        if (
+            auth is None
+            and version is not None
+            and thumb_doc is not None
+            and thumb_doc["sha256"].startswith(version)
+        ):
+            # The address names these exact bytes, so the owner's browser can
+            # keep them. Shares keep asking: their access can end at any time.
+            headers["Cache-Control"] = "private, max-age=31536000, immutable"
         headers["ETag"] = thumbnail.etag
         if _not_modified(request, thumbnail.etag):
             return Response(status_code=304, headers=headers)
@@ -517,10 +641,7 @@ def build_file_delivery_router(
         busy_detail: str,
         extra_headers: Callable[[dict[str, Any]], dict[str, str]] | None = None,
     ) -> Response:
-        path, raw_data = await asyncio.to_thread(
-            service.authorized_file, request, path, auth
-        )
-        file_data = cast(dict[str, Any], raw_data)
+        path, file_data = await service.open_file(request, path, auth)
         headers = {"Cache-Control": "private, no-cache", "Vary": "Cookie"}
 
         def sidecar_source(data: dict[str, Any]) -> object:
@@ -544,14 +665,14 @@ def build_file_delivery_router(
             sidecar.get("document_id"),
         )
 
-        async def load() -> Thumbnail | None:
-            from tgdrive.media.generated_thumbnails import preview_cache_dir
+        directory = preview_cache_dir(settings.resolved_cache_dir)
 
+        async def load() -> Thumbnail | None:
             return await loader(
                 pool=context.runtime(request).pool,
                 channel_id=settings.storage_channel,
                 **{field_name: sidecar},
-                directory=preview_cache_dir(settings.resolved_cache_dir),
+                directory=directory,
                 authorize=authorize,
                 name=file_data["name"],
             )
@@ -560,6 +681,13 @@ def build_file_delivery_router(
             image = await cache.get(
                 key,
                 load,
+                read_local=partial(
+                    read_sidecar,
+                    directory=directory,
+                    channel_id=settings.storage_channel,
+                    sidecar=sidecar,
+                    max_bytes=cache.max_image_bytes,
+                ),
                 load_scope=service.image_load_scope(request, file_data["id"], auth),
             )
         except ThumbnailBusy:
@@ -625,10 +753,7 @@ def build_file_delivery_router(
         path: Annotated[str, Query(min_length=1)],
         auth: Annotated[str | None, Query(max_length=512)] = None,
     ) -> dict[str, object]:
-        path, raw_data = await asyncio.to_thread(
-            service.authorized_file, request, path, auth
-        )
-        file_data = cast(dict[str, Any], raw_data)
+        path, file_data = await service.open_file(request, path, auth)
         if auth is None:
             service.record_opened(context.store(request), file_data["id"])
         recheck = service.file_access_check(request, path, auth)
@@ -675,10 +800,7 @@ def build_file_delivery_router(
             str | None, Query(max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
         ] = None,
     ) -> Response:
-        path, raw_data = await asyncio.to_thread(
-            service.authorized_file, request, path, auth
-        )
-        file_data = cast(dict[str, Any], raw_data)
+        path, file_data = await service.open_file(request, path, auth)
         if request.method == "GET":
             mime = (
                 mimetypes.guess_type(file_data["name"])[0] or "application/octet-stream"
@@ -788,10 +910,7 @@ def build_file_delivery_router(
         ],
         auth: Annotated[str | None, Query(max_length=512)] = None,
     ) -> JSONResponse:
-        _, raw_data = await asyncio.to_thread(
-            service.authorized_file, request, path, auth
-        )
-        data = cast(dict[str, Any], raw_data)
+        _, data = await service.open_file(request, path, auth)
         pool = context.runtime(request).pool
         estimate = getattr(pool, "queue_estimate", None)
         return JSONResponse(

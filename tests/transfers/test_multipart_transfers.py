@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from telethon.errors import FloodWaitError
+from telethon.tl import types
 
 import tgdrive.transfers.tasks as tasks_module
 from tests.support.mongo_fixtures import new_store, register_test_backend, reopen_store
@@ -127,7 +128,18 @@ class Account:
                     content=content,
                 )
                 message.native = SimpleNamespace(
-                    document=SimpleNamespace(id=10_000 + message.id),
+                    id=message.id,
+                    chat_id=channel,
+                    document=types.Document(
+                        id=10_000 + message.id,
+                        access_hash=1,
+                        file_reference=b"",
+                        date=None,
+                        mime_type="application/octet-stream",
+                        size=size,
+                        dc_id=1,
+                        attributes=[],
+                    ),
                 )
                 state.messages[message.id] = message
                 state.requests[key] = message.id
@@ -591,6 +603,44 @@ async def test_cleanup_flood_wait_is_durable_and_does_not_rotate_sender(tmp_path
         assert not source.exists()
     finally:
         ledger.release.set()
+        await dispose(manager)
+
+
+async def test_paused_sending_leaves_downloads_from_that_account_running(tmp_path):
+    manager, ledger = await manager_for(tmp_path)
+    source = staged(manager, b"abcdefghij")
+    slots = manager.pool._slots
+    paused = asyncio.Event()
+    for slot in slots:
+        client: Any = slot.client
+        send = client.send_staged
+
+        async def refuse_once(*args, _send=send, **options):
+            if paused.is_set():
+                return await _send(*args, **options)
+            paused.set()
+            error = FloodWaitError(request=None, capture=1)
+            setattr(error, "tgdrive_channel_flood", True)  # noqa: B010
+            raise error
+
+        client.send_staged = refuse_once
+    record = await manager.enqueue_upload(source, "/", "ten.bin", 10)
+    try:
+        await asyncio.wait_for(paused.wait(), 2)
+        async with asyncio.timeout(2):
+            while manager.pool._channel_cooldown_until <= time.time():  # noqa: ASYNC110
+                await asyncio.sleep(0)
+        for slot in slots:
+            assert slot.cooldown_until == 0
+            async with asyncio.timeout(0.5):
+                async with manager.pool.lease(client_name=slot.name, download=True):
+                    pass
+        assert record.context["channel_retry_at"] > time.time()
+        assert record.task is not None
+        await asyncio.wait_for(record.task, 5)
+        assert record.status is TransferStatus.COMPLETED
+        assert len(ledger.messages) == 3
+    finally:
         await dispose(manager)
 
 

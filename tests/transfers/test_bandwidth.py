@@ -221,3 +221,14 @@ async def test_invalid_owner_rates_are_rejected_before_live_changes(rate):
     with pytest.raises(ValueError):
         await limits.configure(rate, None)
     assert limits.snapshot()["upload"]["configured_bytes_per_second"] is None
+
+
+async def test_unlimited_payloads_move_whole_blocks_and_limits_keep_small_turns():
+    budget = PayloadBudget()
+    assert budget.quantum() == 1024**2
+    await budget.configure(100 * 1024**2)
+    assert budget.quantum() == 64 * 1024
+    await budget.configure(1024)
+    assert budget.quantum() == 102
+    await budget.configure(None)
+    assert budget.quantum() == 1024**2

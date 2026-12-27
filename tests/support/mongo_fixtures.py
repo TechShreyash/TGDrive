@@ -10,8 +10,15 @@ from functools import wraps
 from types import SimpleNamespace
 from typing import cast
 
-from pymongo import DeleteOne, ReplaceOne, UpdateOne
-from pymongo.errors import DuplicateKeyError
+from pymongo import (
+    DeleteMany,
+    DeleteOne,
+    InsertOne,
+    ReplaceOne,
+    UpdateMany,
+    UpdateOne,
+)
+from pymongo.errors import CollectionInvalid, DuplicateKeyError, OperationFailure
 
 from tgdrive.storage.mongo import MongoBackend
 
@@ -318,6 +325,15 @@ class Collection:
                     if _matches(candidate, match["$match"])
                 ]
                 rows = [dict(row, **{spec["as"]: joined}) for row in rows]
+            elif "$sort" in stage:
+                rows = Cursor(rows).sort(list(stage["$sort"].items())).rows
+            elif "$skip" in stage:
+                rows = rows[stage["$skip"] :]
+            elif "$limit" in stage:
+                rows = rows[: stage["$limit"]]
+            elif "$unionWith" in stage:
+                spec = stage["$unionWith"]
+                rows += self.database[spec["coll"]].aggregate(spec["pipeline"])
             elif "$group" in stage:
                 spec = stage["$group"]
                 key = spec["_id"].removeprefix("$")
@@ -341,6 +357,12 @@ class Collection:
         name = kwargs.get("name") or "_".join(f"{k}_{d}" for k, d in keys)
         self.__dict__.setdefault("indexes", {"_id_": {}})[name] = kwargs
         return name
+
+    def create_indexes(self, indexes, **_kwargs):
+        return [
+            self.create_index(list(options.pop("key").items()), **options)
+            for options in (dict(index.document) for index in indexes)
+        ]
 
     @_locked
     def index_information(self):
@@ -432,6 +454,24 @@ class Collection:
         return None
 
     @_locked
+    def drop(self):
+        names = self.database.collections
+        for name in [key for key, value in names.items() if value is self]:
+            del names[name]
+        self.rows = []
+
+    @_locked
+    def rename(self, name, *, dropTarget=False):
+        if dropTarget is not True:
+            raise AssertionError("Unsupported synthetic rename")
+        if self not in self.database.collections.values():
+            raise OperationFailure("source namespace does not exist", code=26)
+        # Callers keep a reference to the target, so only its rows are replaced.
+        rows = self.rows
+        self.drop()
+        self.database[name].rows = rows
+
+    @_locked
     def bulk_write(self, requests, **_kwargs):
         upserted = 0
         for request in requests:
@@ -446,6 +486,12 @@ class Collection:
                     request._filter, request._doc, upsert=bool(request._upsert)
                 )
                 upserted += hasattr(result, "upserted_id")
+            elif isinstance(request, UpdateMany):
+                self.update_many(request._filter, request._doc)
+            elif isinstance(request, DeleteMany):
+                self.delete_many(request._filter)
+            elif isinstance(request, InsertOne):
+                self.insert_one(request._doc)
             else:
                 raise AssertionError("Unsupported synthetic database operation")
         return SimpleNamespace(upserted_count=upserted)
@@ -466,6 +512,16 @@ class Database:
     def __getattr__(self, name):
         return self[name]
 
+    @_locked
+    def list_collection_names(self):
+        return list(self.collections)
+
+    @_locked
+    def create_collection(self, name):
+        if name in self.collections:
+            raise CollectionInvalid(f"collection {name} already exists")
+        return self[name]
+
 
 class FakeMongoBackend:
     def __init__(self):
@@ -475,6 +531,7 @@ class FakeMongoBackend:
         self.client = SimpleNamespace(
             start_session=lambda **_kwargs: nullcontext(object())
         )
+        self.single_commands = False
         self._settings_lock = threading.RLock()
         self.deletion_lock = threading.Lock()
         self._settings_cached = False
@@ -545,6 +602,13 @@ def new_store(path=None, backend=None):
     if path is not None:
         _STORE_BACKENDS[str(path)] = backend
     return store
+
+
+def commit_unseen_change(store):
+    """Commit a change like any catalog write, for tests that patch its rows."""
+    with store._transaction(write=True):
+        store._catalog_session._pending.note("nodes", None, listed=True)
+        store._catalog_session.bump()
 
 
 def reopen_store(path):

@@ -22,6 +22,7 @@ from tests.replication._replica_helpers import replica_backend as replica_backen
 from tgdrive.recovery.recovery_file import (
     decode_recovery_file as decode_bundle,
 )
+from tgdrive.recovery.staged_snapshot import is_missing_message
 from tgdrive.replication.replica import ChannelReplica
 from tgdrive.replication.replica_state import files_in, parts_in
 from tgdrive.replication.replica_transport import ReplicaTransportError
@@ -306,24 +307,72 @@ async def test_pause_mid_copy_resumes_confirmed_parts_without_resending(tmp_path
 
 
 @pytest.mark.asyncio
-async def test_missing_source_part_does_not_advertise_restore_point(tmp_path):
-    _, store, remote, replica, config = setup(tmp_path, multipart=True)
+async def test_missing_source_part_is_listed_and_every_other_file_is_protected(
+    tmp_path,
+):
+    configured, store, remote, replica, config = setup(tmp_path, multipart=True)
     try:
-        remote.messages.pop((replica.settings.storage_channel, 78))
-        with pytest.raises(ReplicaTransportError):
-            await replica._sync(config)
-        assert replica.status()["protected_revision"] == 0
-        assert replica.journal.get("restore_point") is None
-        assert not remote.pins
-        assert replica.journal.get("job")
+        store.add_file("/", "good.bin", 90, 4)
+        remote.messages[configured.storage_channel, 90] = b"good"
+        remote.messages.pop((configured.storage_channel, 78))
+        await replica._sync(config)
+
+        state = replica.status()
+        assert state["phase"] == "protected"
+        assert state["protected_revision"] == store.revision
+        assert state["uncopied_files"]["count"] == 1
+        [lost] = state["uncopied_files"]["files"]
+        assert (lost["name"], lost["reason"]) == ("split.bin", "missing")
+        assert state["report"][-1]["level"] == "warning"
+        assert "1 file is missing" in state["report"][-1]["message"]
+
+        archive = replica.backup_file()
+        assert archive is not None
+        bundle = replica._read_bundle(archive, replica.key())
+        staged = replica._open_staged(bundle)
+        assert list(staged.missing()) == [78]
+        assert {source for source, _ in staged.copied()} == {77, 90}
+        rows = {row["name"]: row for row in staged.nodes(BACKUP)}
+        assert remote.messages[BACKUP, rows["good.bin"]["message_id"]] == b"good"
+        parts = [part["message_id"] for part in rows["split.bin"]["parts"]]
+        assert remote.messages[BACKUP, parts[0]] == b"abc"
+        assert is_missing_message(parts[1])
+
+        # The next cycle neither fails nor sends the good parts again.
+        remote.calls.clear()
+        store.create_folder("/", "Next revision")
+        await replica._sync(config)
+        assert not [call for call in remote.calls if call[0] == "copy"]
+        assert replica.status()["protected_revision"] == store.revision
     finally:
         await dispose(replica, store)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("missing_confirmed_part", [False, True])
-async def test_retry_batches_confirmed_parts_before_copying_remaining_files(
-    tmp_path, monkeypatch, missing_confirmed_part
+async def test_missing_preview_is_left_out_without_listing_its_file(tmp_path):
+    _, store, remote, replica, config = setup(tmp_path)
+    try:
+        path = store.resolve_id(next(files_in(store.export()))["id"])
+        store.set_file_previews(
+            path, thumbnail={"message_id": 80, "size": 5, "sha256": "d" * 64}
+        )
+        await replica._sync(config)
+        assert replica.status()["uncopied_files"] is None
+        archive = replica.backup_file()
+        assert archive is not None
+        staged = replica._open_staged(replica._read_bundle(archive, replica.key()))
+        assert list(staged.missing()) == [80]
+        [row] = [row for row in staged.nodes(BACKUP) if row["kind"] == "file"]
+        assert "thumbnail" not in row
+        assert remote.messages[BACKUP, row["message_id"]] == b"abc"
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lost_unverified_part", [False, True])
+async def test_interrupted_group_resumes_without_sending_known_copies_again(
+    tmp_path, lost_unverified_part
 ):
     _, store, remote, replica, config = setup(tmp_path, empty=True)
     for index in range(35):
@@ -343,73 +392,94 @@ async def test_retry_batches_confirmed_parts_before_copying_remaining_files(
             remote.after_copy = stop_after_29
 
     remote.after_copy = stop_after_29
-    verify_one = Transport.verify
-
-    async def verify_many(self, channel, documents):
-        self.remote.calls.append(("verify_batch", channel, list(documents)))
-        for message, size in documents:
-            await verify_one(self, channel, message, size)
-
-    async def unexpected_single_verification(self, *_args):
-        raise AssertionError("The retry must use bounded batch verification")
-
-    monkeypatch.setattr(Transport, "verify_many", verify_many, raising=False)
-    monkeypatch.setattr(Transport, "verify", unexpected_single_verification)
     try:
         with pytest.raises(ReplicaTransportError):
             await replica._sync(config)
-        assert replica.status()["done_parts"] == 29
+        assert replica.status()["done_parts"] == 25, "Only checked copies count"
         assert not remote.pins
-        if missing_confirmed_part:
-            message = next(iter(remote.receipts.values()))
+        if lost_unverified_part:
+            message = list(remote.receipts.values())[27]
             remote.messages.pop((BACKUP, message))
         remote.copy_error = None
         remote.calls.clear()
-        if missing_confirmed_part:
-            with pytest.raises(ReplicaTransportError):
-                await replica._sync(config)
-            assert not remote.pins
-            assert not [call for call in remote.calls if call[0] == "copy"]
-        else:
-            await replica._sync(config)
-            copies = [call for call in remote.calls if call[0] == "copy"]
-            assert len(copies) == 6
-            assert replica.status()["phase"] == "protected"
-            assert replica.status()["done_files"] == 35
-        batches = [call for call in remote.calls if call[0] == "verify_batch"]
-        assert len(batches) == 1
-        assert len(batches[0][2]) == 29
+        await replica._sync(config)
+        copies = [call for call in remote.calls if call[0] == "copy"]
+        assert len(copies) == (7 if lost_unverified_part else 6)
+        assert replica.status()["phase"] == "protected"
+        assert replica.status()["done_files"] == 35
+        archive = replica.backup_file()
+        assert archive is not None
+        staged = replica._open_staged(replica._read_bundle(archive, replica.key()))
+        assert all(
+            remote.messages[BACKUP, destination] == b"x"
+            for _, destination in staged.copied()
+        )
     finally:
         await dispose(replica, store)
 
 
 @pytest.mark.asyncio
-async def test_reverification_splits_large_catalog_into_bounded_batches(
+async def test_later_cycles_read_the_journal_once_and_trust_confirmed_copies(
     tmp_path, monkeypatch
 ):
-    from tgdrive.replication.replica_transport import MAX_VERIFY_BATCH
-
     _, store, remote, replica, config = setup(tmp_path, empty=True)
-    for index in range(MAX_VERIFY_BATCH + 3):
+    for index in range(60):
         identity = 77 + index
         store.add_file("/", f"file-{index}.bin", identity, 1)
         remote.messages[replica.settings.storage_channel, identity] = b"x"
-    batches = []
-
-    async def verify_many(self, channel, documents):
-        batches.append(list(documents))
-        for message, size in documents:
-            await self.verify(channel, message, size)
-
-    monkeypatch.setattr(Transport, "verify_many", verify_many, raising=False)
     try:
         await replica._sync(config)
         store.create_folder("/", "Next snapshot")
         remote.calls.clear()
+        copies = replica.runtime.mongo.db.replica_copies
+        find, reads = copies.find, []
+
+        def counted(query=None, *args, **kwargs):
+            reads.append(query)
+            return find(query, *args, **kwargs)
+
+        monkeypatch.setattr(copies, "find", counted)
         await replica._sync(config)
-        assert [len(batch) for batch in batches] == [MAX_VERIFY_BATCH, 3]
-        assert not [call for call in remote.calls if call[0] == "copy"]
+        # Besides this one read, only the two published files look up their send ID.
+        assert len([row for row in reads if isinstance(row["_id"], dict)]) == 1
+        assert {
+            row["_id"].partition(":")[0] for row in reads if isinstance(row["_id"], str)
+        } == {"bundle"}
+        assert not [call for call in remote.calls if call[0] in {"copy", "check"}]
         assert replica.status()["phase"] == "protected"
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_send_id_that_stays_in_flight_is_replaced_after_several_tries(tmp_path):
+    from telethon.errors import RandomIdDuplicateError
+
+    from tgdrive.replication.replica_transport import _provider_error
+    from tgdrive.replication.staged_snapshot_store import MAX_DUPLICATE_TRIES
+
+    _, store, remote, replica, config = setup(tmp_path)
+    original = Transport.copy_many
+    stuck: list[int] = []
+
+    async def copy_many(self, source, destination, requests, outcome, **kwargs):
+        if not stuck or requests[0].random_id == stuck[0]:
+            stuck.append(requests[0].random_id)
+            outcome.in_flight.add(requests[0].message_id)
+            raise _provider_error(RandomIdDuplicateError(request=None))
+        await original(self, source, destination, requests, outcome, **kwargs)
+
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(Transport, "copy_many", copy_many)
+            for _ in range(MAX_DUPLICATE_TRIES):
+                with pytest.raises(ReplicaTransportError) as error:
+                    await replica._sync(config)
+                assert error.value.code == "REPLICA_IN_FLIGHT"
+            await replica._sync(config)
+        assert len(set(stuck)) == 1 and len(stuck) == MAX_DUPLICATE_TRIES
+        assert replica.status()["phase"] == "protected"
+        assert remote.pins[BACKUP]
     finally:
         await dispose(replica, store)
 
@@ -678,8 +748,9 @@ async def test_provider_inflight_reply_preserves_deadline_and_identity_after_res
     try:
         remote.after_copy = still_inflight
         with pytest.raises(ReplicaTransportError) as error:
-            await replica.before_mutation()
+            await replica._sync(config)
         assert error.value.code == "REPLICA_IN_FLIGHT"
+        replica._record_failure(error.value)
         state = replica.status()
         assert state["phase"] == "waiting"
         assert state["error"]["retry_at"] > time.time()
@@ -704,5 +775,42 @@ async def test_provider_inflight_reply_preserves_deadline_and_identity_after_res
         assert ids == [first_id, first_id]
         assert replica.status()["protected_revision"] == store.revision
         assert len([row for row in remote.messages if row[0] == BACKUP]) == 2
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_copy_progress_coalesces_without_coalescing_durable_receipts(
+    tmp_path, monkeypatch
+):
+    from tgdrive.replication import replica as replica_module
+
+    _, store, remote, replica, config = setup(tmp_path, empty=True)
+    for index in range(60):
+        store.add_file("/", f"file-{index}.bin", 77 + index, 1)
+        remote.messages[replica.settings.storage_channel, 77 + index] = b"x"
+    copies = replica.runtime.mongo.db.replica_copies
+    saved, updates = [], []
+    bulk_write, update = copies.bulk_write, replica.update
+
+    def recorded(rows, **kwargs):
+        saved.append(len(rows))
+        return bulk_write(rows, **kwargs)
+
+    def counted(**values):
+        if "done_parts" in values:
+            updates.append(values)
+        update(**values)
+
+    monkeypatch.setattr(copies, "bulk_write", recorded)
+    monkeypatch.setattr(replica, "update", counted)
+    monkeypatch.setattr(
+        replica_module, "time", SimpleNamespace(monotonic=lambda: 0, time=time.time)
+    )
+    try:
+        await replica._sync(config)
+        assert saved == [25, 25, 10], "Every group is saved at once"
+        assert [row["done_parts"] for row in updates] == [0, 60]
+        assert updates[-1]["done_bytes"] == updates[-1]["total_bytes"] == 60
     finally:
         await dispose(replica, store)

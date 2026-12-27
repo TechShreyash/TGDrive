@@ -12,6 +12,8 @@ import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
 
+from tgdrive.transfers.archive_names import MAX_NAME, available_name, decode_name
+
 BLOCK = 1024**2
 MAX_ENTRIES = 1000
 MAX_DEPTH = 64
@@ -75,62 +77,77 @@ def strict_native_warnings():
 
 
 class Manifest:
+    """Check entries one by one and give each a free, safe path in the drive.
+
+    Entries that only differ in case, spaces or Unicode form get " (1)" and so on.
+    Adding the resulting plan again changes nothing.
+    """
+
     def __init__(self, limit, budget):
         self.limit, self.budget = limit, budget
-        self.files, self.folders, self.explicit, self.file_keys = [], {}, set(), set()
+        self.files, self.folders = [], {}
+        # Paths as the archive spells them, so that a repeated entry is refused.
+        self._explicit, self._file_paths = set(), set()
+        self._used = {}
         self.size = self.metadata = 0
 
+    @staticmethod
+    def _parts(name, directory):
+        if name.startswith("/") or re.match(r"^[A-Za-z]:", name):
+            raise WorkerError("Archive contains an unsafe entry path.")
+        parts = name.removesuffix("/").split("/") if directory else name.split("/")
+        if len(parts) > MAX_DEPTH or len(name) > 4096:
+            raise WorkerError("Archive paths exceed 64 components or 4096 characters.")
+        return tuple(parts)
+
+    @staticmethod
+    def _clean(part):
+        value = unicodedata.normalize("NFC", part).strip()
+        if (
+            not value
+            or value in {".", ".."}
+            or len(value) > MAX_NAME
+            or any(unicodedata.category(c) in {"Cc", "Cs"} for c in value)
+        ):
+            raise WorkerError("Archive contains an unsafe entry name.")
+        return value
+
+    def _place(self, parts, *, folder):
+        """Return the drive path of an entry, creating its folders on the way."""
+        if folder and parts in self.folders:
+            return self.folders[parts]
+        if parts in self._file_paths or parts in self.folders:
+            raise WorkerError("Archive contains duplicate or conflicting entry paths.")
+        parent = self._place(parts[:-1], folder=True) if len(parts) > 1 else ()
+        used = self._used.setdefault(parent, set())
+        path = (
+            *parent,
+            available_name(self._clean(parts[-1]), used, folder=folder),
+        )
+        if folder:
+            self.folders[parts] = path
+            self.metadata += len(json.dumps(path, ensure_ascii=False).encode()) + 1
+        else:
+            self._file_paths.add(parts)
+        return path
+
     def add(self, name, *, directory, size, index, container):
+        if container in {"zip", "rar", "7zip"}:
+            # Windows programs also write backslashes between folders.
+            name = name.replace("\\", "/")
+            directory = directory or (name.endswith("/") and not size)
+        elif "\\" in name:
+            raise WorkerError("Archive contains an unsafe entry path.")
         if container != "zip":
-            if container in {"rar", "7zip"}:
-                name = name.replace("\\", "/")
             while name.startswith("./"):
                 name = name[2:]
             if name in {"", "."} and directory and not size:
                 return None
-        if "\\" in name or name.startswith("/") or re.match(r"^[A-Za-z]:", name):
-            raise WorkerError("Archive contains an unsafe entry path.")
-        parts = (
-            name[:-1].split("/")
-            if directory and name.endswith("/")
-            else name.split("/")
-        )
-        if len(parts) > MAX_DEPTH or len(name) > 4096:
-            raise WorkerError("Archive paths exceed 64 components or 4096 characters.")
-        normalized = []
-        for part in parts:
-            value = unicodedata.normalize("NFC", part)
-            if (
-                not value
-                or value in {".", ".."}
-                or value != value.strip()
-                or len(value) > 255
-                or any(unicodedata.category(c) in {"Cc", "Cs"} for c in value)
-            ):
-                raise WorkerError("Archive contains an unsafe entry name.")
-            normalized.append(value)
-        parts = tuple(normalized)
-        key = tuple(part.casefold() for part in parts)
-        if (
-            key in self.explicit
-            or key in self.file_keys
-            or (not directory and key in self.folders)
-        ):
+        parts = self._parts(name, directory)
+        if parts in self._explicit:
             raise WorkerError("Archive contains duplicate or conflicting entry paths.")
-        self.explicit.add(key)
-        for depth in range(1, len(parts) + int(directory)):
-            parent, actual = key[:depth], parts[:depth]
-            if parent in self.file_keys or (
-                parent in self.folders and self.folders[parent] != actual
-            ):
-                raise WorkerError(
-                    "Archive contains duplicate or conflicting folder names."
-                )
-            if parent not in self.folders:
-                self.folders[parent] = actual
-                self.metadata += (
-                    len(json.dumps(actual, ensure_ascii=False).encode()) + 1
-                )
+        self._explicit.add(parts)
+        path = self._place(parts, folder=directory)
         if directory:
             if size not in {0, None}:
                 raise WorkerError("Archive directory entries must be empty.")
@@ -146,14 +163,13 @@ class Manifest:
                 raise WorkerError(
                     "An extracted file exceeds the configured upload limit."
                 )
-            self.file_keys.add(key)
-            item = {"name": "/".join(parts), "size": size, "index": index}
+            item = {"name": "/".join(path), "size": size, "index": index}
             self.files.append(item)
             self.metadata += len(json.dumps(item, ensure_ascii=False).encode()) + 1
             self.size += size or 0
         if (
             len(self.files) + len(self.folders) > MAX_ENTRIES
-            or len(self.explicit) > MAX_ENTRIES
+            or len(self._explicit) > MAX_ENTRIES
         ):
             raise WorkerError(
                 "An archive supports at most 1000 files and folders "
@@ -336,8 +352,6 @@ def extract(request):
                 output.write(block)
                 current += len(block)
                 send({"progress": current})
-            output.flush()
-            os.fsync(output.fileno())
         if not received:
             raise WorkerError("TGDrive cannot extract archives containing empty files.")
         if item["size"] is not None and received != item["size"]:
@@ -391,6 +405,8 @@ def extract(request):
                 if container == "raw"
                 else entry.pathname
             )
+            if isinstance(name, bytes):
+                name = decode_name(name, request.get("charset") or "cp1252")
             if not isinstance(name, str):
                 raise WorkerError("Archive filenames must be valid Unicode.")
             item = plan.add(

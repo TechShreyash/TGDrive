@@ -9,7 +9,7 @@ import json
 import threading
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from typing import Any, cast
 
 import pytest
 from bson import Binary, Int64
@@ -309,6 +309,8 @@ def test_journal_resource_rejection_is_memoized_until_a_replacement_write(
     assert chunk is not None and chunk["data"] == raw
     journal.set("candidate", {"repaired": True})
     assert journal.resource_error() is None
+    assert journal.get("candidate") == {"repaired": True}
+    journal.forget()
     before_refresh = len(reads)
     assert journal.get("candidate") == {"repaired": True}
     assert len(reads) == before_refresh + 1
@@ -359,6 +361,7 @@ def test_journal_chunk_stream_keeps_utf8_characters_and_legacy_bson_types(
         )
     )
     chunks.update_one({"key": "candidate", "index": 1}, {"$set": {"index": 2}})
+    journal.forget()  # Another writer changed the stored rows.
     with pytest.raises(ValueError, match="incomplete"):
         journal.get("candidate")
 
@@ -376,6 +379,7 @@ def test_related_journal_reads_cannot_mix_a_concurrent_commit(tmp_path, monkeypa
     old = {"config": {"enabled": True}, "status": {"phase": "protected"}}
     new = {"config": {"enabled": False}, "status": {"phase": "disabled"}}
     journal.set_many(old)
+    journal.forget()  # Exercise the MongoDB read path.
     first_read, writer_attempted = threading.Event(), threading.Event()
     original_lock = journal.lock
 
@@ -428,12 +432,13 @@ def test_related_journal_reads_cannot_mix_a_concurrent_commit(tmp_path, monkeypa
     assert journal.get_many(old) == new
 
 
-@pytest.mark.parametrize("operation", ["mutation", "publish"])
 @pytest.mark.parametrize("cancel", [False, True])
 async def test_blocking_replica_work_keeps_loop_responsive_and_drains_cancellation(
-    tmp_path, monkeypatch, operation, cancel
+    tmp_path, monkeypatch, cancel
 ):
     replica = ChannelReplica.__new__(ChannelReplica)
+    replica.settings = cast(Any, SimpleNamespace(storage_channel=-1001))
+    replica.main_pin = asyncio.Lock()
     replica.directory = tmp_path
     replica._operation = asyncio.Lock()
     monkeypatch.setattr(
@@ -461,32 +466,26 @@ async def test_blocking_replica_work_keeps_loop_responsive_and_drains_cancellati
         entered.set()
         assert release.wait(3)
         completed.set()
-        if operation == "mutation":
-            return None
         return "a" * 64, tmp_path / "bundle", 2, "b" * 64, 0, "c" * 64
 
-    if operation == "mutation":
-        replica._mutation_config = blocked
-        task = asyncio.create_task(replica.before_mutation())
-    else:
-        monkeypatch.setattr(replica, "_stage_staged_bundle", blocked)
-        task = asyncio.create_task(
-            replica._publish(
-                None,
-                -1001,
-                -1002,
-                {},
-                "key",
-                staged_value={
-                    "catalog": {
-                        "revision": 1,
-                        "drive_id": "drive-1",
-                        "storage_channel_id": -1001,
-                    }
-                },
-                staged_options={},
-            )
+    monkeypatch.setattr(replica, "_stage_staged_bundle", blocked)
+    task = asyncio.create_task(
+        replica._publish(
+            None,
+            -1001,
+            -1002,
+            {},
+            "key",
+            staged_value={
+                "catalog": {
+                    "revision": 1,
+                    "drive_id": "drive-1",
+                    "storage_channel_id": -1001,
+                }
+            },
+            staged_options={},
         )
+    )
     try:
         assert await asyncio.wait_for(asyncio.to_thread(entered.wait, 2), 3)
         if cancel:
@@ -504,65 +503,6 @@ async def test_blocking_replica_work_keeps_loop_responsive_and_drains_cancellati
     finally:
         release.set()
         await asyncio.gather(task, return_exceptions=True)
-
-
-async def test_copy_progress_coalesces_without_coalescing_durable_receipts(
-    tmp_path, monkeypatch
-):
-    from tests.support.recovery_fixtures import settings as make_settings
-    from tgdrive.replication import replica as replica_module
-    from tgdrive.storage.portable_catalog import PortableCatalog
-
-    replica = ChannelReplica.__new__(ChannelReplica)
-    replica.directory = tmp_path
-    replica.settings = make_settings(tmp_path)
-    replica.runtime = SimpleNamespace(backup=None)
-    updates, receipts = [], []
-    replica.update = lambda **values: updates.append(values)
-    journal = SimpleNamespace(
-        get=lambda *_args: {},
-        metadata=lambda *_args: {
-            "status": {"present": False},
-            "recovery": {"present": False},
-        },
-        intent=lambda identity, size: (size, None),
-        confirm=lambda identity, message: receipts.append((identity, message)),
-    )
-    monkeypatch.setattr(replica, "journal", journal, raising=False)
-    monkeypatch.setattr(replica_module, "time", SimpleNamespace(monotonic=lambda: 0))
-    catalog = payload()["catalog"]
-    mongo_nodes = [
-        row for row in PortableCatalog.mongo_nodes(catalog) if row["kind"] == "file"
-    ]
-    staged = SimpleNamespace(
-        catalog={"storage_channel_id": catalog["storage_channel_id"]},
-        nodes=lambda _branch=None: (row for row in mongo_nodes),
-        node_after=lambda sequence, _branch=None: (
-            (sequence + 1, mongo_nodes[sequence])
-            if sequence < len(mongo_nodes)
-            else None
-        ),
-    )
-    monkeypatch.setattr(replica, "_open_staged", lambda _value: staged)
-    transport = SimpleNamespace(copy=AsyncMock(side_effect=[111, 112]))
-    value = {
-        "catalog": {
-            "drive_id": catalog["drive_id"],
-            "revision": catalog["revision"],
-            "storage_channel_id": catalog["storage_channel_id"],
-        }
-    }
-    mapping = await replica._copy_staged(transport, value, BACKUP)
-    assert mapping is not None
-    try:
-        assert len(updates) == 3
-        assert updates[-1]["done_files"] == 2
-        assert updates[-1]["done_parts"] == 2
-        assert updates[-1]["done_bytes"] == 15
-        assert len(receipts) == transport.copy.await_count == 2
-        assert [mapping.lookup(12), mapping.lookup(11)] == [111, 112]
-    finally:
-        mapping.close()
 
 
 def test_presence_and_status_phase_skip_replica_chunks_for_written_state(
@@ -593,6 +533,99 @@ def test_presence_and_status_phase_skip_replica_chunks_for_written_state(
         {"candidate": None, "recovery": None, "activation": None},
         presence=("candidate", "recovery", "activation"),
     ) == {"candidate": True, "recovery": True, "activation": False}
+
+
+def _count_reads(backend, monkeypatch):
+    """Record each journal read; the fixture's find_one also goes through find."""
+    reads: list[str] = []
+    for name in ("replica_state", "replica_chunks"):
+        collection = backend.db[name]
+
+        def counted(*args, _find=collection.find, _name=name, **kwargs):
+            reads.append(_name)
+            return _find(*args, **kwargs)
+
+        monkeypatch.setattr(collection, "find", counted)
+    return reads
+
+
+def test_repeated_reads_use_the_kept_copy_and_never_share_it(tmp_path, monkeypatch):
+    backend = FakeMongoBackend()
+    journal = journal_for(tmp_path, backend)
+    journal.set_many({"status": {"phase": "idle", "rows": [1]}, "config": None})
+    reads = _count_reads(backend, monkeypatch)
+
+    value = journal.get("status")
+    value["rows"].append(2)
+    assert journal.get("status") == {"phase": "idle", "rows": [1]}
+    assert journal.get("config", {}) is None
+    assert journal.status_phase() == "idle"
+    assert journal.get_many({"status": {}, "config": {}}, presence=("config",)) == {
+        "status": {"phase": "idle", "rows": [1]},
+        "config": False,
+    }
+    assert reads == []
+
+    # A key that was never saved costs one read, then none.
+    assert journal.get("job", {"default": True}) == {"default": True}
+    assert journal.presence(("job",)) == {"job": False}
+    assert len(reads) == 1
+    assert journal.get("job", {"other": True}) == {"other": True}
+    assert len(reads) == 1
+
+
+def test_large_values_are_not_kept_in_memory(tmp_path, monkeypatch):
+    backend = FakeMongoBackend()
+    journal = journal_for(tmp_path, backend)
+    monkeypatch.setattr(journal, "KEEP_CHARACTERS", 20)
+    journal.set("candidate", {"value": "x" * 40})
+    reads = _count_reads(backend, monkeypatch)
+    assert journal.presence(("candidate",)) == {"candidate": True}
+    assert reads == []
+    assert journal.get("candidate") == {"value": "x" * 40}
+    assert reads == ["replica_state", "replica_chunks"]
+
+
+def test_uncertain_write_drops_the_kept_copy(tmp_path, monkeypatch):
+    backend = FakeMongoBackend()
+    journal = journal_for(tmp_path, backend)
+    journal.set("status", {"phase": "idle"})
+    commit = backend.transaction
+
+    def uncertain(operation):
+        commit(operation)
+        raise RuntimeError("The commit reply was lost")
+
+    monkeypatch.setattr(backend, "transaction", uncertain)
+    with pytest.raises(RuntimeError, match="reply was lost"):
+        journal.set("status", {"phase": "paused"})
+    # The write did commit, so an old in-memory value would be wrong.
+    assert journal.get("status") == {"phase": "paused"}
+    assert journal.status_phase() == "paused"
+
+
+def test_ownership_change_stops_use_of_the_kept_copy(tmp_path):
+    backend = FakeMongoBackend()
+    cast(Any, backend).token = "first"
+    cast(Any, backend)._lost = False
+    journal = journal_for(tmp_path, backend)
+    journal.set("status", {"phase": "idle"})
+
+    def write_elsewhere(phase):
+        other = journal_for(tmp_path, backend)
+        other.set("status", {"phase": phase})
+
+    write_elsewhere("paused")
+    cast(Any, backend).token = "second"
+    assert journal.get("status") == {"phase": "paused"}
+    assert journal.status_phase() == "paused"
+
+    # Without ownership another process may be writing: read MongoDB each time.
+    cast(Any, backend)._lost = True
+    for phase in ("error", "protected"):
+        write_elsewhere(phase)
+        assert journal.get("status") == {"phase": phase}
+        assert journal.status_phase() == phase
 
 
 def test_presence_lazily_backfills_pre_refactor_rows_once(tmp_path, monkeypatch):

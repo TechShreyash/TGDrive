@@ -57,6 +57,12 @@ Selected thumbnail and preload catalog rechecks share a process-local pacer to
 reduce competition with browsing. This is not a global database-operation cap
 or a reservation of capacity for owner requests.
 
+Blocking work runs in three separate groups of threads: 32 for database reads,
+disk and other short work, 4 for job and settings writes, and 2 for password
+hashing. Only one catalog write runs at a time, so waiting writes stay in
+their own group and do not hold up reads. MongoDB allows 40 connections to match.
+Threads and connections start only when they are needed.
+
 Run **one installation and one FastAPI worker per drive**. Background work runs
 inside that process without Redis or a separate task broker. Accepted server
 jobs continue without the browser while TGDrive stays running. Here, **durable**
@@ -73,8 +79,8 @@ modules from their owning package; package initializers do not load services.
 
 | Package | Responsibility |
 | --- | --- |
-| `core/` | Configuration, lifecycle (`DriveAdmission`), concurrency (`SingleFlight`, `ResizableSemaphore`, `owned_worker`), security, errors and deployment policy |
-| `web/` | Application factory, route admission (`admission.py`), HTTP routes (`api_v1.py`, `reader_progress.py`, `transfer_api.py`, `media_streaming.py`, `thumbnail_api.py`, `file_requests.py`), schemas, guards and share links |
+| `core/` | Configuration, lifecycle (`DriveAdmission`), concurrency (`SingleFlight`, `ResizableSemaphore`, `owned_worker`), worker threads (`workers.py`), volume check (`container_storage.py`), security, errors and deployment policy |
+| `web/` | Application factory, route admission (`admission.py`), HTTP routes (`api_v1.py`, `reader_progress.py`, `transfer_api.py`, `media_streaming.py`, `thumbnail_api.py`, `file_requests.py`), schemas, guards, share links, starting page and stop (`service_gate.py`), proxy and visitor addresses (`client_address.py`) and compression (`compression.py`) |
 | `storage/` | Catalog facade (`mongo_store.py`), fenced `CatalogSession`, `PortableCatalog`, schema/domain collaborators (`catalog_*.py`), `reader_progress.py` and file-part records |
 | `telegram/` | Client pools, origin admission (`origin_admission.py`), channel state, account identity and bot commands/mode |
 | `transfers/` | Typed lifecycles (`lifecycle.py`), `TransferHistoryStore`, concurrent `WorkspaceChildRunner`, durable jobs, upload receipts, staging, split uploads and URL/torrent/archive imports |
@@ -82,7 +88,7 @@ modules from their owning package; package initializers do not load services.
 | `settings/` | Managed preferences, `ConnectionVerifier` connection management and Premium login |
 | `recovery/` | Complete database backups, staged snapshots and website archive restore |
 | `replication/` | V2-only independent channel copies, metadata-only journal and recovery activation |
-| `observability/` | Resource metrics, traffic, history and performance endpoints (including staging/disk stats) |
+| `observability/` | Resource metrics, traffic, history, performance endpoints (including staging/disk stats) and time spent in the database, locks, threads and event loop (`server_timings.py`) |
 
 Frontend canonical seams live in `website/src/`: `app/location.ts` (URL/history sync),
 `shared/usePolledResource.ts` and `shared/useFreshnessClock.ts`, `features/files/driveListing.ts`
@@ -112,6 +118,8 @@ Password-protected shares store an Argon2id hash in the catalog and its
 recovery snapshots. Each unlock cookie signs the share token, expiry, and
 current password hash. Access checks validate the cookie and share scope on
 each request, so changing the hash or revoking the link invalidates access.
+See [Media and performance](#media-and-performance) for how downloads repeat
+this check without a database lookup per block.
 
 TGDrive has no configured item-count quota. Catalog size depends on names,
 search tokens, file parts, indexes and retained work; database and recovery
@@ -125,13 +133,29 @@ files-per-tier estimate ([MongoDB setup](setup.md#1-prepare-mongodb)).
 | Duplicate name | Unique index on parent and case-folded name |
 | Location, breadcrumbs, share scope, Trash state | One `$graphLookup` up the parent chain |
 | Search | Indexed word-start tokens; ancestry resolved in one batched `$graphLookup`; at most 1,000 deterministic candidates ranked |
-| Drive totals | Counters updated inside each write transaction |
+| Drive totals | Counters updated inside each write transaction. The first start of a version that counts differently counts them once again |
 | Old deletions, folder preparations, expired links | TTL indexes remove them after 7 or 30 days |
 
 Trashing or restoring a folder updates that one document; items inside are
 hidden through it. Trashing also revokes links in the subtree. MongoDB uses
 the linked-node index in batches when the drive has many share links.
-Permanent deletion walks the subtree in batches.
+Permanent deletion walks the subtree in batches. A selection is checked, named and
+saved as one set, so its size does not change the number of database requests.
+
+The process remembers folders, recently used file records and the list of pending
+deletions between changes (`storage/catalog_cache.py`). Only the owner of the
+database changes the catalog, so these stay correct under four rules:
+
+- A commit first marks its state as changing and then drops what it changed. An
+  older read that finishes later is never remembered.
+- After a commit with no answer, nothing is remembered and changes wait until
+  MongoDB shows what was saved.
+- Nothing remembered is used while ownership is uncertain, or in a transaction that
+  already changed an item.
+- A shared-folder answer counts only if nothing changed while it was read.
+  Otherwise the request starts over on one MongoDB snapshot.
+
+Revoking, trashing and moving therefore apply to the next access check, as before.
 
 Search hydration and shared-folder pages read one MongoDB snapshot per request,
 so their scope checks and returned records use consistent state. Separate page
@@ -153,27 +177,52 @@ copy still requires schema 5.
 
 ### How a write becomes visible
 
-1. Open a MongoDB transaction and make the change with targeted updates.
-2. Check ownership, bump the generation and commit with majority
-   acknowledgement. Unique indexes enforce active sibling names.
+1. Open a MongoDB transaction and prove ownership. This locks the ownership record,
+   so no other instance can take over before the transaction ends.
+2. Make the change with targeted updates, bump the generation and commit with
+   majority acknowledgement. Unique indexes enforce active sibling names. MongoDB 8
+   receives the updates, the revision and the totals as one command.
 3. Readers see the change once MongoDB commits it.
 
-A failure aborts the whole transaction, including every step of a batch. After
-an uncertain acknowledgement, retrying with the same operation ID is safe.
+A failure aborts the whole transaction, including every step of a batch. A brief
+conflict or a database failover repeats the change for up to 20 seconds. After an
+uncertain acknowledgement TGDrive first looks up whether the change was saved, so it
+neither repeats nor loses it. Retrying with the same operation ID stays safe.
+
+Jobs, receipts, sessions, settings and backup records change one document at a time.
+On MongoDB 8 this takes one command with two ordered statements: the first fails unless
+this instance owns at least 15 more seconds of its lease, and then the second does not
+run. Startup checks that the server really refuses. Older servers use a transaction.
 
 ## Lifecycle
 
 | Event | Behavior |
 | --- | --- |
-| Startup | Validate required MongoDB configuration and connectivity, acquire ownership, initialize a pristine database or load the existing catalog, start clients/jobs |
+| Startup | Open the web port with a starting page, validate required MongoDB configuration and connectivity, acquire ownership, initialize a pristine database or load the existing catalog, start clients/jobs |
 | Invalid/unreachable MongoDB | Reject startup; saved local recovery settings do not bypass database access |
 | Missing catalog with prior state | Preserve it for explicit owner recovery; never replace it with an empty drive |
-| Lost ownership | Stop admitting writes; repair and restart safely |
-| Shutdown | Persist interrupted work, stop tasks, release resources/ownership |
+| Database outage | Refuse changes; renew ownership and continue when MongoDB answers |
+| Another instance took over | Refuse changes, then stop so the restart policy starts a new process |
+| Shutdown | End media streams, persist interrupted work, stop writers, release database ownership, then close Telegram and local files |
 | Reinstall | Reuse the same MongoDB database and deployment identity |
 
 The ownership lease is a renewable lock that permits one installation to write. It
-renews in the background and is checked inside writes.
+renews in the background, without waiting for running changes, and is checked inside
+writes. An expired lease can be renewed while the record still names this instance,
+because a takeover always replaces that name. A new process waits up to 65 seconds
+for the previous one, both for this lease and for the lock on `DATA_DIR`. Until the
+drive is open, the container answers `/healthz` with `starting`, shows a page that reloads itself, and answers every other request
+with `503` and code `STARTING`: nobody can sign in or reach a share before
+ownership and recovery state are known. Saved sign-ins are read again after
+ownership is acquired.
+
+Slow Telegram logins do not keep the drive closed. After 10 seconds the catalog
+opens and the storage accounts keep connecting in the background. The Main Bot
+always starts in the background; bot imports begin once it is ready.
+
+A stop gives open requests 10 seconds. Media streams end after 2 seconds, and
+players ask for the rest from the next process. Ownership is released as soon as
+the last writer has stopped.
 Recovery of unfinished uploads still requires their local staged bytes.
 The reconnect loop retries Telegram startup when the storage connection or main
 bot is unavailable. A main bot lifecycle failure leaves the drive ready when
@@ -231,6 +280,17 @@ and [performance controls](performance.md#upload-pipeline-and-smaller-splits).
   eligible accounts; dispatched uploads keep durable identities and report repair
   errors. Verified channel repair can re-enable live clients; save replacement
   credentials through Connections to reconfigure the running pool.
+- An account that could not connect, or lost its channel access, is tried again
+  after one minute, then at doubling waits up to one hour. A FloodWait on signing
+  in is waited out first.
+- A FloodWait on sending a message pauses sending through every account. It does
+  not pause the reporting account's downloads.
+- An upload that waited **5 seconds** for an account takes turns with needed reads,
+  so constant read-ahead cannot hold it back. Open previews still go first.
+- Messages start one second apart across the channel. With several healthy bots
+  the gap shrinks by a fifth after every ten messages, down to a quarter second
+  and never below one message per second per bot. A FloodWait doubles the gap, up
+  to four seconds, and keeps it above the gap that caused the wait for an hour.
 
 </details>
 
@@ -301,12 +361,14 @@ Visitor steps and deployment limits live in [public demo mode](configuration.md#
 Browser receiving and Telegram dispatch run independently. An **upload receipt**
 records the device bytes the server has confirmed. Each completed receipt creates
 a durable job without waiting for its batch. Device receives start at one
-file and adapt between one and four; staging space and disk headroom gate
-admission.
+file and adapt between one and four; files below 8 MiB start three at a time.
+Staging space and disk headroom gate admission.
 
 Device slots stay within the active receiving scheduling group until its payloads
-finish, then take the oldest eligible group (group ID tiebreak); adaptive
-concurrency above one stays within that group. An upload selection or folder
+finish, then take the oldest eligible group (group ID tiebreak); concurrency
+above one stays within that group. While the server saves one chunk of a file,
+the browser already sends the next one. The server applies a receipt's chunks in
+order, so at most two are in flight. An upload selection or folder
 batch shares one group, while loose files keep individual UI rows. A new receipt
 reuses the creation
 response; existing receipts fetch their confirmed offset and checksums before
@@ -373,6 +435,12 @@ again. The staged file must still have the accepted size and checksum. If it is
 missing or changed, that upload is **Failed** and needs a fresh upload; the others
 continue.
 
+A tab that still has a file whose bytes had not all arrived starts that upload again
+itself: it reads the ended receipt's job, accepts a completed one, and otherwise sends
+the file again with a new receipt, the same destination and the same folder upload. It
+does so at most three times per file, then waits for **Retry**. The replaced failed job
+is hidden in that browser; the server keeps it in the history.
+
 TGDrive saves only what this needs. A receipt is saved when it opens, about once a
 minute while bytes arrive, and when it ends. A job is saved when it is created,
 before each message can be published, after each part of a file with several parts,
@@ -438,14 +506,15 @@ Freed slots admit eligible files immediately; reductions let active files finish
 | Policy | Value |
 | --- | --- |
 | Start/range/reset after queue drains | 1 / 1–4 / 1 files |
+| Files below 8 MiB | 3 at a time while no larger file is being sent; the measured limit for 30 seconds after pressure |
 | Group order | Active receiving selection/folder group until its payloads finish, then oldest eligible group (group ID tiebreak) |
 | Sample | 4-second HTTP PATCH payload windows; confirmed-byte fallback |
-| Eligible window | Ready backlog; payload occupies ≥70% of receive slots |
+| Eligible window | Ready backlog; chunk requests, including the wait for their reply, occupy ≥70% of receive slots |
 | Probe | After 2 stable windows (within 25% of baseline), add one file |
 | Keep increase | Next 2 eligible windows gain ≥10% aggregate throughput |
 | Degradation | Reduce after 2 nonzero windows below 65% of baseline |
 | Stall | Reduce after 15 seconds without previously observed payload progress |
-| Pressure | Network errors or HTTP 408/429/500/502/503/504 before handoff |
+| Pressure | Network errors or HTTP 408/429/500/502/503/504/520–530 before handoff |
 | Settle before another probe | 30 seconds after pressure/failed probe; 12 after success |
 | Discard measurements | Hidden/paused, sample gaps or windows >12 seconds |
 
@@ -464,20 +533,28 @@ See [deviceUploadConcurrency.ts](../website/src/features/transfers/deviceUploadC
 - HTTP 429 pauses new device admission globally; 507 defers only that file.
   Both retain source/offset and retry after at least five seconds or the longer
   `Retry-After`. Unfinished browser batches have no count quota; finished browser history retains at most 30 tasks / 2,000 rows while keeping unresolved tasks.
-- Known device receipts retry network failures, HTTP 408/500/502/503/504 and
-  `UPLOAD_OFFSET_CHANGED` conflicts up to three times without further confirmed
-  byte progress. Delays are 2, 4 and 8 seconds, respecting a longer `Retry-After`.
-  Each retry checks the server offset and verifies the original file's confirmed
+- A network error, HTTP 408/502/503/504/520–530 or a 404 without TGDrive's JSON
+  error pauses every device upload. Files stay queued while the browser asks
+  `/health/live` after 2, 4, 8, 15 and then every 30 seconds, and at once when the
+  browser reports a connection. The queue continues after the first reply.
+- One file retries those failures, HTTP 401, and for a known receipt HTTP 500 and
+  `UPLOAD_OFFSET_CHANGED`, for about four minutes without further confirmed byte
+  progress. Delays grow from 2 to 60 seconds, respecting a longer `Retry-After`.
+  Time spent paused does not count. Each retry checks the server offset and verifies the original file's confirmed
   prefix; it also reconciles a lost completion response with the existing job.
   Confirmed byte progress or a manual retry resets the retry budget. Other
-  conflicts, authentication failures and checksum mismatches need owner action.
-  Creation without a returned receipt ID is not replayed automatically.
-- Ordinary upload Durable Jobs automatically retry transient transport failures
-  up to three times with 5, 15 and 45 second backoff (`retry_wait`). The job
-  persists `retry_at` and attempt count while waiting; cancellation interrupts
-  backoff immediately, and exhausted or non-retryable failures use normal
-  `ERROR` diagnostics. Remote URL imports, torrent imports, Workspace Jobs and
-  deletions keep their own retry state machines.
+  conflicts and checksum mismatches need owner action. A creation whose reply was
+  lost is repeated only after the server answers, with the same
+  `client_request_id`. Other creation failures are not replayed.
+- Signing out stops sending but keeps the files in the tab. They continue after
+  signing in again.
+- Uploads to Telegram automatically retry transient transport failures up to
+  three times with 5, 15 and 45 second backoff (`retry_wait`). This covers device
+  uploads and every import whose bytes are already staged: URL imports, torrent
+  and extracted files, and finished ZIP or PDF outputs. The job persists
+  `retry_at` and attempt count while waiting; cancellation interrupts backoff
+  immediately, and exhausted or non-retryable failures use normal `ERROR`
+  diagnostics. Source downloads and deletions keep their own retry state machines.
 - Chunk requests time out after 60 seconds without increasing sent bytes or a
   server response. Progress renews that interval, allowing slow transfers to
   continue beyond 60 seconds in total. Resume HEAD and receipt JSON requests
@@ -492,8 +569,14 @@ See [deviceUploadConcurrency.ts](../website/src/features/transfers/deviceUploadC
   a committed file whose job-journal update was interrupted.
 - Bounded 512 KiB upload RPCs share request/rate admission with downloads and
   metadata. Provider waits are respected, never bypassed by rotating identities.
+- A part is sent again when no part of its document was confirmed for two minutes.
+  A send without a reply within one minute repeats with the same random ID, so
+  Telegram keeps one message.
+- If only the send fails, a retry in the same process reuses the uploaded parts.
+  They are uploaded again when Telegram reports them missing or expired.
 - Confirmed documents survive restart. Retries, and accepted uploads that continue
-  after a restart, use the saved acknowledgements.
+  after a restart, use the saved acknowledgements. An open
+  tab sends a file again whose bytes had not all arrived.
 - File finalization does not wait for an encrypted snapshot. Completed catalog
   entries cannot be cancelled as unsent media.
 
@@ -510,7 +593,7 @@ See [deviceUploadConcurrency.ts](../website/src/features/transfers/deviceUploadC
 | Upload ended by restart before all bytes arrived | Keep its failed history. Permanent deletion of its destination can proceed. |
 | Cancel after adding to the catalog was tried | Keep the Telegram messages. A restore point may list them. |
 | Database persistence fails | Retain staged bytes and remote identities, then try again |
-| URL retrieval interrupted | May fetch again from byte zero; live byte progress is advisory, while reservations and lifecycle changes are journaled |
+| URL retrieval interrupted | Continues with the missing bytes while the source proves the same file version, otherwise from byte zero; live byte progress is advisory, while reservations and lifecycle changes are journaled |
 | Bot-mode ingestion | Journaled source metadata, adaptive stage admission and independently tracked copy cleanup |
 
 Bot intake persists source account/chat/message identity, destination ID and
@@ -525,8 +608,9 @@ use it, so they never wait behind an upload to Telegram. Checksums have their ow
 limit of two at a time. Per-operation limits and staging
 reservations still apply. Waiting bot jobs reserve staging only at admission.
 
-With multiple healthy storage accounts, an encrypted import can use a tagged
-temporary plaintext copy in the existing private storage channel. TGDrive
+With multiple healthy storage accounts, an encrypted import of **20 MiB** or more
+can use a tagged temporary plaintext copy in the existing private storage channel.
+Smaller files are read through the main bot alone. TGDrive
 journals dispatch, exact channel/message identity and the cleanup obligation.
 Pooled data uses the ordinary adaptive block window at background priority
 and skips both memory and disk media caches. The normal upload path publishes
@@ -635,9 +719,23 @@ files enter the existing upload pipeline, keeping multipart transport, catalog
 identities and backup handling in one place. The browser queues work and displays
 progress; it does not hold the source bytes or need to remain open after acceptance.
 
-Extraction uses one visible parent job with internal upload children. Completed
-children stay retained until their parent records progress or is closed after
-restart. A retry during the same run reconciles existing uploads.
+Reads confirm that the source is unchanged and not in Trash at the start, after
+each stored file part, and before an output is used. Between those checks only the
+cancel request is checked. A destination that becomes publicly shared after the
+owner's confirmation is caught when files start and again before each output is
+saved to the catalog. All catalog lookups run in workers.
+
+Extraction uses one visible parent job with internal upload children, created in
+groups of 16. Each destination folder is looked up once per run. The parent row
+holds the whole file list, so finished files are recorded together, at most every
+5 seconds or 25 files. Completed children stay retained until their parent records
+them or is closed after restart. A retry during the same run reconciles existing
+uploads. One failed file does not stop the others. Five failures in a row stop new
+files, and a retry uploads files that failed before last. Torrent imports use the
+same runner.
+
+Archive and PDF jobs have their own limit of two at a time, or one when
+**Concurrent transfers** is 1. They never use upload slots.
 
 The existing libarchive dependency handles extraction inside a separate process
 with memory/CPU limits and a minimal environment. The worker streams archive
@@ -758,8 +856,16 @@ transport before returning its scratch capacity. A failure after headers can
 interrupt the response. Successful finite playback ranges retain a logical
 viewer for up to 5 seconds to bridge to the next request. Abort or expiry stops
 owned partial background warming. The existing byte and capacity bounds still
-apply. Every new HTTP request reauthorizes and validates metadata before
-reusing server blocks.
+apply. Every new HTTP request reauthorizes before reusing server blocks.
+
+The catalog stores the message, size and Telegram document ID of each uploaded
+part, which is enough to find its cached blocks. Cached bytes are therefore
+served without contacting Telegram, even while every account is rate limited.
+The first missing block fetches the message and checks its document and size. An
+account reuses that message for up to five minutes. A document deleted directly
+in Telegram can keep playing until its cached blocks expire. Files without a
+stored document ID, from old versions, still check their message on every
+request.
 
 ## Media and performance
 
@@ -783,6 +889,20 @@ scope, expiry and password authorization during streaming, including when
 serving cached bytes. When bandwidth pacing or a slow connection delays a
 response block, TGDrive checks access again before continuing its delivery.
 Revocation cannot recall sent bytes.
+
+Access is checked before every 1 MiB block, but most checks need no database.
+One process owns the database, so it knows when the catalog changed. A catalog
+lookup is reused, also by later requests for the same file, only while:
+
+- no catalog write has finished or failed since before that lookup;
+- the database ownership lease is healthy;
+- the lookup is less than 30 seconds old;
+- the session, link expiry and link password cookie still pass.
+
+These conditions are checked in memory for every block. Revoking or changing a
+link, moving, trashing or deleting a file, and signing out therefore stop
+delivery at the next block, as a lookup would. Editing the database by hand
+takes up to 30 seconds to apply.
 
 The video player's [browser buffer](performance.md#browser-playback-buffer) is
 separate from server cache and decoder memory. Neither cache nor extra bots
@@ -810,7 +930,9 @@ checkpoint into the same browser-local history. Legacy browser keys are read onl
 zero. Opening a preview does not autoplay or overwrite its bookmark. Known
 positions prepare a paused seek; an early Play never jumps when a late read
 arrives, instead offering an explicit choice. Progress failures do not block
-playback or create a local fallback for owner history. See the
+playback or create a local fallback for owner history. An owner's position is saved every 30 seconds during
+playback, and at once on pause, seek, hiding the page and closing; browser-local
+positions are saved every 5 seconds. See the
 [watch-position behavior and storage limits](guides/files.md#open-preview-and-download).
 
 PDF progress uses the same ordered owner-save boundaries with page/count metadata;
@@ -822,12 +944,24 @@ public thumbnail views use scoped local progress, even with owner cookies.
 
 ## PDF and ZIP preview internals
 
-PDF.js retains a source buffer up to the [PDF file limit](formats.md#file-previews). HTTP requests use
-at most **1 MiB** ranges with **two** reader requests active. Combined active
-response buffers normally stay within **64 MiB**; a larger metadata request runs
-alone, bounded by source size. Queued requests hold descriptors, not response
-buffers. Success/failure releases claims. Reading more than 64 MiB over time does
-not close the document. Canvas/page/text budgets also apply; these limits do not
+PDF.js retains a source buffer up to the [PDF file limit](formats.md#file-previews).
+A file up to **4 MiB** arrives in one request. For a larger file, the first and
+the last **256 KiB** are requested together on opening, because the end holds the
+index. Later reads use **256 KiB** pieces, at most **4 MiB** per request, with
+**four** requests active. The newest waiting read runs first: it belongs to the
+page on the screen. Combined active response buffers normally stay within
+**64 MiB**; a larger metadata request runs alone, bounded by source size. Queued
+requests hold descriptors, not response buffers. Reading more than 64 MiB over
+time does not close the document.
+
+A read that fails because the server is busy or the connection is lost goes on
+from its last received byte, after 1 and 3 seconds or the delay the server asks
+for (up to 30 seconds). Then it waits for **Try again** or for the browser to
+come online; PDF.js keeps the document and its drawn pages. Lost access and a
+changed file end the preview at once.
+
+PDF.js leaves out images above **40 megapixels** (**16** on touch devices), and
+the page says so. Canvas/page/text budgets also apply; these limits do not
 guarantee a complex PDF will fit every device's memory.
 
 ZIP previews list directory entries without extracting payloads. The worker reads
@@ -851,16 +985,19 @@ Posters, and Storyboards share the `CACHE_DIR/previews` cache. It holds at most
 **512 MiB**, evicts the least recently used images and avoids writes below
 **64 MiB free disk**. The folder is listed once after startup and again only when
 the running total reaches the limit; each eviction frees about 5%. It is excluded
-from metadata backups, because the images are stored in Telegram. Cached bytes do
-not grant access to expired/deleted files. Startup moves images from v2.2's
+from metadata backups, because the images are stored in Telegram. Cached images are
+encrypted with `ENCRYPTION_KEY`; startup encrypts plain ones left by earlier
+versions. Cached bytes do not grant access to expired/deleted files. Startup moves images from v2.2's
 separate `thumbnails` and `posters` folders into this cache.
 
 A bounded RAM cache coalesces poster requests; each response rechecks current file/share access and
-verifies the saved image's size and SHA-256. A fresh player gives its optional poster lookup 350 ms. The fallback decodes
-the opening frame for large or unknown-size media. A file up to 4 MiB can
-use a midpoint frame within the initial range.
+verifies the saved image's size and SHA-256. The player starts without waiting for its poster and shows one that arrives
+before playback. Until then it decodes the opening frame of large or
+unknown-size media. A file up to 4 MiB can use a midpoint frame within the
+initial range.
 Preview publication follows the original parts, with a **15-second attempt
-window** per image. Transfer byte progress counts the original file, so it can
+window** per image. Waiting for a free account or send slot does not count, for up
+to five minutes; a longer FloodWait skips the image at once. Transfer byte progress counts the original file, so it can
 remain at 100% while preview publication and metadata protection finish. A send
 that may have reached Telegram repeats with the same random ID, for up to
 **60 seconds** across the file's previews. After that the file is committed
@@ -870,15 +1007,11 @@ Generating both sizes normally decodes the source video once, then derives the
 small thumbnail from that picture; unsuccessful poster generation can fall back
 to the existing small-cover renderer within its operation deadline.
 
-**Warm-cache repair:** one file at a time, with an **eight-second** copy/render
-deadline. Verified blocks are copied to a locked private temporary file rather
-than joined in RAM. Complete coverage and multipart checksums are checked; free
+**Private staging:** a rebuild renders from locked private temporary files. Free
 space must cover the source plus the larger of 64 MiB or the configured cache
-free-space floor. Startup/later repairs remove unlocked crash leftovers. Eviction,
-cache clearing, revocation or cancellation aborts safely and removes the source.
-Failed rendering is reconsidered when new cache data arrives for that file;
-metadata/cache hits alone do not repeat it. Temporary admission/space/copy
-failures may retry sooner. Ordinary missing-provider results are briefly cached.
+free-space floor. Startup and later renders remove unlocked crash leftovers;
+cancellation removes the source. A file whose thumbnail is missing is remembered
+for five minutes.
 
 **Manual rebuild reads:** video/images use a private loopback FFmpeg range bridge
 through the shared cache. Most sources have a **64 MiB cumulative read budget
@@ -913,16 +1046,20 @@ long reference chains such as UHD HEVC are not decoded. Partial JPEGs are reject
 is not guaranteed. Admission/decoder failures retain the cover/icon fallback.
 
 Large JPEGs above **8 MiB** use decoder downsampling. Existing covers change only
-on new upload, explicit rebuild or eligible repair.
+on new upload or explicit rebuild.
 
 The renderer uses **one decoding/filter thread and 64 MiB per allocation**
 (**256 MiB** for JPEG, PNG, WebP, GIF, BMP, TIFF, and SVG, enough for a 48 MP
 picture with transparency) and
 cannot write files. Where supported, it has a **768 MiB virtual address-space
-limit and 30-second CPU-time limit**. Linux OOM-victim preference is best effort;
+limit and 30-second CPU-time limit**. FFmpeg's threads share one memory allocator
+area, so a picture needs the same address space on every server. Linux OOM-victim preference is best effort;
 it does not guarantee that the app survives host-wide memory pressure. Failed
 rendering retains the cover/icon fallback.
 Forced demuxers and file/pipe-only local inputs block playlist/network loads.
+The server log says why a file has no preview: the file type, the tool's exit
+status and known FFmpeg or Poppler errors. It never repeats their other output,
+which can hold file names.
 
 ## Database safety copies and security
 

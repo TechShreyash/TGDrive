@@ -1,5 +1,8 @@
 export const INITIAL_DEVICE_UPLOAD_CONCURRENCY = 1;
 export const MAX_DEVICE_UPLOAD_CONCURRENCY = 4;
+/** Files below one server chunk wait on replies far longer than they send. */
+export const SMALL_FILE_BYTES = 8 * 1024 * 1024;
+export const SMALL_FILE_UPLOAD_CONCURRENCY = 3;
 
 const WINDOW_MS = 4000;
 const MAX_SAMPLE_GAP_MS = 12000;
@@ -27,12 +30,20 @@ export class DeviceUploadConcurrency {
     private stableWindows = 0;
     private degradedWindows = 0;
     private cooldownUntil = 0;
+    private pressureUntil = 0;
     private probe?: Probe;
     private lastPayloadProgressAt?: number;
     private paused = false;
 
     get limit() {
         return this.concurrency;
+    }
+
+    /** Small files start together until the connection or server objects. */
+    limitFor(smallFiles: boolean, now: number) {
+        return smallFiles && now >= this.pressureUntil
+            ? Math.max(this.concurrency, SMALL_FILE_UPLOAD_CONCURRENCY)
+            : this.concurrency;
     }
 
     chunkStarted(id: string, now: number, totalBytes?: number) {
@@ -106,8 +117,8 @@ export class DeviceUploadConcurrency {
         this.windowAt = now;
         this.bytes = this.busyTime = 0;
 
-        // Preparation, server acknowledgement and a draining queue are not evidence
-        // that the network would benefit from another simultaneous payload.
+        // Preparation and a draining queue are not evidence that the network would
+        // benefit from another simultaneous payload.
         if (!hasBacklog || !saturated) {
             this.clearTrend();
             return this.limit;
@@ -163,7 +174,7 @@ export class DeviceUploadConcurrency {
         const reduced = Math.max(1, this.limit - 1);
         this.clearTrend();
         this.concurrency = reduced;
-        this.cooldownUntil = now + COOLDOWN_MS;
+        this.cooldownUntil = this.pressureUntil = now + COOLDOWN_MS;
         this.restartWindow(now);
     }
 
@@ -179,7 +190,7 @@ export class DeviceUploadConcurrency {
         this.chunks.clear();
         this.clearTrend();
         this.concurrency = INITIAL_DEVICE_UPLOAD_CONCURRENCY;
-        this.cooldownUntil = 0;
+        this.cooldownUntil = this.pressureUntil = 0;
         this.paused = false;
         this.restartWindow(now);
     }
@@ -216,8 +227,9 @@ export class DeviceUploadConcurrency {
             this.restartWindow(now);
             return false;
         }
+        // Waiting for the reply is busy too: another file could use that time.
         this.busyTime +=
-            (now - this.lastAt) * Math.min(this.sendingCount(), this.limit);
+            (now - this.lastAt) * Math.min(this.chunks.size, this.limit);
         this.lastAt = now;
         return true;
     }

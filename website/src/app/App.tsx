@@ -1,4 +1,3 @@
-import BrandLogo from "../shared/BrandLogo";
 import {
     Activity,
     lazy,
@@ -10,6 +9,7 @@ import {
     useRef,
     useState,
     useSyncExternalStore,
+    type ComponentProps,
     type DragEvent,
     type FormEvent,
 } from "react";
@@ -19,11 +19,11 @@ import { useShareOpen } from "../features/shares/useShareOpen";
 import SharedUnlock from "../features/shares/SharedUnlock";
 import { setTimezone, type DriveItem, type View } from "../shared/types";
 import { transfers, type Transfer } from "../features/transfers/transfers";
+import { transferFolderDestination } from "../features/transfers/transferTasks";
 import {
-    transferFolderDestination,
-    transferTaskId,
-} from "../features/transfers/transferTasks";
-import { needsDeviceUpload } from "../features/transfers/deviceUploadStatus";
+    describeRejectedFiles,
+    readDroppedFolder,
+} from "../features/transfers/droppedFolder";
 import {
     LISTING_RETRY_NOTICE,
     type DriveListingController,
@@ -44,24 +44,28 @@ import {
     Modal,
     Spinner,
     ToastNotice as Toast,
+    type ToastMessage,
 } from "../shared/components";
-import Login from "./Login";
-import SharesView from "../features/shares/SharesView";
-import Preloads from "../features/performance/Preloads";
+import ErrorBoundary from "../shared/ErrorBoundary";
+import {
+    lazyPage,
+    PageLoading,
+    PageUnavailable,
+    whenIdle,
+} from "../shared/lazyPage";
 import FileBrowser from "../features/files/FileBrowser";
+import { sessionHint } from "../shared/sessionHint";
 import {
     COMPACT_LAYOUT_QUERY,
     NAVIGATION_DRAWER_QUERY,
 } from "../shared/responsive";
-import ActionDialog, {
-    type ActionDialogState,
-} from "../features/files/ActionDialog";
-import TransferHistory from "../features/transfers/TransferHistory";
-import FolderUpload from "../features/transfers/FolderUpload";
+import type { ActionDialogState } from "../features/files/ActionDialog";
 import DeletionNotice from "../features/transfers/DeletionNotice";
 import { useManualRefresh } from "../shared/useManualRefresh";
 import { useDriveSession } from "./useDriveSession";
 import { useCatalogActions } from "./useCatalogActions";
+import { createFolderTrails, folderCrumbs } from "./folderTrails";
+import { useTransferSummary } from "./transferSummary";
 import AppShell, {
     PageHeading,
     SETTINGS_SECTIONS,
@@ -70,31 +74,54 @@ import AppShell, {
     type SettingsSection,
 } from "./AppShell";
 import RecoveryShell from "./RecoveryShell";
+import StartupScreen from "./StartupScreen";
 
-function OwnerPageUnavailable() {
+function DialogUnavailable({ onClose = () => {} }: { onClose?: () => void }) {
     return (
-        <div className="page-load-error">
-            <ErrorNotice message="This page could not load. Check your connection and try again." />
-            <button
-                className="secondary-button"
-                type="button"
-                onClick={() => window.location.reload()}
-            >
-                Reload Page
-            </button>
-        </div>
+        <Modal title="Could Not Open This" onClose={onClose}>
+            <p>
+                Something went wrong. Check your connection, then reload the
+                page to try again.
+            </p>
+            <div className="dialog-actions">
+                <button
+                    type="button"
+                    className="secondary-button"
+                    onClick={onClose}
+                >
+                    Close
+                </button>
+                <button
+                    type="button"
+                    className="primary-button"
+                    onClick={() => window.location.reload()}
+                >
+                    Reload Page
+                </button>
+            </div>
+        </Modal>
     );
 }
 
-function OwnerPageLoading() {
-    return (
-        <p className="workspace-loading" role="status">
-            <Spinner /> Loading page…
-        </p>
-    );
-}
-
-const ownerPageUnavailable = () => ({ default: OwnerPageUnavailable });
+const Login = lazyPage(() => import("./Login"));
+const SharesView = lazyPage(() => import("../features/shares/SharesView"));
+const Preloads = lazyPage(() => import("../features/performance/Preloads"));
+const TransferHistory = lazyPage(
+    () => import("../features/transfers/TransferHistory"),
+);
+const FolderUpload = lazyPage(
+    () => import("../features/transfers/FolderUpload"),
+    DialogUnavailable,
+);
+const ActionDialog = lazyPage(
+    () => import("../features/files/ActionDialog"),
+    DialogUnavailable,
+);
+const Preview = lazyPage(
+    () => import("../features/previews/Preview"),
+    DialogUnavailable,
+);
+const ownerPageUnavailable = () => ({ default: PageUnavailable });
 const StorageView = lazy(() =>
     import("../features/settings/StorageView").catch(ownerPageUnavailable),
 );
@@ -115,7 +142,21 @@ const ChannelBackup = lazy(() =>
     import("../features/backup/ChannelBackup").catch(ownerPageUnavailable),
 );
 
-const ROOT_CRUMB = { path: "/", name: "My Files" };
+function DialogLoading() {
+    return (
+        <div className="dialog-loading" role="status">
+            <Spinner /> Opening…
+        </div>
+    );
+}
+
+/** Reads the transfer list itself, so its progress does not re-render the page. */
+function LiveTransferHistory(
+    props: Omit<ComponentProps<typeof TransferHistory>, "items">,
+) {
+    const items = useSyncExternalStore(transfers.subscribe, transfers.snapshot);
+    return <TransferHistory {...props} items={items} />;
+}
 
 export default function App() {
     const [location, setLocation] = useState(browserLocation);
@@ -129,12 +170,10 @@ export default function App() {
     }, [dialog]);
     const [demoFilesReadOnly, setDemoFilesReadOnly] = useState(false);
     const [query, setQuery] = useState("");
-    const [toast, setToast] = useState<{
-        message: string;
-        error: boolean;
-    } | null>(null);
+    const [toast, setToast] = useState<ToastMessage | null>(null);
     const notify = useCallback(
-        (message: string, error = false) => setToast({ message, error }),
+        (message: string, error = false, action?: ToastMessage["action"]) =>
+            setToast({ message, error, action }),
         [],
     );
     const shellRef = useRef<AppShellHandle | null>(null);
@@ -187,7 +226,7 @@ export default function App() {
         { getInitialValueInEffect: false },
     );
 
-    const [crumbs, setCrumbs] = useState([ROOT_CRUMB]);
+    const [trails] = useState(createFolderTrails);
     const [crumbsExpanded, setCrumbsExpanded] = useState(false);
     useEffect(() => setCrumbsExpanded(false), [location.path]);
 
@@ -209,17 +248,18 @@ export default function App() {
         isPublic && Boolean(lockedShare) && lockedShare === location.auth;
     const isSearch = currentPath.startsWith("/search_");
     const view = location.view;
-    const items = useSyncExternalStore(transfers.subscribe, transfers.snapshot);
+    const isFolder = view === "files" && !isSearch;
+    const transferSummary = useTransferSummary();
     const deletionProgress = useSyncExternalStore(
         transfers.subscribe,
         transfers.deletionSnapshot,
     );
-    const hasDeviceUploads = items.some(needsDeviceUpload);
     const onEndSessionReset = useCallback(() => {
+        trails.clear();
         setDialog(null);
         setFolderSelection(null);
         setDemoFilesReadOnly(false);
-    }, []);
+    }, [trails]);
     const onSettingsSaved = useCallback(() => {
         shellRef.current?.dismissMenus();
     }, []);
@@ -231,6 +271,9 @@ export default function App() {
     }, []);
     const {
         authenticated,
+        sessionError,
+        retrySession,
+        connectionLost,
         config,
         demoReadOnly,
         configLoad,
@@ -244,7 +287,7 @@ export default function App() {
     } = useDriveSession({
         isPublic,
         view,
-        hasDeviceUploads,
+        hasDeviceUploads: transferSummary.hasDeviceUploads,
         notify,
         onReload: reload,
         onReloadAfterChange: reloadAfterChange,
@@ -267,7 +310,7 @@ export default function App() {
         if (authenticated && !isPublic && view === "settings")
             loadSettingsPage();
     }, [authenticated, isPublic, view, loadSettingsPage]);
-    const SettingsPage = LoadedSettingsPage ?? OwnerPageLoading;
+    const SettingsPage = LoadedSettingsPage ?? PageLoading;
 
     const searchLabel =
         view === "files"
@@ -337,6 +380,29 @@ export default function App() {
     });
     listingRef.current = listing;
     const { loading, loadFailure } = listingSnapshot;
+    // Transfer history stays mounted between visits, once it has been opened.
+    const [transfersOpened, setTransfersOpened] = useState(false);
+    useEffect(() => {
+        if (view === "activity") setTransfersOpened(true);
+    }, [view]);
+    // Dialogs and players load once the file list is on screen, so opening the
+    // first one does not wait for its script.
+    const previewLinked = Boolean(location.previewId);
+    useEffect(() => {
+        if (previewLinked) Preview.preload();
+    }, [previewLinked]);
+    const listingShown = isFiles && !listingPending && !loading;
+    useEffect(() => {
+        if (!listingShown) return;
+        return whenIdle(() => {
+            if (!isPublic) ActionDialog.preload();
+            Preview.preload();
+        });
+    }, [listingShown, isPublic]);
+    useEffect(() => {
+        // Without an earlier sign-in here, the login form comes next.
+        if (!isPublic && !sessionHint()) Login.preload();
+    }, [isPublic]);
     const { action, onStar, onDialogChanged, onMoveComplete } =
         useCatalogActions({
             view,
@@ -367,43 +433,6 @@ export default function App() {
         if (workspace.current) workspace.current.scrollTop = 0;
     }, [currentPath, view, location.settingsSection, searchOffset]);
 
-    const {
-        activeCount,
-        mobileUploadIssues,
-        mobileActiveCount,
-        transferNoticeKey,
-    } = useMemo(() => {
-        const active = new Set<string>();
-        const issueTasks = new Set<string>();
-        const mobileActive = new Set<string>();
-        for (const item of items) {
-            const taskId = transferTaskId(item);
-            if (!["completed", "error", "cancelled"].includes(item.state))
-                active.add(taskId);
-            if (item.initiatedHere) {
-                if (["error", "awaiting_file"].includes(item.state))
-                    issueTasks.add(taskId);
-                else if (
-                    ![
-                        "completed",
-                        "error",
-                        "cancelled",
-                        "awaiting_file",
-                    ].includes(item.state)
-                )
-                    mobileActive.add(taskId);
-            }
-        }
-        return {
-            activeCount: active.size,
-            mobileUploadIssues: issueTasks.size > 0,
-            mobileActiveCount: mobileActive.size,
-            transferNoticeKey: JSON.stringify([
-                [...mobileActive].sort(),
-                [...issueTasks].sort(),
-            ]),
-        };
-    }, [items]);
     const [transferPanelCollapsed, setTransferPanelCollapsed] =
         useState<boolean>();
     const listingRefreshAction = useManualRefresh(notify);
@@ -533,39 +562,41 @@ export default function App() {
         };
     }, [authenticated, isPublic, searchLabel, revealSearch]);
 
+    // The server returns the folder's breadcrumbs with its listing, so the
+    // path never needs one request per ancestor, at any depth. Until they
+    // arrive, the names already seen on the way here are shown.
+    const folderReady = !listingPending || keepListing;
+    const loadedCrumbs = useMemo(
+        () =>
+            folderReady && isFolder
+                ? folderCrumbs(directory.breadcrumbs || [], isPublic)
+                : null,
+        [folderReady, isFolder, directory.breadcrumbs, isPublic],
+    );
+    const knownTrail =
+        isFolder && !folderReady
+            ? trails.find(location.auth, currentPath)
+            : undefined;
+    const crumbs = loadedCrumbs ?? knownTrail?.crumbs ?? [];
     useEffect(() => {
-        if (!isFiles || isSearch || view === "trash" || view === "starred")
-            return;
-        // The server returns the folder's breadcrumbs with its listing, so the
-        // path never needs one request per ancestor, at any depth.
-        const trail = directory.breadcrumbs || [];
-        if (isPublic)
-            setCrumbs(
-                trail.map((crumb, index) => ({
-                    path: "/share_" + crumb.id,
-                    name: index ? crumb.name : "Shared Files",
-                })),
+        if (loadedCrumbs && directory.breadcrumbs?.length)
+            trails.loaded(
+                location.auth,
+                loadedCrumbs,
+                directory.name && directory.name !== "/"
+                    ? directory.name
+                    : (loadedCrumbs.at(-1)?.name ?? ""),
             );
-        else
-            setCrumbs([
-                ROOT_CRUMB,
-                ...trail.slice(1).map((crumb) => ({
-                    path: "/" + crumb.id,
-                    name: crumb.name,
-                })),
-            ]);
-    }, [directory.breadcrumbs, isPublic, isFiles, isSearch, view]);
+    }, [
+        trails,
+        loadedCrumbs,
+        directory.breadcrumbs,
+        directory.name,
+        location.auth,
+    ]);
 
     const closeDialog = () => {
         if (dialog?.type !== "preview") {
-            if (
-                dialog &&
-                !isMarked &&
-                !["url", "torrent", "prepare", "archive", "extract"].includes(
-                    dialog.type,
-                )
-            )
-                reloadMetadata();
             setDialog(null);
             return;
         }
@@ -602,10 +633,12 @@ export default function App() {
                                 : isPublic
                                   ? directory.name && directory.name !== "/"
                                       ? directory.name
-                                      : "Shared Files"
+                                      : knownTrail?.name || "Shared Files"
                                   : currentPath === "/"
                                     ? "My Files"
-                                    : directory.name || "Folder";
+                                    : directory.name ||
+                                      knownTrail?.name ||
+                                      "Folder";
     useEffect(() => {
         document.title =
             (config.recovery_only ? "Storage recovery" : title) + " · TGDrive";
@@ -626,7 +659,7 @@ export default function App() {
             destination,
             config.max_file_size || Number.MAX_SAFE_INTEGER,
         );
-        if (rejected.length) notify(rejected.join("; "), true);
+        if (rejected.length) notify(describeRejectedFiles(rejected), true);
         shellRef.current?.dismissMenus();
     };
     const pickFiles = () => {
@@ -669,6 +702,13 @@ export default function App() {
         }
         folderInput.current?.click();
     };
+    const dropLabel = isPublic
+        ? null
+        : !isFolder
+          ? "Open a folder in My Files to upload"
+          : admissionPaused
+            ? "Uploads are paused"
+            : "Drop to upload to " + title;
     const onDropFiles = (event: DragEvent<HTMLElement>) => {
         if (!event.dataTransfer.files.length) return;
         event.preventDefault();
@@ -677,14 +717,29 @@ export default function App() {
             notify("Open a folder in My Files before dropping files.", true);
             return;
         }
-        if (
-            Array.from(event.dataTransfer.items).some(
-                (item) => item.webkitGetAsEntry?.()?.isDirectory,
-            )
-        ) {
-            notify(
-                "Use New → Upload Folder to keep the folder structure.",
-                true,
+        const entries = Array.from(event.dataTransfer.items, (item) =>
+            item.webkitGetAsEntry?.(),
+        );
+        if (entries.some((entry) => entry?.isDirectory)) {
+            if (entries.length > 1) {
+                notify("Drop one folder at a time, without other files.", true);
+                return;
+            }
+            if (admissionPaused) {
+                notify(
+                    "File changes and new uploads are paused. You can still browse, preview and download.",
+                    true,
+                );
+                return;
+            }
+            void readDroppedFolder(entries[0] as FileSystemDirectoryEntry).then(
+                (files) =>
+                    setFolderSelection({ files, destination, name: title }),
+                () =>
+                    notify(
+                        "This folder could not be read. Use New → Upload Folder instead.",
+                        true,
+                    ),
             );
             return;
         }
@@ -728,11 +783,13 @@ export default function App() {
     const open = (item: DriveItem) => {
         rememberListing({ focus: item.id });
         if (item.type === "folder") {
-            navigate(
-                (isPublic ? "/share_" : "/") + item.id,
-                "files",
+            const path = (isPublic ? "/share_" : "/") + item.id;
+            trails.opening(
                 location.auth,
+                { path, name: item.name },
+                loadedCrumbs ?? [],
             );
+            navigate(path, "files", location.auth);
         } else {
             setLocation(
                 pushPreviewLocation(
@@ -812,7 +869,7 @@ export default function App() {
             isFiles={isFiles}
             isSearch={isSearch}
             isRecent={isRecent}
-            showCrumbs={isFiles && (!listingPending || keepListing)}
+            showCrumbs={isFolder}
             crumbs={crumbs}
             crumbsExpanded={crumbsExpanded}
             onExpandCrumbs={() => setCrumbsExpanded(true)}
@@ -905,32 +962,32 @@ export default function App() {
             />
         );
     if (authenticated === null && !isPublic)
-        return (
-            <div className="startup" role="status">
-                <BrandLogo size="large" />
-                <span className="startup-status">
-                    <span className="startup-pulse" />
-                    <span className="sr-only">Opening TGDrive…</span>
-                </span>
-            </div>
-        );
+        return <StartupScreen error={sessionError} onRetry={retrySession} />;
     if (authenticated === false && !isPublic)
         return (
             <>
-                <Login
-                    onSuccess={() => {
-                        onLoginSuccess();
-                        setToast(null);
-                    }}
-                />
+                <Suspense fallback={<StartupScreen />}>
+                    <Login
+                        onSuccess={() => {
+                            onLoginSuccess();
+                            setToast(null);
+                        }}
+                    />
+                </Suspense>
                 {toast && <Toast toast={toast} close={() => setToast(null)} />}
             </>
         );
 
+    const progressMode =
+        isPublic || configLoad !== "ready"
+            ? undefined
+            : demoReadOnly
+              ? "demo"
+              : "server";
     const logsPage = demoReadOnly ? (
         <ErrorNotice message="Logs are available to the owner." />
     ) : (
-        <Suspense fallback={<OwnerPageLoading />}>
+        <Suspense fallback={<PageLoading />}>
             <OwnerLogs onNotice={notify} />
         </Suspense>
     );
@@ -944,7 +1001,7 @@ export default function App() {
                 configGate={configGate}
                 logsPage={logsPage}
                 recoveryContent={
-                    <Suspense fallback={<OwnerPageLoading />}>
+                    <Suspense fallback={<PageLoading />}>
                         <ChannelBackup
                             recoveryOnly
                             demoMode={demoReadOnly}
@@ -978,6 +1035,7 @@ export default function App() {
                     demoData: config.demo_data,
                     admissionPaused,
                     telegramWarning,
+                    connectionLost,
                     onNavigate: navigate,
                     onLoadSettingsPage: loadSettingsPage,
                     onLoggedOut: () => {
@@ -986,11 +1044,7 @@ export default function App() {
                     },
                 }}
                 transfers={{
-                    items,
-                    activeCount,
-                    mobileUploadIssues,
-                    mobileActiveCount,
-                    transferNoticeKey,
+                    ...transferSummary,
                     collapsed: transferPanelCollapsed,
                     onCollapsedChange: setTransferPanelCollapsed,
                     onLocate: (item, folder) =>
@@ -1004,6 +1058,7 @@ export default function App() {
                     onUploadUrl: () => setDialog({ type: "url" }),
                     onImportTorrent: () => setDialog({ type: "torrent" }),
                 }}
+                dropLabel={dropLabel}
                 onDropFiles={onDropFiles}
             >
                 {!isFiles && pageHeading}
@@ -1020,7 +1075,7 @@ export default function App() {
                                     settingsSection: location.settingsSection,
                                     configReady,
                                     demoReadOnly,
-                                    activeCount,
+                                    activeCount: transferSummary.activeCount,
                                     onLoadSettingsPage: loadSettingsPage,
                                     onNavigate: navigate,
                                 },
@@ -1028,167 +1083,178 @@ export default function App() {
                         )}
                     </nav>
                 )}
-                {!isPublic && view === "trash" && (
-                    <DeletionNotice
-                        jobs={deletionProgress.jobs}
-                        completed={deletionProgress.completed}
-                        progressError={deletionProgress.error}
-                    />
-                )}
-                {isFiles ? (
-                    <FileBrowser
-                        listing={listingViewModel}
-                        header={pageHeading}
-                        auth={location.auth}
-                        shareRefreshKey={String(metadataRefresh)}
-                        progressMode={
-                            isPublic
-                                ? "share"
-                                : configLoad !== "ready"
-                                  ? undefined
-                                  : demoReadOnly
-                                    ? "demo"
-                                    : "server"
-                        }
-                        thumbnailsPaused={dialog?.type === "preview"}
-                        refreshing={listingRefreshAction.refreshing}
-                        onReload={
-                            loadFailure?.unavailable
-                                ? undefined
-                                : () =>
-                                      void listingRefreshAction.run(
-                                          async () => {
-                                              invalidateMetadata();
-                                              return listing.reload();
-                                          },
-                                          view === "trash"
-                                              ? "Trash refreshed."
-                                              : view === "starred"
-                                                ? "Starred files refreshed."
-                                                : "Files refreshed.",
-                                      )
-                        }
-                        onClearSearch={clearSearch}
-                        onUpload={pickFiles}
-                        onOpen={open}
-                        onDialog={setDialog}
-                        onAction={(type, targets) =>
-                            void action(type, targets).catch(() => {})
-                        }
-                        onLocate={
-                            isRecent
-                                ? (item) =>
-                                      navigate(item.path, "files", "", false, {
-                                          tgdriveHighlight: item.id,
-                                          tgdriveReveal: true,
-                                      })
-                                : undefined
-                        }
-                        onStar={onStar}
-                    />
-                ) : view === "shares" ? (
-                    <SharesView
-                        onClearSearch={clearSearch}
-                        query={scopedQuery}
-                        refresh={refresh}
-                        onError={(message) => notify(message, true)}
-                        onNotice={notify}
-                        onChange={reloadMetadata}
-                        onBrowseFiles={() => navigate("/", "files")}
-                        onLocate={(share) =>
-                            navigate(
-                                share.folder_path ||
-                                    share.path.slice(
-                                        0,
-                                        share.path.lastIndexOf("/"),
-                                    ) ||
-                                    "/",
-                                "files",
-                                "",
-                                false,
-                                {
-                                    tgdriveHighlight:
-                                        share.node_id ||
-                                        share.path.split("/").pop(),
-                                    tgdriveReveal: true,
-                                },
-                            )
-                        }
-                    />
-                ) : view === "logs" ? (
-                    logsPage
-                ) : view === "preloads" ? (
-                    <Preloads
-                        query={scopedQuery}
-                        onError={(message) => notify(message, true)}
-                        onNotice={notify}
-                    />
-                ) : view === "performance" ? (
-                    <Suspense fallback={<OwnerPageLoading />}>
-                        <PerformancePanel
-                            maxFileSizeBytes={config.max_file_size}
+                <ErrorBoundary resetKey={view + location.auth + currentPath}>
+                    {!isPublic && view === "trash" && (
+                        <DeletionNotice
+                            jobs={deletionProgress.jobs}
+                            completed={deletionProgress.completed}
+                            progressError={deletionProgress.error}
                         />
-                    </Suspense>
-                ) : ["connections", "storage", "settings"].includes(view) ? (
-                    !configReady ? (
-                        configGate
-                    ) : (
-                        <>
-                            {configLoad !== "ready" && configGate}
-                            <fieldset
-                                style={{ display: "contents" }}
-                                disabled={configLoad !== "ready"}
-                                inert={configLoad !== "ready"}
-                            >
-                                {view === "connections" ? (
-                                    <Suspense fallback={<OwnerPageLoading />}>
-                                        <SettingsManagement
-                                            demoMode={demoReadOnly}
-                                            onNotice={notify}
-                                        />
-                                    </Suspense>
-                                ) : view === "storage" ? (
-                                    <Suspense fallback={<OwnerPageLoading />}>
-                                        <StorageView
-                                            demoMode={demoReadOnly}
-                                            onNotice={notify}
-                                        />
-                                    </Suspense>
-                                ) : view === "settings" ? (
-                                    <SettingsPage
-                                        demoMode={demoReadOnly}
-                                        onNotice={notify}
-                                        category={location.settingsSection}
-                                        onSaved={(value) => {
-                                            setTimezone(value.timezone);
-                                            void loadConfig();
-                                            notify(
-                                                "Performance settings saved.",
-                                            );
-                                            reload();
-                                        }}
-                                    />
-                                ) : null}
-                            </fieldset>
-                        </>
-                    )
-                ) : null}
-                {!isPublic && (
-                    <Activity mode={view === "activity" ? "visible" : "hidden"}>
-                        <TransferHistory
-                            onBrowseFiles={() => navigate("/", "files")}
-                            onClearSearch={clearSearch}
-                            active={view === "activity"}
-                            onNotice={notify}
-                            query={view === "activity" ? scopedQuery : ""}
-                            items={items}
-                            onLocate={(item, folder) =>
-                                void locateTransfer(item, folder)
+                    )}
+                    {isFiles ? (
+                        <FileBrowser
+                            listing={listingViewModel}
+                            header={pageHeading}
+                            auth={location.auth}
+                            shareRefreshKey={String(metadataRefresh)}
+                            progressMode={isPublic ? "share" : progressMode}
+                            thumbnailsPaused={dialog?.type === "preview"}
+                            refreshing={listingRefreshAction.refreshing}
+                            onReload={
+                                loadFailure?.unavailable
+                                    ? undefined
+                                    : () =>
+                                          void listingRefreshAction.run(
+                                              async () => {
+                                                  invalidateMetadata();
+                                                  return listing.reload();
+                                              },
+                                              view === "trash"
+                                                  ? "Trash refreshed."
+                                                  : view === "starred"
+                                                    ? "Starred files refreshed."
+                                                    : "Files refreshed.",
+                                          )
                             }
-                            onError={(message) => notify(message, true)}
+                            onClearSearch={clearSearch}
+                            onUpload={pickFiles}
+                            onOpen={open}
+                            onDialog={setDialog}
+                            onAction={(type, targets) =>
+                                void action(type, targets).catch(() => {})
+                            }
+                            onLocate={
+                                isRecent
+                                    ? (item) =>
+                                          navigate(
+                                              item.path,
+                                              "files",
+                                              "",
+                                              false,
+                                              {
+                                                  tgdriveHighlight: item.id,
+                                                  tgdriveReveal: true,
+                                              },
+                                          )
+                                    : undefined
+                            }
+                            onStar={onStar}
                         />
-                    </Activity>
-                )}
+                    ) : view === "shares" ? (
+                        <Suspense fallback={<PageLoading />}>
+                            <SharesView
+                                onClearSearch={clearSearch}
+                                query={scopedQuery}
+                                refresh={refresh}
+                                onError={(message) => notify(message, true)}
+                                onNotice={notify}
+                                onChange={reloadMetadata}
+                                onBrowseFiles={() => navigate("/", "files")}
+                                onLocate={(share) =>
+                                    navigate(
+                                        share.folder_path ||
+                                            share.path.slice(
+                                                0,
+                                                share.path.lastIndexOf("/"),
+                                            ) ||
+                                            "/",
+                                        "files",
+                                        "",
+                                        false,
+                                        {
+                                            tgdriveHighlight:
+                                                share.node_id ||
+                                                share.path.split("/").pop(),
+                                            tgdriveReveal: true,
+                                        },
+                                    )
+                                }
+                            />
+                        </Suspense>
+                    ) : view === "logs" ? (
+                        logsPage
+                    ) : view === "preloads" ? (
+                        <Suspense fallback={<PageLoading />}>
+                            <Preloads
+                                query={scopedQuery}
+                                onError={(message) => notify(message, true)}
+                                onNotice={notify}
+                            />
+                        </Suspense>
+                    ) : view === "performance" ? (
+                        <Suspense fallback={<PageLoading />}>
+                            <PerformancePanel
+                                maxFileSizeBytes={config.max_file_size}
+                            />
+                        </Suspense>
+                    ) : ["connections", "storage", "settings"].includes(
+                          view,
+                      ) ? (
+                        !configReady ? (
+                            configGate
+                        ) : (
+                            <>
+                                {configLoad !== "ready" && configGate}
+                                <fieldset
+                                    style={{ display: "contents" }}
+                                    disabled={configLoad !== "ready"}
+                                    inert={configLoad !== "ready"}
+                                >
+                                    {view === "connections" ? (
+                                        <Suspense fallback={<PageLoading />}>
+                                            <SettingsManagement
+                                                demoMode={demoReadOnly}
+                                                onNotice={notify}
+                                            />
+                                        </Suspense>
+                                    ) : view === "storage" ? (
+                                        <Suspense fallback={<PageLoading />}>
+                                            <StorageView
+                                                demoMode={demoReadOnly}
+                                                onNotice={notify}
+                                            />
+                                        </Suspense>
+                                    ) : view === "settings" ? (
+                                        <SettingsPage
+                                            demoMode={demoReadOnly}
+                                            onNotice={notify}
+                                            category={location.settingsSection}
+                                            onSaved={(value) => {
+                                                setTimezone(value.timezone);
+                                                void loadConfig();
+                                                notify(
+                                                    "Performance settings saved.",
+                                                );
+                                                reload();
+                                            }}
+                                        />
+                                    ) : null}
+                                </fieldset>
+                            </>
+                        )
+                    ) : null}
+                    {!isPublic && (transfersOpened || view === "activity") && (
+                        <Activity
+                            mode={view === "activity" ? "visible" : "hidden"}
+                        >
+                            <Suspense fallback={<PageLoading />}>
+                                <LiveTransferHistory
+                                    onBrowseFiles={() => navigate("/", "files")}
+                                    onClearSearch={clearSearch}
+                                    active={view === "activity"}
+                                    onNotice={notify}
+                                    query={
+                                        view === "activity" ? scopedQuery : ""
+                                    }
+                                    onLocate={(item, folder) =>
+                                        void locateTransfer(item, folder)
+                                    }
+                                    onError={(message) => notify(message, true)}
+                                />
+                            </Suspense>
+                        </Activity>
+                    )}
+                </ErrorBoundary>
             </AppShell>
             <input
                 id="file-input"
@@ -1221,56 +1287,82 @@ export default function App() {
                     });
                 }}
             />
-            {folderSelection && !isPublic && authenticated && (
-                <FolderUpload
-                    files={folderSelection.files}
-                    destination={folderSelection.destination}
-                    destinationName={folderSelection.name}
-                    maxSize={config.max_file_size || Number.MAX_SAFE_INTEGER}
-                    supported={folderSupported}
-                    onClose={() => setFolderSelection(null)}
-                    onChanged={reload}
-                    onFilesFallback={pickFiles}
-                    onQueued={(root, count) => {
-                        setFolderSelection(null);
-                        notify(
-                            count.toLocaleString() +
-                                " files queued in “" +
-                                root.name +
-                                "”. Track each file in Transfers.",
-                        );
-                    }}
-                />
-            )}
-            {dialog && (
-                <ActionDialog
-                    key={dialog.type + ("item" in dialog ? dialog.item.id : "")}
-                    dialog={dialog}
-                    destination={destination}
-                    destinationName={destination === "/" ? "My Files" : title}
-                    auth={location.auth}
-                    progressMode={
-                        isPublic || configLoad !== "ready"
-                            ? undefined
-                            : demoReadOnly
-                              ? "demo"
-                              : "server"
-                    }
-                    onClose={closeDialog}
-                    onChanged={() => onDialogChanged(dialog)}
-                    onMoveComplete={
-                        view === "starred"
-                            ? (skipped) => onMoveComplete(dialog, skipped)
-                            : undefined
-                    }
-                    onNotice={notify}
-                    onDelete={(targets) => {
-                        closeDialog();
-                        void action("delete", targets).catch(() => {});
-                    }}
-                    onRestore={(targets) => action("restore", targets, true)}
-                />
-            )}
+            <ErrorBoundary
+                resetKey={dialog ?? folderSelection}
+                fallback={() => (
+                    <DialogUnavailable
+                        onClose={() => {
+                            setFolderSelection(null);
+                            closeDialog();
+                        }}
+                    />
+                )}
+            >
+                <Suspense fallback={<DialogLoading />}>
+                    {folderSelection && !isPublic && authenticated && (
+                        <FolderUpload
+                            files={folderSelection.files}
+                            destination={folderSelection.destination}
+                            destinationName={folderSelection.name}
+                            maxSize={
+                                config.max_file_size || Number.MAX_SAFE_INTEGER
+                            }
+                            supported={folderSupported}
+                            onClose={() => setFolderSelection(null)}
+                            onChanged={reload}
+                            onFilesFallback={pickFiles}
+                            onQueued={(root, count) => {
+                                setFolderSelection(null);
+                                notify(
+                                    count.toLocaleString() +
+                                        " files queued in “" +
+                                        root.name +
+                                        "”. Track each file in Transfers.",
+                                );
+                            }}
+                        />
+                    )}
+                    {dialog?.type === "preview" ? (
+                        <Preview
+                            key={dialog.item.id}
+                            item={dialog.item}
+                            auth={location.auth}
+                            progressMode={progressMode}
+                            onClose={closeDialog}
+                        />
+                    ) : dialog ? (
+                        <ActionDialog
+                            key={
+                                dialog.type +
+                                ("item" in dialog ? dialog.item.id : "")
+                            }
+                            dialog={dialog}
+                            destination={destination}
+                            destinationName={
+                                destination === "/" ? "My Files" : title
+                            }
+                            onClose={closeDialog}
+                            onChanged={() => onDialogChanged(dialog)}
+                            onShared={invalidateMetadata}
+                            onFolderCreated={reloadAfterChange}
+                            onMoveComplete={
+                                view === "starred"
+                                    ? (skipped) =>
+                                          onMoveComplete(dialog, skipped)
+                                    : undefined
+                            }
+                            onNotice={notify}
+                            onDelete={(targets) => {
+                                closeDialog();
+                                void action("delete", targets).catch(() => {});
+                            }}
+                            onRestore={(targets) =>
+                                action("restore", targets, true)
+                            }
+                        />
+                    ) : null}
+                </Suspense>
+            </ErrorBoundary>
             {demoFilesReadOnly && (
                 <Modal
                     title="Demo Files is read-only"

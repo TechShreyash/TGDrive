@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BROWSER_RECEIVE_INITIAL_CONCURRENCY } from "./transfers";
+import { SMALL_FILE_UPLOAD_CONCURRENCY } from "./deviceUploadConcurrency";
 import {
     createMemoryStorage,
     createTransferTestHarness,
@@ -92,7 +92,7 @@ describe("independent browser receiving and Telegram backlog", () => {
         }
     });
 
-    it("pauses a late-created receipt on logout and safely resumes it after login", async () => {
+    it("pauses a late-created receipt on logout and continues it after login without choosing the file again", async () => {
         let created!: (response: Response) => void;
         let creations = 0;
         let cancellations = 0;
@@ -144,12 +144,15 @@ describe("independent browser receiving and Telegram backlog", () => {
             manager.setEnabled(false);
             created(Response.json(snapshot));
             await vi.waitFor(() =>
-                expect(manager.snapshot()[0]?.state).toBe("awaiting_file"),
+                expect(manager.snapshot()[0]).toMatchObject({
+                    state: "queued",
+                    uploadId: "receipt",
+                    file,
+                }),
             );
             expect(cancellations).toBe(0);
             expect(send).not.toHaveBeenCalled();
             manager.setEnabled(true);
-            await manager.resume(manager.snapshot()[0]?.key ?? "", file);
             await vi.waitFor(() =>
                 expect(manager.snapshot()[0]?.jobId).toBe("receipt"),
             );
@@ -263,10 +266,11 @@ describe("independent browser receiving and Telegram backlog", () => {
             );
             manager.setEnabled(true);
             await vi.advanceTimersByTimeAsync(0);
-            expect(handoffs).toHaveLength(1);
+            // The second handoff was already on its way when the first was refused.
+            expect(handoffs).toHaveLength(2);
             expect(patched.length).toBeGreaterThan(handoffs.length);
             await vi.advanceTimersByTimeAsync(9999);
-            expect(handoffs).toHaveLength(1);
+            expect(handoffs).toHaveLength(2);
             await vi.advanceTimersByTimeAsync(1);
             expect(handoffs).toHaveLength(3);
         } finally {
@@ -421,8 +425,7 @@ describe("independent browser receiving and Telegram backlog", () => {
             manager.setEnabled(true);
             await vi.waitFor(() => expect(patches.has("old0")).toBe(true));
             manager.addEntries(entries("new", 2), 10, true, newBatch);
-            const seen: string[] = [];
-            for (const id of [
+            const order = [
                 "old0",
                 "old1",
                 "old2",
@@ -430,12 +433,16 @@ describe("independent browser receiving and Telegram backlog", () => {
                 "old4",
                 "new0",
                 "new1",
-            ]) {
+            ];
+            for (const id of order) {
                 await vi.waitFor(() => expect(patches.has(id)).toBe(true));
-                seen.push(id);
-                expect(admitted).toEqual(seen);
+                if (id.startsWith("old"))
+                    expect(
+                        admitted.filter((name) => name.startsWith("new")),
+                    ).toEqual([]);
                 if (id !== "new1") acknowledge(id);
             }
+            expect(admitted).toEqual(order);
         } finally {
             manager.setEnabled(false);
         }
@@ -745,7 +752,7 @@ describe("independent browser receiving and Telegram backlog", () => {
             await vi.waitFor(() => expect(complete).toBe(5));
             expect(receipts).toBe(5);
             expect(jobs.every((job) => job.status === "running")).toBe(true);
-            expect(maxPatching).toBe(BROWSER_RECEIVE_INITIAL_CONCURRENCY);
+            expect(maxPatching).toBe(SMALL_FILE_UPLOAD_CONCURRENCY);
         } finally {
             manager.setEnabled(false);
         }

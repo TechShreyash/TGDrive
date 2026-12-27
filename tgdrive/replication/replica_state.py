@@ -9,12 +9,13 @@ import secrets
 import stat
 import threading
 from collections.abc import Iterable
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from functools import partial
 from pathlib import Path
 from typing import Any
 
 from bson import json_util
+from pymongo import ReplaceOne, UpdateOne
 
 from tgdrive.storage.capacity import measure_capacity, require_headroom
 from tgdrive.storage.portable_catalog import PortableCatalog
@@ -206,11 +207,22 @@ def _key_metadata(key: str, value: Any) -> dict[str, Any]:
     return entry
 
 
+_ABSENT = object()  # Read from MongoDB: the key has no saved value.
+_UNKNOWN: Any = object()  # Not in memory: MongoDB must be asked.
+
+
 class ReplicaJournal:
-    """Backup-channel state and send intents, stored in MongoDB with the drive."""
+    """Backup-channel state and send intents, stored in MongoDB with the drive.
+
+    MongoDB is authoritative. Because the drive owner is its only writer, small
+    values are also kept in memory: reads during normal work send no command.
+    The copy is dropped after an uncertain write and when ownership changes.
+    """
 
     # Characters per chunk document; UTF-8 stays well below MongoDB's 16 MiB limit.
     CHUNK = 1_000_000
+    # Larger values are read from MongoDB each time instead of being kept.
+    KEEP_CHARACTERS = 1_000_000
 
     def __init__(self, directory: Path, backend=None):
         from tgdrive.storage.mongo import (
@@ -225,6 +237,46 @@ class ReplicaJournal:
         self.backend: MongoBackend = resolved
         self.lock = threading.RLock()
         self._resource_errors: dict[str, str] = {}
+        # Entries are replaced whole and never changed in place, so a reader
+        # that finds every key needs no lock.
+        self._values: dict[str, Any] = {}
+        self._metadata: dict[str, dict[str, Any] | None] = {}
+        self._owner: object = None
+
+    def forget(self, keys: Iterable[str] | None = None) -> None:
+        """Drop the in-memory copy after another writer changed these rows."""
+        with self.lock:
+            for key in list(self._metadata) if keys is None else keys:
+                self._values.pop(key, None)
+                self._metadata.pop(key, None)
+
+    def _keeps_copy(self) -> bool:
+        """The copy is valid only while this process is the drive's one writer."""
+        owner = getattr(self.backend, "token", "unowned")
+        if getattr(self.backend, "_lost", False):
+            owner = None
+        if owner != self._owner:
+            with self.lock:
+                self._values.clear()
+                self._metadata.clear()
+                self._owner = owner
+        return owner is not None
+
+    def _keep(self, key, value, characters) -> None:
+        if not self._keeps_copy():
+            return
+        self._metadata[key] = None if value is _ABSENT else _key_metadata(key, value)
+        if characters <= self.KEEP_CHARACTERS:
+            self._values[key] = value
+        else:
+            self._values.pop(key, None)
+
+    def _kept(self, key, default):
+        """Return a private copy of a kept value, or ``_UNKNOWN``."""
+        value = self._values.get(key, _UNKNOWN)
+        if value is _UNKNOWN:
+            return _UNKNOWN
+        return copy.deepcopy(default if value is _ABSENT else value)
 
     def resource_error(self):
         """Return a memoized rejection without reading the preserved value again."""
@@ -248,14 +300,18 @@ class ReplicaJournal:
 
             raise _resource_error(self._resource_errors[key]) from None
         if row is None:
+            self._keep(key, _ABSENT, 0)
             return copy.deepcopy(default)
         db = self.backend.db
-        chunks = db.replica_chunks.find({"key": key}).sort("index", 1).batch_size(1)
+        # Two rows let the server close the cursor of a one-chunk value at once.
+        chunks = db.replica_chunks.find({"key": key}).sort("index", 1).batch_size(2)
         try:
             source = _JournalChunks(chunks, row["length"])
-            return read_legacy_value(
+            value = read_legacy_value(
                 BoundedPrivateReader(source, _private_maximum_bytes())
             )
+            self._keep(key, value, row["length"])
+            return copy.deepcopy(value)
         except PrivateRecoveryFileTooLarge, RecoveryResourceLimit, MemoryError:
             reason = "Saved recovery journal exceeds provisional decoding limits"
         finally:
@@ -302,6 +358,15 @@ class ReplicaJournal:
     def metadata(self, keys: Iterable[str]) -> dict[str, dict[str, Any]]:
         """Read compact state presence and status phase without streaming chunks."""
         key_list = list(dict.fromkeys(keys))
+        if self._keeps_copy():
+            kept: dict[str, Any] = {
+                key: self._metadata.get(key, _UNKNOWN) for key in key_list
+            }
+            if _UNKNOWN not in kept.values() and not self._resource_errors:
+                return {
+                    key: _key_metadata(key, None) if entry is None else dict(entry)
+                    for key, entry in kept.items()
+                }
         with self.lock:
             for key in key_list:
                 if key in self._resource_errors:
@@ -314,7 +379,13 @@ class ReplicaJournal:
                     {"_id": {"$in": key_list}}
                 )
             }
-            return {key: self._metadata_for_key(key, rows.get(key)) for key in key_list}
+            result = {
+                key: self._metadata_for_key(key, rows.get(key)) for key in key_list
+            }
+            if self._keeps_copy():
+                for key in key_list:
+                    self._metadata[key] = dict(result[key]) if key in rows else None
+            return result
 
     def presence(self, keys: Iterable[str]) -> dict[str, bool]:
         """Return whether each key holds a truthy journal value via metadata only."""
@@ -326,6 +397,10 @@ class ReplicaJournal:
         return default if phase is None else phase
 
     def get(self, key, default=None) -> Any:
+        if self._keeps_copy():
+            value = self._kept(key, default)
+            if value is not _UNKNOWN:
+                return value
         with self.lock:
             row = (
                 None
@@ -334,7 +409,11 @@ class ReplicaJournal:
             )
             return self._read(key, row, default)
 
-    def get_many(self, defaults, *, retain=None, presence=()):
+    def peek(self, key) -> dict[str, Any] | None:
+        """Return the kept presence and phase, or ``None``; never asks MongoDB."""
+        return self._metadata.get(key)
+
+    def get_many(self, defaults, *, retain=None, presence=()) -> dict[str, Any]:
         """Read a journal version, resolving presence-only keys via metadata."""
         presence_set = set(presence)
         with self.lock:
@@ -343,6 +422,14 @@ class ReplicaJournal:
                     from tgdrive.replication.replica_activation import _resource_error
 
                     raise _resource_error(self._resource_errors[key]) from None
+            if self._keeps_copy() and all(key in self._values for key in defaults):
+                return {
+                    key: bool(self._kept(key, default))
+                    if key in presence_set
+                    else self._kept(key, default)
+                    for key, default in defaults.items()
+                    if key in presence_set or retain is None or key in retain
+                }
             rows = {
                 row["_id"]: row
                 for row in self.backend.db.replica_state.find(
@@ -366,37 +453,32 @@ class ReplicaJournal:
 
     def _write_state(self, values, session, *, metadata=None):
         db = self.backend.db
+        self.forget(values)
+        chunks, states = [], []
         for key, raw in values.items():
             if not isinstance(raw, str):
                 raw = json.dumps(
                     raw, default=json_util.default, allow_nan=False, ensure_ascii=False
                 )
-            db.replica_chunks.delete_many({"key": key}, session=session)
-            pieces = [raw[i : i + self.CHUNK] for i in range(0, len(raw), self.CHUNK)]
-            if pieces:
-                db.replica_chunks.insert_many(
-                    [
-                        {
-                            "_id": f"{key}\x00{index}",
-                            "key": key,
-                            "index": index,
-                            "data": data,
-                        }
-                        for index, data in enumerate(pieces)
-                    ],
-                    session=session,
-                )
+            chunks.extend(
+                {
+                    "_id": f"{key}\x00{index}",
+                    "key": key,
+                    "index": index,
+                    "data": raw[start : start + self.CHUNK],
+                }
+                for index, start in enumerate(range(0, len(raw), self.CHUNK))
+            )
             document: dict[str, Any] = {"_id": key, "length": len(raw)}
             if metadata is not None and key in metadata:
                 document["present"] = metadata[key]["present"]
                 if "phase" in metadata[key]:
                     document["phase"] = metadata[key]["phase"]
-            db.replica_state.replace_one(
-                {"_id": key},
-                document,
-                upsert=True,
-                session=session,
-            )
+            states.append(ReplaceOne({"_id": key}, document, upsert=True))
+        db.replica_chunks.delete_many({"key": {"$in": list(values)}}, session=session)
+        if chunks:
+            db.replica_chunks.insert_many(chunks, session=session)
+        db.replica_state.bulk_write(states, session=session)
 
     def set_many(self, values):
         """Commit related state together, including explicit null values."""
@@ -409,13 +491,14 @@ class ReplicaJournal:
         metadata = {key: _key_metadata(key, value) for key, value in values.items()}
         from tgdrive.recovery.staged_snapshot import RecoveryResourceLimit
 
-        for raw in encoded.values():
+        decoded = {}
+        for key, raw in encoded.items():
             chunks = (
                 {"index": index, "data": raw[start : start + self.CHUNK]}
                 for index, start in enumerate(range(0, len(raw), self.CHUNK))
             )
             try:
-                read_legacy_value(_JournalChunks(chunks, len(raw)))
+                decoded[key] = read_legacy_value(_JournalChunks(chunks, len(raw)))
             except PrivateRecoveryFileTooLarge, RecoveryResourceLimit, MemoryError:
                 from tgdrive.replication.replica_activation import _resource_error
 
@@ -435,6 +518,9 @@ class ReplicaJournal:
                 # Re-evaluate affected keys once after an actual write attempt.
                 for key in values:
                     self._resource_errors.pop(key, None)
+                self.forget(values)
+            for key, raw in encoded.items():
+                self._keep(key, decoded[key], len(raw))
 
     def intent(self, key, size):
         db = self.backend.db
@@ -443,7 +529,7 @@ class ReplicaJournal:
             if row is None:
                 row = {
                     "_id": key,
-                    "random_id": secrets.randbelow(2**63 - 1) + 1,
+                    "random_id": new_send_id(),
                     "message_id": None,
                     "size": size,
                 }
@@ -464,14 +550,101 @@ class ReplicaJournal:
                 {"$set": {"message_id": message_id}},
             )
 
+    def copies(self, prefix):
+        """Stream every saved copy of one channel pair with a single query."""
+        with closing(
+            self.backend.db.replica_copies.find(
+                # ";" is the character after ":", which ends every prefix.
+                {"_id": {"$gte": prefix, "$lt": prefix[:-1] + ";"}}
+            ).batch_size(5000)
+        ) as rows:
+            yield from rows
+
+    def import_copies(self, prefix, copies):
+        """Take over confirmed (source, destination, size) copies from a backup."""
+        self._write_copies(
+            "bulk_write",
+            [
+                ReplaceOne(
+                    {"_id": f"{prefix}{source}:{size}"},
+                    {
+                        "random_id": new_send_id(),
+                        "message_id": destination,
+                        "size": size,
+                    },
+                    upsert=True,
+                )
+                for source, destination, size in copies
+            ],
+        )
+
+    def save_intents(self, intents):
+        """Save (identity, size, send ID) rows before any of them is sent."""
+        self._write_copies(
+            "insert_many",
+            [
+                {"_id": key, "random_id": random_id, "message_id": None, "size": size}
+                for key, size, random_id in intents
+            ],
+        )
+
+    def save_sent(self, sent, *, verified):
+        """Save accepted sends; an unverified one is read back before it is used."""
+        self._write_copies(
+            "bulk_write",
+            [
+                UpdateOne(
+                    {"_id": key},
+                    {"$set": {"message_id": message}, "$unset": {"unverified": ""}}
+                    if key in verified
+                    else {"$set": {"message_id": message, "unverified": True}},
+                )
+                for key, message in sent.items()
+            ],
+        )
+
+    def renew_intents(self, renewed):
+        """Replace the send IDs of copies that are gone or can never be confirmed."""
+        self._write_copies(
+            "bulk_write",
+            [
+                UpdateOne(
+                    {"_id": key},
+                    {
+                        "$set": {"random_id": random_id, "message_id": None},
+                        "$unset": {"unverified": "", "duplicates": ""},
+                    },
+                )
+                for key, random_id in renewed.items()
+            ],
+        )
+
+    def count_duplicates(self, keys):
+        self._write_copies(
+            "bulk_write",
+            [UpdateOne({"_id": key}, {"$inc": {"duplicates": 1}}) for key in keys],
+        )
+
+    def _write_copies(self, method, rows):
+        with self.lock:
+            for start in range(0, len(rows), 1000):
+                self.backend.write(
+                    self.backend.db.replica_copies, method, rows[start : start + 1000]
+                )
+
     def owns_publication(self, channel, message_id):
         return any(
-            row["_id"].startswith((f"bundle:{channel}:", f"primary-catalog:{channel}:"))
-            for row in self.backend.db.replica_copies.find({"message_id": message_id})
+            row["message_id"] == message_id
+            for kind in ("bundle", "primary-catalog")
+            for row in self.copies(f"{kind}:{channel}:")
         )
 
     def close(self):
-        pass
+        self.forget()
+
+
+def new_send_id() -> int:
+    return secrets.randbelow(2**63 - 1) + 1
 
 
 def files_in(catalog):

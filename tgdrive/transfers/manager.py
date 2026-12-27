@@ -59,6 +59,8 @@ _CHUNK_SIZE = 1024 * 1024
 # The whole file is reserved before it arrives, so free space is sampled.
 _STAGING_CHECK_BYTES = 8 * _CHUNK_SIZE
 _UPLOAD_CLEANUP_TIMEOUT = 1.0
+# Each archive job may use a full core and 512 MiB, so more settings never help.
+ARCHIVE_JOB_LIMIT = 2
 # Checksums keep a CPU and the disk busy; two at a time leave room for playback.
 _HASHING_LIMIT = 2
 _MEDIA_ATTRIBUTES = (
@@ -181,12 +183,14 @@ class TransferManager:
         self._ensure_backup = ensure_backup
         self._ensure_lineage = ensure_lineage
         self._ensure_channel = ensure_channel
-        self._ensure_replica: Callable[[], Awaitable[None]] | None = None
         self._check_upload_allowed = check_upload_allowed
         self.cache_dir = settings.resolved_cache_dir
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self._semaphore = ResizableSemaphore(settings.max_concurrent_transfers)
         self._torrent_slots = ResizableSemaphore(settings.max_concurrent_transfers)
+        self._archive_slots = ResizableSemaphore(
+            min(ARCHIVE_JOB_LIMIT, settings.max_concurrent_transfers)
+        )
         self._hash_slots = ResizableSemaphore(_HASHING_LIMIT)
         self._pending_staging: dict[str, int] = {}
         self._bot_receipt_locks: WeakValueDictionary[str, asyncio.Lock] = (
@@ -1166,12 +1170,20 @@ class TransferManager:
         # Without a plan, the upload compares the checksum while it makes one.
 
     async def _register_deletion(
-        self, intent: dict[str, Any], *, recovering: bool = False
+        self,
+        intent: dict[str, Any],
+        *,
+        name: str | None = None,
+        recovering: bool = False,
     ) -> TransferRecord:
         try:
             return self.registry.get(intent["id"])
         except KeyError:
-            item = await asyncio.to_thread(self.store.validate_deletion, intent["path"])
+            if name is None:
+                item = await asyncio.to_thread(
+                    self.store.validate_deletion, intent["path"]
+                )
+                name = str(item["name"])
         return await self.registry.create(
             "deleting",
             total=intent.get("message_count", len(intent["message_ids"])),
@@ -1180,9 +1192,16 @@ class TransferManager:
             context={
                 "kind": "delete",
                 "deletion_id": intent["id"],
-                "name": item["name"],
+                "name": name,
             },
         )
+
+    def _has_transfer(self, intent: dict[str, Any]) -> bool:
+        try:
+            self.registry.get(intent["id"])
+        except KeyError:
+            return False
+        return True
 
     async def start_deletion(self, path: str) -> TransferRecord:
         return (await self.start_deletions([path], report_partial=False))[0]
@@ -1193,21 +1212,32 @@ class TransferManager:
     ) -> list[TransferRecord]:
         records = []
         try:
-            for path in paths:
-                intent = await asyncio.to_thread(
-                    self.store.begin_deletion,
-                    path,
-                    channel_id=self.settings.storage_channel,
-                )
+            items = await asyncio.to_thread(self.store.validate_deletions, paths)
+            # One transaction records the whole selection, or none of it.
+            intents = await asyncio.to_thread(
+                self.store.begin_deletions,
+                paths,
+                channel_id=self.settings.storage_channel,
+            )
+            for index, intent in enumerate(intents):
                 try:
-                    record = await self._register_deletion(intent)
+                    record = await self._register_deletion(
+                        intent, name=items[index]["name"]
+                    )
                 except Exception as exc:
-                    try:
-                        self.registry.get(intent["id"])
-                    except KeyError:
+                    # This one can be retried. The others were not started, so they
+                    # go back to being ordinary items in Trash.
+                    if not self._has_transfer(intent):
                         await asyncio.to_thread(
                             self.store.fail_deletion, intent["id"], type(exc).__name__
                         )
+                    unused = [
+                        row["id"]
+                        for row in intents[index + 1 :]
+                        if row.get("new") and not self._has_transfer(row)
+                    ]
+                    if unused:
+                        await asyncio.to_thread(self.store.withdraw_deletions, unused)
                     raise
                 if intent["state"] == "failed":
                     if record.task is not None and not record.task.done():
@@ -1282,27 +1312,6 @@ class TransferManager:
                 await self.registry.update(record.id, phase="deletion_retry_pending")
             raise
         await self.registry.acknowledge_deletion(record.id)
-
-    async def delete_telegram_messages(self, message_ids: list[int]) -> None:
-        if not message_ids:
-            return
-        if self._ensure_replica is not None:
-            # A restore point cannot bring deleted messages back, so the newest one
-            # must already stop listing them.
-            await self._ensure_replica()
-        async with self.pool.lease() as client:
-            for start in range(0, len(message_ids), 100):
-                await self._verify_lineage()
-                delete = getattr(client, "delete_messages", None)
-                if not callable(delete):
-                    raise RuntimeError("Telegram client cannot delete messages")
-                pending = delete(
-                    self.settings.storage_channel,
-                    message_ids[start : start + 100],
-                )
-                if not inspect.isawaitable(pending):
-                    raise TypeError("Message deletion must be asynchronous")
-                await pending
 
     async def close(self) -> None:
         await self.registry.shutdown()

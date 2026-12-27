@@ -97,12 +97,15 @@ refuses new writes rather than falling back to the larger guest value. These
 are observed headroom checks, not an atomic quota against other applications.
 [Backing-probe setup and scope](reference.md#deployment-variables-outside-application-settings).
 
-Use Docker memory and CPU limits as well when sharing a server:
+The Compose files stop TGDrive at 2 GB of memory. Set `TGDRIVE_MEMORY_LIMIT` in `.env`
+to change it, for example `4g`, and repeat your `up -d` command. Below `1g`, large
+archives and PDF previews can fail. [Choose a server size](hosting.md#choose-a-server-size).
+
+To limit the processor too, add this to your own Compose file:
 
 ~~~yaml
 services:
     app:
-        mem_limit: 2g
         cpus: 2
 ~~~
 
@@ -128,6 +131,8 @@ The default is **Asia/Kolkata (UTC+05:30)**. Use a valid timezone name such as
 `Europe/London` or `UTC`, then choose **Save changes**. A live **Current time** preview shows the entered
 timezone before you save. This controls displayed
 dates and share expiry across the installation; stored timestamps remain UTC.
+Until the browser has loaded this setting, dates use the browser's own timezone
+and a custom share expiry cannot be entered.
 
 ## Deployment-only settings
 
@@ -139,6 +144,11 @@ policy, proxy trust and demo mode. See [Setup](setup.md) and the
 After editing Docker environment values, recreate the container or redeploy.
 Restarting the existing container alone does not load the edited values.
 Saved dashboard preferences still take precedence over startup defaults.
+
+| Variable | Use |
+| --- | --- |
+| `MONGODB_URI` | The private MongoDB address. |
+| `MONGODB_URI_FILE` | Path to a file that holds the address, such as a Docker secret. Used only when `MONGODB_URI` is empty. Startup waits up to 30 seconds for the file. |
 
 MongoDB is required for every deployment. Invalid configuration or failed
 database access stops startup; no local database is substituted. A pristine

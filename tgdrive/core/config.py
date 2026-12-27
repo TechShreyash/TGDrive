@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import re
+import time
 from collections.abc import Mapping
 from functools import lru_cache
 from pathlib import Path
@@ -15,6 +17,7 @@ from argon2.exceptions import InvalidHashError
 from pydantic import Field, SecretStr, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, InitSettingsSource, SettingsConfigDict
 
+logger = logging.getLogger(__name__)
 _BOT_TOKEN_RE = re.compile(r"^[1-9][0-9]{4,14}:[A-Za-z0-9_-]{20,}$")
 # Conservative document cap in binary MiB; new uploads use it for every account.
 _DEFAULT_BOT_LIMIT = 2000 * 1024**2
@@ -25,12 +28,59 @@ _DEPLOYMENT_ONLY_SETTINGS = frozenset(
         "DEMO_ADMIN_PASSWORD_HASH",
         "DATA_BACKING_CAPACITY_DIR",
         "CACHE_BACKING_CAPACITY_DIR",
+        "MONGODB_URI_FILE",
     }
 )
+# A MongoDB container on the same server can write the file a moment later.
+MONGODB_URI_FILE_WAIT_SECONDS = 30.0
+_MAX_URI_FILE_BYTES = 16 * 1024
 
 
 def _csv(value: str) -> tuple[str, ...]:
     return tuple(part.strip() for part in value.split(",") if part.strip())
+
+
+def _plain(value: object) -> str:
+    return str(
+        value.get_secret_value() if isinstance(value, SecretStr) else value or ""
+    ).strip()
+
+
+def _mongodb_uri_from_file(configured: Mapping[str, object]) -> str | None:
+    """Read the address MONGODB_URI_FILE points to, unless MONGODB_URI is set.
+
+    Errors name the variable only: its value could be a pasted address.
+    """
+    path = _plain(configured.get("MONGODB_URI_FILE"))
+    if _plain(configured.get("MONGODB_URI")) or not path:
+        return None
+    deadline = time.monotonic() + MONGODB_URI_FILE_WAIT_SECONDS
+    waiting = False
+    while True:
+        try:
+            with Path(path).open("rb") as source:
+                content = source.read(_MAX_URI_FILE_BYTES + 1)
+            if len(content) <= _MAX_URI_FILE_BYTES and (
+                uri := content.decode().strip()
+            ):
+                return uri
+        except OSError, ValueError:  # Missing, unreadable, or not text.
+            pass
+        if time.monotonic() >= deadline:
+            from tgdrive.storage.mongo import DatabaseUnavailable
+
+            raise DatabaseUnavailable(
+                "The file named by MONGODB_URI_FILE is missing, empty or not "
+                "readable. Check the path, its contents and its permissions, or "
+                "set MONGODB_URI instead."
+            )
+        if not waiting:
+            logger.info(
+                "Waiting up to %.0fs for the file named by MONGODB_URI_FILE",
+                MONGODB_URI_FILE_WAIT_SECONDS,
+            )
+            waiting = True
+        time.sleep(0.5)
 
 
 def _should_restore_setting(name: str, configured: Mapping[str, object]) -> bool:
@@ -69,6 +119,10 @@ class Settings(BaseSettings):
     )
 
     mongodb_uri: SecretStr = Field(alias="MONGODB_URI")
+    # Only the path to the address; excluded from backups and saved settings.
+    mongodb_uri_file: SecretStr | None = Field(
+        default=None, alias="MONGODB_URI_FILE", exclude=True
+    )
     mongodb_database: str = Field(
         default="tgdrive", alias="MONGODB_DATABASE", pattern=r"^[A-Za-z0-9_-]{1,63}$"
     )
@@ -88,9 +142,6 @@ class Settings(BaseSettings):
                 "ENCRYPTION_KEY must contain 64 hexadecimal characters. "
                 "Generate one with: openssl rand -hex 32"
             )
-        from tgdrive.core import encryption
-
-        encryption.configure(raw)
         return SecretStr(raw)
 
     @field_validator("mongodb_uri")
@@ -167,6 +218,9 @@ class Settings(BaseSettings):
     )
     remote_read_timeout: float = Field(default=120.0, alias="REMOTE_READ_TIMEOUT", gt=0)
     remote_max_redirects: int = Field(default=5, alias="REMOTE_MAX_REDIRECTS", ge=0)
+    torrent_port: int | None = Field(
+        default=None, alias="TORRENT_PORT", ge=1024, le=65535
+    )
     transfer_ttl_seconds: int = Field(default=3600, alias="TRANSFER_TTL_SECONDS", ge=60)
     max_concurrent_transfers: int = Field(
         default=2, alias="MAX_CONCURRENT_TRANSFERS", ge=1
@@ -250,10 +304,15 @@ class Settings(BaseSettings):
         dotenv_settings,
         file_secret_settings,
     ):
+        explicit = init_settings()
+        base = {**dotenv_settings(), **env_settings(), **explicit}
+        uri_from_file = _mongodb_uri_from_file(base)
+        if uri_from_file is not None:
+            base["MONGODB_URI"] = uri_from_file
+
         def managed_source():
             from tgdrive.settings.managed_settings import read_document
 
-            explicit = init_settings()
             credential_fields = {
                 "API_ID",
                 "API_HASH",
@@ -264,7 +323,6 @@ class Settings(BaseSettings):
             # Explicit injected configurations remain isolated (tests/embedding).
             if credential_fields.intersection(explicit):
                 return {}
-            base = {**dotenv_settings(), **env_settings(), **explicit}
             directory = Path(base.get("DATA_DIR", "data")).expanduser().resolve()
             bootstrap = {}
             uri = base.get("MONGODB_URI")
@@ -346,6 +404,10 @@ class Settings(BaseSettings):
 
         return (
             init_settings,
+            InitSettingsSource(
+                settings_cls,
+                {} if uri_from_file is None else {"MONGODB_URI": uri_from_file},
+            ),
             InitSettingsSource(settings_cls, managed_source()),
             env_settings,
             dotenv_settings,

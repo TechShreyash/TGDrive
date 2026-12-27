@@ -167,8 +167,8 @@ The managed variable names are `CACHE_MEMORY_BYTES`,
 `TELEGRAM_UPLOAD_PIPELINE`, `TELEGRAM_REQUEST_LIMIT`, `TELEGRAM_PARTS_PER_SECOND`,
 `TELEGRAM_MEDIA_PER_BOT`, `TELEGRAM_MAX_QUEUE`, `TELEGRAM_UPLOADS_PER_BOT`,
 `MAX_FILE_SIZE`, `STAGING_BUDGET_BYTES`, `MIN_FREE_BYTES`.
-`REMOTE_DOWNLOAD_CONCURRENCY` is still accepted but has no effect; use
-`MAX_CONCURRENT_TRANSFERS`.
+`REMOTE_DOWNLOAD_CONCURRENCY` and `SLEEP_THRESHOLD` are still accepted but have no
+effect. Use `MAX_CONCURRENT_TRANSFERS` instead of the first one.
 `PATCH /api/v1/settings/performance` rejects those managed names with `422`.
 It also accepts the five nullable owner byte ceilings below, saved in MongoDB.
 `null` selects Auto. Values must be strict integers up to `2^53 - 1`; cache
@@ -247,7 +247,7 @@ warming thresholds. Settings do not guarantee bandwidth or free disk.
 | `DEMO_ADMIN_PASSWORD` | Empty by default, secret | Optional different password granting full access only while `DEMO_MODE=true`. At least 12 characters after trimming. Not stored/restored in bootstrap preferences. |
 | `DEMO_ADMIN_PASSWORD_HASH` | None by default, secret | Optional Argon2id alternative to `DEMO_ADMIN_PASSWORD`, with the same validation bounds as `ADMIN_PASSWORD_HASH`. Takes precedence over demo administrator plaintext. Not stored/restored in bootstrap preferences. |
 | `SESSION_SECRET` | Auto-generated in standard Compose; otherwise required, secret | Independent random signing secret of at least 32 characters after trimming. Do not reuse an account or password credential. |
-| `SESSION_TTL_SECONDS` | 24 hours (`86400`) | Integer 300-2592000 inclusive: absolute browser session lifetime in seconds (24 hours by default). No separate idle timeout. |
+| `SESSION_TTL_SECONDS` | 24 hours (`86400`) | Integer, at least 300: how long a browser stays signed in, in seconds. A longer time also gives a stolen browser session longer access. No separate idle timeout. |
 | `COOKIE_SECURE` | true | Secure cookies require HTTPS. Local Compose sets false for loopback HTTP. Disabling it does not enable full remote HTTP support; see [HTTP requirements](operations.md#can-tgdrive-run-over-http). |
 
 At least one password representation is required. The hash takes precedence
@@ -292,7 +292,8 @@ removing the demo administrator password invalidates elevated sessions without
 invalidating ordinary sessions. Outside demo mode the extra password is ignored.
 
 Password verification stays limited to one concurrent check. A simultaneous
-login can receive `429` with code `LOGIN_BUSY`; the website retries that response
+login waits up to two seconds for its turn, then receives `429` with code
+`LOGIN_BUSY`; the website retries that response
 up to three total attempts, waiting 1–2 seconds between tries. Incorrect passwords,
 the five-failure throttle and network errors are not automatically retried.
 
@@ -309,9 +310,10 @@ For lost drive data, follow [backup recovery](backup-recovery.md).
 | Variable | Default | Validation and behavior |
 | --- | --- | --- |
 | `MONGODB_URI` | Required | Secret URI beginning mongodb:// or mongodb+srv://. Missing/invalid configuration or failed database access rejects startup; no local database fallback. |
+| `MONGODB_URI_FILE` | Unset | Path to a text file with the MongoDB address, for Docker secrets. Read only when `MONGODB_URI` is empty. Startup waits up to 30 seconds for a missing, empty or unreadable file, then stops. The address is never logged or saved in backups. |
 | `ENCRYPTION_KEY` | Required, secret | 64 hex characters. Protects new encrypted Telegram documents (AES-256-CTR); current backup-file keys derive from it. Never stored in MongoDB, backups or logs. The drive remembers a fingerprint; startup stops if the key differs. [Coverage and exceptions](#stored-file-encryption). |
 | `MONGODB_DATABASE` | tgdrive | 1–63 ASCII letters/digits, underscores or hyphens; dedicated to one drive. |
-| `MONGODB_BACKUP_SECONDS` | 1 day (`86400`) | Integer 60–604800 seconds between successful automatic standalone safety copies, including unchanged catalogs. Manual backup requests an immediate point or retries pending publication; recovery or paused independent protection can block it. Check the confirmed-backup date and errors. Separate standalone publication pauses while independent channel protection is enabled. |
+| `MONGODB_BACKUP_SECONDS` | 1 day (`86400`) | Integer, at least 60: seconds between successful automatic standalone safety copies, including unchanged catalogs. Manual backup requests an immediate point or retries pending publication; recovery or paused independent protection can block it. Check the confirmed-backup date and errors. Separate standalone publication pauses while independent channel protection is enabled. |
 | `DATA_DIR` | data | Persistent generated keys, Telegram sessions, helper locks, recovery/activation state and media cache. MongoDB holds the live catalog and durable job/receipt records. |
 | `CACHE_DIR` | cache | Persistent unfinished upload payloads and encrypted temporary database backup files. Keep unfinished bytes. |
 | `LOG_LEVEL` | INFO | DEBUG, INFO, WARNING, ERROR or CRITICAL. |
@@ -378,12 +380,12 @@ are per controller; staging and Telegram account limits apply across callers.
 Allow disk headroom for URL work, logs, metadata and backups beyond receipt
 reservations.
 
-Device receives start at one concurrent file and adapt between one and four
-per active upload selection or folder batch, finishing that group's device
-payloads before starting the next group; loose files keep individual UI rows.
-Each accepted file queues immediately. Staging/account waits still apply. See the canonical
-[transfer pipeline](architecture.md#transfer-pipeline) for adaptation, admission,
-retry and cancellation rules.
+Device receives start at one concurrent file, or three for files below 8 MiB,
+and adapt between one and four per active upload selection or folder batch. One
+group's device payloads finish before the next group starts; loose files keep
+individual UI rows. Each accepted file queues immediately. Staging/account waits
+still apply. See the canonical [transfer pipeline](architecture.md#transfer-pipeline)
+for adaptation, admission, retry and cancellation rules.
 
 </details>
 
@@ -397,7 +399,8 @@ retry and cancellation rules.
 | `ALLOW_PRIVATE_REMOTE_URLS` | false | Enables private/internal destinations only when explicitly true. It broadens what the authenticated owner can reach. |
 | `REMOTE_CONNECT_TIMEOUT` | 20 | Seconds, greater than 0. |
 | `REMOTE_READ_TIMEOUT` | 120 | Seconds, greater than 0. A source that sends no new bytes for this long counts as stalled and is retried; imports have no overall time limit. |
-| `REMOTE_MAX_REDIRECTS` | 5 | Integer 0-20 inclusive; manually validated redirect count. |
+| `REMOTE_MAX_REDIRECTS` | 5 | Integer, 0 or more. Every redirect target is checked like the first address. |
+| `TORRENT_PORT` | Unset | Integer 1024–65535. Optional fixed port for incoming torrent peers and DHT. Publish the same port for TCP and UDP on the container and in the firewall. One torrent uses it at a time; others, and all torrents without this setting, use a random port and connect outward only. |
 
 URL requests validate destinations and redirects, request identity encoding,
 and enforce declared and observed sizes. The configured global ceiling still
@@ -410,6 +413,7 @@ With the default private-network policy, IP literals and every DNS/redirect
 destination must be globally routable. Shared/CGNAT addresses (`100.64.0.0/10`),
 IPv6 site-local addresses and IPv4-mapped versions of blocked addresses are
 rejected alongside private, loopback, link-local, multicast and reserved ranges.
+Public-looking addresses that only a cloud platform answers are rejected too.
 
 </details>
 
@@ -423,10 +427,13 @@ rejected alongside private, loopback, link-local, multicast and reserved ranges.
 | `BIND_ADDRESS` | Compose interpolation only; defaults to 127.0.0.1 for the host binding. It is not a Settings field. |
 | `PORT` | Local Compose's host port defaults to 8000; the supplied container command always listens on internal port 8000. |
 | `FORWARDED_ALLOW_IPS` | Optional explicit Uvicorn proxy trust override. The container launcher defaults to loopback plus the private IPs resolved from `TGDRIVE_PROXY_HOSTS`; the hosted Compose file sets that hostname to `coolify-proxy`. Unset or `auto` enables discovery. |
-| `TGDRIVE_PROXY_HOSTS` | Deployment-owned, comma-separated internal proxy hostnames. Only their resolved private IPs are trusted. A DNS failure retains loopback trust and logs an actionable warning; it never enables wildcard trust. |
+| `TGDRIVE_PROXY_HOSTS` | Deployment-owned, comma-separated internal proxy hostnames. Only their resolved private IPs are trusted. TGDrive looks them up again every minute, and at once when the proxy appears under a new address. A DNS failure keeps the last known address and logs a warning; it never enables wildcard trust. |
+| `TGDRIVE_TRUST_CLOUDFLARE` | On by default. When the connection comes from one of Cloudflare's published addresses, `CF-Connecting-IP` names the visitor, so visitors do not share one login limit. The header is ignored from anyone else. Set `false` to turn this off. |
 | `TGDRIVE_AUTO_SECRETS` | Standard Compose sets true in the container environment. Generates a missing `SESSION_SECRET` once for a new drive in persistent DATA_DIR. It never generates `ENCRYPTION_KEY`; existing drives must reuse their original secrets. |
 | `DATA_BACKING_CAPACITY_DIR` | Optional absolute path to an existing empty directory on the verified backing filesystem for `DATA_DIR`; deployment-only, not restored from backups. |
 | `CACHE_BACKING_CAPACITY_DIR` | Equivalent backing probe for `CACHE_DIR`; configure separately for distinct backing filesystems. |
+| `TGDRIVE_MEMORY_LIMIT` | Compose interpolation only; defaults to `2g`. Docker stops the app if it needs more memory. [Choose a size](hosting.md#choose-a-server-size). |
+| `MONGODB_PASSWORD`, `MONGODB_ROOT_PASSWORD` | Used only with `compose.mongodb.yaml`: the passwords of TGDrive's account and of the MongoDB administrator. Set both before the first start and keep them. MongoDB keeps the first values, so TGDrive cannot connect after a change. [MongoDB on the same server](setup.md#mongodb-on-the-same-server). |
 | `TGDRIVE_RESTART_POLICY` | Compose interpolation only. Laptop override defaults to no, hosted/server mode to unless-stopped. Choose deliberately; restart policies do not restart a running container merely because it is unhealthy. |
 | --workers | Must remain 1. This is a launch argument, not an environment feature for scaling the drive. |
 
@@ -501,7 +508,7 @@ that prevent startup are explained in container logs. See
 - **Requests:** mutations check Origin/Fetch Metadata; private routes authenticate
   before body processing. JSON controls have [finite body limits](api.md#conventions-and-authentication)
   even for signed-in/demo visitors; receipt PATCH chunks are 8 MiB. Login allows
-  five failures per client IP in five minutes and bounds
+  five failures per client IP (per /64 network for IPv6) in five minutes and bounds
   expensive password verification to one concurrent check. The throttle resets
   after restart and does not stop distributed attempts. Add login rate limiting
   at a public deployment's trusted proxy; there are no per-share traffic quotas.
@@ -561,8 +568,9 @@ not scan for malware. See
 
 The media cache keeps fetched Telegram bytes: ciphertext for encrypted documents,
 plaintext for legacy/plain documents. Decryption happens per read. Local upload
-staging, cached preview images and parser/preview output can contain plaintext; these
-are not encrypted by `ENCRYPTION_KEY`. The host process holds the key and is a
+staging and parser/preview output can contain plaintext; these
+are not encrypted by `ENCRYPTION_KEY`. Cached preview images are encrypted with it,
+because they can stay on disk after their file is deleted. The host process holds the key and is a
 trusted party. HTTPS protects browser delivery; it does not remove that trust.
 `ENCRYPTION_KEY` does not encrypt the live MongoDB catalog; protect database
 access and private configuration separately.

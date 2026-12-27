@@ -27,7 +27,7 @@ def test_media_block_index_registers_prunes_and_clears(tmp_path):
     index.register_block(key0, BLOCK)
     index.register_block(key1, BLOCK)
     index.record_download(key0)
-    assert index.data_revision == 1
+    assert index.files[file_id]["last_download"] > 0
     assert set(index.keys_for_file(file_id)) == {key0, key1}
 
     index.prune({key0})

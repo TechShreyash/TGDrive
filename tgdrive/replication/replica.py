@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import hashlib
 import json
 import logging
 import math
 import time
-from contextlib import suppress
+from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
 
 from tgdrive.core.concurrency import journalled, owned_worker
+from tgdrive.recovery.backup import BackupError
+from tgdrive.recovery.data_volume import data_directory_warning
+from tgdrive.recovery.missing_files import FILES_KEPT
+from tgdrive.recovery.schedule import ChangeSchedule, timestamp
 from tgdrive.replication.replica_activation import (
     LEGACY_RECOVERY_RECORD_ACTION,
     LEGACY_RECOVERY_RECORD_CODE,
@@ -31,12 +36,120 @@ _worker = owned_worker
 _CopyMapping = CopyMapping
 
 HEALTH_CHECK_INTERVAL_SECONDS = 60 * 60
-BACKUP_BATCH_SECONDS = 60
+# How often the loop looks for changes in memory. It sends no database command.
+LOOK_INTERVAL_SECONDS = 15
+FIRST_RETRY_SECONDS = 30
+MAXIMUM_RETRY_SECONDS = 60 * 60
+MISSING_FILES_SHOWN = 20
+_WAITING_PHASES = frozenset(
+    {"paused", "disabled", "error", "ready_to_activate", "restart_required"}
+)
 logger = logging.getLogger(__name__)
+
+
+def retry_seconds(attempts: int) -> int:
+    """Wait longer after each failure in a row, up to an hour."""
+    return min(MAXIMUM_RETRY_SECONDS, FIRST_RETRY_SECONDS * 2 ** min(attempts - 1, 10))
 
 
 def now():
     return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+# Telegram or TGDrive cannot repair these. Everything else is tried again.
+_OWNER_CODES = frozenset(
+    {
+        "ACTIVATION_RESOURCE_LIMIT",
+        "BACKUP_KEY_MISMATCH",
+        "LEGACY_BACKUP_REQUIRES_UPGRADE",
+        "RECOVERY_FILE_INVALID",
+        "RECOVERY_FILE_NEWER",
+        "REPLICA_ACCESS",
+        "REPLICA_ARCHIVE_INVALID",
+        "REPLICA_ARCHIVE_TOO_LARGE",
+        "REPLICA_AUTO_DELETE",
+        "REPLICA_CHANNEL_TYPE",
+        "REPLICA_CHECKPOINT_MISSING",
+        "REPLICA_CREDENTIALS",
+        "REPLICA_DOCUMENT_TYPE",
+        "REPLICA_INPUT",
+        "REPLICA_PERMISSIONS",
+        "REPLICA_PIN_CHANGED",
+        "REPLICA_PROTECTED",
+        "REPLICA_PUBLIC_CHANNEL",
+        "REPLICA_SAME_BOT",
+        "REPLICA_SAME_CHANNEL",
+        "REPLICA_SESSION",
+        "REPLICA_SOURCE_MISMATCH",
+        LEGACY_RECOVERY_RECORD_CODE,
+    }
+)
+
+
+def _needs_owner(error, code) -> bool:
+    if code in _OWNER_CODES:
+        return True
+    # A conflict or a refused value stays wrong; a full disk or outage does not.
+    return isinstance(error, SettingsProblem) and error.status < 500
+
+
+def _failure_action(code, *, needs_owner) -> str:
+    retained = " The last confirmed restore point is retained."
+    if code == "REPLICA_MONGODB_UNAVAILABLE":
+        return (
+            "Leave TGDrive running. Backup will retry after the displayed deadline."
+            + retained
+        )
+    if code == "REPLICA_MONGODB_FAILED":
+        return (
+            "Check MongoDB connectivity, ownership and permissions. Backup retries "
+            "by itself; restart TGDrive if it reports that ownership was lost."
+            + retained
+        )
+    if code == "REPLICA_FLOOD_WAIT":
+        return (
+            "Leave TGDrive running. Backup will retry after the displayed "
+            "deadline; channel permissions do not need changing for this cooldown."
+        )
+    if code == "ACTIVATION_RESOURCE_LIMIT":
+        return (
+            "Stop and preserve the old deployment. Follow the separate recovery "
+            "deployment procedure only with an intact compatible recovery file; "
+            "without it, preserve the pending record for review."
+        )
+    if code == "LEGACY_BACKUP_REQUIRES_UPGRADE":
+        return (
+            "Preserve the original backup and its key. Open the .tgdb file below "
+            "and enter its recovery key: the exported key, or the former "
+            "MONGODB_BACKUP_KEY."
+        )
+    if code == LEGACY_RECOVERY_RECORD_CODE:
+        return LEGACY_RECOVERY_RECORD_ACTION
+    if code in {"REPLICA_LOCAL_FILE", "REPLICA_LOCAL_SPACE"}:
+        return (
+            "Check free disk space and permissions for DATA_DIR and CACHE_DIR. "
+            "Backup retries by itself." + retained
+        )
+    if not needs_owner:
+        return (
+            "Leave TGDrive running. Backup retries by itself. If this continues, "
+            "review the server logs." + retained
+        )
+    return (
+        "Check channel access and bot permissions. "
+        "Retry after correcting the problem." + retained
+    )
+
+
+def _credentials_digest(credentials) -> str:
+    return hashlib.sha256(json.dumps(credentials, sort_keys=True).encode()).hexdigest()
+
+
+def _shown(files, names):
+    """Limit the names in one reply; ``count`` still covers every file."""
+    if not files:
+        return None
+    return files | {"files": files["files"][:names]}
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,6 +194,13 @@ class ChannelReplica:
         self.control = asyncio.Lock()
         self._recovery_pin_generation = 0
         self._closed = False
+        self._schedule = ChangeSchedule()
+        # A saved problem may have been fixed while TGDrive was stopped.
+        self._retry_saved_error = True
+        # Set while MongoDB cannot even store why a backup failed.
+        self._loop_problem: dict | None = None
+        # Both kinds of backup pin a file in the main channel, one at a time.
+        self.main_pin = asyncio.Lock()
 
     def _build_staged_store(self) -> StagedSnapshotStore:
         return StagedSnapshotStore(
@@ -146,15 +266,25 @@ class ChannelReplica:
         return self.journal.presence(_SAVED_STATE_KEYS)
 
     def startup_recovery_evidence(self) -> StartupRecoveryEvidence:
+        if warning := data_directory_warning(self.directory):
+            logger.warning(warning)
         pending = ("candidate", "recovery", "activation")
         existing = ("config", "job", "restore_point")
+        self._check_saved_state()
+        self._recovery.clear_lost_recovery()
         saved = self._check_saved_state()
+        # An upgrade from 2.0-2.2 runs next and removes journal rows directly.
+        self.journal.forget()
         return StartupRecoveryEvidence(
             pending_recovery=any(saved[key] for key in pending),
             existing_drive=any(saved[key] for key in existing),
         )
 
-    def status(self):
+    def report_details(self):
+        """Status for the downloaded report, with every kept file name."""
+        return self.status(names=FILES_KEPT)
+
+    def status(self, *, names=MISSING_FILES_SHOWN):
         from tgdrive.replication.replica_activation import LEGACY_RECOVERY_RECORD_DETAIL
 
         problem = self._resource_error()
@@ -164,7 +294,9 @@ class ChannelReplica:
             "report": [],
             "restore_point": None,
             "candidate": None,
-            "job": None,
+            "missing_files": None,
+            "uncopied_files": None,
+            "restore_test": None,
         }
         if not problem:
             try:
@@ -205,7 +337,15 @@ class ChannelReplica:
             ),
             "report": saved["report"],
             "restore_point": saved["restore_point"],
+            # Files whose stored parts are gone from the main channel.
+            "missing_files": _shown(saved["missing_files"], names),
+            # Files the newest restore point lists as not copied.
+            "uncopied_files": _shown(saved["uncopied_files"], names),
+            "restore_test": saved["restore_test"],
+            "data_directory_warning": data_directory_warning(self.directory),
         }
+        if self._loop_problem and not result["error"]:
+            result.update(phase="waiting", error=dict(self._loop_problem))
         result["pending_revision"] = max(0, revision - result["protected_revision"])
         try:
             result["backup_file_available"] = self.backup_file() is not None
@@ -243,6 +383,8 @@ class ChannelReplica:
             }
         elif candidate:
             catalog = candidate["catalog"]
+            if candidate.get("missing_files"):
+                result["missing_files"] = _shown(candidate["missing_files"], names)
             result["recovery_candidate"] = {
                 "revision": catalog["revision"],
                 "channel": catalog["storage_channel_id"],
@@ -258,15 +400,18 @@ class ChannelReplica:
 
     def update(self, **values):
         with self.journal.lock:
-            self.journal.set("status", self.journal.get("status", {}) | values)
+            before = self.journal.get("status", {})
+            after = before | values
+            if after != before:
+                self.journal.set("status", after)
+
+    def _with_report(self, level, message):
+        rows = self.journal.get("report", [])
+        return [*rows, {"at": now(), "level": level, "message": message}][-100:]
 
     def report(self, level, message):
         with self.journal.lock:
-            rows = self.journal.get("report", [])
-            self.journal.set(
-                "report",
-                [*rows, {"at": now(), "level": level, "message": message}][-100:],
-            )
+            self.journal.set("report", self._with_report(level, message))
 
     def key(self):
         """Backup files use a key derived from ENCRYPTION_KEY; nothing to save."""
@@ -426,88 +571,107 @@ class ChannelReplica:
         return await _worker(self.status)
 
     async def _loop(self):
-        try:
-            await _worker(self._check_saved_state)
-            while not self._closed:
+        """Run until closed. A failed pass is reported and tried again."""
+        failures = 0
+        while not self._closed and not self._resource_error():
+            # Clear first, so a request made during this pass starts another.
+            self._wake.clear()
+            delay = LOOK_INTERVAL_SECONDS
+            try:
+                await self._pass()
+                failures, self._loop_problem = 0, None
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
                 if self._resource_error():
                     return
-                saved = await _worker(
-                    self.journal.get_many,
-                    {"status": {}, "config": {}, "recovery": None},
-                )
-                state, config, recovery = (
-                    saved["status"],
-                    saved["config"],
-                    saved["recovery"],
-                )
-                retry_at = (state.get("error") or {}).get("retry_at", 0)
-                runnable = state.get("phase") not in {
-                    "paused",
-                    "disabled",
-                    "error",
-                    "ready_to_activate",
-                    "restart_required",
+                failures += 1
+                delay = min(retry_seconds(failures), 300)
+                self._loop_problem = {
+                    "code": "REPLICA_STATE_UNAVAILABLE",
+                    "detail": "TGDrive could not read or save the backup state in "
+                    f"MongoDB. Retry in {delay} seconds.",
+                    "action": "Check the MongoDB connection. The last confirmed "
+                    "restore point is retained.",
+                    "retry_at": time.time() + delay,
                 }
-                if (
-                    runnable
-                    and retry_at <= time.time()
-                    and (recovery or config.get("enabled"))
-                ):
-                    async with self._operation:
-                        # A control request may arrive while another operation owns
-                        # the lock. Do not execute the earlier eligibility snapshot.
-                        saved = await _worker(
-                            self.journal.get_many,
-                            {"status": {}, "config": {}, "recovery": None, "job": None},
-                        )
-                        state, config, recovery = (
-                            saved["status"],
-                            saved["config"],
-                            saved["recovery"],
-                        )
-                        if (
-                            state.get("phase")
-                            in {
-                                "paused",
-                                "disabled",
-                                "error",
-                                "ready_to_activate",
-                                "restart_required",
-                            }
-                            or (state.get("error") or {}).get("retry_at", 0)
-                            > time.time()
-                            or not (recovery or config.get("enabled"))
-                        ):
-                            continue
-                        try:
-                            if recovery:
-                                await self._recover_copy(recovery)
-                            elif getattr(self.runtime, "store", None) is not None:
-                                # Coalesce busy uploads without starving protection.
-                                changed = (
-                                    state.get("protected_revision")
-                                    != self.runtime.store.revision
-                                )
-                                if (
-                                    saved["job"] is not None
-                                    or state.get("error")
-                                    or not changed
-                                    or time.time()
-                                    >= state.get("checked_at", 0) + BACKUP_BATCH_SECONDS
-                                ):
-                                    await self._sync(config)
-                        except asyncio.CancelledError:
-                            raise
-                        except Exception as error:
-                            await _worker(self._record_failure, error)
-                            if self._resource_error():
-                                return
-                self._wake.clear()
-                with suppress(TimeoutError):
-                    await asyncio.wait_for(self._wake.wait(), timeout=10)
-        except Exception:
-            if not self._resource_error():
+                logger.warning(
+                    "Backup state unavailable (%s); retrying in %s seconds",
+                    type(error).__name__,
+                    delay,
+                )
+            with suppress(TimeoutError):
+                await asyncio.wait_for(self._wake.wait(), timeout=delay)
+
+    async def _pass(self):
+        """Do the work that is due now, if any."""
+        if not await _worker(self._due):
+            return
+        async with self._operation:
+            # A control request may arrive while another operation owns the lock.
+            # Do not execute the earlier eligibility snapshot.
+            if not await _worker(self._due):
+                return
+            self._retry_saved_error = False
+            saved = await _worker(
+                self.journal.get_many,
+                {"config": {}, "recovery": None, "activation": None},
+                presence=("activation",),
+            )
+            try:
+                if saved["activation"]:
+                    await self._recovery.apply_now()
+                elif saved["recovery"]:
+                    await self._recover_copy(saved["recovery"])
+                else:
+                    await self._sync(saved["config"])
+            except asyncio.CancelledError:
                 raise
+            except Exception as error:
+                await _worker(self._record_failure, error)
+
+    def _due(self) -> bool:
+        saved = self.journal.get_many(
+            {
+                "status": {},
+                "config": {},
+                "recovery": None,
+                "activation": None,
+                "job": None,
+            },
+            presence=("activation", "job"),
+        )
+        state, error = saved["status"], saved["status"].get("error") or {}
+        phase, moment = state.get("phase"), time.time()
+        if phase in _WAITING_PHASES and not (
+            phase == "error" and self._retry_saved_error
+        ):
+            return False
+        if error.get("retry_at", 0) > moment:
+            return False
+        if saved["activation"]:
+            return self._recovery.applies_now()
+        if saved["recovery"]:
+            return True
+        store = getattr(self.runtime, "store", None)
+        if not saved["config"].get("enabled") or store is None:
+            return False
+        if saved["job"] or error or phase != "protected":
+            return True
+        checked_at = state.get("checked_at", 0)
+        if not 0 <= moment - checked_at < HEALTH_CHECK_INTERVAL_SECONDS:
+            return True
+        connections = self.settings.managed_revision
+        return self._schedule.due(
+            (store.revision, connections),
+            # Restore points from earlier releases did not save the second number.
+            (
+                state.get("protected_revision"),
+                state.get("protected_connections", connections),
+            ),
+            timestamp(state.get("last_success_at")),
+            moment,
+        )
 
     def _record_failure(self, error, *, startup_discovery: bool = False):
         if (
@@ -515,6 +679,7 @@ class ChannelReplica:
             or getattr(error, "code", None) == "REPLICA_RETRY_PENDING"
         ):
             return error
+        from pydantic import ValidationError
         from pymongo.errors import ConnectionFailure, PyMongoError
 
         from tgdrive.replication.replica_transport import ReplicaTransportError
@@ -523,100 +688,86 @@ class ChannelReplica:
         failure_type = type(error).__name__
         database_error = isinstance(error, (PyMongoError, DatabaseUnavailable))
         if database_error:
-            # Ownership/fencing failures must remain stopped until explicitly repaired.
-            retryable = isinstance(error, ConnectionFailure) or (
+            unavailable = isinstance(error, ConnectionFailure) or (
                 isinstance(error, PyMongoError) and error.timeout is True
             )
+            # Every write is fenced, so trying again is safe even if another
+            # installation took over in the meantime.
             error = ReplicaTransportError(
                 "MongoDB could not confirm the backup settings or snapshot."
-                if retryable
+                if unavailable
                 else "MongoDB access or ownership could not be confirmed for backup.",
                 "REPLICA_MONGODB_UNAVAILABLE"
-                if retryable
+                if unavailable
                 else "REPLICA_MONGODB_FAILED",
-                retryable=retryable,
+                retryable=True,
             )
-        retryable = bool(
-            getattr(error, "retryable", False) or getattr(error, "retry_after", None)
-        )
-        delay = max(5, float(getattr(error, "retry_after", None) or 30))
+        elif isinstance(error, OSError):
+            error = ReplicaTransportError(
+                "Not enough free disk space for the backup."
+                if error.errno in {errno.ENOSPC, errno.EDQUOT}
+                else "A local file or network connection failed during the backup.",
+                "REPLICA_LOCAL_FILE",
+                retryable=True,
+            )
+        # A validation error repeats the rejected value, which can be a secret.
         safe_error = isinstance(
-            error, (SettingsProblem, ReplicaTransportError, ValueError)
-        )
+            error, (SettingsProblem, ReplicaTransportError, BackupError, ValueError)
+        ) and not isinstance(error, ValidationError)
         code = (
             getattr(error, "code", "REPLICA_FAILED") if safe_error else "REPLICA_FAILED"
         )
         detail = (
             str(error) if safe_error else "Backup operation could not be confirmed."
         )
-        if (
-            code == "REPLICA_FLOOD_WAIT"
-            and not self.journal.get("recovery")
-            and self.journal.get("job") is None
-            and self.journal.get("restore_point")
-        ):
-            detail = "Routine backup health check delayed. " + detail
-        operation = getattr(error, "operation", None) if safe_error else None
-        if operation:
-            detail += f" Operation: {operation}."
-        if retryable:
-            detail += f" Retry in {math.ceil(delay)} seconds."
-        if database_error:
-            action = (
-                "Leave TGDrive running. Backup will retry after the displayed deadline."
-                if retryable
-                else "Check MongoDB connectivity, ownership and permissions. "
-                "Restore access and restart TGDrive before retrying."
-            ) + " The last confirmed restore point is retained."
-        elif code == "REPLICA_FLOOD_WAIT":
-            action = (
-                "Leave TGDrive running. Backup will retry after the displayed "
-                "deadline; channel permissions do not need changing for this cooldown."
-            )
-        elif code == "ACTIVATION_RESOURCE_LIMIT":
-            action = (
-                "Stop and preserve the old deployment. Follow the separate recovery "
-                "deployment procedure only with an intact compatible recovery file; "
-                "without it, preserve the pending record for review."
-            )
-        elif code == "LEGACY_BACKUP_REQUIRES_UPGRADE":
-            action = (
-                "Preserve the original archive and key. Restore with tagged v2.2 "
-                "into isolated MongoDB, then upgrade that restored database."
-            )
-        elif code == LEGACY_RECOVERY_RECORD_CODE:
-            action = LEGACY_RECOVERY_RECORD_ACTION
-        elif code == "REPLICA_FAILED":
-            action = (
-                "Preserve the backup journal and recovery keys. Review the server "
-                "logs and retry after correcting the problem. "
-                "The last confirmed restore point is retained."
-            )
-        else:
-            action = (
-                "Check channel access, bot permissions and the source file. "
-                "Retry after correcting the problem. "
-                "The last confirmed restore point is retained."
-            )
-        # Log the exception class, never arbitrary provider text or credentials.
-        logger.warning("Independent backup failed: type=%s code=%s", failure_type, code)
+        # Discovery runs once at startup, so nothing repeats it without the owner.
+        needs_owner = _needs_owner(error, code) or (
+            startup_discovery and not getattr(error, "retry_after", None)
+        )
         with self.journal.lock:
-            phase = self.journal.get("status", {}).get("phase")
-            self.update(
-                phase=(
-                    phase
-                    if phase
-                    in {"paused", "disabled", "ready_to_activate", "restart_required"}
-                    else "waiting"
-                    if retryable
-                    else "error"
-                ),
-                error={
-                    "code": code,
-                    "detail": detail[:400],
-                    "action": action,
-                    "retry_at": time.time() + delay if retryable else 0,
-                    **({"startup_discovery": True} if startup_discovery else {}),
+            saved = self.journal.get_many(
+                {"status": {}, "recovery": None, "job": None, "restore_point": None},
+                presence=("recovery", "job", "restore_point"),
+            )
+            attempts = saved["status"].get("failures", 0) + 1
+            delay = getattr(error, "retry_after", None) or 0
+            if code == "REPLICA_IN_FLIGHT":
+                delay = min(300, 5 * 2 ** min(attempts - 1, 10))
+            elif code != "REPLICA_FLOOD_WAIT":
+                delay = max(delay, retry_seconds(attempts))
+            delay = max(5.0, float(delay))
+            if (
+                code == "REPLICA_FLOOD_WAIT"
+                and not saved["recovery"]
+                and not saved["job"]
+                and saved["restore_point"]
+            ):
+                detail = "Routine backup health check delayed. " + detail
+            operation = getattr(error, "operation", None) if safe_error else None
+            if operation:
+                detail += f" Operation: {operation}."
+            if not needs_owner:
+                detail += f" Retry in {math.ceil(delay)} seconds."
+            # Log the exception class, never arbitrary provider text or credentials.
+            logger.warning(
+                "Independent backup failed: type=%s code=%s", failure_type, code
+            )
+            phase = saved["status"].get("phase")
+            if phase not in _WAITING_PHASES - {"error"}:
+                phase = "error" if needs_owner else "waiting"
+            self.journal.set(
+                "status",
+                saved["status"]
+                | {
+                    "phase": phase,
+                    "failures": attempts,
+                    "error": {
+                        "code": code,
+                        "detail": detail[:400],
+                        "action": _failure_action(code, needs_owner=needs_owner),
+                        "retry_at": 0 if needs_owner else time.time() + delay,
+                        **({"startup_discovery": True} if startup_discovery else {}),
+                    },
                 },
             )
         self.report("error", detail[:400])
@@ -653,7 +804,7 @@ class ChannelReplica:
 
     def _capture(self, *, outstanding_bytes=0):
         return self._staged_store().capture(
-            self.runtime.mongo, self.key(), outstanding_bytes=outstanding_bytes
+            self.runtime.mongo, outstanding_bytes=outstanding_bytes
         )
 
     def _read_bundle(self, path, key, *, outstanding_bytes=0):
@@ -670,13 +821,6 @@ class ChannelReplica:
     @staticmethod
     def _staged_fields(bundle):
         return StagedSnapshotStore.staged_fields(bundle)
-
-    @staticmethod
-    def _staged_stats(staged, channel):
-        return StagedSnapshotStore.stats(staged, channel)
-
-    def _staged_files(self, staged, channel):
-        return self._staged_store().files(staged, channel)
 
     def _stage_staged_bundle(
         self, value, credentials, key, recovery_token, options, *, outstanding_bytes=0
@@ -715,15 +859,29 @@ class ChannelReplica:
     async def _stopped(self, *, recovery: bool = False) -> bool:
         return await _worker(self._is_stopped, recovery=recovery)
 
+    def _stop_requested(self, *, recovery: bool = False) -> bool:
+        """Answer from memory only, so a copy can ask before every send."""
+        status = self.journal.peek("status") or {}
+        if status.get("phase") in {"paused", "disabled"}:
+            return True
+        return (
+            recovery
+            and not (self.journal.peek("recovery") or {"present": True})["present"]
+        )
+
     async def _copy_staged(self, transport, value, destination, *, recovery=False):
         return await self._staged_store().copy_staged(
             transport,
             value,
             destination,
-            recovery=recovery,
             update=self.update,
-            is_stopped=self._stopped,
+            stopped=partial(self._stop_requested, recovery=recovery),
         )
+
+    @staticmethod
+    def _missing_copies(mapping):
+        count, files = mapping.missing_files(FILES_KEPT)
+        return {"count": count, "files": files, "complete": True}
 
     def _restart_missing_job(self, job):
         with self.journal.lock:
@@ -800,6 +958,7 @@ class ChannelReplica:
         staged_value,
         staged_options=None,
         expected_recovery=None,
+        uncopied_files=None,
     ):
         pin_generation = (
             self._recovery_pin_generation if expected_recovery is not None else None
@@ -832,63 +991,71 @@ class ChannelReplica:
             return active and pin_generation == self._recovery_pin_generation
 
         ids = []
-        for channel, pin in [(target, True), (source, pin_source)]:
-            if not await _worker(self._publication_active, expected_recovery):
-                return None
-            identity = f"bundle:{channel}:{ciphertext_digest}"
-            random_id, message = await _worker(self.journal.intent, identity, size)
-            if not await _worker(self._publication_active, expected_recovery):
-                return None
-            if message is None:
-                message = await transport.publish(
-                    channel,
-                    path,
-                    random_id=random_id,
-                    expected_size=size,
-                    expected_sha256=ciphertext_digest,
-                    caption="TGDrive encrypted recovery backup",
-                    pin=pin,
-                    can_pin=recovery_can_pin if expected_recovery is not None else None,
-                )
-                if message is None:
+        async with AsyncExitStack() as held:
+            for channel, pin in [(target, True), (source, pin_source)]:
+                if channel == self.settings.storage_channel:
+                    # Held until the restore point is saved, so a daily backup of
+                    # the main channel cannot replace this pin in between.
+                    await held.enter_async_context(self.main_pin)
+                if not await _worker(self._publication_active, expected_recovery):
                     return None
-                await _worker(self.journal.confirm, identity, message)
-            else:
-                await transport.verify_capsule(
-                    channel, message, size, ciphertext_digest
-                )
+                identity = f"bundle:{channel}:{ciphertext_digest}"
+                random_id, message = await _worker(self.journal.intent, identity, size)
+                if not await _worker(self._publication_active, expected_recovery):
+                    return None
+                if message is None:
+                    message = await transport.publish(
+                        channel,
+                        path,
+                        random_id=random_id,
+                        expected_size=size,
+                        expected_sha256=ciphertext_digest,
+                        caption="TGDrive encrypted recovery backup",
+                        pin=pin,
+                        can_pin=(
+                            recovery_can_pin if expected_recovery is not None else None
+                        ),
+                    )
+                    if message is None:
+                        return None
+                    await _worker(self.journal.confirm, identity, message)
+                else:
+                    await transport.verify_capsule(
+                        channel, message, size, ciphertext_digest
+                    )
+                if not await _worker(self._publication_active, expected_recovery):
+                    return None
+                if pin:
+                    await self._check_publication_pin(transport, channel, message)
+                ids.append(message)
+            # The first pin can change while work on the second channel is in flight.
             if not await _worker(self._publication_active, expected_recovery):
                 return None
-            if pin:
-                await self._check_publication_pin(transport, channel, message)
-            ids.append(message)
-        # The first pin can change while work on the second channel is in flight.
-        if not await _worker(self._publication_active, expected_recovery):
-            return None
-        await self._check_publication_pin(transport, target, ids[0])
-        confirmed = await _worker(
-            self._confirm_publication,
-            expected_recovery,
-            {
-                "restore_point": {
-                    "source_channel": source,
-                    "source_message_id": ids[1],
-                    "backup_channel": target,
-                    "backup_message_id": ids[0],
-                    "revision": catalog["revision"],
-                    "created_at": now(),
-                    "bundle_size": size,
-                    "format_version": version,
+            await self._check_publication_pin(transport, target, ids[0])
+            confirmed = await _worker(
+                self._confirm_publication,
+                expected_recovery,
+                {
+                    "restore_point": {
+                        "source_channel": source,
+                        "source_message_id": ids[1],
+                        "backup_channel": target,
+                        "backup_message_id": ids[0],
+                        "revision": catalog["revision"],
+                        "created_at": now(),
+                        "bundle_size": size,
+                        "format_version": version,
+                    },
+                    "credentials_digest": credentials_digest,
+                    "uncopied_files": uncopied_files,
+                    "backup_file": {
+                        "digest": digest,
+                        "key": key,
+                        "sha256": ciphertext_digest,
+                        "created_at": now(),
+                    },
                 },
-                "credentials_digest": credentials_digest,
-                "backup_file": {
-                    "digest": digest,
-                    "key": key,
-                    "sha256": ciphertext_digest,
-                    "created_at": now(),
-                },
-            },
-        )
+            )
         if not confirmed:
             return None
         if isinstance(previous_file, dict):
@@ -917,27 +1084,28 @@ class ChannelReplica:
     async def _sync(self, config, *, force_check=False, force_snapshot=False):
         self._check_resources()
         store = self.runtime.store
-        state = await _worker(self.journal.get, "status", {})
+        saved = await _worker(
+            self.journal.get_many,
+            {
+                "status": {},
+                "credentials_digest": None,
+                "restore_point": {},
+                "job": None,
+            },
+        )
+        state, point, job = saved["status"], saved["restore_point"] or {}, saved["job"]
         error = state.get("error") or {}
         if error.get("retry_at", 0) > time.time():
-            from tgdrive.recovery.backup import BackupError
-
             raise BackupError(
                 "Telegram requested a wait before backup resumes.",
                 retry_after=error["retry_at"] - time.time(),
             )
+        connections: int | None = self.settings.managed_revision
         current_credentials = await asyncio.to_thread(self._credentials)
         if await self._stopped():
             return
-        credentials_digest = hashlib.sha256(
-            json.dumps(current_credentials, sort_keys=True).encode()
-        ).hexdigest()
-        same_credentials = (
-            await _worker(self.journal.get, "credentials_digest")
-        ) == credentials_digest
-        point = await _worker(self.journal.get, "restore_point", {})
         check_only = (
-            same_credentials
+            saved["credentials_digest"] == _credentials_digest(current_credentials)
             and state.get("protected_revision") == store.revision
             and bool(point.get("backup_message_id"))
             and not force_snapshot
@@ -948,13 +1116,17 @@ class ChannelReplica:
             and not force_check
             and state.get("checked_at", 0) > time.time() - HEALTH_CHECK_INTERVAL_SECONDS
         ):
+            confirmed = {"protected_connections": connections}
             if state.get("phase") in {"idle", "waiting", "syncing"}:
-                await _worker(
-                    self.update, phase="protected", current_file="", error=None
-                )
+                confirmed |= {"phase": "protected", "current_file": "", "error": None}
+            await _worker(self.update, **confirmed)
             return
-        job = await _worker(self.journal.get, "job")
-        if job is not None and not check_only:
+        if check_only:
+            await self._check_restore_point(config, point, job)
+            return
+        if job is not None:
+            # Saved before a restart, so it can hold older connection settings.
+            connections = None
             if "staged" not in job:
                 logger.warning("Clearing obsolete non-staged backup job")
                 await _worker(self.journal.set, "job", None)
@@ -966,7 +1138,8 @@ class ChannelReplica:
                     if not await _worker(self._restart_missing_job, job):
                         return
                     job = None
-        if job is None and not check_only:
+        if job is None:
+            connections = self.settings.managed_revision
             job = await self._staged_worker(
                 self._capture, outstanding_bytes=self._remaining_staging_bytes()
             )
@@ -983,55 +1156,23 @@ class ChannelReplica:
                 await _worker(self.journal.set, "job", job)
             finally:
                 await _worker(self._discard_staged, job)
-        if check_only:
-            # The recorded checkpoint is still confirmed while its health is
-            # checked; do not present an unchanged drive as copying files again.
-            await _worker(self.journal.set, "job", None)
-            await _worker(self._discard_staged, job)
-            job = None
-            await _worker(self.update, phase="protected", current_file="", error=None)
-        else:
-            await _worker(self.update, phase="syncing", error=None)
+        await _worker(self.update, phase="syncing", error=None)
         transport = self.factory(self.settings, config["token"])
         copy_mapping = None
         try:
             await transport.start()
             await transport.inspect(self.settings.storage_channel)
             await transport.inspect(config["channel"])
-            if check_only:
-                await transport.verify(
-                    config["channel"], point["backup_message_id"], point["bundle_size"]
-                )
-                current_pin = await transport.pinned_message(config["channel"])
-                if current_pin != point["backup_message_id"]:
-                    raise SettingsProblem(
-                        "The latest recovery checkpoint is no longer pinned. The "
-                        "confirmed restore point remains available by its recorded "
-                        "message ID. Inspect the backup channel before resuming.",
-                        code="REPLICA_PIN_CHANGED",
-                        status=409,
-                    )
-                phase = (await _worker(self.journal.get, "status", {})).get("phase")
-                await _worker(
-                    self.update,
-                    phase=phase if phase in {"paused", "disabled"} else "protected",
-                    error=None,
-                    checked_at=time.time(),
-                )
-                self._request_pacer.reset()
-                await _worker(self.journal.set, "job", None)
-                return
-            assert job is not None
             catalog = job["catalog"]
             copy_mapping = await self._copy_staged(transport, job, config["channel"])
             if copy_mapping is None or await self._stopped():
                 return
-            credentials = dict(job["credentials"])
+            missing = await _worker(self._missing_copies, copy_mapping)
             published = await self._publish(
                 transport,
                 self.settings.storage_channel,
                 config["channel"],
-                credentials,
+                dict(job["credentials"]),
                 self.key(),
                 recovery_token=config["token"],
                 # Pin in main too, so a restore needs only the env's bot token.
@@ -1041,38 +1182,83 @@ class ChannelReplica:
                     "copy_mapping": copy_mapping,
                     "replica_channel": config["channel"],
                 },
+                uncopied_files=missing | {"revision": catalog["revision"]}
+                if missing["count"]
+                else None,
             )
             if published is None:
                 return
             await _worker(
-                self.journal.set,
-                "credentials_digest",
-                hashlib.sha256(
-                    json.dumps(job["credentials"], sort_keys=True).encode()
-                ).hexdigest(),
-            )
-            phase = (await _worker(self.journal.get, "status", {})).get("phase")
-            await _worker(
-                self.update,
-                phase=phase if phase in {"paused", "disabled"} else "protected",
-                protected_revision=catalog["revision"],
-                last_success_at=now(),
-                current_file="",
-                error=None,
-                checked_at=time.time(),
-            )
-            await _worker(
-                self.report,
-                "info",
-                "Restore point confirmed in both channels "
-                f"at catalog revision {catalog['revision']}.",
+                self._finish_sync, catalog["revision"], connections, missing["count"]
             )
             self._request_pacer.reset()
-            await _worker(self.journal.set, "job", None)
             await _worker(self._discard_staged, job)
         finally:
             if copy_mapping is not None:
                 await _worker(copy_mapping.close)
+            await transport.close()
+
+    def _finish_sync(self, revision, connections, uncopied):
+        message = (
+            f"Restore point confirmed in both channels at catalog revision {revision}."
+        )
+        if uncopied:
+            message += (
+                f" {uncopied} file{'s are' if uncopied > 1 else ' is'} missing in "
+                "Telegram and could not be copied; every other file is protected."
+            )
+        with self.journal.lock:
+            state = self.journal.get("status", {})
+            phase = state.get("phase")
+            self.journal.set_many(
+                {
+                    "status": state
+                    | {
+                        "phase": phase
+                        if phase in {"paused", "disabled"}
+                        else "protected",
+                        "protected_revision": revision,
+                        "protected_connections": connections,
+                        "last_success_at": now(),
+                        "current_file": "",
+                        "error": None,
+                        "failures": 0,
+                        "checked_at": time.time(),
+                    },
+                    "report": self._with_report(
+                        "warning" if uncopied else "info", message
+                    ),
+                    "job": None,
+                }
+            )
+
+    async def _check_restore_point(self, config, point, job):
+        """Check the confirmed restore point without copying anything."""
+        # Do not present an unchanged drive as copying files again.
+        if job is not None:
+            await _worker(self.journal.set, "job", None)
+            await _worker(self._discard_staged, job)
+        await _worker(self.update, phase="protected", current_file="")
+        transport = self.factory(self.settings, config["token"])
+        try:
+            await transport.start()
+            await transport.inspect(self.settings.storage_channel)
+            await transport.inspect(config["channel"])
+            await transport.verify(
+                config["channel"], point["backup_message_id"], point["bundle_size"]
+            )
+            current_pin = await transport.pinned_message(config["channel"])
+            if current_pin != point["backup_message_id"]:
+                raise SettingsProblem(
+                    "The latest recovery checkpoint is no longer pinned. The "
+                    "confirmed restore point remains available by its recorded "
+                    "message ID. Inspect the backup channel before resuming.",
+                    code="REPLICA_PIN_CHANGED",
+                    status=409,
+                )
+            await _worker(self.update, error=None, failures=0, checked_at=time.time())
+            self._request_pacer.reset()
+        finally:
             await transport.close()
 
     def _save_candidate(self, candidate, *, completed_recovery=None):
@@ -1123,63 +1309,17 @@ class ChannelReplica:
         """Finalize journal state on startup after Recovery Activation completes."""
         self._recovery.complete_activation()
 
-    def _mutation_config(self):
-        self._check_resources()
-        saved = self.journal.get_many(
-            {"recovery": None, "activation": None, "config": {}, "status": {}},
-            presence=("recovery", "activation"),
-        )
-        if saved["recovery"] or saved["activation"]:
+    async def before_mutation(self):
+        """Refuse changes only while a channel recovery is being prepared.
+
+        Permanent deletion keeps the original Telegram messages, so it does not
+        need a new restore point first: the previous one still brings the file
+        back, and the next normal backup records the deletion.
+        """
+        if await _worker(lambda: self.blocked):
+            await _worker(self._check_resources)
             raise SettingsProblem(
                 "Channel recovery is in progress. Resume it or disable the "
                 "unfinished recovery before changing files.",
                 status=409,
             )
-        config = saved["config"]
-        if not config.get("enabled"):
-            return None
-        if saved["status"].get("phase") in {"paused", "disabled"}:
-            raise SettingsProblem(
-                "Resume independent backup before Telegram mutations, "
-                "or explicitly disable backup protection.",
-                status=409,
-            )
-        return config
-
-    async def before_mutation(self):
-        if await _worker(self._mutation_config) is None:
-            return
-        async with self._operation:
-            config = await _worker(self._mutation_config)
-            if config is None:
-                return
-            required = self.runtime.store.revision
-            for _ in range(2):
-                saved_retry_at = (
-                    (await _worker(self.journal.get, "status", {})).get("error") or {}
-                ).get("retry_at", 0)
-                remaining_wait = saved_retry_at - time.time()
-                if remaining_wait > 0:
-                    from tgdrive.recovery.backup import BackupError
-
-                    # Reject outside the provider-error handler: a later check
-                    # must not turn the saved cooldown into a new deadline.
-                    raise BackupError(
-                        "Telegram requested a wait before backup resumes.",
-                        retry_after=remaining_wait,
-                    )
-                try:
-                    await self._sync(config, force_check=True)
-                except Exception as error:
-                    raise (await _worker(self._record_failure, error)) from None
-                if await _worker(self._mutation_config) is None:
-                    return
-                if (await _worker(self.journal.get, "status", {})).get(
-                    "protected_revision", 0
-                ) >= required:
-                    return
-        raise SettingsProblem(
-            "The required backup restore point is not confirmed. "
-            "Check backup status and retry.",
-            status=503,
-        )

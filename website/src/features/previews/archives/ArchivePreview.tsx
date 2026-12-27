@@ -78,10 +78,13 @@ export default function ArchivePreview({
     path,
     auth,
     onAccessFailure,
+    onReceiving,
 }: {
     path: string;
     auth: string;
     onAccessFailure: (error: unknown) => void;
+    /** Whether the ZIP directory is still being read. */
+    onReceiving?: (receiving: boolean) => void;
 }) {
     const [entries, setEntries] = useState<ArchiveEntry[] | null>(null);
     const [prefix, setPrefix] = useState("");
@@ -137,6 +140,8 @@ export default function ArchivePreview({
         });
         return () => controller.abort();
     }, [path, auth, attempt, onAccessFailure]);
+    const receiving = !entries && !error;
+    useEffect(() => onReceiving?.(receiving), [onReceiving, receiving]);
     function navigate(next: string) {
         setPrefix(next);
         setPage(0);

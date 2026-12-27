@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 from contextlib import suppress
 from typing import TypeGuard
 
 from tgdrive.media import file_range
 from tgdrive.media.generated_thumbnails import read, save
+from tgdrive.media.media_cache import disk_call
 from tgdrive.media.media_reader import media_capacity_options
 from tgdrive.media.port import (
     MediaError,
@@ -54,6 +54,28 @@ def storyboard_identity(data):
     return tuple(sorted(storyboard.items())) if storyboard is not None else None
 
 
+def _checked(content, sidecar, max_bytes: int) -> TypeGuard[bytes]:
+    return (
+        isinstance(content, bytes)
+        and 0 < len(content) == sidecar["size"] <= max_bytes
+        and content.startswith(b"\xff\xd8\xff")
+        and content.endswith(b"\xff\xd9")
+        and hashlib.sha256(content).hexdigest() == sidecar["sha256"]
+    )
+
+
+async def read_sidecar(
+    *, directory, channel_id, sidecar, max_bytes: int
+) -> Thumbnail | None:
+    """A stored preview image from this server's disk, if it is there intact."""
+    content = await disk_call(
+        read, directory, channel_id, sidecar["message_id"], maximum=max_bytes
+    )
+    if _checked(content, sidecar, max_bytes):
+        return Thumbnail(content, "image/jpeg")
+    return None
+
+
 async def _load_sidecar(
     *,
     pool,
@@ -64,23 +86,18 @@ async def _load_sidecar(
     max_bytes: int,
     purpose: str,
     name="",
+    background: bool = False,
 ):
-    def valid(content) -> TypeGuard[bytes]:
-        return (
-            isinstance(content, bytes)
-            and 0 < len(content) == sidecar["size"] <= max_bytes
-            and content.startswith(b"\xff\xd8\xff")
-            and content.endswith(b"\xff\xd9")
-            and hashlib.sha256(content).hexdigest() == sidecar["sha256"]
-        )
-
     await authorize()
-    content = await asyncio.to_thread(
-        read, directory, channel_id, sidecar["message_id"], maximum=max_bytes
+    stored = await read_sidecar(
+        directory=directory,
+        channel_id=channel_id,
+        sidecar=sidecar,
+        max_bytes=max_bytes,
     )
     await authorize()
-    if valid(content):
-        return Thumbnail(content, "image/jpeg")
+    if stored is not None:
+        return stored
     # A virtual single part retains checksum and immutable document-id checks.
     source = {
         "message_id": sidecar["message_id"],
@@ -97,7 +114,8 @@ async def _load_sidecar(
             0,
             sidecar["size"],
             authorize,
-            background=True,
+            # A viewer is waiting, so only rebuilds may yield to downloads.
+            background=background,
         )
     except TelegramFileNotFound:
         return None
@@ -108,10 +126,10 @@ async def _load_sidecar(
             raise ThumbnailBusy from exc
         raise
     await authorize()
-    if not valid(content):
+    if not _checked(content, sidecar, max_bytes):
         return None
     with suppress(OSError):
-        await asyncio.to_thread(
+        await disk_call(
             save,
             directory,
             channel_id,
@@ -123,7 +141,9 @@ async def _load_sidecar(
     return Thumbnail(content, "image/jpeg")
 
 
-async def load_poster(*, pool, channel_id, poster, directory, authorize, name=""):
+async def load_poster(
+    *, pool, channel_id, poster, directory, authorize, name="", background=False
+):
     return await _load_sidecar(
         pool=pool,
         channel_id=channel_id,
@@ -133,6 +153,7 @@ async def load_poster(*, pool, channel_id, poster, directory, authorize, name=""
         max_bytes=MAX_POSTER_BYTES,
         purpose="poster",
         name=name,
+        background=background,
     )
 
 

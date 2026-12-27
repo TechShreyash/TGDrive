@@ -25,6 +25,8 @@ from tgdrive.telegram.connection_errors import (
     removed_sender,
 )
 from tgdrive.telegram.origin_admission import OriginAdmissionQueue
+from tgdrive.telegram.send_pace import SendPace
+from tgdrive.transfers.bandwidth import admission_wait
 
 if TYPE_CHECKING:
     from tgdrive.core.config import Settings
@@ -34,6 +36,11 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 type ClientKind = Literal["bot", "user"]
+
+# First and longest wait before an account that failed is tried again.
+REPAIR_FIRST_SECONDS = 60.0
+REPAIR_LONGEST_SECONDS = 3600.0
+REPAIR_CHECK_SECONDS = 30.0
 
 
 class TelegramClientLifecycle(Protocol):
@@ -155,6 +162,9 @@ class _ClientSlot:
     # Account name known before start (bots), so leases can wait for it.
     identity: str | None = None
     starting: bool = False
+    # Next automatic repair (wall clock) and the wait after it; 0 when unset.
+    repair_at: float = 0
+    repair_delay: float = 0
 
     @property
     def fallback_name(self) -> str:
@@ -166,6 +176,10 @@ class _ClientSlot:
         if value not in (None, ""):
             return str(value)
         return self.identity or self.fallback_name
+
+
+def _label(slot: _ClientSlot) -> tuple[str, str]:
+    return slot.kind, slot.name
 
 
 async def _maybe_await(value: Any) -> Any:
@@ -182,6 +196,8 @@ class ClientPool:
 
     bandwidth: FileBandwidth | None = None
     background: BackgroundAdmission | None = None
+    # Returns None when an account can use the storage channel again.
+    channel_probe: Callable[[Any], Awaitable[object | None]] | None = None
 
     def __init__(
         self,
@@ -239,11 +255,13 @@ class ClientPool:
         self._lifecycle_lock = asyncio.Lock()
         self._leases = asyncio.Condition()
         self._selection_counter = 0
-        self._send_interval = max(0.0, media_send_interval)
+        self._pace = SendPace(media_send_interval)
         self._send_lock = asyncio.Lock()
         self._next_send = 0.0
         self._channel_cooldown_until = 0.0
         self._account_cooldowns: dict[str, float] = {}
+        self._repair_task: asyncio.Task | None = None
+        self._repair_changed = asyncio.Event()
 
     @staticmethod
     def _validate_upload_limit(value: int) -> None:
@@ -385,6 +403,7 @@ class ClientPool:
                 len(self._slots),
                 f"; not connected: {', '.join(failed)}" if failed else "",
             )
+            self._schedule_repair()
             return self
 
     async def _drop_duplicates(self) -> None:
@@ -486,7 +505,7 @@ class ClientPool:
             with suppress(ClientPoolStartError):
                 await self.start()
 
-    async def retry_failed(self) -> None:
+    async def retry_failed(self, only: _ClientSlot | None = None) -> None:
         """Reconnect configured clients that are not running; others stay."""
         retry_pool = False
         async with self._lifecycle_lock:
@@ -503,7 +522,8 @@ class ClientPool:
                 ready = [
                     slot
                     for slot in self._slots
-                    if not slot.started
+                    if (only is None or slot is only)
+                    and not slot.started
                     and not slot.starting
                     and not any(
                         old.identity == slot.identity and old.needs_stop
@@ -518,6 +538,77 @@ class ClientPool:
         if retry_pool:
             with suppress(ClientPoolStartError):
                 await self.start()
+
+    def _needs_repair(self, slot: _ClientSlot) -> bool:
+        if slot.error is None or slot.starting:
+            return False
+        if not slot.started:
+            return not isinstance(slot.error, DuplicateClientIdentity)
+        return self.channel_probe is not None and self._lost_channel_access(slot)
+
+    @staticmethod
+    def _lost_channel_access(slot: _ClientSlot) -> bool:
+        return (
+            slot.started
+            and isinstance(slot.error, TelegramConnectionError)
+            and slot.error.code == "TELEGRAM_CHANNEL_ACCESS"
+        )
+
+    def _schedule_repair(self) -> None:
+        """Retry failed accounts on a timer, so a short outage does not cost one."""
+        self._repair_changed.set()
+        if (
+            self._state is PoolState.RUNNING
+            and (self._repair_task is None or self._repair_task.done())
+            and any(self._needs_repair(slot) for slot in self._slots)
+        ):
+            self._repair_task = asyncio.create_task(
+                self._repair(), name="telegram-account-repair"
+            )
+
+    async def _repair(self) -> None:
+        while self._state is PoolState.RUNNING:
+            self._repair_changed.clear()
+            now = time.time()
+            waiting = []
+            for slot in tuple(self._slots):
+                if not self._needs_repair(slot):
+                    if slot.error is None:
+                        slot.repair_at = slot.repair_delay = 0
+                    continue
+                if not slot.repair_delay:
+                    slot.repair_delay = REPAIR_FIRST_SECONDS
+                    slot.repair_at = max(slot.repair_at, now + slot.repair_delay)
+                due = max(slot.repair_at, self._account_cooldowns.get(slot.name, 0))
+                if due > now:
+                    waiting.append(due)
+                    continue
+                slot.repair_delay = min(slot.repair_delay * 2, REPAIR_LONGEST_SECONDS)
+                slot.repair_at = time.time() + slot.repair_delay
+                if slot.started:
+                    await self._recheck_channel_access(slot)
+                else:
+                    await self.retry_failed(slot)
+                waiting.append(time.time())  # Look at the outcome right away.
+            if not waiting:
+                return
+            with suppress(TimeoutError):
+                async with asyncio.timeout(max(0, min(waiting) - time.time())):
+                    await self._repair_changed.wait()
+
+    async def _recheck_channel_access(self, slot: _ClientSlot) -> None:
+        client, probe = slot.client, self.channel_probe
+        if client is None or probe is None:
+            return
+        try:
+            async with asyncio.timeout(REPAIR_CHECK_SECONDS):
+                problem = await probe(client)
+        except Exception as error:
+            logger.debug("Channel access recheck failed: %s", type(error).__name__)
+            return
+        if problem is None and slot.client is client:
+            await self.restore_channel_access(slot.name, configuration_key=slot.key)
+            logger.info("Telegram %s can use the channel again: %s", *_label(slot))
 
     def _spawn(self, coroutine) -> None:
         task = asyncio.create_task(coroutine)
@@ -547,6 +638,7 @@ class ClientPool:
             for slot in slots:
                 slot.starting = False
             await self._notify_leases()
+            self._schedule_repair()
 
     async def _retire(self, slot: _ClientSlot) -> None:
         try:
@@ -607,6 +699,11 @@ class ClientPool:
         been attempted.  Repeated calls after shutdown are no-ops.
         """
 
+        if self._repair_task is not None:
+            # It can hold the lifecycle lock while an account connects.
+            self._repair_task.cancel()
+            await asyncio.gather(self._repair_task, return_exceptions=True)
+            self._repair_task = None
         async with self._lifecycle_lock:
             if self._state in (PoolState.NEW, PoolState.STOPPED):
                 self._state = PoolState.STOPPED
@@ -614,6 +711,7 @@ class ClientPool:
 
             previous_state = self._state
             self._state = PoolState.STOPPING
+            self._repair_changed.set()
             async with self._leases:
                 self._leases.notify_all()
             try:
@@ -628,6 +726,7 @@ class ClientPool:
                     if previous_state is PoolState.RUNNING
                     else previous_state
                 )
+                self._schedule_repair()
                 raise
 
             for task in list(self._retire_tasks):
@@ -757,7 +856,8 @@ class ClientPool:
                             for slot in self._slots
                         ):
                             # A new or replacement client is connecting.
-                            await self._leases.wait()
+                            with admission_wait():
+                                await self._leases.wait()
                             continue
                         if client_name is not None and not matching:
                             raise removed_sender(client_name)
@@ -868,13 +968,11 @@ class ClientPool:
                         > now
                     ]
                     timeout = max(0.001, min(deadlines) - now) if deadlines else None
-                    try:
-                        if timeout is None:
+                    # A busy account can become free before another's cooldown ends.
+                    announced = timeout if len(deadlines) == len(candidates) else None
+                    with admission_wait(announced), suppress(TimeoutError):
+                        async with asyncio.timeout(timeout):
                             await self._leases.wait()
-                        else:
-                            await asyncio.wait_for(self._leases.wait(), timeout)
-                    except TimeoutError:
-                        pass
             finally:
                 if unsubscribe is not None:
                     unsubscribe()
@@ -1108,20 +1206,30 @@ class ClientPool:
     async def defer_channel(self, deadline: float) -> None:
         """Message-publishing FloodWait is shared across channel writers."""
         async with self._leases:
+            now = time.time()
+            # Writers report one wait more than once; slow down once for it.
+            if now >= self._channel_cooldown_until and deadline > now:
+                self._pace.flooded()
             self._channel_cooldown_until = max(self._channel_cooldown_until, deadline)
             self._leases.notify_all()
 
     async def pace_send(self, channel: int) -> None:
-        """Conservative shared pacing; server FloodWait always takes precedence."""
-        async with self._send_lock:
-            while True:
-                remaining = (
-                    max(self._next_send, self._channel_cooldown_until) - time.time()
+        """Adaptive shared pacing; server FloodWait always takes precedence."""
+        with admission_wait(self._channel_cooldown_until - time.time()):
+            async with self._send_lock:
+                while True:
+                    # A cooldown reported while this waits extends the wait.
+                    ready = max(self._next_send, self._channel_cooldown_until)
+                    if (remaining := ready - time.time()) <= 0:
+                        break
+                    await asyncio.sleep(remaining)
+                self._next_send = time.time() + self._pace.interval
+                self._pace.sent(
+                    sum(
+                        slot.kind == "bot" and self._slot_is_healthy(slot)
+                        for slot in self._slots
+                    )
                 )
-                if remaining <= 0:
-                    self._next_send = time.time() + self._send_interval
-                    return
-                await asyncio.sleep(remaining)
 
     def kind_of(self, client: TelegramClientLifecycle) -> ClientKind:
         """Return the configured account kind without exposing credentials."""
@@ -1140,6 +1248,7 @@ class ClientPool:
             slot.healthy = False
             slot.error = error
             self._leases.notify_all()
+        self._schedule_repair()
 
     async def report_failure(
         self, client: TelegramClientLifecycle, error: BaseException
@@ -1166,10 +1275,8 @@ class ClientPool:
                 if (
                     slot.name == name
                     and slot.key == configuration_key
-                    and slot.started
                     and self._connected_state(slot.client) is not False
-                    and isinstance(slot.error, TelegramConnectionError)
-                    and slot.error.code == "TELEGRAM_CHANNEL_ACCESS"
+                    and self._lost_channel_access(slot)
                 ):
                     slot.healthy = True
                     slot.error = None
@@ -1286,6 +1393,10 @@ class ClientPool:
         except BaseException as error:
             slot.error = error
             slot.healthy = False
+            seconds = getattr(error, "seconds", None)
+            if isinstance(seconds, int):
+                # A FloodWait on signing in also holds the automatic retry.
+                slot.repair_at = max(slot.repair_at, time.time() + seconds + 1)
             raise
 
     async def _stop_materialized(

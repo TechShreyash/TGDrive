@@ -64,6 +64,15 @@ export function needsDeviceUpload(item: Transfer): boolean {
     );
 }
 
+/** Only this tab has the file, and leaving would interrupt it. */
+export function leavingStopsUpload(item: Transfer): boolean {
+    return (
+        needsDeviceUpload(item) &&
+        Boolean(item.file) &&
+        ["queued", "verifying", "receiving"].includes(item.state)
+    );
+}
+
 export function deviceUploadMessage(
     items: Transfer[],
     otherDeviceUploadsPending = false,

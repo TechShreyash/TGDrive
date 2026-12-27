@@ -11,8 +11,10 @@ from starlette.requests import ClientDisconnect
 from starlette.responses import StreamingResponse
 
 from tests.media.test_streaming import make_request, response_body
+from tests.media.test_telegram_cache import message as native_message
 from tests.support.media_fixtures import build_parts
-from tgdrive.telegram.client_pool import ClientPool, NoClientAvailable
+from tgdrive.media.media_reader import media_cache_for
+from tgdrive.telegram.client_pool import ClientPool
 from tgdrive.web.media_streaming import (
     TelegramFileNotFound,
     TelegramVariantNotFound,
@@ -54,9 +56,15 @@ class MultipartClient:
             raise self.fetch_error
         if message_ids not in self.contents:
             return None
+        # Like Telethon: the native message identifies an immutable document.
         return SimpleNamespace(
             id=message_ids,
             empty=False,
+            native=native_message(
+                self.document_ids[message_ids],
+                self.sizes[message_ids],
+                message_id=message_ids,
+            ),
             document=SimpleNamespace(
                 id=self.document_ids[message_ids],
                 file_size=self.sizes[message_ids],
@@ -165,7 +173,8 @@ async def test_range_skips_missing_unrelated_part_and_head_never_streams():
         assert response.status_code == 206
         assert response.headers["content-range"] == "bytes 7-9/10"
         assert response.body == b"" and response.headers["content-length"] == "3"
-        assert client.fetches == [103] and client.reads == []
+        # The catalog answers HEAD; Telegram is asked only for a missing block.
+        assert client.fetches == [] and client.reads == []
         assert (await pool.health()).active_leases == 0
     finally:
         await pool.stop()
@@ -291,7 +300,8 @@ async def test_partial_range_rejects_a_short_block_even_when_slice_fits():
     try:
         with pytest.raises(OSError, match="declared block length"):
             await response_body(await stream(pool, contents, "bytes=5-6"))
-        assert client.closed == [102]
+        # Each bounded retry closes its own transport.
+        assert client.closed == [102] * 3
         assert (await pool.health()).active_leases == 0
     finally:
         await pool.stop()
@@ -322,7 +332,7 @@ async def test_asgi_send_failure_closes_unstarted_or_started_body_and_releases(
             )
         assert (await pool.health()).active_leases == 0
         if not at_header:
-            assert client.closed == [101]
+            assert set(client.closed) == {101}
         assert 102 not in client.fetches
     finally:
         await pool.stop()
@@ -375,14 +385,15 @@ async def test_premium_fallback_and_unavailable_bot_preserve_original_failure():
     try:
         response = await stream(pool, contents)
         assert await response_body(response) == b"abcdef"
-        assert len(bot.fetches) == 2 and len(premium.fetches) == 2
+        # The optional account rests after its failure; the bot serves both parts.
+        assert bot.fetches == [101, 102] and premium.fetches == [101]
         assert (await pool.health()).active_leases == 0
     finally:
         await pool.stop()
     pool = ClientPool([], [premium])
     await pool.start()
     try:
-        with pytest.raises(NoClientAvailable):
+        with pytest.raises(PermissionError, match="optional account"):
             await stream(pool, contents)
         assert (await pool.health()).active_leases == 0
     finally:
@@ -495,4 +506,63 @@ async def test_encrypted_parts_stream_plaintext_for_any_range(selection):
         selected = parse_byte_range(selection, len(whole))
         assert await response_body(response) == whole[selected.start : selected.end + 1]
     finally:
+        await pool.stop()
+
+
+@pytest.mark.parametrize(
+    "name,options,keep",
+    [
+        ("photo.jpg", {"preview": True}, True),
+        ("photo.jpg", {}, False),
+        ("photo.jpg", {"preview": True, "download": True}, False),
+        ("movie.mp4", {"preview": True}, False),
+        ("page.svg", {"preview": True}, False),
+        ("report.pdf", {"preview": True}, False),
+    ],
+)
+async def test_only_a_previewed_photo_may_stay_in_the_browser(name, options, keep):
+    contents = [b"photo"]
+    client = MultipartClient(contents)
+    pool = ClientPool([client])
+    await pool.start()
+    allowed = True
+
+    async def authorize():
+        if not allowed:
+            raise PermissionError("Share access denied")
+
+    expected = f"private, {'no-cache' if keep else 'no-store'}, no-transform"
+    try:
+        response = await stream(
+            pool, contents, name=name, authorize=authorize, **options
+        )
+        assert await response_body(response) == b"photo"
+        assert response.headers["cache-control"] == expected
+        request = make_request(None)
+        request.scope["headers"].append(
+            (b"if-none-match", response.headers["etag"].encode())
+        )
+
+        async def again():
+            return await stream_telegram_file(
+                pool=pool,
+                channel_id=-100,
+                message_id=101,
+                parts=build_parts(contents),
+                expected_size=5,
+                file_name=name,
+                request=request,
+                authorize=authorize,
+                **options,
+            )
+
+        unchanged = await again()
+        assert unchanged.status_code == 304
+        assert unchanged.headers["cache-control"] == expected
+        # The browser's copy is shown only after access is checked again.
+        allowed = False
+        with pytest.raises(PermissionError):
+            await again()
+    finally:
+        await media_cache_for(pool).close()
         await pool.stop()

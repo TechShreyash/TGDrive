@@ -31,6 +31,9 @@
 @font-face {
     font-family: InterVariable;
     src: url("/static/fonts/InterVariable.woff2") format("woff2");
+    /* Letters Instrument Sans lacks: extended Latin, Greek and Cyrillic. Other
+       scripts and symbols use the device's fonts without this download. */
+    unicode-range: U+0100-052F, U+1D00-1FFF;
     font-style: normal;
     font-weight: 100 900;
     font-display: swap;
@@ -56,7 +59,7 @@
     --muted: light-dark(#536176, #acb8c9);
     --line: light-dark(#d5dfea, #354151);
     --line-subtle: light-dark(#e3eaf3, #2c3543);
-    --input-line: light-dark(#a2aab8, #697383);
+    --input-line: light-dark(#78829a, #7d8798);
     --action: light-dark(#1763c6, #8dbbff);
     --on-action: light-dark(#ffffff, #102849);
     --action-hover: light-dark(#1253a7, #b3d1ff);
@@ -1216,6 +1219,94 @@ textarea,
 .page-load-error .error-notice {
     flex: 1 1 240px;
     margin: 0;
+}
+.error-boundary-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.startup-fallback p {
+    max-width: 46ch;
+    margin: 6px auto 0;
+}
+
+/* Notices above the page */
+.connection-lost {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0 0 12px;
+    color: var(--muted);
+    font-size: 13px;
+}
+.connection-lost > svg {
+    flex-shrink: 0;
+    color: var(--warning);
+}
+.restart-required-banner {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 14px 16px;
+    margin-bottom: 22px;
+    background: var(--surface-subtle);
+}
+.restart-required-banner > svg {
+    color: var(--warning);
+    margin-top: 2px;
+}
+.restart-required-banner > div {
+    flex: 1;
+    min-width: 0;
+}
+.restart-required-banner strong {
+    font-size: 13px;
+    font-weight: 600;
+}
+.restart-required-banner p {
+    margin: 4px 0 0;
+    font-size: 12px;
+    color: var(--muted);
+}
+@media (max-width: 620px) {
+    .restart-required-banner {
+        flex-wrap: wrap;
+    }
+    .restart-required-banner > .text-button {
+        margin-inline-start: 32px;
+    }
+}
+
+/* Files dragged over the page */
+.drop-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    display: grid;
+    place-items: center;
+    padding: 24px;
+    pointer-events: none;
+    background: color-mix(in srgb, var(--surface) 72%, transparent);
+    outline: 2px dashed var(--action);
+    outline-offset: -12px;
+}
+.drop-overlay > span {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    max-width: 100%;
+    padding: 14px 20px;
+    border: 1px solid var(--line-subtle);
+    border-radius: 16px;
+    background: var(--surface-raised);
+    box-shadow: var(--menu-shadow);
+    color: var(--ink);
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+.drop-overlay svg {
+    flex-shrink: 0;
+    color: var(--action);
 }
 
 .theme-control {

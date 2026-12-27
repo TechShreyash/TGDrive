@@ -227,7 +227,7 @@ def test_disk_cache_expiry_and_unavailable_path_are_safe(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_multipart_boundary_and_cached_reads_still_validate_message():
+async def test_multipart_boundary_reuses_cache_and_validates_missing_blocks():
     from tests.support.media_fixtures import build_parts
     from tgdrive.web.media_streaming import TelegramFileNotFound
 
@@ -262,8 +262,13 @@ async def test_multipart_boundary_and_cached_reads_still_validate_message():
         before = sum(sum(c.native.requests.values()) for c in clients)
         assert await response_body(await request()) == b"a" * 5 + b"b" * 10
         assert sum(sum(c.native.requests.values()) for c in clients) == before
+        lookup = AsyncMock(return_value=None)
         for client in clients:
-            client.get_messages = AsyncMock(return_value=None)
+            client.get_messages = lookup
+        media_cache_for(pool).messages.clear()
+        assert await response_body(await request()) == b"a" * 5 + b"b" * 10
+        lookup.assert_not_awaited()
+        await media_cache_for(pool).clear()
         with pytest.raises(TelegramFileNotFound):
             await request()
     finally:

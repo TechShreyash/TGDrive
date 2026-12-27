@@ -12,7 +12,9 @@ import pytest
 
 import tests.support.app_fixtures as fixtures
 from tests.media.test_multipart_streaming import MultipartClient
-from tgdrive.media.generated_thumbnails import location, save
+from tests.support.media_fixtures import build_parts
+from tests.support.mongo_fixtures import commit_unseen_change
+from tgdrive.media.generated_thumbnails import read, save
 from tgdrive.media.media_reader import media_cache_for
 from tgdrive.media.posters import load_poster
 from tgdrive.media.thumbnails import Thumbnail, ThumbnailCache
@@ -115,6 +117,7 @@ def test_changed_poster_does_not_reuse_small_disk_or_ram_cover(
     first = client.get("/api/v1/thumbnail", params={"path": path})
     assert first.status_code == 200 and first.content == SMALL_JPEG
     changed = True
+    commit_unseen_change(store)
     second = client.get(
         "/api/v1/thumbnail",
         params={"path": path},
@@ -143,6 +146,7 @@ def test_poster_added_after_negative_cache_is_reconsidered(app_client, monkeypat
     fixtures.login(client)
     assert client.get("/api/v1/thumbnail", params={"path": path}).status_code == 204
     added = True
+    commit_unseen_change(store)
     assert client.get("/api/v1/thumbnail", params={"path": path}).status_code == 200
 
 
@@ -170,6 +174,7 @@ def test_grid_poster_render_rechecks_share_and_full_poster_identity(
             store.revoke_share(path)
         else:
             replaced = True
+            commit_unseen_change(store)
         return SMALL_JPEG
 
     monkeypatch.setattr(store, "get_file", get_file)
@@ -200,7 +205,7 @@ def test_poster_owner_cache_and_conditional_response_always_require_access(
         "name": "video.mkv",
         "purpose": "poster",
     }
-    assert (start, count, background) == (0, len(JPEG), True)
+    assert (start, count, background) == (0, len(JPEG), False)
     headers = {"If-None-Match": response.headers["etag"]}
     assert (
         client.get("/api/v1/poster", params={"path": path}, headers=headers).status_code
@@ -387,7 +392,7 @@ def test_corrupt_disk_poster_is_refetched_and_checked(app_client, monkeypatch):
     response = client.get("/api/v1/poster", params={"path": path})
     assert response.status_code == 200 and response.content == JPEG
     assert len(reads) == 1
-    assert location(directory, settings.storage_channel, 201).read_bytes() == JPEG
+    assert read(directory, settings.storage_channel, 201, maximum=len(JPEG)) == JPEG
 
 
 def test_changed_file_or_recovery_pause_cannot_return_a_poster(app_client, monkeypatch):
@@ -396,6 +401,7 @@ def test_changed_file_or_recovery_pause_cannot_return_a_poster(app_client, monke
     def change():
         nonlocal changed
         changed = True
+        commit_unseen_change(store)
 
     client, store, path, reads = setup_poster(
         app_client, monkeypatch, before_read=change
@@ -500,3 +506,72 @@ async def test_poster_cache_coalesces_and_accepts_images_above_grid_thumbnail_ca
         assert calls == 1 and cache.bytes == len(JPEG)
     finally:
         await cache.close()
+
+
+def test_versioned_thumbnail_is_kept_only_by_the_owner_browser(app_client, monkeypatch):
+    client, store, path, _reads = setup_poster(app_client, monkeypatch)
+    fixtures.login(client)
+
+    def get(**params):
+        response = client.get("/api/v1/thumbnail", params={"path": path, **params})
+        return response.status_code, response.headers.get("cache-control")
+
+    [row] = client.get("/api/v1/nodes").json()["items"]
+    version = row["thumbnail_version"]
+    assert version == THUMBNAIL["sha256"][:16]
+    assert "thumbnail" not in row and "message_id" not in row
+    keep, ask = "private, max-age=31536000, immutable", "private, no-cache"
+    assert get(version=version) == (200, keep)
+    # Any other address must ask again each time.
+    assert get() == (200, ask)
+    assert get(version="0" * 16) == (200, ask)
+    assert get(version="abc")[0] == 422
+    assert get(version=version, auth=store.create_share(path)) == (200, ask)
+    # Regeneration changes the listed address, so the new image is fetched.
+    replacement = {**THUMBNAIL, "message_id": 203, "sha256": "ab" * 32}
+    store.set_file_previews(path, thumbnail=replacement)
+    [row] = client.get("/api/v1/nodes").json()["items"]
+    assert row["thumbnail_version"] == "ab" * 8
+    assert get(version=version)[1] == ask
+    client.post("/api/logout")
+    assert get(version=version)[0] == 403
+
+
+@pytest.mark.parametrize("reason", ["encrypted", "no_artwork"])
+def test_known_missing_artwork_never_asks_telegram(app_client, monkeypatch, reason):
+    client, store, _, _ = app_client
+    if reason == "encrypted":
+        [part] = build_parts([b"song"])
+        item = store.add_file(
+            "/", "song.mp3", 101, 4, parts=[{**part, "nonce": "a" * 32}]
+        )
+    else:
+        item = store.add_file(
+            "/", "song.mp3", 101, 4, preview_failures={"thumbnail": "no_artwork"}
+        )
+
+    async def forbidden(**_kwargs):
+        raise AssertionError("Telegram cannot have an image for this file")
+
+    monkeypatch.setattr("tgdrive.web.app.load_thumbnail", forbidden)
+    fixtures.login(client)
+    response = client.get("/api/v1/thumbnail", params={"path": "/" + item["id"]})
+    assert response.status_code == 204
+
+
+@pytest.mark.parametrize("route,field", [("poster", "posters"), ("thumbnail", None)])
+def test_images_on_disk_need_no_load_slot(app_client, monkeypatch, route, field):
+    client, _, path, reads = setup_poster(app_client, monkeypatch)
+    fixtures.login(client)
+    url = "/api/v1/" + route
+    first = client.get(url, params={"path": path})
+    assert first.status_code == 200 and len(reads) == 1
+    cache = getattr(client.app.state, field or "thumbnails")
+    cache._entries.clear()
+    cache.bytes = 0
+    # Every load slot is busy with images that come from Telegram.
+    cache._slots = asyncio.Semaphore(0)
+    cache.timeout = 1
+    second = client.get(url, params={"path": path})
+    assert second.status_code == 200 and second.content == first.content
+    assert len(reads) == 1

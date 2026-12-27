@@ -10,6 +10,8 @@ from dataclasses import dataclass, field
 from functools import wraps
 from typing import Any
 
+from tgdrive.core.workers import write_thread
+
 
 async def finish_owned[T](
     task: asyncio.Task[T] | asyncio.Future[T],
@@ -82,6 +84,14 @@ async def owned_worker[**P, T](
 ) -> T:
     """Run a blocking callback in a worker thread, draining through cancellation."""
     task = asyncio.create_task(asyncio.to_thread(callback, *args, **kwargs))
+    return await await_owned(task)
+
+
+async def owned_write[**P, T](
+    callback: Callable[P, T], *args: P.args, **kwargs: P.kwargs
+) -> T:
+    """Run a catalog write in the write pool, draining through cancellation."""
+    task = asyncio.create_task(write_thread(callback, *args, **kwargs))
     return await await_owned(task)
 
 

@@ -1,4 +1,5 @@
-import type { ReactNode } from "react";
+import { useCallback, useRef, useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import {
     Archive,
     ChevronRight,
@@ -18,7 +19,7 @@ import {
 } from "lucide-react";
 import type { ActionDialogState } from "./ActionDialog";
 import { isExtractableArchive } from "./archiveApi";
-import { positionItemMenu } from "./useItemContextMenu";
+import { positionItemMenu, registerItemMenu } from "./useItemContextMenu";
 import { fileUrl, itemPath, type DriveItem } from "../../shared/types";
 
 function ItemActions({
@@ -28,10 +29,22 @@ function ItemActions({
 }: {
     name: string;
     contextOnly?: boolean;
-    children: ReactNode;
+    /** Called when the menu first opens, not for every row of a page. */
+    children: () => ReactNode;
 }) {
+    const [drawn, setDrawn] = useState(false);
+    const requested = useRef(false);
+    const register = useCallback((details: HTMLDetailsElement | null) => {
+        if (!details) return;
+        registerItemMenu(details, () => {
+            if (requested.current) return;
+            requested.current = true;
+            flushSync(() => setDrawn(true));
+        });
+    }, []);
     return (
         <details
+            ref={register}
             className={
                 "item-actions" + (contextOnly ? " public-context-actions" : "")
             }
@@ -58,7 +71,7 @@ function ItemActions({
                 <MoreHorizontal size={20} aria-hidden="true" />
             </summary>
             <div className="action-menu" popover="manual">
-                {children}
+                {drawn && children()}
             </div>
         </details>
     );
@@ -126,22 +139,27 @@ export default function FileRowActions({
                     )}
                 </a>
                 <ItemActions name={item.name} contextOnly>
-                    <button
-                        onClick={() => {
-                            closeItemMenus();
-                            onOpen(item);
-                        }}
-                    >
-                        <Eye size={16} aria-hidden="true" /> Open
-                    </button>
-                    {item.type === "file" && (
-                        <a
-                            href={fileUrl(itemPath(item), auth, true)}
-                            download={item.name}
-                            onClick={closeItemMenus}
-                        >
-                            <Download size={16} aria-hidden="true" /> Download
-                        </a>
+                    {() => (
+                        <>
+                            <button
+                                onClick={() => {
+                                    closeItemMenus();
+                                    onOpen(item);
+                                }}
+                            >
+                                <Eye size={16} aria-hidden="true" /> Open
+                            </button>
+                            {item.type === "file" && (
+                                <a
+                                    href={fileUrl(itemPath(item), auth, true)}
+                                    download={item.name}
+                                    onClick={closeItemMenus}
+                                >
+                                    <Download size={16} aria-hidden="true" />{" "}
+                                    Download
+                                </a>
+                            )}
+                        </>
                     )}
                 </ItemActions>
             </>
@@ -152,181 +170,196 @@ export default function FileRowActions({
 
     return (
         <ItemActions name={item.name}>
-            {compact && <p className="file-action-name">{item.name}</p>}
-            {isTrash ? (
+            {() => (
                 <>
-                    <button
-                        onClick={() => {
-                            closeItemMenus();
-                            onAction("restore", [item]);
-                        }}
-                    >
-                        <RefreshCw size={16} /> Restore
-                    </button>
-                    <hr />
-                    <button
-                        className="danger-text"
-                        onClick={() =>
-                            showDialog({
-                                type: "delete",
-                                items: [item],
-                            })
-                        }
-                    >
-                        <Trash2 size={16} /> Delete Permanently
-                    </button>
-                </>
-            ) : (
-                <>
-                    <button
-                        onClick={() => {
-                            closeItemMenus();
-                            onOpen(item);
-                        }}
-                    >
-                        <Eye size={16} /> Open
-                    </button>
-                    {item.type === "file" && (
+                    {compact && <p className="file-action-name">{item.name}</p>}
+                    {isTrash ? (
                         <>
-                            <a
-                                href={fileUrl(itemPath(item), "", true)}
-                                download={item.name}
-                                onClick={closeItemMenus}
-                            >
-                                <Download size={16} /> Download
-                            </a>
                             <button
-                                onClick={() =>
-                                    showDialog({
-                                        type: "download-link",
-                                        item,
-                                    })
-                                }
+                                onClick={() => {
+                                    closeItemMenus();
+                                    onAction("restore", [item]);
+                                }}
                             >
-                                <Link size={16} /> Copy Download Link
+                                <RefreshCw size={16} /> Restore
                             </button>
+                            <hr />
                             <button
-                                title="Cache the whole file on the server for faster streaming and downloads"
+                                className="danger-text"
                                 onClick={() =>
                                     showDialog({
-                                        type: "prepare",
-                                        item,
+                                        type: "delete",
+                                        items: [item],
                                     })
                                 }
                             >
-                                <Server size={16} aria-hidden="true" /> Preload
-                                file
+                                <Trash2 size={16} /> Delete Permanently
                             </button>
                         </>
-                    )}
-                    <hr />
-                    {onLocate && (
-                        <button
-                            onClick={() => {
-                                closeItemMenus();
-                                onLocate(item);
-                            }}
-                        >
-                            <FolderOpen size={16} aria-hidden="true" /> Show in
-                            Folder
-                        </button>
-                    )}
-                    {onStar && (
-                        <button
-                            onClick={() => {
-                                closeItemMenus();
-                                onStar(item);
-                            }}
-                        >
-                            <Star
-                                size={16}
-                                fill={item.starred ? "currentColor" : "none"}
-                            />
-                            {item.starred
-                                ? "Remove from Starred"
-                                : "Add to Starred"}
-                        </button>
-                    )}
-                    {item.type === "file" &&
-                        item.name.toLowerCase().endsWith(".pdf") && (
+                    ) : (
+                        <>
+                            <button
+                                onClick={() => {
+                                    closeItemMenus();
+                                    onOpen(item);
+                                }}
+                            >
+                                <Eye size={16} /> Open
+                            </button>
+                            {item.type === "file" && (
+                                <>
+                                    <a
+                                        href={fileUrl(itemPath(item), "", true)}
+                                        download={item.name}
+                                        onClick={closeItemMenus}
+                                    >
+                                        <Download size={16} /> Download
+                                    </a>
+                                    <button
+                                        onClick={() =>
+                                            showDialog({
+                                                type: "download-link",
+                                                item,
+                                            })
+                                        }
+                                    >
+                                        <Link size={16} /> Copy Download Link
+                                    </button>
+                                    <button
+                                        title="Cache the whole file on the server for faster streaming and downloads"
+                                        onClick={() =>
+                                            showDialog({
+                                                type: "prepare",
+                                                item,
+                                            })
+                                        }
+                                    >
+                                        <Server size={16} aria-hidden="true" />{" "}
+                                        Preload file
+                                    </button>
+                                </>
+                            )}
+                            <hr />
+                            {onLocate && (
+                                <button
+                                    onClick={() => {
+                                        closeItemMenus();
+                                        onLocate(item);
+                                    }}
+                                >
+                                    <FolderOpen size={16} aria-hidden="true" />{" "}
+                                    Show in Folder
+                                </button>
+                            )}
+                            {onStar && (
+                                <button
+                                    onClick={() => {
+                                        closeItemMenus();
+                                        onStar(item);
+                                    }}
+                                >
+                                    <Star
+                                        size={16}
+                                        fill={
+                                            item.starred
+                                                ? "currentColor"
+                                                : "none"
+                                        }
+                                    />
+                                    {item.starred
+                                        ? "Remove from Starred"
+                                        : "Add to Starred"}
+                                </button>
+                            )}
+                            {item.type === "file" &&
+                                item.name.toLowerCase().endsWith(".pdf") && (
+                                    <button
+                                        disabled={writeDisabled}
+                                        onClick={() =>
+                                            showDialog({
+                                                type: "pdf-password",
+                                                item,
+                                            })
+                                        }
+                                    >
+                                        <LockKeyhole
+                                            size={16}
+                                            aria-hidden="true"
+                                        />{" "}
+                                        PDF password
+                                    </button>
+                                )}
+                            {isExtractableArchive(item) && (
+                                <button
+                                    disabled={writeDisabled}
+                                    onClick={() =>
+                                        showDialog({
+                                            type: "extract",
+                                            item,
+                                        })
+                                    }
+                                >
+                                    <FolderArchive
+                                        size={16}
+                                        aria-hidden="true"
+                                    />{" "}
+                                    Extract archive
+                                </button>
+                            )}
                             <button
                                 disabled={writeDisabled}
                                 onClick={() =>
                                     showDialog({
-                                        type: "pdf-password",
+                                        type: "archive",
+                                        items: [item],
+                                    })
+                                }
+                            >
+                                <Archive size={16} aria-hidden="true" /> Create
+                                ZIP
+                            </button>
+                            <button
+                                onClick={() =>
+                                    showDialog({
+                                        type: "rename",
                                         item,
                                     })
                                 }
                             >
-                                <LockKeyhole size={16} aria-hidden="true" /> PDF
-                                password
+                                <Pencil size={16} /> Rename
                             </button>
-                        )}
-                    {isExtractableArchive(item) && (
-                        <button
-                            disabled={writeDisabled}
-                            onClick={() =>
-                                showDialog({
-                                    type: "extract",
-                                    item,
-                                })
-                            }
-                        >
-                            <FolderArchive size={16} aria-hidden="true" />{" "}
-                            Extract archive
-                        </button>
+                            <button
+                                onClick={() =>
+                                    showDialog({
+                                        type: "move",
+                                        items: [item],
+                                    })
+                                }
+                            >
+                                <Move size={16} /> Move
+                            </button>
+                            <button
+                                onClick={() =>
+                                    showDialog({
+                                        type: "share",
+                                        item,
+                                    })
+                                }
+                            >
+                                <Link size={16} /> Share Link
+                            </button>
+                            <hr />
+                            <button
+                                className="danger-text"
+                                onClick={() => {
+                                    closeItemMenus();
+                                    onAction("trash", [item]);
+                                }}
+                            >
+                                <Trash2 size={16} /> Move to Trash
+                            </button>
+                        </>
                     )}
-                    <button
-                        disabled={writeDisabled}
-                        onClick={() =>
-                            showDialog({
-                                type: "archive",
-                                items: [item],
-                            })
-                        }
-                    >
-                        <Archive size={16} aria-hidden="true" /> Create ZIP
-                    </button>
-                    <button
-                        onClick={() =>
-                            showDialog({
-                                type: "rename",
-                                item,
-                            })
-                        }
-                    >
-                        <Pencil size={16} /> Rename
-                    </button>
-                    <button
-                        onClick={() =>
-                            showDialog({
-                                type: "move",
-                                items: [item],
-                            })
-                        }
-                    >
-                        <Move size={16} /> Move
-                    </button>
-                    <button
-                        onClick={() =>
-                            showDialog({
-                                type: "share",
-                                item,
-                            })
-                        }
-                    >
-                        <Link size={16} /> Share Link
-                    </button>
-                    <hr />
-                    <button
-                        className="danger-text"
-                        onClick={() => {
-                            closeItemMenus();
-                            onAction("trash", [item]);
-                        }}
-                    >
-                        <Trash2 size={16} /> Move to Trash
-                    </button>
                 </>
             )}
         </ItemActions>
