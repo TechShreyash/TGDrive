@@ -139,7 +139,7 @@ Guarded Telegram writes check channel privacy and usable bots' permissions. Succ
 | Private `.env` | Database access and deployment configuration |
 
 > [!WARNING]
-> **`docker compose down -v` removes persistent volumes**, risking secrets and unfinished uploads. Use `docker compose stop` to stop safely.
+> **`docker compose down -v` removes persistent volumes**, risking secrets and unfinished uploads. It also deletes the database if you run [MongoDB on the same server](setup.md#mongodb-on-the-same-server). Use `docker compose stop` to stop safely.
 
 Keep the same Compose project name to reuse its volumes. Deleting the app folder
 alone does not delete Docker volumes, Telegram documents or MongoDB records;
@@ -422,9 +422,10 @@ database, [match the archive to its restore version](backup-recovery.md#upgrade-
 
 | Symptom | Check |
 | --- | --- |
+| Every page is slow | Measure the [distance to MongoDB](performance-tuning.md#database-distance). |
 | MongoDB cannot connect | URI/password, Atlas Network Access, cluster availability and permissions |
 | Startup exits; website unavailable | Correct MongoDB configuration, authentication, network access and replica-set transaction support. A pristine database initializes automatically; existing or incomplete state requires recovery. See [setup](setup.md). |
-| Another installation owns the database | Stop the old app and let its lease expire. |
+| Another installation owns the database | Stop the old app and let its lease expire. After a forced stop this takes about a minute. On Coolify, check that it [does not start two containers at once](setup.md#coolify-with-the-docker-image-type). |
 | Catalog missing | Verify database name and use [recovery](backup-recovery.md); preserve the database, volumes, secrets and unfinished bytes. Do not clear a volume to bypass recovery. |
 | Old transfer stuck after a fresh install | It is saved in this browser only. Cancel marks it cancelled when the server no longer knows it. |
 | A saved account shows an error | It could not connect. Fix the token, session or channel permissions, then use **Connections → Refresh**. |

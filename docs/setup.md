@@ -23,6 +23,8 @@ new private channel.
 - [Before you start](#before-you-start)
   - [Get the Compose files](#get-the-source)
 - [1. Prepare MongoDB](#1-prepare-mongodb)
+  - [MongoDB on the same server](#mongodb-on-the-same-server)
+  - [MongoDB Atlas](#mongodb-atlas)
 - [2. Prepare Telegram](#2-prepare-telegram)
 - [3. Configure your drive](#3-configure-your-drive)
 - [4. Start locally](#4-start-locally)
@@ -36,6 +38,7 @@ new private channel.
 - [Hosting beyond your machine](#hosting-beyond-your-machine)
   - [Coolify](#coolify)
   - [Coolify with a manually built image](#coolify-with-a-manually-built-image)
+  - [Coolify with the Docker Image type](#coolify-with-the-docker-image-type)
   - [Docker Compose on a server](#docker-compose-on-a-server)
   - [Other hosting](#other-hosting)
 - [Features and settings after setup](#features-and-settings-after-setup)
@@ -86,18 +89,75 @@ drive when testing alongside an existing installation.
 ## 1. Prepare MongoDB
 
 MongoDB stores your file index and settings; Telegram stores file contents.
-[MongoDB Atlas](https://www.mongodb.com/docs/atlas/tutorial/deploy-free-tier-cluster/)
-is the simplest option. Self-hosted MongoDB must be a **[replica set](reference.md#terms-used-here)**, not a
-standalone container. TGDrive's Compose files do not include MongoDB.
+Choose where it runs:
+
+| Option | Good for | Speed |
+| --- | --- | --- |
+| [Same server](#mongodb-on-the-same-server) | A server with 1 GB of free memory | Fastest |
+| [MongoDB Atlas](#mongodb-atlas) | Small servers, or no database to look after | Depends on the distance |
+
+The distance matters, because each action makes several database requests one after
+another. **Each 10 ms between TGDrive and MongoDB adds about 40 ms to opening a
+folder**, and more to changes such as moving a file.
+[How to check it](performance-tuning.md#database-distance).
+
+Any other MongoDB must be a **[replica set](reference.md#terms-used-here)**, not a
+standalone container.
+
+### MongoDB on the same server
+
+`compose.mongodb.yaml` adds a MongoDB container next to TGDrive. It is a replica set
+with one member. It has its own login for TGDrive and publishes no port.
+
+1. When you [create `.env`](#3-configure-your-drive), add two passwords. Create each one
+   with `openssl rand -hex 24`. Use only letters and digits.
+
+   ~~~dotenv
+   MONGODB_PASSWORD=<48-hex-characters>
+   MONGODB_ROOT_PASSWORD=<another-48-hex-characters>
+   ~~~
+
+2. Leave the `MONGODB_URI` line as it is. The extra file replaces it.
+3. Add `-f compose.mongodb.yaml` at the end of the files in **every** Compose command in
+   this guide. For example, on a server with a ready-made image:
+
+   ~~~bash
+   docker compose -f compose.yaml -f compose.server.yaml -f compose.mongodb.yaml up -d
+   ~~~
+
+The first start takes about a minute longer. TGDrive waits until the database is ready.
+
+> [!IMPORTANT]
+> - Keep both passwords. MongoDB uses the values from its first start.
+> - `docker compose down -v` deletes the database.
+> - The database is lost with the server. [Confirm a backup](backup-recovery.md#how-backups-work)
+>   and keep your `ENCRYPTION_KEY` elsewhere, so you can
+>   [restore the drive](backup-recovery.md#restore-after-losing-mongodb).
+
+MongoDB 8 needs an x86-64 processor with AVX, or ARMv8.2-A or newer. Some cheap virtual
+servers and the Raspberry Pi 4 lack this, and MongoDB then stops at once. Use Atlas there.
+
+To install MongoDB updates, run `pull mongodb` and then `up -d` with the same files.
+
+**On Coolify**, create a separate **Docker Compose** resource on the same server. Paste
+the `mongodb` service and its two volumes from `compose.mongodb.yaml`, and set both
+passwords as variables. Turn on **Connect To Predefined Network** and deploy. Then set
+this address in TGDrive, with the container name that Coolify shows for the database:
+
+~~~dotenv
+MONGODB_URI=mongodb://tgdrive:<MONGODB_PASSWORD>@<container-name>:27017/tgdrive?directConnection=true
+~~~
+
+### MongoDB Atlas
 
 > [!NOTE]
 > Catalog capacity depends on names, search tokens, file parts, indexes and saved
-> work; there is no reliable files-per-tier ceiling. Keep the database near the
-> TGDrive server to reduce network latency. Monitor the provider's storage,
+> work; there is no reliable files-per-tier ceiling. Monitor the provider's storage,
 > traffic and operation quotas before they fill. TGDrive's database-size reading
 > is not Atlas's quota meter; see [Atlas limits and monitoring](https://www.mongodb.com/docs/atlas/reference/free-shared-limitations/).
 
-1. Create an Atlas cluster near the machine running TGDrive and a
+1. [Create an Atlas cluster](https://www.mongodb.com/docs/atlas/tutorial/deploy-free-tier-cluster/)
+   in the region closest to the machine running TGDrive, and a
    **database user** with read/write access.
 2. In **Network Access**, allow your TGDrive machine's public IP.
 3. Open **Connect → Drivers**, copy the URI and replace its password placeholder.
@@ -145,7 +205,7 @@ Open `.env` in a text editor and fill in:
 
 | Setting | Value |
 | --- | --- |
-| `MONGODB_URI` | Your private Atlas/replica-set connection URI |
+| `MONGODB_URI` | Your private Atlas/replica-set connection URI. Leave it unchanged with [MongoDB on the same server](#mongodb-on-the-same-server) |
 | `API_ID` / `API_HASH` | From Telegram's API page |
 | `MAIN_BOT_TOKEN` | Your bot's token |
 | `TELEGRAM_ADMIN_IDS` | Your numeric Telegram user ID, not `@username`; comma-separate multiple users. [Find your ID](#find-your-telegram-user-id) |
@@ -343,6 +403,7 @@ docker compose -f compose.yaml -f compose.override.yaml -f compose.source.yaml l
 | --- | --- |
 | Docker command fails | Start Docker; check Linux user permissions |
 | Database connection fails | URI password, Atlas IP allowlist, cluster availability |
+| `mongodb` never becomes healthy | Read `logs mongodb`. Changed passwords or a processor without AVX are the usual causes |
 | Bot cannot use the channel | Token, channel ID, private broadcast channel, auto-delete off, bot permissions |
 | Existing drive is missing | Database name; **do not initialize a replacement** |
 | Port already in use | Set a free `PORT` in `.env`, recreate and open that localhost port |
@@ -398,10 +459,9 @@ Use **Redeploy** to pull the newest image under your configured tag. Turn off
 Git auto-deploy to update on your own schedule. Preserve the existing Coolify
 application, variables and volumes when switching to the image-based Compose
 file. Older installations using `/compose.prebuilt.yaml` can keep that path.
-Because TGDrive enforces single-owner MongoDB locking, keep Coolify's UI
-healthcheck-gated zero-downtime rolling updates disabled (or stop the old
-container before gating on the new container's readiness) to avoid deadlocking
-on the ownership lock.
+Only one TGDrive container can use a drive at a time. A Docker Compose application
+stops the old container before it starts the new one, so expect about a minute without
+the app.
 [Coolify Compose guide](https://coolify.io/docs/applications/builds/docker-compose).
 
 ### Coolify with a manually built image
@@ -432,6 +492,27 @@ application in Coolify after publishing**. Check Coolify's deployment log
 after it accepts the request.
 [Coolify deploy webhooks](https://coolify.io/docs/core/automation/deploy-webhooks).
 
+The workflow waits for [passing CI](development.md#deployment-images-need-passing-ci) on
+the same commit and stops if CI failed.
+
+### Coolify with the Docker Image type
+
+`/compose.yaml` sets storage, limits and shutdown for you. Coolify's **Docker Image**
+type knows none of this, so prefer Docker Compose. If you use the image type, set these
+yourself:
+
+| Coolify setting | Value | Without it |
+| --- | --- | --- |
+| **Persistent Storage** | A volume at `/app/data` and another at `/app/cache` | Each deployment deletes unfinished uploads, Telegram sessions and the cache |
+| **Consistent Container Names** | On | Coolify starts the new container while the old one still uses the drive. The new one cannot start, so the deployment can fail |
+| **Stop grace period** | `90` seconds | A forced stop makes the next start wait about a minute longer |
+| **Resource limits → Memory** | `2g` | A spike can stop other programs on the server |
+| **Custom Docker options** | `--init --pids-limit 256 --cap-drop ALL --security-opt no-new-privileges:true` | Less protection |
+| Variable | `TGDRIVE_PROXY_HOSTS=coolify-proxy` | All visitors share one login limit |
+| Variable | `TGDRIVE_AUTO_SECRETS=true` | You must set `SESSION_SECRET` yourself |
+
+Finish active transfers before you add the volumes, because they start empty.
+
 ### Docker Compose on a server
 
 Prepare `.env` as above. For a v2.3 source build, use the server overlay:
@@ -441,8 +522,9 @@ docker compose -f compose.yaml -f compose.server.yaml -f compose.source.yaml up 
 ~~~
 
 When deploying a prebuilt v2.3 image, set `TGDRIVE_IMAGE` and use only
-`compose.yaml` and `compose.server.yaml`. Keep the same file arguments for
-subsequent Compose commands.
+`compose.yaml` and `compose.server.yaml`. Add `compose.mongodb.yaml` for
+[MongoDB on the same server](#mongodb-on-the-same-server). Keep the same file arguments
+for subsequent Compose commands.
 
 1. Forward HTTPS to host `127.0.0.1:8000`, preserving Host and forwarding the
    scheme/client headers. A containerized proxy needs a shared private network

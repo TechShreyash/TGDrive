@@ -427,6 +427,8 @@ rejected alongside private, loopback, link-local, multicast and reserved ranges.
 | `TGDRIVE_AUTO_SECRETS` | Standard Compose sets true in the container environment. Generates a missing `SESSION_SECRET` once for a new drive in persistent DATA_DIR. It never generates `ENCRYPTION_KEY`; existing drives must reuse their original secrets. |
 | `DATA_BACKING_CAPACITY_DIR` | Optional absolute path to an existing empty directory on the verified backing filesystem for `DATA_DIR`; deployment-only, not restored from backups. |
 | `CACHE_BACKING_CAPACITY_DIR` | Equivalent backing probe for `CACHE_DIR`; configure separately for distinct backing filesystems. |
+| `TGDRIVE_MEMORY_LIMIT` | Compose interpolation only; defaults to `2g`. Docker stops the app if it needs more memory. [Choose a size](hosting.md#choose-a-server-size). |
+| `MONGODB_PASSWORD`, `MONGODB_ROOT_PASSWORD` | Used only with `compose.mongodb.yaml`: the passwords of TGDrive's account and of the MongoDB administrator. Set both before the first start and keep them. MongoDB keeps the first values, so TGDrive cannot connect after a change. [MongoDB on the same server](setup.md#mongodb-on-the-same-server). |
 | `TGDRIVE_RESTART_POLICY` | Compose interpolation only. Laptop override defaults to no, hosted/server mode to unless-stopped. Choose deliberately; restart policies do not restart a running container merely because it is unhealthy. |
 | --workers | Must remain 1. This is a launch argument, not an environment feature for scaling the drive. |
 

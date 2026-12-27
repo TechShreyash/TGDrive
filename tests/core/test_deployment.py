@@ -294,6 +294,7 @@ def test_hosted_and_local_compose_resolve_without_real_credentials(tmp_path):
     root = Path(__file__).resolve().parents[2]
     for name in (
         "compose.yaml",
+        "compose.mongodb.yaml",
         "compose.override.yaml",
         "compose.prebuilt.yaml",
         "compose.server.yaml",
@@ -323,8 +324,9 @@ def test_hosted_and_local_compose_resolve_without_real_credentials(tmp_path):
     environment.pop("PORT", None)
     environment.pop("TGDRIVE_RESTART_POLICY", None)
     environment.pop("COOKIE_SECURE", None)
+    environment.pop("TGDRIVE_MEMORY_LIMIT", None)
 
-    def config(*files):
+    def config(*files, service="app"):
         arguments = [docker, "compose"]
         for name in files:
             arguments.extend(["-f", name])
@@ -339,7 +341,7 @@ def test_hosted_and_local_compose_resolve_without_real_credentials(tmp_path):
         if "is not a docker command" in result.stderr:
             pytest.skip("Docker Compose plugin is not installed")
         assert result.returncode == 0, result.stderr
-        return json.loads(result.stdout)["services"]["app"]
+        return json.loads(result.stdout)["services"][service]
 
     hosted = config("compose.yaml")
     assert not hosted.get("ports")
@@ -350,6 +352,9 @@ def test_hosted_and_local_compose_resolve_without_real_credentials(tmp_path):
     assert hosted["image"] == "ghcr.io/techshreyash/tgdrive:latest"
     assert hosted["pull_policy"] == "always"
     assert "build" not in hosted
+    assert hosted["mem_limit"] == str(2 * 1024**3)
+    assert hosted["stop_grace_period"] == "1m30s"
+    assert hosted["init"] is True
     environment["TGDRIVE_IMAGE"] = image
     prebuilt = config("compose.prebuilt.yaml")
     assert prebuilt["image"] == image
@@ -384,6 +389,26 @@ def test_hosted_and_local_compose_resolve_without_real_credentials(tmp_path):
         assert "AUTO_PRELOAD" not in deployment["environment"]
         assert deployment["environment"]["DATA_DIR"] == "/app/data"
         assert deployment["environment"]["CACHE_DIR"] == "/app/cache"
+
+    # The optional database is private to the Compose network, and the app gets
+    # its own database account instead of the administrator's.
+    environment["MONGODB_PASSWORD"] = "synthetic-app-password"
+    environment["MONGODB_ROOT_PASSWORD"] = "synthetic-root-password"
+    bundled = ("compose.yaml", "compose.server.yaml", "compose.mongodb.yaml")
+    app = config(*bundled)
+    assert app["environment"]["MONGODB_URI"] == (
+        "mongodb://tgdrive:synthetic-app-password@mongodb:27017/tgdrive"
+        "?directConnection=true"
+    )
+    assert "synthetic-root-password" not in json.dumps(app)
+    assert app["depends_on"]["mongodb"]["condition"] == "service_healthy"
+    mongodb = config(*bundled, service="mongodb")
+    assert not mongodb.get("ports")
+    assert mongodb["restart"] == "unless-stopped"
+    assert {volume["target"] for volume in mongodb["volumes"]} == {
+        "/data/db",
+        "/data/configdb",
+    }
 
     # Optional .env values pass through unchanged, including zero and false.
     overrides = {
