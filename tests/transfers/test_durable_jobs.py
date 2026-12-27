@@ -327,7 +327,6 @@ async def test_accepted_delete_recovers_existing_job_after_restart(
         store=reopen_store(tmp_path / "drive"),
         registry=registry_for(tmp_path / "jobs"),
     )
-    recovered._ensure_replica = backup = AsyncMock()
     try:
         assert recovered.store.list_trash() == {}
         with pytest.raises(ValidationError, match="pending permanent deletion"):
@@ -341,7 +340,6 @@ async def test_accepted_delete_recovers_existing_job_after_restart(
         await resumed.task
         assert resumed.status is TransferStatus.COMPLETED
         assert resumed.current == resumed.total == 1
-        backup.assert_not_awaited()
         assert recovered.store.pending_deletions() == []
         assert recovered.store.list_trash() == {}
         assert set(telegram.messages) == {77}
@@ -364,7 +362,6 @@ async def test_accepted_delete_recovers_missing_job_even_at_capacity(tmp_path):
     # Stop at the acceptance boundary before the auxiliary transfer row exists.
     intent = manager.store.begin_deletion(path, channel_id=-100123)
     assert manager.store.list_trash() == {}
-    manager._ensure_replica = backup = AsyncMock()
     try:
         await manager.recover()
         resumed = registry.get(intent["id"])
@@ -372,7 +369,6 @@ async def test_accepted_delete_recovers_missing_job_even_at_capacity(tmp_path):
         await resumed.task
         assert resumed.status is TransferStatus.COMPLETED
         assert resumed.context["name"] == "accepted.bin"
-        backup.assert_not_awaited()
         assert manager.store.pending_deletions() == []
         assert set(telegram.messages) == {77}
         assert telegram.delete_calls == 0
@@ -412,7 +408,6 @@ async def test_restart_reports_persisted_failure_until_owner_retries(tmp_path):
         store=reopen_store(tmp_path / "drive"),
         registry=registry_for(tmp_path / "jobs"),
     )
-    recovered._ensure_replica = backup = AsyncMock()
     try:
         await recovered.recover()
         failed = recovered.registry.get(job.id)
@@ -425,7 +420,6 @@ async def test_restart_reports_persisted_failure_until_owner_retries(tmp_path):
         assert retry.task is not None
         await retry.task
         assert retry.status is TransferStatus.COMPLETED
-        backup.assert_not_awaited()
         assert recovered.store.list_trash() == {}
         assert set(telegram.messages) == {77}
         assert telegram.delete_calls == 0
@@ -560,7 +554,7 @@ async def test_permanent_delete_needs_no_telegram_client_and_revokes_shares(tmp_
         manager.store.close()
 
 
-async def test_permanent_delete_finishes_while_backup_is_unavailable(tmp_path):
+async def test_permanent_delete_keeps_the_telegram_messages(tmp_path):
     telegram = Telegram()
     manager = manager_for(tmp_path, ClientPool([telegram]))
     paths = []
@@ -569,46 +563,18 @@ async def test_permanent_delete_finishes_while_backup_is_unavailable(tmp_path):
         item = manager.store.add_file("/", f"{message_id}.bin", message_id, 1)
         paths.append("/" + item["id"])
         manager.store.set_trashed(paths[-1], True)
-    manager._ensure_replica = backup = AsyncMock(
-        side_effect=RuntimeError("backup unavailable")
-    )
     try:
         jobs = await manager.start_deletions(paths)
         await asyncio.gather(*(cast(asyncio.Task[None], job.task) for job in jobs))
         assert all(job.status is TransferStatus.COMPLETED for job in jobs)
         assert manager.store.pending_deletions() == []
         assert manager.store.list_trash() == {}
-        backup.assert_not_awaited()
         # The messages stay, so an older restore point can still open the files.
         assert set(telegram.messages) == {77, 78, 79}
     finally:
         await manager.close()
         manager.registry.close()
         manager.store.close()
-
-
-async def test_removing_telegram_messages_needs_a_confirmed_backup(tmp_path):
-    telegram = Telegram()
-    telegram.messages[77] = SimpleNamespace(id=77)
-    pool = ClientPool([telegram])
-    await pool.start()
-    manager = manager_for(tmp_path, pool)
-    manager._ensure_replica = backup = AsyncMock(
-        side_effect=RuntimeError("backup unavailable")
-    )
-    try:
-        with pytest.raises(RuntimeError, match="backup unavailable"):
-            await manager.delete_telegram_messages([77])
-        assert set(telegram.messages) == {77}
-        backup.side_effect = None
-        await manager.delete_telegram_messages([77])
-        assert telegram.messages == {}
-        assert backup.await_count == 2
-    finally:
-        await manager.close()
-        manager.registry.close()
-        manager.store.close()
-        await pool.stop()
 
 
 async def test_bulk_failure_preserves_each_item_and_retry_hides_it(

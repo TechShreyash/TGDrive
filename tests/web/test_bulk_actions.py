@@ -194,7 +194,6 @@ def test_invalid_delete_selection_does_not_start_earlier_valid_item(app_client):
     assert response.status_code == 404
     assert store.export() == snapshot
     assert runtime.transfers.registry.list() == []
-    assert runtime.transfers.deleted_messages == []
     assert store.pending_deletions() == []
 
 

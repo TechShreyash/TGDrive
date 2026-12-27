@@ -817,7 +817,7 @@ async def test_replayed_message_does_not_import_a_saved_file_again(tmp_path, enc
         await asyncio.gather(record.task, return_exceptions=True)
         used = client.downloads.copy(), client.copies.copy()
         # The finished job has left the journal when Telegram repeats the message.
-        await manager.registry._remove(record.id)
+        await manager.registry._archive([record])
         await mode._file(mode.client, source)
         await settled(mode.intake)
         assert manager.registry.get(record.id).status is TransferStatus.COMPLETED

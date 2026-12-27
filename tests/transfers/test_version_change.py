@@ -13,6 +13,7 @@ import json
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 
 from tests.support.mongo_fixtures import new_store
 from tests.transfers.test_restart_points import (
@@ -155,7 +156,7 @@ async def test_previous_version_can_read_every_saved_state(
     await process.start()
     backend.telegram, backend.staging = telegram, process.staging
     manager, uploads = process.manager, process.uploads
-    manager.settings.bot_upload_limit = 10
+    vars(manager.settings)["bot_upload_limit"] = 10
     for name, content in (("one.bin", b"small"), ("two.bin", b"two whole parts")):
         item = await uploads.create_async(name, "/", len(content))
         await uploads.append(item["id"], 0, content)
@@ -165,6 +166,7 @@ async def test_previous_version_can_read_every_saved_state(
     await asyncio.to_thread(manager.store.add_file, path, "gone.bin", 900, 1)
     await asyncio.to_thread(manager.store.set_trashed, path, True)
     [deletion] = await manager.start_deletions([path])
+    assert deletion.task is not None
     await deletion.task
     await manager.registry.create_group(
         "queued", [("child", 1, {"kind": "upload", "archive_parent_id": "parent"})]
@@ -222,6 +224,7 @@ async def test_restored_backup_still_opens_a_file_deleted_after_it(
     store.set_trashed("/" + identity, True)
     in_trash = backend.moment()
     [deletion] = await process.manager.start_deletions(["/" + identity])
+    assert deletion.task is not None
     await deletion.task
     assert deletion.status is TransferStatus.COMPLETED
     assert store.list_trash() == {}
@@ -243,7 +246,8 @@ async def test_restored_backup_still_opens_a_file_deleted_after_it(
             [file] = [
                 row for row in process.backend.db.nodes.rows if row["kind"] == "file"
             ]
-            assert process.telegram.content(file) == b"bytes"
+            telegram = cast(StoppingTelegram, process.telegram)
+            assert telegram.content(file) == b"bytes"
             assert store.pending_deletions() == []
             assert process.telegram.deleted == []
         finally:

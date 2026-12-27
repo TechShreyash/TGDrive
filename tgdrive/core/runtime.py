@@ -355,7 +355,6 @@ class Runtime:
                 ensure_channel=self._verify_storage_channel,
                 check_upload_allowed=self._check_upload_allowed,
             )
-            self.transfers._ensure_replica = self.replica.before_mutation
             from tgdrive.core.governor import Governor
             from tgdrive.transfers.uploads import ResumableUploads
 

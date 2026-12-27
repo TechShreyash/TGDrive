@@ -44,13 +44,13 @@ class Drive:
             "id"
         ]
         self.lookups = 0
-        aggregate = store.db.nodes.aggregate
+        get_file = store.get_file
 
         def counted(*args, **kwargs):
             self.lookups += 1
-            return aggregate(*args, **kwargs)
+            return get_file(*args, **kwargs)
 
-        store.db.nodes.aggregate = counted
+        store.get_file = counted
 
     @property
     def file(self):

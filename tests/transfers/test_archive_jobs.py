@@ -7,6 +7,7 @@ from typing import Any, cast
 
 import pytest
 
+from tests.support.mongo_fixtures import commit_unseen_change
 from tests.transfers.test_archives import (
     dispose,
     finish,
@@ -103,6 +104,7 @@ async def test_source_changed_during_a_multipart_read_stops_the_archive(
                     manager.store.db.nodes.update_one(
                         {"_id": item["id"]}, {"$set": {"sha256": "0" * 64}}
                     )
+                    commit_unseen_change(manager.store)
             return await original(identity, **kwargs)
 
         monkeypatch.setattr(manager.registry, "update", update)

@@ -248,6 +248,55 @@ class ReplicaRecovery:
                     return
                 replica.journal.import_copies(prefix, batch)
 
+    async def read_own_backup(self, transport, channel, message):
+        """Open the pin of a channel that this drive used for its backup before.
+
+        The caller discards the result. Every other pinned message is refused, so
+        that a backup which is newer or belongs to another drive is never replaced.
+        """
+        from tgdrive.replication.replica_transport import ReplicaTransportError
+
+        replica = self._replica
+        refused = SettingsProblem(
+            "The destination already has a pinned message. Use a new dedicated "
+            "private channel, or inspect its existing recovery point instead "
+            "of overwriting it.",
+            status=409,
+        )
+        path = replica.directory / (".replica-own-" + secrets.token_hex(12))
+        try:
+            await transport.download(
+                channel,
+                message,
+                path,
+                outstanding_bytes=replica._remaining_staging_bytes(),
+            )
+            bundle = await replica._staged_worker(
+                replica._read_bundle,
+                path,
+                replica.key(),
+                outstanding_bytes=replica._remaining_staging_bytes(),
+            )
+        except ReplicaTransportError as error:
+            if error.retryable:
+                raise
+            raise refused from None
+        except SettingsProblem, ValueError:
+            raise refused from None
+        finally:
+            path.unlink(missing_ok=True)
+        store = replica.runtime.store
+        catalog, copies = bundle["catalog"], bundle.get("replica_catalog") or {}
+        if (
+            catalog["drive_id"] == store.drive_id
+            and catalog["storage_channel_id"] == replica.settings.storage_channel
+            and copies.get("storage_channel_id") == channel
+            and catalog["revision"] <= store.revision
+        ):
+            return bundle
+        await replica._run_worker(replica._discard_staged, bundle)
+        raise refused
+
     async def keep_backup_channel(self, candidate, bundle) -> None:
         """Carry the second channel over, so it protects the restored drive too."""
         from tgdrive.replication.replica_transport import ReplicaTransportError
@@ -1137,6 +1186,9 @@ class ReplicaRecovery:
                         "candidate": None,
                         "job": None,
                         "missing_files": candidate.get("missing_files"),
+                        # Both describe the drive before the restore.
+                        "document_check": None,
+                        "restore_test": None,
                         "config": dict(backup_config, enabled=True)
                         if backup_config
                         else {},

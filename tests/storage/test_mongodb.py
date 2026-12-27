@@ -325,9 +325,10 @@ def test_search_locations_use_the_candidate_snapshot(store, monkeypatch, mutatio
     )
 
 
+@pytest.mark.parametrize("by_id", [False, True], ids=["path", "id"])
 @pytest.mark.parametrize("listing_style", ["paged", "legacy"])
 def test_shared_listing_never_mixes_two_states_when_a_folder_moves(
-    store, monkeypatch, listing_style
+    store, monkeypatch, listing_style, by_id
 ):
     import threading
     from concurrent.futures import ThreadPoolExecutor
@@ -348,8 +349,6 @@ def test_shared_listing_never_mixes_two_states_when_a_folder_moves(
             assert release.wait(5), "The test did not release shared page loading"
         return result
 
-    monkeypatch.setattr(store._shares, "authorized_home", hold_after_authorization)
-
     def shared_items(folder):
         if listing_style == "legacy":
             result, home = store.get_shared_directory(folder, token)
@@ -357,8 +356,15 @@ def test_shared_listing_never_mixes_two_states_when_a_folder_moves(
         result = store.list_page(folder, share_token=token)
         return result["items"], result["share_home"]
 
+    # The old full path is gone after the move; the ID still finds the folder, and
+    # then the link does not cover it.
+    asked, refused = (
+        ("/" + child["id"], ShareDenied) if by_id else (path(child), NotFoundError)
+    )
+    assert shared_items(asked)[1] == path(shared)
+    monkeypatch.setattr(store._shares, "authorized_home", hold_after_authorization)
     with ThreadPoolExecutor(max_workers=1) as workers:
-        listing = workers.submit(shared_items, path(child))
+        listing = workers.submit(shared_items, asked)
         try:
             assert entered.wait(3)
             moved = store.move(path(child), path(private))
@@ -366,11 +372,12 @@ def test_shared_listing_never_mixes_two_states_when_a_folder_moves(
         finally:
             release.set()
         # The folder left the shared one while its contents were being read. The
-        # request starts over, so the private file is never listed.
-        with pytest.raises(ShareDenied):
+        # request starts over, so it never lists the private file and answers like
+        # any request after the move.
+        with pytest.raises(refused):
             listing.result(timeout=3)
-    with pytest.raises(ShareDenied):
-        shared_items("/" + child["id"])
+    with pytest.raises(refused):
+        shared_items(asked)
     assert store.get_file("/" + public_file["id"])["message_id"] == 77
 
 
@@ -1787,7 +1794,6 @@ async def test_deletion_resumes_after_committed_catalog_cleanup(
         assert not telegram.deleted
 
         manager._verify_lineage = AsyncMock()
-        manager._ensure_replica = backup = AsyncMock()
         remove_nodes = deletion_store._deletions.remove_nodes
         finish_deletion = deletion_store.finish_deletion
 
@@ -1817,7 +1823,6 @@ async def test_deletion_resumes_after_committed_catalog_cleanup(
             await retry.task
         assert retry.status is TransferStatus.ERROR
         assert retry.phase == "deletion_retry_pending"
-        backup.assert_not_awaited()
         assert store.list_trash() == {}
         assert store.statistics()["trashed_files"] == (3 if larger_subtree else 0)
         if larger_subtree:
@@ -1843,7 +1848,6 @@ async def test_deletion_resumes_after_committed_catalog_cleanup(
 
     reopened = MongoStore(backend)
     recovered = open_manager(reopened)
-    recovered._ensure_replica = backup_after_restart = AsyncMock()
     try:
         assert (await recovered.registry.history())["jobs"] == []
         await recovered.recover()
@@ -1855,7 +1859,6 @@ async def test_deletion_resumes_after_committed_catalog_cleanup(
             assert completed.task is None
         assert completed.status is TransferStatus.COMPLETED
         assert completed.current == completed.total == len(message_ids)
-        backup_after_restart.assert_not_awaited()
         assert reopened.pending_deletions() == []
         assert reopened.statistics()["trashed_files"] == 0
         assert reopened.message_ids(untouched) == [999]
