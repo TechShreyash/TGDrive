@@ -22,6 +22,7 @@ from tests.support.browser_fixtures import (
     preview_dialog,
 )
 from tests.support.browser_helpers import (
+    assert_readable,
     open_admin,
     set_appearance,
 )
@@ -537,9 +538,9 @@ def test_delayed_activation_cannot_take_over_after_the_new_viewer_saves(
         with old.expect_request(matches):
             old_dialog, old_player, identity = _open_video(old)
         old_player.evaluate("el=>el.play()")
-        expect(
-            old_dialog.get_by_text("Video progress could not be saved", exact=False)
-        ).to_be_visible()
+        notice = old_dialog.get_by_text("Video progress could not be saved")
+        expect(notice).to_be_visible()
+        assert_readable(notice)
     else:
         with old.expect_response(
             lambda response: (

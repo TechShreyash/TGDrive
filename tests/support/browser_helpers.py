@@ -289,22 +289,7 @@ def set_appearance(page: Any, theme: str) -> None:
     expect(root).to_have_attribute("data-mantine-color-scheme", theme)
 
 
-def assert_theme_contrast(page: Any) -> None:
-    values = page.evaluate("""() => {
-      const probe=document.createElement('span');
-      document.body.append(probe);
-      try {
-        return Object.fromEntries(['--surface','--ink','--muted','--action',
-          '--on-action','--action-soft','--on-action-soft','--danger','--on-danger']
-          .map(key=>{
-            probe.style.color=`var(${key})`;
-            return [key,getComputedStyle(probe).color];
-          }));
-      } finally {
-        probe.remove();
-      }
-    }""")
-
+def _contrast(foreground: str, background: str) -> float:
     def luminance(value: str) -> float:
         assert value.startswith("rgb("), value
         channels = [float(channel) / 255 for channel in re.findall(r"[\d.]+", value)]
@@ -321,6 +306,39 @@ def assert_theme_contrast(page: Any) -> None:
             for channel, weight in zip(linear, (0.2126, 0.7152, 0.0722), strict=True)
         )
 
+    darker, lighter = sorted([luminance(foreground), luminance(background)])
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def assert_readable(text: Any) -> None:
+    """Compare text with the color behind it, as the browser resolved both."""
+    foreground, background = text.evaluate("""node => {
+      let behind=node;
+      while(behind.parentElement &&
+        getComputedStyle(behind).backgroundColor==='rgba(0, 0, 0, 0)')
+        behind=behind.parentElement;
+      return [getComputedStyle(node).color,
+        getComputedStyle(behind).backgroundColor];
+    }""")
+    assert _contrast(foreground, background) >= 4.5, (foreground, background)
+
+
+def assert_theme_contrast(page: Any) -> None:
+    values = page.evaluate("""() => {
+      const probe=document.createElement('span');
+      document.body.append(probe);
+      try {
+        return Object.fromEntries(['--surface','--ink','--muted','--action',
+          '--on-action','--action-soft','--on-action-soft','--danger','--on-danger']
+          .map(key=>{
+            probe.style.color=`var(${key})`;
+            return [key,getComputedStyle(probe).color];
+          }));
+      } finally {
+        probe.remove();
+      }
+    }""")
+
     for foreground, background in [
         ("--ink", "--surface"),
         ("--muted", "--surface"),
@@ -328,8 +346,7 @@ def assert_theme_contrast(page: Any) -> None:
         ("--on-action-soft", "--action-soft"),
         ("--on-danger", "--danger"),
     ]:
-        pair = sorted([luminance(values[foreground]), luminance(values[background])])
-        assert (pair[1] + 0.05) / (pair[0] + 0.05) >= 4.5, (
+        assert _contrast(values[foreground], values[background]) >= 4.5, (
             foreground,
             background,
             values,

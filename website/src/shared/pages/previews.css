@@ -611,6 +611,8 @@
 }
 .file-preview.file-preview-video {
     --surface: #1a212b;
+    --surface-raised: #232d3a;
+    --surface-subtle: #171d26;
     --ink: #edf2fa;
     --muted: #acb8c9;
     --line-subtle: #2c3543;

@@ -25,6 +25,7 @@ from tests.support.browser_fixtures import (
 from tests.support.browser_fixtures import browser as browser
 from tests.support.browser_fixtures import desktop as desktop
 from tests.support.browser_fixtures import server as server
+from tests.support.browser_helpers import assert_readable
 
 pytestmark = pytest.mark.e2e
 
@@ -118,6 +119,9 @@ def test_playback_diagnostics_copy_or_select_without_file_identity(
         expect(dialog.get_by_role("status")).to_contain_text(
             "Clipboard access is unavailable"
         )
+        # The dialog opens inside the video preview, which is dark in every theme.
+        assert_readable(dialog.get_by_role("heading", name="Playback Diagnostics"))
+        assert_readable(dialog.get_by_role("status"))
         page.screenshot(path=ARTIFACTS / "playback-diagnostics-fallback.png")
         field.press("Escape")
         expect(dialog).to_have_count(0)
