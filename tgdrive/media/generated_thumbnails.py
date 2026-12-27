@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import secrets
 import signal
@@ -24,6 +25,7 @@ from tgdrive.media.thumbnail_worker import (
     MAX_POSTER_BYTES,
     MAX_STORYBOARD_BYTES,
     NO_ARTWORK_EXIT,
+    REASON,
     STORYBOARD_HEADER,
     STORYBOARD_MAGIC,
     VIDEO_FORMATS,
@@ -36,6 +38,7 @@ from tgdrive.storage.capacity import (
     require_headroom,
 )
 
+logger = logging.getLogger(__name__)
 MAX_BYTES = 64 * 1024
 JPEG = b"\xff\xd8\xff"
 # An encrypted cache file: this mark, 16 nonce bytes, then the encrypted image.
@@ -487,6 +490,20 @@ async def generate_video_images(
 STORYBOARD_TIMEOUT_SECONDS = 60
 
 
+def _log_failure(suffix: str, messages: bytes, returncode: int | None) -> None:
+    """Log why a file has no preview, without its name or any text from it."""
+    for line in messages.decode(errors="replace").splitlines():
+        if line.startswith(REASON):
+            reason = line.removeprefix(REASON)
+            break
+    else:
+        # The rest is a Python traceback, which can hold the file's path.
+        if returncode in {0, NO_ARTWORK_EXIT}:
+            return
+        reason = f"the renderer stopped with exit status {returncode}"
+    logger.warning("No preview for a %s file: %s", suffix, reason)
+
+
 async def _run_worker(
     args: list[str],
     *,
@@ -518,7 +535,7 @@ async def _run_worker(
                         "tgdrive.media.thumbnail_worker",
                         *args,
                         stdout=asyncio.subprocess.PIPE,
-                        stderr=asyncio.subprocess.DEVNULL,
+                        stderr=asyncio.subprocess.PIPE,
                         start_new_session=os.name == "posix",
                         env={
                             "PATH": os.defpath,
@@ -530,7 +547,8 @@ async def _run_worker(
                 process, interrupted = await _finish_owned(opening)
                 if interrupted:
                     raise asyncio.CancelledError
-                assert process is not None and process.stdout is not None
+                assert process is not None
+                assert process.stdout is not None and process.stderr is not None
                 if on_start is not None:
                     on_start()
                 content = bytearray()
@@ -539,9 +557,18 @@ async def _run_worker(
                     if len(content) > maximum:
                         return None, None
                 data = bytes(content)
+                # A failed worker ends with one short line, well below the pipe size.
+                messages = await process.stderr.read(64 * 1024)
                 await process.wait()
+                _log_failure(args[1], messages, process.returncode)
                 return data, process.returncode
-        except OSError, TimeoutError:
+        except TimeoutError:
+            logger.warning(
+                "No preview for a %s file: the renderer ran longer than %d seconds",
+                args[1],
+                run_timeout,
+            )
+        except OSError:
             pass
         finally:
             if process is not None:

@@ -915,10 +915,14 @@ The renderer uses **one decoding/filter thread and 64 MiB per allocation**
 (**256 MiB** for JPEG, PNG, WebP, GIF, BMP, TIFF, and SVG, enough for a 48 MP
 picture with transparency) and
 cannot write files. Where supported, it has a **768 MiB virtual address-space
-limit and 30-second CPU-time limit**. Linux OOM-victim preference is best effort;
+limit and 30-second CPU-time limit**. FFmpeg's threads share one memory allocator
+area, so a picture needs the same address space on every server. Linux OOM-victim preference is best effort;
 it does not guarantee that the app survives host-wide memory pressure. Failed
 rendering retains the cover/icon fallback.
 Forced demuxers and file/pipe-only local inputs block playlist/network loads.
+The server log says why a file has no preview: the file type, the tool's exit
+status and known FFmpeg or Poppler errors. It never repeats their other output,
+which can hold file names.
 
 ## Database safety copies and security
 
