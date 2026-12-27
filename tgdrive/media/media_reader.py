@@ -13,8 +13,6 @@ from typing import Any
 from tgdrive.core.system_resources import memory_snapshot
 from tgdrive.media.block_cache import BlockCache
 from tgdrive.media.block_index import (
-    CachedSourceUnavailable,
-    CachedSourceVersion,
     MediaBlockIndex,
 )
 from tgdrive.media.media_cache import DiskMediaCache, disk_call
@@ -55,8 +53,6 @@ INDEX_SAVE_SECONDS = 60
 __all__ = [
     "BLOCK",
     "HEAD_WAIT_SECONDS",
-    "CachedSourceUnavailable",
-    "CachedSourceVersion",
     "MediaBlockIndex",
     "MediaReadCache",
     "_AdaptiveReadAhead",
@@ -359,14 +355,6 @@ class MediaReadCache:
         self.index.dirty = value
 
     @property
-    def _data_revision(self) -> int:
-        return self.index.data_revision
-
-    @_data_revision.setter
-    def _data_revision(self, value: int) -> None:
-        self.index.data_revision = value
-
-    @property
     def _metadata_task(self) -> asyncio.Task[None] | None:
         return self.index.metadata_task
 
@@ -525,58 +513,6 @@ class MediaReadCache:
             current_generation=lambda: self._generation,
             persist=self._persist_index,
         )
-
-    def cached_source_version(self, *, channel_id, message_id, size, parts=None):
-        return self.index.cached_source_version(
-            channel_id=channel_id,
-            message_id=message_id,
-            size=size,
-            parts=parts,
-            generation=self._generation,
-        )
-
-    async def cached_file_blocks(
-        self,
-        *,
-        channel_id,
-        message_id,
-        size,
-        parts=None,
-        version,
-        max_bytes,
-        authorize=None,
-    ):
-        async def disk_ready(keys):
-            if self.disk is None:
-                return set()
-            return set(await disk_call(self.disk.ready, keys))
-
-        def has_memory_or_pending(key):
-            return key in self._pending or self.memory._hit(key) is not None
-
-        async def read_block(key, expected):
-            payload = self._pending.get(key)
-            if payload is None:
-                payload = self.memory._hit(key)
-            if payload is None and self.disk is not None:
-                payload = await disk_call(self.disk.read, key, expected)
-            return payload
-
-        async for payload in self.index.cached_file_blocks(
-            channel_id=channel_id,
-            message_id=message_id,
-            size=size,
-            parts=parts,
-            version=version,
-            max_bytes=max_bytes,
-            authorize=authorize,
-            is_closed=lambda: self._closed,
-            current_generation=lambda: self._generation,
-            disk_ready=disk_ready,
-            has_memory_or_pending=has_memory_or_pending,
-            read_block=read_block,
-        ):
-            yield payload
 
     async def get(
         self,

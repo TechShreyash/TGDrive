@@ -866,15 +866,11 @@ Generating both sizes normally decodes the source video once, then derives the
 small thumbnail from that picture; unsuccessful poster generation can fall back
 to the existing small-cover renderer within its operation deadline.
 
-**Warm-cache repair:** one file at a time, with an **eight-second** copy/render
-deadline. Verified blocks are copied to a locked private temporary file rather
-than joined in RAM. Complete coverage and multipart checksums are checked; free
+**Private staging:** a rebuild renders from locked private temporary files. Free
 space must cover the source plus the larger of 64 MiB or the configured cache
-free-space floor. Startup/later repairs remove unlocked crash leftovers. Eviction,
-cache clearing, revocation or cancellation aborts safely and removes the source.
-Failed rendering is reconsidered when new cache data arrives for that file;
-metadata/cache hits alone do not repeat it. Temporary admission/space/copy
-failures may retry sooner. Ordinary missing-provider results are briefly cached.
+free-space floor. Startup and later renders remove unlocked crash leftovers;
+cancellation removes the source. A file whose thumbnail is missing is remembered
+for five minutes.
 
 **Manual rebuild reads:** video/images use a private loopback FFmpeg range bridge
 through the shared cache. Most sources have a **64 MiB cumulative read budget
@@ -909,7 +905,7 @@ long reference chains such as UHD HEVC are not decoded. Partial JPEGs are reject
 is not guaranteed. Admission/decoder failures retain the cover/icon fallback.
 
 Large JPEGs above **8 MiB** use decoder downsampling. Existing covers change only
-on new upload, explicit rebuild or eligible repair.
+on new upload or explicit rebuild.
 
 The renderer uses **one decoding/filter thread and 64 MiB per allocation**
 (**256 MiB** for JPEG, PNG, WebP, GIF, BMP, TIFF, and SVG, enough for a 48 MP

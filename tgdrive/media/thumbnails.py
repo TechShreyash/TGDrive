@@ -121,9 +121,9 @@ class ThumbnailCache:
         self.ttl = ttl
         self.missing_ttl = missing_ttl
         self.bytes = 0
-        self._entries: OrderedDict[
-            tuple[Any, ...], tuple[float, Thumbnail | None, Any]
-        ] = OrderedDict()
+        self._entries: OrderedDict[tuple[Any, ...], tuple[float, Thumbnail | None]] = (
+            OrderedDict()
+        )
         self._flights: dict[tuple[tuple[Any, ...], Hashable], _Flight] = {}
         self._slots = asyncio.Semaphore(max_loads)
         self._closed = False
@@ -135,7 +135,6 @@ class ThumbnailCache:
         *,
         read_local: Callable[[], Awaitable[Thumbnail | None]] | None = None,
         load_scope: Hashable = None,
-        missing_revision: Any = None,
     ) -> Thumbnail | None:
         """Return a cached image, or load it once for everyone waiting.
 
@@ -146,10 +145,8 @@ class ThumbnailCache:
         self._expire()
         cached = self._entries.get(key)
         if cached is not None:
-            if cached[1] is not None or cached[2] == missing_revision:
-                self._entries.move_to_end(key)
-                return cached[1]
-            self._entries.pop(key)
+            self._entries.move_to_end(key)
+            return cached[1]
         # The loader can contain a request's authorization checks. Only callers
         # with the same scope can share that task; ready images use the source key.
         flight_key = (key, load_scope)
@@ -162,7 +159,7 @@ class ThumbnailCache:
         if flight is None:
             if len(self._flights) >= self.max_pending:
                 raise ThumbnailBusy
-            flight = self._start(flight_key, key, load, read_local, missing_revision)
+            flight = self._start(flight_key, key, load, read_local)
         flight.waiters += 1
         try:
             # Unlike shield(), wait() stays quiet if the load fails later.
@@ -177,9 +174,9 @@ class ThumbnailCache:
                 flight.task.cancel()
                 await asyncio.gather(flight.task, return_exceptions=True)
 
-    def _start(self, flight_key, key, load, read_local, missing_revision):
+    def _start(self, flight_key, key, load, read_local):
         async def fill():
-            return await self._fill(flight, key, load, read_local, missing_revision)
+            return await self._fill(flight, key, load, read_local)
 
         def finished(task):
             if self._flights.get(flight_key) is flight:
@@ -192,7 +189,7 @@ class ThumbnailCache:
         flight.task.add_done_callback(finished)
         return flight
 
-    async def _fill(self, flight, key, load, read_local, missing_revision):
+    async def _fill(self, flight, key, load, read_local):
         try:
             async with asyncio.timeout(self.timeout):
                 result = await read_local() if read_local is not None else None
@@ -215,17 +212,16 @@ class ThumbnailCache:
         self._entries[key] = (
             time.monotonic() + (self.ttl if result is not None else self.missing_ttl),
             result,
-            missing_revision,
         )
         self.bytes += len(result.content) if result is not None else 0
         while self.bytes > self.max_bytes or len(self._entries) > self.max_entries:
-            _key, (_deadline, value, _revision) = self._entries.popitem(last=False)
+            _key, (_deadline, value) = self._entries.popitem(last=False)
             self.bytes -= len(value.content) if value is not None else 0
         return result
 
     def _expire(self):
         now = time.monotonic()
-        for key, (deadline, value, _revision) in list(self._entries.items()):
+        for key, (deadline, value) in list(self._entries.items()):
             if deadline <= now:
                 del self._entries[key]
                 self.bytes -= len(value.content) if value is not None else 0
@@ -241,7 +237,7 @@ class ThumbnailCache:
             task.cancel()
         for key in list(self._entries):
             if key[:2] == source:
-                _, image, _ = self._entries.pop(key)
+                _, image = self._entries.pop(key)
                 if image is not None:
                     self.bytes -= len(image.content)
         if tasks:

@@ -14,7 +14,6 @@ import sys
 import threading
 import time
 import weakref
-from collections import OrderedDict
 from contextlib import suppress
 from pathlib import Path
 
@@ -45,7 +44,6 @@ JPEG = b"\xff\xd8\xff"
 SEAL = b"TGDP"
 SEAL_BYTES = len(SEAL) + 16
 DISK_BYTES = 512 * 1024**2
-MAX_REPAIR_ATTEMPTS = 4096
 _slots = weakref.WeakKeyDictionary()
 _background_slots = weakref.WeakKeyDictionary()
 _lru_lock = threading.Lock()
@@ -85,7 +83,6 @@ SUPPORTED = {
     ".mpg",
     ".pdf",
 }
-REPAIR_SOURCE_BYTES = 128 * 1024**2
 REPAIR_SECONDS = 8
 NATIVE_ADMISSION_SECONDS = 2
 
@@ -104,7 +101,7 @@ _owned_disk_call = owned_worker
 
 
 class CachedThumbnailRepair:
-    """One bounded local repair; missing bytes never initiate Telegram reads."""
+    """Locked private files for rendering, and startup care of the image cache."""
 
     def __init__(
         self, directory: Path, *, storage_settings=None, remaining_staging_bytes=None
@@ -113,7 +110,6 @@ class CachedThumbnailRepair:
         self.storage_settings = storage_settings
         self.remaining_staging_bytes = remaining_staging_bytes
         self._slot = asyncio.Lock()
-        self._attempts = weakref.WeakKeyDictionary()
 
     async def start(self):
         with suppress(OSError):
@@ -271,148 +267,6 @@ class CachedThumbnailRepair:
             try:
                 if output is not None:
                     await _owned_disk_call(self._cleanup_source, output, path)
-            finally:
-                self._slot.release()
-
-    async def get(self, cache, *, source, name, version, authorize):
-        from tgdrive.media.media_reader import CachedSourceUnavailable
-        from tgdrive.media.thumbnails import ThumbnailBusy
-
-        if (
-            version is None
-            or Path(name).suffix.lower() not in SUPPORTED
-            or not 0 < source["size"] <= REPAIR_SOURCE_BYTES
-        ):
-            return None
-        attempts = self._attempts.setdefault(cache, OrderedDict())
-        if attempts.get(version.file_id) == version.revision:
-            return None
-        # Optional work never forms another long queue behind the sole renderer.
-        deadline = asyncio.get_running_loop().time() + REPAIR_SECONDS
-        try:
-            await asyncio.wait_for(self._slot.acquire(), timeout=0.05)
-        except TimeoutError as exc:
-            raise ThumbnailBusy from exc
-        output = path = None
-        rendering = False
-        rendered = False
-
-        def remember_failure():
-            attempts[version.file_id] = version.revision
-            attempts.move_to_end(version.file_id)
-            while len(attempts) > MAX_REPAIR_ATTEMPTS:
-                attempts.popitem(last=False)
-
-        def native_started():
-            nonlocal rendering
-            rendering = True
-
-        try:
-            if attempts.get(version.file_id) == version.revision:
-                return None
-            async with asyncio.timeout_at(deadline):
-                written = 0
-                async for block in cache.cached_file_blocks(
-                    **source,
-                    version=version,
-                    max_bytes=REPAIR_SOURCE_BYTES,
-                    authorize=authorize,
-                ):
-                    if output is None:
-                        opening = asyncio.create_task(
-                            asyncio.to_thread(
-                                self._open_source,
-                                source["size"],
-                                max(64 * 1024**2, cache.policy.min_free_bytes),
-                                outstanding_bytes=self._outstanding_staging(),
-                            )
-                        )
-                        opened, interrupted = await _finish_owned(opening)
-                        if opened is not None:
-                            output, path = opened
-                        if interrupted:
-                            raise asyncio.CancelledError
-                    if output is None or path is None:
-                        raise CachedSourceUnavailable
-                    count = await _owned_disk_call(
-                        self._write_source,
-                        output,
-                        block,
-                        source["size"] - written,
-                        max(64 * 1024**2, cache.policy.min_free_bytes),
-                        outstanding_bytes=self._outstanding_staging(),
-                    )
-                    assert count is not None
-                    if count != len(block):
-                        raise CachedSourceUnavailable
-                    written += count
-                if output is None or path is None or written != source["size"]:
-                    raise CachedSourceUnavailable
-                await _owned_disk_call(output.flush)
-                if await _owned_disk_call(lambda: path.stat().st_size) != written:
-                    raise CachedSourceUnavailable
-                await authorize()
-                cover = await generate(
-                    path, name, raise_busy=True, on_start=native_started
-                )
-                rendered = True
-                await authorize()
-                if cache.cached_source_version(**source) != version:
-                    raise CachedSourceUnavailable
-                if cover:
-                    await _owned_disk_call(
-                        save,
-                        self.directory,
-                        source["channel_id"],
-                        source["message_id"],
-                        cover,
-                        storage_settings=self.storage_settings,
-                        min_free_bytes=getattr(
-                            self.storage_settings, "min_free_bytes", 0
-                        ),
-                        outstanding_bytes=self._outstanding_staging(),
-                    )
-                    await authorize()
-                    if cache.cached_source_version(**source) != version:
-                        raise CachedSourceUnavailable
-                elif rendering:
-                    remember_failure()
-                else:
-                    # A transient spawn failure never tested this source.
-                    raise ThumbnailRendererBusy
-                return cover
-        except asyncio.CancelledError:
-            # A disconnected request can retry; an unsuccessful completed
-            # repair stays suppressed until this file receives new cached data.
-            if attempts.get(version.file_id) == version.revision:
-                attempts.pop(version.file_id, None)
-            raise
-        except CachedSourceUnavailable as exc:
-            if cache.cached_source_version(**source) != version:
-                raise ThumbnailBusy from exc
-            return None
-        except ThumbnailRendererBusy as exc:
-            raise ThumbnailBusy from exc
-        except TimeoutError as exc:
-            if rendering and not rendered:
-                remember_failure()
-                return None
-            raise ThumbnailBusy from exc
-        except OSError as exc:
-            raise ThumbnailBusy from exc
-        except ValueError:
-            return None
-        except BaseException:
-            # Authorization/catalog failures belong to this request, not to
-            # the immutable source's ability to render for another viewer.
-            if attempts.get(version.file_id) == version.revision:
-                attempts.pop(version.file_id, None)
-            raise
-        finally:
-            try:
-                if output is not None:
-                    with suppress(OSError):
-                        await _owned_disk_call(self._cleanup_source, output, path)
             finally:
                 self._slot.release()
 
