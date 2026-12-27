@@ -57,11 +57,14 @@ Selected thumbnail and preload catalog rechecks share a process-local pacer to
 reduce competition with browsing. This is not a global database-operation cap
 or a reservation of capacity for owner requests.
 
-Blocking work runs in three separate groups of threads: 32 for database reads,
+Blocking work runs in separate groups of threads: 32 for database reads,
 disk and other short work, 4 for job and settings writes, and 2 for password
 hashing. Only one catalog write runs at a time, so waiting writes stay in
 their own group and do not hold up reads. MongoDB allows 40 connections to match.
-Threads and connections start only when they are needed.
+Decryption and checksums of 512 KiB or more get one thread per CPU, at most 8, so
+they use more than one CPU core. With one CPU they stay on the event loop, because
+a thread would only add work. Threads and connections start only when they are
+needed.
 
 Run **one installation and one FastAPI worker per drive**. Background work runs
 inside that process without Redis or a separate task broker. Accepted server
@@ -80,7 +83,7 @@ modules from their owning package; package initializers do not load services.
 | Package | Responsibility |
 | --- | --- |
 | `core/` | Configuration, lifecycle (`DriveAdmission`), concurrency (`SingleFlight`, `ResizableSemaphore`, `owned_worker`), worker threads (`workers.py`), volume check (`container_storage.py`), security, errors and deployment policy |
-| `web/` | Application factory, route admission (`admission.py`), HTTP routes (`api_v1.py`, `reader_progress.py`, `transfer_api.py`, `media_streaming.py`, `thumbnail_api.py`, `file_requests.py`), schemas, guards, share links, starting page and stop (`service_gate.py`), proxy and visitor addresses (`client_address.py`) and compression (`compression.py`) |
+| `web/` | Application factory, route admission (`admission.py`), HTTP routes (`api_v1.py`, `reader_progress.py`, `transfer_api.py`, `media_streaming.py`, `thumbnail_api.py`, `file_requests.py`), schemas, guards, share links, starting page and stop (`service_gate.py`), proxy and visitor addresses (`client_address.py`), direct lookup of fixed paths (`routing.py`) and compression (`compression.py`) |
 | `storage/` | Catalog facade (`mongo_store.py`), fenced `CatalogSession`, `PortableCatalog`, schema/domain collaborators (`catalog_*.py`), `reader_progress.py` and file-part records |
 | `telegram/` | Client pools, origin admission (`origin_admission.py`), channel state, account identity and bot commands/mode |
 | `transfers/` | Typed lifecycles (`lifecycle.py`), `TransferHistoryStore`, concurrent `WorkspaceChildRunner`, durable jobs, upload receipts, staging, split uploads and URL/torrent/archive imports |
@@ -843,7 +846,9 @@ before revealing the correct list page.
 
 `Client._upload_parts` encrypts nonce-bearing parts as they stream. Logical
 reads, preload checksum verification and cached-source thumbnail repair decrypt
-them. The read cache keeps fetched Telegram bytes, including ciphertext. See
+them. `MediaReadCache` decrypts a block when it loads it, so everyone who reads
+the block from RAM shares one decryption. Only fetched Telegram bytes, including
+ciphertext, go to the disk cache. See
 [stored file encryption](reference.md#stored-file-encryption).
 
 Telethon with cryptg uses MTProto, distinct from the hosted HTTP Bot API. Requests

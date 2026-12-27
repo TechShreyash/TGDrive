@@ -10,6 +10,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
+from tgdrive.core import encryption
 from tgdrive.core.system_resources import memory_snapshot
 from tgdrive.media.block_cache import BlockCache
 from tgdrive.media.block_index import (
@@ -36,10 +37,12 @@ from tgdrive.media.port import (
 )
 from tgdrive.media.stream_pipeline import (
     HEAD_WAIT_SECONDS,
+    Checksum,
     _AdaptiveReadAhead,
     _ScratchBudget,
     _StreamFrame,
     _StreamFrames,
+    decrypted,
     pooled_block_identity,
 )
 from tgdrive.media.stream_pipeline import (
@@ -516,17 +519,30 @@ class MediaReadCache:
             persist=self._persist_index,
         )
 
+    def _ram_keys(self):
+        return {key for key, _nonce in self.memory.entries} | set(self._pending)
+
     async def get(
         self,
         key,
         expected,
         remote,
         *,
+        nonce: str | None = None,
+        offset: int = 0,
         background=False,
         retain_hot=False,
         priority: MediaPriority = "demand",
     ):
+        """Return one block, decrypted with the ``nonce`` of its document.
+
+        RAM keeps the decrypted bytes, so all readers of a block share one
+        decryption. The disk cache and its write queue keep only the bytes that
+        Telegram has. ``offset`` is the position of the block in the document.
+        """
         self.refresh_capacity()
+        # Two catalog rows that disagree about a nonce must not share a block.
+        held = key, nonce
         bound = (
             self.memory.max_entries
             + (self.disk.max_entries if self.disk is not None else 0)
@@ -534,12 +550,8 @@ class MediaReadCache:
         )
         if len(self.index.blocks) > bound:
             async with self._prune_lock:
-                memory_keys = (
-                    set(self.memory.entries)
-                    | set(self._pending)
-                    | set(self.memory.flights)
-                    | set(self._active_keys)
-                )
+                # Every running fill belongs to an active key.
+                memory_keys = self._ram_keys() | set(self._active_keys)
                 disk_keys = (
                     set(await disk_call(self.disk.ready, list(self.index.blocks)))
                     if self.disk is not None
@@ -561,9 +573,9 @@ class MediaReadCache:
 
         async def load():
             if key in self._pending:
-                return self._pending[key]
+                return await decrypted(nonce, offset, self._pending[key])
             if self.disk is not None:
-                payload = await disk_call(self.disk.read, key, expected)
+                payload = await disk_call(self._read_disk, key, expected, nonce, offset)
                 if payload is not None:
                     return payload
             generation = self._generation
@@ -602,13 +614,13 @@ class MediaReadCache:
                         await disk_call(self.disk.promote, key)
                         self._hot_keys.discard(key)
                     self.index.dirty = True
-            return payload
+            return await decrypted(nonce, offset, payload)
 
         generation = self._generation
         try:
             if not background:
                 await priority_scope.promote(priority)
-            if self.memory._hit(key) is not None or key in self._pending:
+            if self.memory._hit(held) is not None or key in self._pending:
                 self._hits += 1
             else:
                 self._misses += 1
@@ -617,13 +629,13 @@ class MediaReadCache:
                 # work must never occupy all slots needed to unblock foreground.
                 async with self._background_slots:
                     await self._demand_idle.wait()
-                    payload = await self.memory.get(key, expected, load)
+                    payload = await self.memory.get(held, expected, load)
             else:
-                payload = await self.memory.get(key, expected, load)
+                payload = await self.memory.get(held, expected, load)
             if generation != self._generation:
-                self.memory.discard(key)
+                self.memory.discard(held)
             elif retain_hot:
-                self.memory._hit(key)
+                self.memory._hit(held)
                 if key not in self._pending:
                     if self.disk is not None:
                         await disk_call(self.disk.promote, key)
@@ -646,6 +658,12 @@ class MediaReadCache:
                     self._foreground.pop(key, None)
                 if not self._foreground:
                     self._demand_idle.set()
+
+    def _read_disk(self, key, expected, nonce, offset):
+        """Decrypt in the thread that read the file; it costs no second handover."""
+        assert self.disk is not None
+        payload = self.disk.read(key, expected)
+        return None if payload is None else encryption.crypt(nonce, offset, payload)
 
     def _adjust_memory(self):
         self.memory.max_bytes = max(
@@ -739,9 +757,10 @@ class MediaReadCache:
         keys = self.index.keys_for_file(file_id)
         if self.disk is not None:
             await disk_call(self.disk.clear, None if file_id is None else keys)
-        for key in keys:
-            self.memory.discard(key)
-            self._hot_keys.discard(key)
+        self._hot_keys.difference_update(keys)
+        cleared = set(keys)
+        for held in [held for held in self.memory.entries if held[0] in cleared]:
+            self.memory.discard(held)
         self.index.clear_entries(file_id)
         await self.flush()
 
@@ -792,9 +811,7 @@ class MediaReadCache:
             for key, row in self.index.blocks.items()
             if row["file_id"] == file_id and row["start"] < end and row["end"] > start
         }
-        ready = {
-            key for key in blocks if key in self.memory.entries or key in self._pending
-        }
+        ready = self._ram_keys() & blocks.keys()
         if self.disk is not None and len(ready) < len(blocks):
             ready.update(
                 await disk_call(
@@ -815,7 +832,7 @@ class MediaReadCache:
             if self.disk is not None
             else set()
         )
-        memory_keys = set(self.memory.entries) | set(self._pending)
+        memory_keys = self._ram_keys()
         grouped = {}
         for key, block in self.index.blocks.items():
             memory_ranges, disk_ranges = grouped.setdefault(block["file_id"], ([], []))
@@ -845,10 +862,7 @@ class MediaReadCache:
                 )
         files.sort(key=lambda row: (-row.get("last_download", 0), row["id"]))
         # Missing/evicted blocks must not grow an unbounded metadata registry.
-        live = (
-            memory_keys | disk_keys | set(self.memory.flights) | set(self._active_keys)
-        )
-        self.index.prune(live)
+        self.index.prune(memory_keys | disk_keys | set(self._active_keys))
         return {
             "policy": self.policy.as_dict(),
             "memory": {
@@ -894,6 +908,8 @@ async def stream_pooled_media(
     retain_hot: bool = False,
     transfer: MediaTransfer | None = None,
     cache: MediaReadCache | None = None,
+    nonce: str | None = None,
+    checksum: Checksum | None = None,
 ) -> AsyncGenerator[bytes]:
     """Compatibility entry point forwarding media_reader monkeypatch targets."""
     iterator = _stream_pooled_media(
@@ -909,6 +925,8 @@ async def stream_pooled_media(
         retain_hot=retain_hot,
         transfer=transfer,
         cache=cache,
+        nonce=nonce,
+        checksum=checksum,
         _read_ahead_cls=_AdaptiveReadAhead,
         _cache_resolver=media_cache_for,
     )

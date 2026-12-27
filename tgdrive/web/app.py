@@ -73,6 +73,7 @@ from tgdrive.web.api_v1 import register_routes_with_context
 from tgdrive.web.compression import (
     ASSET_CACHE,
     CompressedStaticFiles,
+    InterfacePage,
     JsonCompressionMiddleware,
 )
 from tgdrive.web.context import AppWebContext
@@ -101,6 +102,7 @@ from tgdrive.web.request_ids import (
     RequestIdNotFound,
     TransferStarts,
 )
+from tgdrive.web.routing import add_router, shorten_routing
 from tgdrive.web.schemas import LoginRequest
 from tgdrive.web.service_gate import ServiceGate, ServiceGateMiddleware
 from tgdrive.web.transfer_api import register_transfer_routes
@@ -542,12 +544,14 @@ def create_app(
         message = "; ".join(error["msg"] for error in exc.errors())
         return _json_error(message or "Invalid request", 422)
 
+    index_page = InterfacePage(WEBSITE_DIR / "dist" / "index.html")
+
     @app.get("/embed")
     @app.get("/")
     async def home_page() -> Response:
-        index = WEBSITE_DIR / "dist" / "index.html"
-        if index.exists():
-            return FileResponse(index, headers={"Cache-Control": "no-store"})
+        index = index_page.content()
+        if index is not None:
+            return HTMLResponse(index, headers={"Cache-Control": "no-store"})
         return HTMLResponse(
             "<!doctype html><html lang='en'><meta charset='utf-8'>"
             "<meta name='viewport' content='width=device-width,initial-scale=1'>"
@@ -755,8 +759,8 @@ def create_app(
         load_storyboard=lambda **kwargs: load_storyboard(**kwargs),
     )
 
-    app.include_router(build_legacy_router(context, starts=starts))
-    app.include_router(build_file_delivery_router(app, file_delivery, hooks=hooks))
+    add_router(app, build_legacy_router(context, starts=starts))
+    add_router(app, build_file_delivery_router(app, file_delivery, hooks=hooks))
 
     from tgdrive.replication.replica_api import register_replica_routes
 
@@ -792,6 +796,7 @@ def create_app(
             StaticFiles(directory=notices, check_dir=True),
             name="third-party",
         )
+    shorten_routing(app)
     app.add_middleware(
         UploadGuardMiddleware,
         sessions=sessions,

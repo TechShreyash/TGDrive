@@ -193,6 +193,8 @@ class TransferManager:
         )
         self._hash_slots = ResizableSemaphore(_HASHING_LIMIT)
         self._pending_staging: dict[str, int] = {}
+        # When remaining_staging must measure again, and what it last measured.
+        self._staging_reading: tuple[float, int] | None = None
         self._bot_receipt_locks: WeakValueDictionary[str, asyncio.Lock] = (
             WeakValueDictionary()
         )

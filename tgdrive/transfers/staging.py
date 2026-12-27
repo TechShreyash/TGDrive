@@ -23,6 +23,9 @@ from tgdrive.storage.capacity import (
 )
 from tgdrive.transfers.lifecycle import WorkspaceJob
 
+# How long caches may share one reading of the space that transfers still need.
+STAGING_READING_SECONDS = 1.0
+
 
 class StorageUnavailable(ValueError):
     def __init__(self, message: str, status: int = 507):
@@ -82,6 +85,22 @@ def _disk_bytes(path: str | None) -> int | None:
 
 def staging_usage(manager, *, receipts=None, exclude=None) -> tuple[int, int]:
     return capture_staging(manager, receipts=receipts, exclude=exclude).measure()
+
+
+def remaining_staging(manager) -> int:
+    """Bytes that accepted transfers will still write, for caches that leave room.
+
+    A cache asks for every block it saves, and measuring reads the disk once per
+    transfer. The number only falls until check_staging admits more, which drops
+    the shared reading, so an old one leaves too much room rather than too little.
+    Admission itself always measures.
+    """
+    now = time.monotonic()
+    until, remaining = getattr(manager, "_staging_reading", None) or (0.0, 0)
+    if now >= until:
+        remaining = staging_usage(manager)[1]
+        manager._staging_reading = now + STAGING_READING_SECONDS, remaining
+    return remaining
 
 
 def measure_staging_claims(claims: StagingSnapshot) -> tuple[int | None, float]:
@@ -206,6 +225,8 @@ def capture_staging(manager, *, receipts=None, exclude=None) -> StagingSnapshot:
 def check_staging(
     settings, manager, size, *, receipts=None, exclude=None, written=0, directory=None
 ) -> int:
+    # Callers publish an admitted claim in this same event-loop step.
+    manager._staging_reading = None
     reserved, remaining = staging_usage(manager, receipts=receipts, exclude=exclude)
     if reserved + size > settings.staging_budget_bytes:
         # Lowering a ceiling blocks new/growing claims, not work admitted before
