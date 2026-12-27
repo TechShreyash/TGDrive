@@ -13,7 +13,7 @@ import stat
 import struct
 import sys
 from collections import deque
-from contextlib import aclosing
+from contextlib import aclosing, suppress
 from functools import partial
 from itertools import accumulate
 from pathlib import Path
@@ -1032,7 +1032,9 @@ async def _decode_archive(manager, record, source, directory, *, password=None):
             ).encode()
             + b"\n"
         )
-        await process.stdin.drain()
+        # A worker that already ended has no output, which is reported below.
+        with suppress(BrokenPipeError, ConnectionResetError):
+            await process.stdin.drain()
         reserved = current = 0
         while True:
             if record.cancel_event.is_set():

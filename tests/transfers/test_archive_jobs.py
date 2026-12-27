@@ -2,11 +2,16 @@
 
 import asyncio
 import hashlib
+import io
 import threading
+from types import SimpleNamespace
 from typing import Any, cast
+from zipfile import ZipFile
 
 import pytest
 
+from tests.media.test_telegram_cache import message as native_message
+from tests.support.media_fixtures import build_parts
 from tests.support.mongo_fixtures import commit_unseen_change
 from tests.transfers.test_archives import (
     dispose,
@@ -16,6 +21,7 @@ from tests.transfers.test_archives import (
     zip_bytes,
 )
 from tests.transfers.test_archives import mongo_backend as mongo_backend
+from tgdrive.media.media_reader import media_cache_for
 from tgdrive.transfers import tasks
 from tgdrive.transfers.tasks import TransferStatus
 
@@ -48,6 +54,20 @@ class WatchedStore:
 def watch(manager):
     manager.store = WatchedStore(manager.store)
     return manager.store
+
+
+def watch_streams(client, monkeypatch):
+    """Record the message of every read that reaches Telegram."""
+    reads = []
+    stream = client.stream_media
+
+    async def counted(message, *, offset, limit):
+        reads.append(message.id)
+        async for data in stream(message, offset=offset, limit=limit):
+            yield data
+
+    monkeypatch.setattr(client, "stream_media", counted)
+    return reads
 
 
 async def test_zip_reads_check_the_source_once_per_part_and_never_on_the_loop(tmp_path):
@@ -118,6 +138,71 @@ async def test_source_changed_during_a_multipart_read_stops_the_archive(
         await dispose(manager)
 
 
+@pytest.mark.parametrize("identified", [True, False], ids=["document", "checksum"])
+@pytest.mark.parametrize("cached", [False, True], ids=["cold", "cached"])
+async def test_bytes_replaced_in_telegram_never_enter_an_archive(
+    tmp_path, monkeypatch, cached, identified
+):
+    """Only the document that the catalog names may be used, also from a cache."""
+    manager, ledger, client = await manager_for(tmp_path)
+    # The channel of the native messages below, as Telethon reports it.
+    cast(Any, manager.settings).storage_channel = -1000000000123
+    contents = [b"first", b"second"]
+
+    def store_message(identity, document, content):
+        ledger.messages[identity] = SimpleNamespace(
+            id=identity,
+            document=SimpleNamespace(id=document, file_size=len(content)),
+            native=native_message(document, len(content), message_id=identity),
+            content=content,
+        )
+
+    try:
+        parts = build_parts(contents, identities=identified)
+        ledger.next_id = 500  # Uploads must not reuse the IDs of these parts.
+        for part, content in zip(parts, contents, strict=True):
+            store_message(part["message_id"], part["index"] + 9001, content)
+        item = manager.store.add_file(
+            "/", "logical.bin", parts[0]["message_id"], 11, parts=parts
+        )
+
+        async def archive(name):
+            job = await manager.start_archive(
+                paths=["/" + item["id"]], destination="/", name=name
+            )
+            await finish(job)
+            return job
+
+        if cached:
+            assert (await archive("before.zip")).status is TransferStatus.COMPLETED
+            ledger.calls.clear()
+        reads = watch_streams(client, monkeypatch)
+        original = manager.registry.update
+
+        async def update(identity, **kwargs):
+            if kwargs.get("current") == len(contents[0]):
+                store_message(parts[1]["message_id"], 9999, b"forged")
+            return await original(identity, **kwargs)
+
+        monkeypatch.setattr(manager.registry, "update", update)
+        job = await archive("after.zip")
+        if cached and identified:
+            # Every byte came from the cached blocks of the original document.
+            assert job.status is TransferStatus.COMPLETED, job.error
+            assert reads == []
+            stored = ledger.messages[job.context["remote_message_id"]].content
+            with ZipFile(io.BytesIO(stored)) as result:
+                assert result.read("logical.bin") == b"".join(contents)
+        else:
+            assert job.status is TransferStatus.ERROR
+            reason = "replaced in Telegram" if identified else "failed its checksum"
+            assert reason in job.error
+            assert ledger.calls == []
+    finally:
+        await media_cache_for(manager.pool).close()
+        await dispose(manager)
+
+
 async def test_extraction_groups_child_jobs_and_looks_each_folder_up_once(
     tmp_path, monkeypatch
 ):
@@ -156,6 +241,24 @@ async def test_extraction_groups_child_jobs_and_looks_each_folder_up_once(
         assert len(ledger.calls) == 40 and trip
         # One lookup for the shared folder, one for each group and upload.
         assert store.calls.count("is_public") == 1 + 1 + 3 + 40
+    finally:
+        await dispose(manager)
+
+
+async def test_trashing_the_destination_during_an_upload_cancels_that_file(tmp_path):
+    manager, ledger, _ = await manager_for(tmp_path)
+    try:
+        item = source(manager, ledger, "source.txt", b"data")
+        folder = manager.store.create_folder("/", "Private")
+        ledger.hold = True
+        job = await manager.start_archive(
+            paths=["/" + item["id"]], destination="/" + folder["id"], name="one.zip"
+        )
+        await asyncio.wait_for(ledger.dispatched.wait(), 5)
+        manager.store.set_trashed("/" + folder["id"], True)
+        ledger.release.set()
+        await finish(job)
+        assert job.status is TransferStatus.CANCELLED, job.error
     finally:
         await dispose(manager)
 
