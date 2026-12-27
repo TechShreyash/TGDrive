@@ -155,34 +155,41 @@ class ChannelPool(FakePool):
             )
             for index, problem in enumerate(problems)
         }
+        self.unhealthy = {}
 
     async def status(self):
         return [
-            SimpleNamespace(name=name, kind="bot", healthy=True)
-            for name in self.clients
+            SimpleNamespace(
+                name=name, kind="bot", healthy=client not in self.unhealthy.values()
+            )
+            for name, client in self.clients.items()
         ]
+
+    async def mark_unhealthy(self, client, error):
+        self.unhealthy[error.code] = client
 
     @asynccontextmanager
     async def lease(self, *, client_name):
         yield self.clients[client_name]
 
 
-async def test_runtime_rechecks_every_bot_and_failed_checks_allow_immediate_retry(
+async def test_failed_check_of_the_only_bot_stops_writes_and_allows_immediate_retry(
     tmp_path,
 ):
-    pool = ChannelPool(None, ("CHANNEL_RIGHTS", "Restore Delete Messages permission."))
+    pool = ChannelPool(("CHANNEL_RIGHTS", "Restore Delete Messages permission."))
+    probe = pool.clients["storage-0"].storage_channel_problem
     runtime = Runtime(settings(tmp_path), pool=cast(ClientPool, pool))
-    with pytest.raises(SettingsProblem, match="Delete Messages"):
+    with pytest.raises(SettingsProblem, match="Delete Messages") as error:
         await runtime._verify_storage_channel()
+    assert error.value.code == "CHANNEL_RIGHTS"
     assert runtime.storage_channel_error == "Restore Delete Messages permission."
-    pool.clients["storage-1"].storage_channel_problem.return_value = None
+    assert not pool.unhealthy  # It can still read the stored files.
+    probe.return_value = None
     await runtime._verify_storage_channel()
     assert runtime.storage_channel_error is None
-    for client in pool.clients.values():
-        assert client.storage_channel_problem.await_count == 2
-        client.storage_channel_problem.assert_awaited_with(CHANNEL, require_pin=False)
+    probe.assert_awaited_with(CHANNEL, require_pin=False)
     await runtime._verify_storage_channel()
-    assert pool.clients["storage-0"].storage_channel_problem.await_count == 2
+    assert probe.await_count == 2
 
 
 async def test_channel_probe_network_error_is_safe_and_retryable(tmp_path):

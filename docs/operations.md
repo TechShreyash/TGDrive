@@ -125,7 +125,12 @@ Missing/replaced documents are detected when checked or accessed; cached bytes c
 <details>
 <summary>Channel checks</summary>
 
-Guarded Telegram writes check channel privacy and usable bots' permissions. Successful checks are reused for up to 30 seconds; failures block affected work and appear in Connections. This is not a continuous channel audit or a lock on Telegram settings.
+Guarded Telegram writes check channel privacy and usable bots' permissions. All bots are asked at once, for up to 15 seconds. A successful check is reused for up to 30 seconds.
+
+- **One bot lost access or a permission:** uploads continue through the other bots. The bot appears in Connections with its problem. TGDrive checks it again after one minute, then less often, up to once an hour.
+- **The channel is public, uses auto-delete, or no bot can verify it:** uploads stop until a check succeeds.
+
+Once a day, TGDrive also looks up the messages of up to 100 random stored files and shows a warning if some are missing. This is not a continuous channel audit or a lock on Telegram settings.
 
 </details>
 
