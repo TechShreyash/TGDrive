@@ -22,7 +22,7 @@ import logging
 import tempfile
 import time
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 from urllib.parse import urlencode
 
 import uvloop
@@ -39,11 +39,12 @@ from tgdrive.media.preloading import PreloadManager
 from tgdrive.telegram.client_pool import ClientPool
 from tgdrive.telegram.clients import TelegramMessage
 from tgdrive.transfers.bandwidth import FileBandwidth
-from tgdrive.web.app import create_app
+from tgdrive.web import app as app_module
 
 PAGES = (
     ("/", ""),
-    ("/static/brand/favicon.svg", ""),
+    ("/assets/main.js", ""),
+    ("/assets/font.woff2", ""),
     ("/api/v1/session", ""),
     ("/api/v1/status", ""),
     ("/api/v1/nodes", "parent_id=/&limit=100"),
@@ -117,7 +118,13 @@ class ProbeApp:
         self.cache = runtime.media_cache = MediaReadCache(media, policy)
         set_media_cache_for(self.pool, self.cache)
         runtime.preloads = PreloadManager(self.pool, cache=self.cache, policy=policy)
-        self.app = create_app(settings, runtime=runtime)
+        built = directory / "website" / "dist"
+        (built / "assets").mkdir(parents=True)
+        (built / "index.html").write_text("<!doctype html>" + "<p>page</p>" * 250)
+        (built / "assets" / "main.js").write_text("export const value = 1;" * 5000)
+        (built / "assets" / "font.woff2").write_bytes(bytes(40_000))
+        with patch.object(app_module, "WEBSITE_DIR", directory / "website"):
+            self.app = app_module.create_app(settings, runtime=runtime)
         self.cookie = f"{SESSION_COOKIE}={self.app.state.sessions.create()}".encode()
 
     async def request(self, path: str, query: str = "", *extra) -> tuple[int, int]:
@@ -135,7 +142,7 @@ class ProbeApp:
                 (b"host", b"probe.invalid"),
                 (b"user-agent", b"Mozilla/5.0 (X11; Linux x86_64) Probe/1.0"),
                 (b"accept", b"application/json"),
-                (b"accept-encoding", b"identity"),
+                (b"accept-encoding", b"gzip, deflate, br, zstd"),
                 (b"cookie", self.cookie),
                 *extra,
             ],

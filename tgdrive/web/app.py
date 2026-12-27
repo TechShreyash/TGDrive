@@ -73,6 +73,7 @@ from tgdrive.web.api_v1 import register_routes_with_context
 from tgdrive.web.compression import (
     ASSET_CACHE,
     CompressedStaticFiles,
+    InterfacePage,
     JsonCompressionMiddleware,
 )
 from tgdrive.web.context import AppWebContext
@@ -543,12 +544,14 @@ def create_app(
         message = "; ".join(error["msg"] for error in exc.errors())
         return _json_error(message or "Invalid request", 422)
 
+    index_page = InterfacePage(WEBSITE_DIR / "dist" / "index.html")
+
     @app.get("/embed")
     @app.get("/")
     async def home_page() -> Response:
-        index = WEBSITE_DIR / "dist" / "index.html"
-        if index.exists():
-            return FileResponse(index, headers={"Cache-Control": "no-store"})
+        index = index_page.content()
+        if index is not None:
+            return HTMLResponse(index, headers={"Cache-Control": "no-store"})
         return HTMLResponse(
             "<!doctype html><html lang='en'><meta charset='utf-8'>"
             "<meta name='viewport' content='width=device-width,initial-scale=1'>"
