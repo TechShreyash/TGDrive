@@ -220,6 +220,29 @@ async def test_waiting_upload_gets_a_turn_beside_endless_read_ahead(monkeypatch)
         await pool.stop()
 
 
+async def test_waiting_upload_takes_its_turn_without_being_woken(monkeypatch):
+    monkeypatch.setattr(origin_admission, "UPLOAD_AGE_SECONDS", 0.05)
+    pool = ClientPool([Account("one")])
+    await pool.start()
+    # This reader steps aside for the upload and never wakes it.
+    pool._origin.enqueue(
+        ticket=object(),
+        kind="bot",
+        name=None,
+        priority="ahead",
+        download=True,
+        request_id=None,
+        fair_group=None,
+    )
+    try:
+        async with asyncio.timeout(2):
+            started = time.monotonic()
+            async with pool.lease(media=True, priority="preload"):
+                assert time.monotonic() - started >= 0.05
+    finally:
+        await pool.stop()
+
+
 async def test_preview_time_limit_starts_once_an_account_is_free():
     pool = ClientPool([Account("one")], media_send_interval=0.08)
     await pool.start()

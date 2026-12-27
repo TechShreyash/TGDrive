@@ -240,6 +240,7 @@ export function isSourceWaiting(item: Transfer, now: number): boolean {
 }
 
 function structuralStageLabel(item: Transfer, stage: NormalizedStage): string {
+    if (item.sentElsewhere) return item.phase;
     if (item.state === "receiving") {
         if (stage.phase === "preparing") return "Preparing device upload";
         if (stage.phase === "confirming")
@@ -914,7 +915,9 @@ export function fromJob(job: Job, previousKind?: string): Partial<Transfer> {
                     ? "Torrent import failed"
                     : "Upload failed"
             : state === "cancelled"
-              ? "Cancelled"
+              ? job.replaced_by
+                  ? "Interrupted by a restart. Sent again as a new upload."
+                  : "Cancelled"
               : state === "completed"
                 ? job.kind === "delete"
                     ? "Permanently deleted"

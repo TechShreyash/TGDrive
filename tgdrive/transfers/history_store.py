@@ -120,6 +120,12 @@ class TransferHistoryStore:
         for document in documents:
             await self.save_new_live(document)
 
+    async def mark_replaced(self, identity: str, by: HistoryJob) -> bool:
+        """Show an archived upload as sent again, if ``by`` sends the same file."""
+        if self._index is None:
+            return False
+        return await owned_worker(self._index.mark_replaced, identity, by)
+
     async def remove_records(self, records: list[TransferRecord]) -> None:
         """Replace finished live rows with their history rows, all or none."""
         archives = [

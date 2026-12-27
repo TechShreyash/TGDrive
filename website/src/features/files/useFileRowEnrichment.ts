@@ -1,7 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { api } from "../../shared/api";
+import { useEffect, useMemo, useState } from "react";
 import { fileKind } from "../../shared/components";
-import { itemPath, type DriveItem, type Share } from "../../shared/types";
+import type { DriveItem } from "../../shared/types";
 import { shareExpired } from "../shares/shareLinks";
 import type { ReaderProgressMode } from "../previews/ReaderProgress";
 import {
@@ -12,34 +11,18 @@ import {
     type VideoPosition,
 } from "../previews/video/videoProgressHelpers";
 
-export interface ShareIndex {
-    ids: ReadonlySet<string | undefined>;
-    paths: ReadonlySet<string>;
-}
-
-export function buildShareIndex(shares: readonly Share[]): ShareIndex {
-    const active = shares.filter((share) => !shareExpired(share));
-    return {
-        ids: new Set(active.map((share) => share.node_id)),
-        paths: new Set(active.map((share) => share.path.replace(/\/+$/, ""))),
-    };
-}
-
-export function findShareLabel(item: DriveItem, shareIndex: ShareIndex) {
-    let path = itemPath(item);
-    if (shareIndex.ids.has(item.id) || shareIndex.paths.has(path))
-        return "Shared by Link";
-    while (path.includes("/")) {
-        path = path.slice(0, path.lastIndexOf("/"));
-        if (shareIndex.paths.has(path)) return "Shared Through Parent Folder";
-    }
-    return "";
+export function shareLabel(item: DriveItem) {
+    const { shared } = item;
+    if (!shared || shareExpired(shared)) return "";
+    return shared.by === "link"
+        ? "Shared by Link"
+        : "Shared Through Parent Folder";
 }
 
 export function useFileRowEnrichment({
     visibleItems,
     listingKey,
-    shareRefreshKey,
+    refreshKey,
     isPublic,
     isTrash,
     loading,
@@ -48,49 +31,24 @@ export function useFileRowEnrichment({
 }: {
     visibleItems: readonly DriveItem[];
     listingKey: string;
-    shareRefreshKey: string;
+    refreshKey: string;
     isPublic: boolean;
     isTrash: boolean;
     loading: boolean;
     error: string;
     progressMode?: ReaderProgressMode;
 }) {
-    const [activeShares, setActiveShares] = useState<Share[]>([]);
+    // Labels of links that end while the page is open must go away.
+    const [, checkExpiry] = useState(0);
+    const expiring =
+        !isPublic &&
+        !isTrash &&
+        visibleItems.some((item) => item.shared?.expires_at);
     useEffect(() => {
-        let ignore = false;
-        if (isPublic || isTrash) {
-            setActiveShares([]);
-            return;
-        }
-        void api
-            .shares()
-            .then((result) => {
-                if (!ignore) setActiveShares(result.shares);
-            })
-            // Keep the labels already shown: a public file must not look
-            // private because one check failed.
-            .catch(() => {});
-        return () => {
-            ignore = true;
-        };
-    }, [shareRefreshKey, isPublic, isTrash]);
-
-    const [shareTick, tickShares] = useState(0);
-    useEffect(() => {
-        if (!activeShares.length) return;
-        const timer = setInterval(() => tickShares((n) => n + 1), 30000);
+        if (!expiring) return;
+        const timer = setInterval(() => checkExpiry((n) => n + 1), 30000);
         return () => clearInterval(timer);
-    }, [activeShares]);
-
-    const shareIndex = useMemo(() => {
-        void shareTick;
-        return buildShareIndex(activeShares);
-    }, [activeShares, shareTick]);
-
-    const sharing = useCallback(
-        (item: DriveItem) => findShareLabel(item, shareIndex),
-        [shareIndex],
-    );
+    }, [expiring]);
 
     const videoIdsKey =
         loading || error || isTrash
@@ -171,7 +129,7 @@ export function useFileRowEnrichment({
             controller.abort();
             window.removeEventListener(VIDEO_POSITION_CHANGED, saved);
         };
-    }, [videoKey, videoIds, videoMode, shareRefreshKey]);
+    }, [videoKey, videoIds, videoMode, refreshKey]);
 
-    return { sharing, visibleVideoProgress };
+    return visibleVideoProgress;
 }

@@ -32,7 +32,7 @@ function server(chunkSize = 1024) {
         const method = options.method || "GET";
         requests.push(method + " " + url);
         if (state.failure) return state.failure();
-        if (url === "/health/live") return Response.json({ status: "ok" });
+        if (url === "/healthz") return Response.json({ status: "ok" });
         if (url === "/api/v1/jobs") return Response.json({ jobs: [] });
         if (url === "/api/v1/uploads") {
             const { name, total_size } = JSON.parse(String(options.body));
@@ -109,7 +109,7 @@ describe("uploads during an outage", () => {
             requests.filter((request) => request === "POST /api/v1/uploads"),
         ).toHaveLength(3);
         expect(
-            requests.filter((request) => request === "GET /health/live").length,
+            requests.filter((request) => request === "GET /healthz").length,
         ).toBeLessThan(5);
 
         state.failure = undefined;
@@ -169,7 +169,7 @@ describe("uploads during an outage", () => {
         requests.length = 0;
         await manager.retry(item.key);
         await vi.advanceTimersByTimeAsync(0);
-        expect(requests).not.toContain("GET /health/live");
+        expect(requests).not.toContain("GET /healthz");
         expect(item.jobId).toBe("file-0");
     });
 
@@ -239,7 +239,13 @@ describe("cancelling and retrying many files", () => {
             api: createTransferApiFromHandler(async (url) => {
                 if (url === "/api/v1/jobs") return Response.json({ jobs });
                 await new Promise<void>((resolve) => cancelled.push(resolve));
-                return Response.json({ ...jobs[0], status: "cancelled" });
+                return Response.json({
+                    results: jobs.map((job) => ({
+                        id: job.id,
+                        status: 200,
+                        job: { ...job, status: "cancelled" },
+                    })),
+                });
             }),
             locks: createMemoryDeviceLocks(),
         });
@@ -255,6 +261,104 @@ describe("cancelling and retrying many files", () => {
         }
         await cancelling;
         expect(states(manager)).toEqual(new Set(["cancelled"]));
+    });
+
+    it("cancels many server transfers with few requests and reports each result", async () => {
+        const requests: string[][] = [];
+        const jobs = Array.from({ length: 250 }, (_, index) => ({
+            id: "job-" + index,
+            status: "running",
+            phase: "uploading",
+            current: 1,
+            total: 4,
+        }));
+        const manager = new TransferManager({
+            api: createTransferApiFromHandler(async (url, options) => {
+                if (url === "/api/v1/jobs") return Response.json({ jobs });
+                expect(url).toBe("/api/v1/jobs/cancel");
+                const { ids } = JSON.parse(String(options?.body)) as {
+                    ids: string[];
+                };
+                requests.push(ids);
+                return Response.json({
+                    results: ids.map((id) =>
+                        id === "job-7"
+                            ? {
+                                  id,
+                                  status: 409,
+                                  code: "CANCELLATION_REFUSED",
+                                  error: "Refused",
+                              }
+                            : {
+                                  id,
+                                  status: 200,
+                                  job: { ...jobs[0], id, status: "cancelled" },
+                              },
+                    ),
+                });
+            }),
+            locks: createMemoryDeviceLocks(),
+        });
+        managers.push(manager);
+        manager.setEnabled(true);
+        await vi.advanceTimersByTimeAsync(0);
+        const updates = vi.fn();
+        manager.subscribe(updates);
+        const cancelling = expect(manager.cancelAll()).rejects.toThrow(
+            "Some cancellations are not confirmed",
+        );
+        await vi.advanceTimersByTimeAsync(1000);
+        await cancelling;
+        expect(requests.map((ids) => ids.length)).toEqual([100, 100, 50]);
+        expect(new Set(requests.flat()).size).toBe(250);
+        // Rows of one reply are saved and shown together, not one by one.
+        expect(updates.mock.calls.length).toBeLessThan(10);
+        const refused = manager
+            .snapshot()
+            .filter((item) => item.state !== "cancelled");
+        expect(refused).toMatchObject([
+            { jobId: "job-7", state: "cancelling", error: "Refused" },
+        ]);
+    });
+
+    it("keeps an upload that the server had already saved when it was cancelled", async () => {
+        const { manager, state, receipts } = server();
+        const api = vi.fn();
+        manager.add(files(2), "/", 10);
+        manager.setEnabled(true);
+        manager.setAdmissionPaused(true);
+        const [first, second] = manager.snapshot();
+        Object.assign(first!, { uploadId: "file-0", file: undefined });
+        Object.assign(second!, { uploadId: "file-1", file: undefined });
+        for (const id of ["file-0", "file-1"])
+            receipts.set(id, { size: 4, offset: 4 });
+        state.failure = () => {
+            api();
+            return Response.json({
+                results: [
+                    {
+                        id: "file-0",
+                        status: 200,
+                        job: {
+                            id: "file-0",
+                            status: "completed",
+                            phase: "completed",
+                            current: 4,
+                            total: 4,
+                        },
+                    },
+                    { id: "file-1", status: 200, job: null },
+                ],
+            });
+        };
+        const cancelling = manager.cancelAll();
+        await vi.advanceTimersByTimeAsync(100);
+        await cancelling;
+        expect(api).toHaveBeenCalledOnce();
+        expect(manager.snapshot()).toMatchObject([
+            { state: "completed", jobId: "file-0" },
+            { state: "cancelled" },
+        ]);
     });
 
     it("does not call a transfer cancelled because a proxy answered 404", async () => {

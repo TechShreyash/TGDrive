@@ -18,6 +18,7 @@ from itertools import batched
 
 from pydantic import SecretStr
 
+from tgdrive.recovery.backup import pin_conflict
 from tgdrive.recovery.missing_files import MissingFiles, lost_documents
 from tgdrive.replication.replica_activation import (
     apply_activation,
@@ -45,6 +46,15 @@ def _now() -> str:
 # A restore does not wait for a check of every document of a very large drive.
 # The background check goes through the rest afterwards.
 RESTORE_CHECK_DOCUMENTS = 20_000
+# A pinned text, picture or deleted message, or the file list of 2.0 and 2.1.
+_NOT_A_BACKUP = frozenset(
+    {
+        "LEGACY_BACKUP_REQUIRES_UPGRADE",
+        "REPLICA_DOCUMENT_MISSING",
+        "REPLICA_DOCUMENT_TYPE",
+        "REPLICA_MESSAGE_MISSING",
+    }
+)
 
 
 def _check_summary(missing) -> str:
@@ -247,6 +257,117 @@ class ReplicaRecovery:
                 if replica._is_stopped():
                     return
                 replica.journal.import_copies(prefix, batch)
+
+    async def _open_pin(self, transport, channel, message):
+        """Open a pinned backup with this drive's key; the caller discards it."""
+        replica = self._replica
+        path = replica.directory / (".replica-own-" + secrets.token_hex(12))
+        try:
+            await transport.download(
+                channel,
+                message,
+                path,
+                outstanding_bytes=replica._remaining_staging_bytes(),
+            )
+            return await replica._staged_worker(
+                replica._read_bundle,
+                path,
+                replica.key(),
+                outstanding_bytes=replica._remaining_staging_bytes(),
+            )
+        finally:
+            path.unlink(missing_ok=True)
+
+    async def check_replaced_pin(self, transport, channel, catalog) -> None:
+        """Never hide a backup that this installation did not make.
+
+        The first backup after a restore or an upgrade follows the file that the
+        drive came from, which can be newer or have an older key.
+        """
+        from tgdrive.recovery.staged_snapshot import RecoveryResourceLimit
+        from tgdrive.replication.replica_transport import ReplicaTransportError
+
+        replica = self._replica
+        current = await transport.pinned_message(channel)
+        if current is None:
+            return
+
+        main = channel == replica.settings.storage_channel
+        point = await replica._run_worker(replica.journal.get, "restore_point") or {}
+
+        def known():
+            if (channel, current) in {
+                (point.get("source_channel"), point.get("source_message_id")),
+                (point.get("backup_channel"), point.get("backup_message_id")),
+            }:
+                return True
+            own = {"channel_id": channel, "message_id": current}
+            backups = replica.runtime.mongo.db.backups
+            return replica.journal.owns_publication(channel, current) or (
+                main and backups.find_one(own) is not None
+            )
+
+        if await replica._run_worker(known):
+            return
+        first = not point
+        bundle = None
+        try:
+            bundle = await self._open_pin(transport, channel, current)
+            pinned = bundle["catalog"]
+            allowed = pinned["drive_id"] == catalog["drive_id"] and (
+                first or pinned["revision"] <= catalog["revision"]
+            )
+        except ReplicaTransportError as error:
+            if error.code in _NOT_A_BACKUP:
+                return
+            raise
+        except RecoveryResourceLimit:
+            raise
+        except SettingsProblem, ValueError:
+            allowed = first
+        finally:
+            await replica._run_worker(replica._discard_staged, bundle)
+        if not allowed:
+            raise SettingsProblem(
+                pin_conflict("storage channel" if main else "backup channel"),
+                code="REPLICA_PIN_CHANGED",
+                status=409,
+            )
+
+    async def read_own_backup(self, transport, channel, message):
+        """Open the pin of a channel that this drive used for its backup before.
+
+        The caller discards the result. Every other pinned message is refused, so
+        that a backup which is newer or belongs to another drive is never replaced.
+        """
+        from tgdrive.replication.replica_transport import ReplicaTransportError
+
+        replica = self._replica
+        refused = SettingsProblem(
+            "The destination already has a pinned message. Use a new dedicated "
+            "private channel, or inspect its existing recovery point instead "
+            "of overwriting it.",
+            status=409,
+        )
+        try:
+            bundle = await self._open_pin(transport, channel, message)
+        except ReplicaTransportError as error:
+            if error.retryable:
+                raise
+            raise refused from None
+        except SettingsProblem, ValueError:
+            raise refused from None
+        store = replica.runtime.store
+        catalog, copies = bundle["catalog"], bundle.get("replica_catalog") or {}
+        if (
+            catalog["drive_id"] == store.drive_id
+            and catalog["storage_channel_id"] == replica.settings.storage_channel
+            and copies.get("storage_channel_id") == channel
+            and catalog["revision"] <= store.revision
+        ):
+            return bundle
+        await replica._run_worker(replica._discard_staged, bundle)
+        raise refused
 
     async def keep_backup_channel(self, candidate, bundle) -> None:
         """Carry the second channel over, so it protects the restored drive too."""
@@ -684,7 +805,6 @@ class ReplicaRecovery:
             },
         )
         replica.start()
-        replica._wake.set()
         return await worker(replica.status)
 
     async def recover_copy(self, recovery) -> None:
@@ -1137,6 +1257,9 @@ class ReplicaRecovery:
                         "candidate": None,
                         "job": None,
                         "missing_files": candidate.get("missing_files"),
+                        # Both describe the drive before the restore.
+                        "document_check": None,
+                        "restore_test": None,
                         "config": dict(backup_config, enabled=True)
                         if backup_config
                         else {},

@@ -466,9 +466,9 @@ export class DeviceReceiptRunner {
     }
 
     /**
-     * A server restart ends every unfinished receipt. The receipt's job says
-     * whether the file was saved before that. If not, this tab still has the
-     * file and sends it again with a new receipt.
+     * A server restart ends a receipt only if its received bytes are gone. The
+     * receipt's job says whether the file was saved before that. If not, this tab
+     * still has the file and sends it again with a new receipt.
      */
     private async continueAfterRestart(
         item: Transfer,
@@ -500,6 +500,7 @@ export class DeviceReceiptRunner {
         this.host.supersedeReceipt(uploadId);
         this.host.update(item.key, {
             uploadId: undefined,
+            replacesUploadId: uploadId,
             current: 0,
             ...(restarts > MAX_SERVER_RESTARTS
                 ? {
@@ -617,6 +618,7 @@ export class DeviceReceiptRunner {
                 item.size,
                 item.folderUpload,
                 this.creationIds.get(item.key) ?? item.key,
+                item.replacesUploadId,
             );
             this.connection.reached();
             // Cancellation can remove the row before creation returns. Retain the id
@@ -689,6 +691,12 @@ export class DeviceReceiptRunner {
                     ? { destination: snapshot.parent_id }
                     : {}),
             });
+        if (snapshot.state === "queued" || snapshot.state === "finished") {
+            // TGDrive accepted the whole file, but its answer was lost. Its saved
+            // position can be behind after a restart. Asking again returns the job.
+            await this.completeReceipt(item, controller);
+            return;
+        }
         if (offset) {
             this.host.update(item.key, {
                 state: "verifying",
@@ -976,7 +984,11 @@ export class DeviceReceiptRunner {
             item.jobId ||
             ["cancelling", "cancelled", "completed"].includes(item.state)
         ) {
-            this.host.update(item.key, { jobId: id, file: undefined });
+            this.host.update(item.key, {
+                jobId: id,
+                file: undefined,
+                replacesUploadId: undefined,
+            });
         } else {
             const accepted = job ? fromJob(job, item.kind) : {};
             if (accepted.state && TERMINAL_STATES.has(accepted.state))
@@ -988,6 +1000,7 @@ export class DeviceReceiptRunner {
                 current: 0,
                 total: item.size,
                 file: undefined,
+                replacesUploadId: undefined,
                 ...accepted,
             });
             if (

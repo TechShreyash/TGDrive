@@ -1,4 +1,4 @@
-"""Folders, files and pending deletions remembered between catalog changes.
+"""Folders, files, links and pending deletions remembered between changes.
 
 Only this process changes the catalog while it owns the database, so an answer
 from MongoDB stays true until this process commits a change. The rules:
@@ -61,6 +61,7 @@ class CatalogCache:
         self._folders: OrderedDict[str, tuple[Any, ...]] = OrderedDict()
         self._files: OrderedDict[str, Row] = OrderedDict()
         self._deletions: dict[str, str] | None = None
+        self._links: dict[str, str | None] | None = None
         self._version = 0
         self._committing = False
         self._suspended = False
@@ -117,6 +118,13 @@ class CatalogCache:
                 return None
             return self._deletions.copy()
 
+    def links(self, *, version: int | None = None) -> dict[str, str | None] | None:
+        """Every item with a link and when its last link ends. Do not change it."""
+        with self._lock:
+            if self._suspended or (version is not None and version != self._version):
+                return None
+            return self._links
+
     def remember(
         self,
         version: int | None,
@@ -124,6 +132,7 @@ class CatalogCache:
         *,
         file: Row | None = None,
         deletions: dict[str, str] | None = None,
+        links: dict[str, str | None] | None = None,
     ) -> None:
         """Keep rows read since ``version``, unless a commit ran meanwhile."""
         with self._lock:
@@ -146,6 +155,8 @@ class CatalogCache:
                 self._files.move_to_end(file["_id"])
             if deletions is not None:
                 self._deletions = deletions
+            if links is not None:
+                self._links = links
             while len(self._folders) > MAX_FOLDERS:
                 self._folders.popitem(last=False)
             while len(self._files) > MAX_FILES:
@@ -159,13 +170,17 @@ class CatalogCache:
             self._committing = True
 
     def end_commit(
-        self, nodes: Iterable[str] | None = None, *, deletions: bool = True
+        self,
+        nodes: Iterable[str] | None = None,
+        *,
+        deletions: bool = True,
+        links: bool = True,
     ) -> None:
         """Forget what the finished commit changed; ``None`` means everything."""
         with self._lock:
             self._version += 1
             self._committing = False
-            self._forget(nodes, deletions)
+            self._forget(nodes, deletions, links)
 
     def suspend(self) -> None:
         """Remember nothing until the last commit's outcome is known."""
@@ -173,7 +188,7 @@ class CatalogCache:
             self._version += 1
             self._committing = False
             self._suspended = True
-            self._forget(None, True)
+            self._forget(None, True, True)
 
     def reset(self, revision: int) -> None:
         """Start empty, when a store opens or an unknown outcome is settled."""
@@ -181,9 +196,11 @@ class CatalogCache:
             self.listing_revision = revision
             self._version += 1
             self._suspended = False
-            self._forget(None, True)
+            self._forget(None, True, True)
 
-    def _forget(self, nodes: Iterable[str] | None, deletions: bool) -> None:
+    def _forget(
+        self, nodes: Iterable[str] | None, deletions: bool, links: bool
+    ) -> None:
         if nodes is None:
             self._folders.clear()
             self._files.clear()
@@ -193,3 +210,5 @@ class CatalogCache:
                 self._files.pop(identity, None)
         if deletions:
             self._deletions = None
+        if links:
+            self._links = None

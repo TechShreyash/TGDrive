@@ -14,9 +14,10 @@ type Creation = {
     parent_id: string;
     folder_upload?: FolderUploadMetadata;
     client_request_id: string;
+    replaces_upload_id?: string;
 };
 
-/** Ends unfinished receipts on a restart, as TGDrive does. */
+/** A server that stops, and then continues its receipts or has lost them. */
 class RestartingServer {
     created: Creation[] = [];
     sent: string[] = [];
@@ -24,11 +25,31 @@ class RestartingServer {
     beforeJobReply = async () => {};
     loseCompletion = false;
     holdChunks = false;
+    down = false;
+    starting = false;
+    private accepted = false;
     private receipts = new Map<string, { offset: number; ended: boolean }>();
     private held: ((response: Response) => void)[] = [];
 
     get latest() {
         return "receipt-" + this.created.length;
+    }
+
+    /** The process ends. The disk had confirmed `offset` bytes. */
+    crash(offset: number, accepted = false) {
+        this.down = true;
+        this.accepted = accepted;
+        for (const receipt of this.receipts.values()) receipt.offset = offset;
+        for (const answer of this.held.splice(0)) answer(this.unavailable());
+    }
+
+    private unavailable() {
+        if (this.starting)
+            return Response.json(
+                { detail: "TGDrive is starting.", code: "STARTING" },
+                { status: 503, headers: { "Retry-After": "3" } },
+            );
+        return new Response("<html>proxy</html>", { status: 502 });
     }
 
     restart(saved = false) {
@@ -76,6 +97,11 @@ class RestartingServer {
 
     readonly api = createTransferApiFromHandler(async (url, options = {}) => {
         const method = options.method || "GET";
+        if (url === "/healthz") {
+            if (this.starting) return Response.json({ status: "starting" });
+            if (!this.down) return Response.json({ status: "ok" });
+        }
+        if (this.down) return this.unavailable();
         if (url === "/api/v1/jobs")
             return Response.json({ jobs: [...this.jobs.values()] });
         if (url.startsWith("/api/v1/jobs/")) {
@@ -88,7 +114,6 @@ class RestartingServer {
                       { status: 404 },
                   );
         }
-        if (url === "/health/live") return Response.json({ status: "ok" });
         if (url === "/api/v1/uploads") {
             this.created.push(JSON.parse(String(options.body)));
             this.receipts.set(this.latest, { offset: 0, ended: false });
@@ -140,6 +165,12 @@ class RestartingServer {
             new Headers(options.headers).get("Upload-Offset"),
         );
         this.sent.push(id + "@" + offset);
+        if (this.down) return this.unavailable();
+        if (offset !== receipt.offset && !this.holdChunks)
+            return Response.json(
+                { detail: "Moved", code: "UPLOAD_OFFSET_CHANGED" },
+                { status: 409 },
+            );
         if (this.holdChunks && offset)
             return new Promise((resolve, reject) => {
                 this.held.push(resolve);
@@ -156,12 +187,18 @@ class RestartingServer {
     };
 
     private snapshot(id: string) {
+        const { offset } = this.receipts.get(id)!;
         return {
             id,
-            offset: this.receipts.get(id)!.offset,
+            state: this.accepted ? "queued" : "receiving",
+            offset,
             total_size: 8,
             chunk_size: CHUNK,
-            checksums: [{ offset: 0, size: CHUNK, sha256: "0102" }],
+            checksums: Array.from({ length: offset / CHUNK }, (_, index) => ({
+                offset: index * CHUNK,
+                size: CHUNK,
+                sha256: "0102",
+            })),
         };
     }
 }
@@ -219,7 +256,74 @@ afterEach(async () => {
     vi.unstubAllGlobals();
 });
 
-describe("a server restart during a device upload", () => {
+describe("a server restart that keeps the received bytes", () => {
+    const states = (manager: TransferManager) => {
+        const seen = new Set<string>();
+        manager.subscribe(() => seen.add(row(manager).state));
+        return seen;
+    };
+
+    it.each([
+        ["the acknowledged position", CHUNK],
+        ["an earlier position", 0],
+    ])("continues the same upload from %s", async (_name, offset) => {
+        const { server, manager, file } = await interruptedUpload();
+        const seen = states(manager);
+        server.holdChunks = false;
+        server.sent.length = 0;
+        server.crash(offset);
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(row(manager)).toMatchObject({ state: "queued", file });
+        expect(manager.connectionNotice).toContain("continue automatically");
+
+        // A large drive on a small server can take many minutes to open.
+        server.starting = true;
+        await vi.advanceTimersByTimeAsync(1_800_000);
+        expect(row(manager)).toMatchObject({ state: "queued", file });
+        server.starting = server.down = false;
+        await vi.advanceTimersByTimeAsync(30_000);
+
+        expect(row(manager)).toMatchObject({ jobId: "receipt-1" });
+        expect(server.created).toHaveLength(1);
+        expect(server.sent).toEqual(
+            offset ? ["receipt-1@4"] : ["receipt-1@0", "receipt-1@4"],
+        );
+        expect(seen.has("error")).toBe(false);
+        expect(manager.connectionNotice).toBe("");
+    });
+
+    it("reads the position again when the restart went unnoticed", async () => {
+        const { server, manager } = await interruptedUpload();
+        const seen = states(manager);
+        server.holdChunks = false;
+        server.crash(0);
+        server.down = false;
+        server.sent.length = 0;
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(row(manager)).toMatchObject({ jobId: "receipt-1" });
+        expect(server.sent).toEqual(["receipt-1@0", "receipt-1@4"]);
+        expect(server.created).toHaveLength(1);
+        expect(seen.has("error")).toBe(false);
+    });
+
+    it("finds the job of a file that was accepted without an answer", async () => {
+        const { server, manager } = await interruptedUpload();
+        const seen = states(manager);
+        server.sent.length = 0;
+        // The saved receipt of a small file never moved from its start.
+        server.crash(0, true);
+        server.down = false;
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(row(manager)).toMatchObject({
+            jobId: "receipt-1",
+            state: "uploading",
+        });
+        expect(server.sent).toEqual([]);
+        expect(seen.has("error")).toBe(false);
+    });
+});
+
+describe("a server restart that lost the received bytes", () => {
     it.each(["PATCH", "HEAD"])(
         "sends the whole file again after a %s reports it",
         async (method) => {
@@ -249,15 +353,31 @@ describe("a server restart during a device upload", () => {
             ]);
             expect(server.created[0]?.client_request_id).toBe(key);
             expect(server.created[1]?.client_request_id).not.toBe(key);
+            // The server shows the ended upload as sent again on other devices.
+            expect(
+                server.created.map((entry) => entry.replaces_upload_id),
+            ).toEqual([undefined, "receipt-1"]);
 
             // The job list still has the interrupted job.
             manager.refreshJobs();
             await vi.advanceTimersByTimeAsync(5000);
             expect(manager.snapshot()).toHaveLength(1);
             expect(row(manager)).toMatchObject({ key, state: "receiving" });
-            expect(manager.isSuperseded(server.jobs.get("receipt-1")!)).toBe(
-                true,
-            );
+            const ended = server.jobs.get("receipt-1")!;
+            expect(manager.isSuperseded(ended)).toBe(true);
+            const { interrupted_upload_recovery: _, ...job } = ended;
+            const replaced: Job = {
+                ...job,
+                status: "cancelled",
+                phase: "replaced",
+                replaced_by: "receipt-2",
+                updated_at: 6,
+            };
+            expect(manager.isSuperseded(replaced)).toBe(true);
+            server.jobs.set("receipt-1", replaced);
+            manager.refreshJobs();
+            await vi.advanceTimersByTimeAsync(5000);
+            expect(manager.snapshot()).toHaveLength(1);
         },
     );
 
@@ -415,6 +535,7 @@ describe("a server restart during a device upload", () => {
     it("shows the failure after a reload, which loses the file", async () => {
         const { server, manager } = await interruptedUpload();
         manager.setEnabled(false);
+        locks.closeTabs();
         await settle();
         server.restart();
         const reloaded = open(server);
@@ -432,6 +553,8 @@ describe("a server restart during a device upload", () => {
 
     it("continues although another tab saved the interrupted job first", async () => {
         const { server, manager } = await interruptedUpload();
+        // This browser cannot tell the other tab who has the file.
+        locks.watchTab = undefined;
         const key = row(manager).key;
         manager.setEnabled(false);
         await settle();

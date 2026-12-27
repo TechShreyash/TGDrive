@@ -57,11 +57,14 @@ Selected thumbnail and preload catalog rechecks share a process-local pacer to
 reduce competition with browsing. This is not a global database-operation cap
 or a reservation of capacity for owner requests.
 
-Blocking work runs in three separate groups of threads: 32 for database reads,
+Blocking work runs in separate groups of threads: 32 for database reads,
 disk and other short work, 4 for job and settings writes, and 2 for password
 hashing. Only one catalog write runs at a time, so waiting writes stay in
 their own group and do not hold up reads. MongoDB allows 40 connections to match.
-Threads and connections start only when they are needed.
+Decryption and checksums of 512 KiB or more get one thread per CPU, at most 8, so
+they use more than one CPU core. With one CPU they stay on the event loop, because
+a thread would only add work. Threads and connections start only when they are
+needed.
 
 Run **one installation and one FastAPI worker per drive**. Background work runs
 inside that process without Redis or a separate task broker. Accepted server
@@ -80,13 +83,13 @@ modules from their owning package; package initializers do not load services.
 | Package | Responsibility |
 | --- | --- |
 | `core/` | Configuration, lifecycle (`DriveAdmission`), concurrency (`SingleFlight`, `ResizableSemaphore`, `owned_worker`), worker threads (`workers.py`), volume check (`container_storage.py`), security, errors and deployment policy |
-| `web/` | Application factory, route admission (`admission.py`), HTTP routes (`api_v1.py`, `reader_progress.py`, `transfer_api.py`, `media_streaming.py`, `thumbnail_api.py`, `file_requests.py`), schemas, guards, share links, starting page and stop (`service_gate.py`), proxy and visitor addresses (`client_address.py`) and compression (`compression.py`) |
+| `web/` | Application factory, route admission (`admission.py`), HTTP routes (`api_v1.py`, `reader_progress.py`, `transfer_api.py`, `media_streaming.py`, `thumbnail_api.py`, `file_requests.py`), schemas, guards, share links, starting page and stop (`service_gate.py`), proxy and visitor addresses (`client_address.py`), direct lookup of fixed paths (`routing.py`) and compression (`compression.py`) |
 | `storage/` | Catalog facade (`mongo_store.py`), fenced `CatalogSession`, `PortableCatalog`, schema/domain collaborators (`catalog_*.py`), `reader_progress.py` and file-part records |
 | `telegram/` | Client pools, origin admission (`origin_admission.py`), channel state, account identity and bot commands/mode |
 | `transfers/` | Typed lifecycles (`lifecycle.py`), `TransferHistoryStore`, concurrent `WorkspaceChildRunner`, durable jobs, upload receipts, staging, split uploads and URL/torrent/archive imports |
 | `media/` | `TelegramMediaPort` (`port.py`), `BlockCache`, 1..N range delivery, shared cache, scheduling, previews, readers and thumbnails |
 | `settings/` | Managed preferences, `ConnectionVerifier` connection management and Premium login |
-| `recovery/` | Complete database backups, staged snapshots and website archive restore |
+| `recovery/` | Complete database backups, their schedule and background checks, staged snapshots and website archive restore |
 | `replication/` | V2-only independent channel copies, metadata-only journal and recovery activation |
 | `observability/` | Resource metrics, traffic, history, performance endpoints (including staging/disk stats) and time spent in the database, locks, threads and event loop (`server_timings.py`) |
 
@@ -157,6 +160,10 @@ database changes the catalog, so these stay correct under four rules:
 
 Revoking, trashing and moving therefore apply to the next access check, as before.
 
+The process also remembers which items have links, up to 10,000 links; above that it
+looks up the items of each page. This only draws the "Shared" label in the owner's
+listings. Access checks always read the link itself.
+
 Search hydration and shared-folder pages read one MongoDB snapshot per request,
 so their scope checks and returned records use consistent state. Separate page
 requests can observe later catalog changes.
@@ -210,7 +217,9 @@ The ownership lease is a renewable lock that permits one installation to write. 
 renews in the background, without waiting for running changes, and is checked inside
 writes. An expired lease can be renewed while the record still names this instance,
 because a takeover always replaces that name. A new process waits up to 65 seconds
-for the previous one, both for this lease and for the lock on `DATA_DIR`. Until the
+for the previous one, both for this lease and for the lock on `DATA_DIR`. After a crash
+it waits about 20 seconds: the free lock on the same `DATA_DIR` proves that the process
+named in the lease has ended, so the lease is shortened. Until the
 drive is open, the container answers `/healthz` with `starting`, shows a page that reloads itself, and answers every other request
 with `503` and code `STARTING`: nobody can sign in or reach a share before
 ownership and recovery state are known. Saved sign-ins are read again after
@@ -391,6 +400,8 @@ dispatched only after its write is acknowledged. Job reads use memory while a wr
 is pending and expose the last acknowledged lifecycle state with live byte counts; a
 new job is hidden until its first commit. Slow MongoDB can still delay admission and
 state transitions.
+An open page asks for the whole job list once and then only for changes. Each tab keeps
+its own list in memory and starts again after signing in or when the server restarted.
 Cancellation intent is saved before signalling workers; a rejected commit keeps
 the prior state authoritative. Staged receipt bytes remain until completion is
 acknowledged, including while its final job-state write is pending.
@@ -419,7 +430,8 @@ final confirmation/publication are excluded from byte-based ETA claims.
 5. Publish the logical file once using its stable operation ID.
 6. Save the finished job, report completion and release staging.
 
-A lost response resumes at the acknowledged offset; reselected files must match
+A receipt remembers a digest of its creation request, so a repeated creation cannot
+open a second one. A lost response resumes at the acknowledged offset; reselected files must match
 saved checksums, not just names and sizes. Fully received files finish verification
 and enqueue after a completion-request disconnect; polling recovers their job ID.
 The job's first durable record includes its staged path, destination, name and
@@ -435,14 +447,40 @@ again. The staged file must still have the accepted size and checksum. If it is
 missing or changed, that upload is **Failed** and needs a fresh upload; the others
 continue.
 
-A tab that still has a file whose bytes had not all arrived starts that upload again
+An upload that is still arriving continues after a restart as well. Its saved offset
+names only bytes that the disk confirmed before the save:
+
+- A planned stop flushes every unfinished upload and saves its exact offset, for up to
+  10 seconds.
+- While bytes arrive, the disk confirms them at least every 64 MiB, and the offset is
+  saved every 10 seconds. After a crash the browser therefore sends about 10 seconds
+  again, at any speed. Files up to 32 MiB skip this: after a crash they start again
+  from their first byte.
+- When TGDrive opens, it cuts the staged file to the saved offset and counts its space
+  before it admits other work. The first request for the receipt then compares the kept
+  bytes with their chunk checksums, once.
+- If the disk refuses a flush, the offset returns to the last confirmed byte, because
+  the system reports lost bytes only once.
+- If the staged file is missing, shorter, changed or expired, the receipt ends as
+  **Failed**.
+
+The saved offset can be behind the one that the browser knows. `HEAD` returns the
+server's offset, and a chunk with another offset gets `UPLOAD_OFFSET_CHANGED`, so the
+tab reads the offset, checks its file against the kept checksums and goes on.
+
+A tab whose receipt ended starts that upload again
 itself: it reads the ended receipt's job, accepts a completed one, and otherwise sends
 the file again with a new receipt, the same destination and the same folder upload. It
 does so at most three times per file, then waits for **Retry**. The replaced failed job
-is hidden in that browser; the server keeps it in the history.
+is hidden in that browser. Other devices show it as sent again once the server has the
+whole file.
 
-TGDrive saves only what this needs. A receipt is saved when it opens, about once a
-minute while bytes arrive, and when it ends. A job is saved when it is created,
+Each saved row names the tab that has the file, and that tab holds a Web Lock for as
+long as it is open. Other tabs show such rows as **Uploading in another tab**, with
+their saved progress. They ask for the original file only after that tab is closed.
+
+TGDrive saves only what this needs. A receipt is saved when it opens, every 10 seconds
+while a long upload arrives, at a planned stop, and when it ends. A job is saved when it is created,
 before each message can be published, after each part of a file with several parts,
 when it must wait for a provider, and when it ends. Stages and byte counts between
 those points are shown from memory. A database error while a job runs is temporary:
@@ -451,7 +489,8 @@ MongoDB answers.
 
 | TGDrive stops | After the restart |
 | --- | --- |
-| While the browser is still sending bytes | The upload is **Failed**, its staging is reclaimed, and the file must be sent again |
+| While the browser is still sending bytes | The upload waits for the browser and continues at its saved offset |
+| While the browser is still sending bytes, and the staged file is lost or damaged | The upload is **Failed**, its staging is reclaimed, and the file must be sent again |
 | After the upload was accepted | The upload continues and stores the file once |
 | After the file is in the catalog | The upload is **Completed** |
 | After the upload had failed | It keeps its error, its staged bytes and **Retry**; a lost connection is tried again |
@@ -472,12 +511,20 @@ produce a warning without hiding valid transfers. This metadata does not contain
 the original device files; clearing browser storage or losing staged bytes can
 still require selecting the originals again.
 
+The rows are in `localStorage`. From 3,000 saved values on, further rows go to
+IndexedDB (`largeRecoveryStorage.ts`), because `localStorage` ends at about 7,000
+uploads. The page keeps a copy of those rows in memory and saves them in the
+background. A Web Lock is granted only after the newest row was read, and released only
+after all changes were saved. Without a working IndexedDB, rows stay in `localStorage`
+until it is full, and a warning tells you to keep the tab open.
+
 Device senders hold a per-transfer Web Lock through receipt handoff. When browser
 recovery storage is available, a waiting tab reloads saved ownership before
 sending, so it reuses an accepted receipt or job instead of creating another.
 Cross-tab cancellation signals the current sender to stop, waits for its
 in-flight work to drain, then cancels the latest
-server identity. Web Locks are required for device sending; unsupported browsers
+server identity. **Cancel All** and cancelling a folder send up to 100 of these
+cancellations in one request, and each file keeps its own result. Web Locks are required for device sending; unsupported browsers
 fail explicitly. The locks coordinate tabs in one browser origin, not other
 devices, and closing a tab releases its lock. Server-owned work remains durable
 independently of browser ownership. If recovery storage fails, keep the original
@@ -535,8 +582,9 @@ See [deviceUploadConcurrency.ts](../website/src/features/transfers/deviceUploadC
   `Retry-After`. Unfinished browser batches have no count quota; finished browser history retains at most 30 tasks / 2,000 rows while keeping unresolved tasks.
 - A network error, HTTP 408/502/503/504/520–530 or a 404 without TGDrive's JSON
   error pauses every device upload. Files stay queued while the browser asks
-  `/health/live` after 2, 4, 8, 15 and then every 30 seconds, and at once when the
-  browser reports a connection. The queue continues after the first reply.
+  `/healthz` after 2, 4, 8, 15 and then every 30 seconds, and at once when the
+  browser reports a connection. The queue continues once the drive is open, however
+  long that takes.
 - One file retries those failures, HTTP 401, and for a known receipt HTTP 500 and
   `UPLOAD_OFFSET_CHANGED`, for about four minutes without further confirmed byte
   progress. Delays grow from 2 to 60 seconds, respecting a longer `Retry-After`.
@@ -545,7 +593,8 @@ See [deviceUploadConcurrency.ts](../website/src/features/transfers/deviceUploadC
   Confirmed byte progress or a manual retry resets the retry budget. Other
   conflicts and checksum mismatches need owner action. A creation whose reply was
   lost is repeated only after the server answers, with the same
-  `client_request_id`. Other creation failures are not replayed.
+  `client_request_id`, and gets the receipt that the first request opened. Other
+  creation failures are not replayed.
 - Signing out stops sending but keeps the files in the tab. They continue after
   signing in again.
 - Uploads to Telegram automatically retry transient transport failures up to
@@ -576,7 +625,7 @@ See [deviceUploadConcurrency.ts](../website/src/features/transfers/deviceUploadC
   They are uploaded again when Telegram reports them missing or expired.
 - Confirmed documents survive restart. Retries, and accepted uploads that continue
   after a restart, use the saved acknowledgements. An open
-  tab sends a file again whose bytes had not all arrived.
+  tab continues a file whose bytes had not all arrived.
 - File finalization does not wait for an encrypted snapshot. Completed catalog
   entries cannot be cancelled as unsent media.
 
@@ -590,7 +639,7 @@ See [deviceUploadConcurrency.ts](../website/src/features/transfers/deviceUploadC
 | Destination moved | Follow stable folder ID |
 | Receiving destination trashed | Keep receiving, but refuse to complete; restore or cancel |
 | Destination gone before commit | Cancel/reconcile unpublished remote work |
-| Upload ended by restart before all bytes arrived | Keep its failed history. Permanent deletion of its destination can proceed. |
+| Upload ended by a restart that lost its bytes | Keep its failed history, until the browser has sent the file again as a new upload. Permanent deletion of its destination can proceed. |
 | Cancel after adding to the catalog was tried | Keep the Telegram messages. A restore point may list them. |
 | Database persistence fails | Retain staged bytes and remote identities, then try again |
 | URL retrieval interrupted | Continues with the missing bytes while the source proves the same file version, otherwise from byte zero; live byte progress is advisory, while reservations and lifecycle changes are journaled |
@@ -841,7 +890,9 @@ before revealing the correct list page.
 
 `Client._upload_parts` encrypts nonce-bearing parts as they stream. Logical
 reads, preload checksum verification and cached-source thumbnail repair decrypt
-them. The read cache keeps fetched Telegram bytes, including ciphertext. See
+them. `MediaReadCache` decrypts a block when it loads it, so everyone who reads
+the block from RAM shares one decryption. Only fetched Telegram bytes, including
+ciphertext, go to the disk cache. See
 [stored file encryption](reference.md#stored-file-encryption).
 
 Telethon with cryptg uses MTProto, distinct from the hosted HTTP Bot API. Requests
@@ -1071,8 +1122,19 @@ file is pinned in the storage channel (and the backup channel when configured).
 Standalone publication records the verified message ID before pinning and
 confirms only after reading back that pin. Pending publication retries the same
 message after restart with surviving MongoDB. Provider retry deadlines survive
-restart and delay both first-send and already-sent pin retries. Scheduled standalone backups run
-at the configured interval even when the catalog is unchanged.
+restart and delay both first-send and already-sent pin retries.
+
+`recovery/schedule.py` decides from the catalog revision in memory, so an idle
+drive sends no request. A backup is due 10 minutes after changes settle, at most
+about once an hour, and after the configured interval even when the catalog is
+unchanged. While the backup channel works, its cycle also pins the main channel;
+after an hour of delay, or when it is paused or fails, `MongoProtection` makes a
+backup without it. A pin is never replaced by an older backup, nor when it is a
+newer one or one of another drive.
+
+`recovery/storage_check.py` reads up to 100 stored messages a minute, one round a
+week, and lists files whose messages are gone. Once a week it downloads the pinned
+backup, decrypts and stages it, and discards the result.
 
 On startup, an existing MongoDB drive follows normal catalog validation.
 With an empty MongoDB, TGDrive checks the storage channel's pin with the
@@ -1096,10 +1158,26 @@ Current V2 recovery authenticates the complete staged ciphertext before
 decompression or trusted parsing. Private SQLite indexes validate records,
 ancestry, duplicate identities and replica mappings without constructing a
 whole-drive catalog. MongoDB remains the authoritative catalog. Activation
-consumes validated rows in batches bounded by count and encoded bytes; one
-accepted record can exceed the normal batch target. Media and recovered
-mappings must verify before activation, with deployment-key checks before
-replacement and schema/identity checks retained.
+loads validated rows into side collections (`restore_<id>_<name>`) in batches
+bounded by count and encoded bytes; one accepted record can exceed the normal batch
+target. A short transaction then hides the old catalog and saves a marker in
+`runtime`, the side collections are renamed into place, and the catalog appears
+last. Every start, and every retry, finishes a switch that has begun, or removes a
+load that has not. The marker has the row count of each side collection, and one
+with fewer rows is never renamed. A catalog beside the marker means that another
+version used the database since then; its rows are kept.
+Deployment-key checks come before replacement, and schema/identity checks are
+retained.
+
+A document that Telegram no longer has does not block a backup or a restore. The
+file stays in the catalog, and the owner sees its name. A backup with a second
+channel saves these messages in an optional `missing` list next to the copy
+mapping. The list is written only when it is needed, because earlier 2.3 versions
+refuse a file that has it. Restoring from the second channel gives such a part a message ID that
+Telegram never uses, so it can never open a wrong message.
+
+`recovery/legacy_backup.py` reads the containers of 2.0, 2.1 and 2.2 with their
+original key and converts the rows like the in-place upgrade does.
 
 New **Recovery Activation** manifests reference validated V2 staged data exclusively.
 Their internal staged-index descriptor path must fit **4,096 UTF-8 bytes**,
@@ -1127,10 +1205,12 @@ upload tuning. For setup, status meanings and recovery actions, use the
 
 | Policy | Behavior |
 | --- | --- |
-| Changed checkpoints | Coalesce new revisions/settings into bounded 60-second windows after confirmation. Initial setup, explicit backup/sync and destructive-operation barriers do not wait for this window. Copy/verification time and provider cooldowns still apply. |
+| Changed checkpoints | About 10 minutes after changes settle, at most about once an hour, and once a day without changes. Initial setup, explicit backup and sync do not wait. Provider cooldowns still apply. |
+| Copying | New documents are read and copied in groups of up to 25, and their copies are verified in one request. One channel check serves 30 seconds. Progress is saved after each group. |
 | Operation pacing | One-second gap between explicit Telegram metadata reads, sends and verification calls. Each FloodWait doubles it, up to four seconds. A confirmed checkpoint resets it to one second. |
-| Retry verification | Recheck confirmed destination documents in batches of at most 32 parts, with a fresh channel inspection and grouped message read per batch. |
-| Idle checks | Recheck healthy unchanged checkpoints after one hour. Changed data follows the shorter checkpoint batching policy. |
+| Older copies | Saved copies are loaded once per cycle and trusted. A background check looks at up to 2,000 of them an hour, one round a week, and a lost one is copied again. |
+| Idle checks | Recheck the restore point and its pin of an unchanged drive after one hour. |
+| Failures | Retry after 30 seconds, doubling up to an hour. Problems that only the owner can fix wait for **Retry**. |
 
 Replacement connections share the current pacer. A process restart resets its gap
 to one second, but persisted Telegram retry deadlines must still expire before
@@ -1140,7 +1220,8 @@ checksum verification; its internal chunk transfers retain Telethon's normal
 behavior. Existing old-format pending jobs finish with their original file/key
 identities rather than replacing bytes under a saved send identity.
 
-Missing, wrong-channel, protected or changed-size documents block confirmation.
+Missing or changed-size documents are listed with the restore point and do not
+block it. A copy in the wrong channel or of the wrong document is never confirmed.
 Only input peer references are cached within a connection; channel privacy,
 permissions and auto-delete checks remain fresh. New copies verify their
 destination documents and retain saved send identities. Confirmed mappings and
@@ -1154,14 +1235,11 @@ sign-in. Idle health-check waits retain the confirmed restore point and are
 identified separately in activity messages.
 
 Explicit **Sync now** requests an earlier check but cannot bypass a saved deadline.
-A failed check's saved retry time governs the next attempt. Destructive Telegram
-operations need a fresh checkpoint check; the hourly health check does not satisfy
-that barrier. Browser status refresh remains read-only.
+A failed check's saved retry time governs the next attempt. Permanent delete does
+not wait for a backup. Browser status refresh remains read-only.
 
 **Pause** and **Disable** remain effective after an in-flight failure; the retry
-deadline is still saved and **Resume** cannot bypass it. Destructive Telegram
-operations recheck backup controls after waiting and after checkpoint
-verification, so a concurrent pause keeps them blocked.
+deadline is still saved and **Resume** cannot bypass it.
 
 The latest confirmed local recovery file remains available for download. Cleanup
 removes older known confirmed files only after their replacement is durably

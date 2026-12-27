@@ -347,6 +347,10 @@ class Collection:
                 raise AssertionError(f"Unsupported synthetic stage: {stage}")
         return iter(copy.deepcopy(rows))
 
+    def estimated_document_count(self, **_kwargs):
+        return len(self.rows)
+
+    @_locked
     def count_documents(self, query, **_kwargs):
         return len(self.find(query))
 

@@ -806,7 +806,7 @@ def _database_nodes(rows):
             for key in ("parts", "sha256"):
                 if row.get(key):
                     values[key] = row[key]
-            for field in ("video_progress", "pdf_progress"):
+            for field in ("video_progress", "pdf_progress", "active_at"):
                 if field in row:
                     values[field] = row[field]
             for key in ("poster", "thumbnail", "storyboard", "preview_failures"):
@@ -913,9 +913,11 @@ def _apply_mongo(settings, value, backend):
                     yield row
 
     begin_loading(backend, value["id"])
-    for name in ("jobs", "bot_folders", "shares"):
-        load_rows(backend, value["id"], name, rows(name))
-    load_rows(
+    loaded = {
+        name: load_rows(backend, value["id"], name, rows(name))
+        for name in ("jobs", "bot_folders", "shares")
+    }
+    loaded["nodes"] = load_rows(
         backend,
         value["id"],
         "nodes",
@@ -939,10 +941,11 @@ def _apply_mongo(settings, value, backend):
             "replica_activation_id": value["id"],
             **staged.counters,
         }
-        begin_switch(backend, value["id"], settings_rows, metadata, session)
+        begin_switch(backend, value["id"], settings_rows, metadata, loaded, session)
 
     backend.transaction(switch)
-    finish_switch(backend)
+    if finish_switch(backend) is None:
+        raise DatabaseUnavailable("Another TGDrive uses this database now.")
 
 
 def _check_connections(settings, value):
@@ -981,12 +984,14 @@ def _apply_phases(settings, value, backend):
 def apply_activation(settings, mongo_backend=None):
     """Apply once under startup ownership; any interrupted step is safe to replay."""
     value = load_manifest(settings)
-    # A switch that has begun needs nothing from DATA_DIR, which may be gone.
-    finished = mongo_backend is not None and finish_switch(mongo_backend)
     if value is None or value["phase"] == "applied":
-        if mongo_backend is not None and pending_restore(mongo_backend):
+        if mongo_backend is None:
+            return False
+        # A switch that has begun needs nothing from DATA_DIR, which may be gone.
+        finished = finish_switch(mongo_backend)
+        if pending_restore(mongo_backend):
             discard_loading(mongo_backend)
-        return finished
+        return finished is not None
     if mongo_backend is None:
         raise ActivationError(
             "The configured recovery database is unavailable; no fallback was "
@@ -994,6 +999,11 @@ def apply_activation(settings, mongo_backend=None):
         )
     for attempt in range(1, APPLY_ATTEMPTS + 1):
         try:
+            # Also on a retry: a switch that has begun can only be finished. Its
+            # separate collections may already be the live ones.
+            if finish_switch(mongo_backend) == value["id"]:
+                value["phase"] = "applied"
+                _write(settings, value)
             _apply_phases(settings, value, mongo_backend)
             return True
         except (DatabaseUnavailable, PyMongoError) as error:

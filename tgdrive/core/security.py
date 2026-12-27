@@ -12,7 +12,7 @@ import time
 import unicodedata
 from collections import OrderedDict, deque
 from dataclasses import dataclass
-from typing import Final
+from typing import Any, Final
 
 from argon2 import PasswordHasher
 from argon2.exceptions import VerificationError
@@ -20,6 +20,8 @@ from pymongo.errors import PyMongoError
 
 SESSION_COOKIE: Final = "tgdrive_session"
 _TOKEN_VERSION: Final = 1
+# Sessions whose signature was checked. Only valid tokens take a place here.
+_CHECKED_SESSIONS: Final = 1024
 
 
 def credential_session_key(key: bytes, credential: str) -> bytes:
@@ -79,6 +81,8 @@ class SessionManager:
         self._mongo = mongo_backend.db.sessions if mongo_backend is not None else None
         # Token digest to expiry. Expired rows stay until the next sign-in.
         self._mongo_sessions: dict[str, int] = {}
+        # Token digest to claims. Expiry and sign-out are checked every time.
+        self._claims: dict[str, dict[str, Any]] = {}
         self.reload()
 
     def reload(self) -> None:
@@ -177,63 +181,74 @@ class SessionManager:
         for digest in expired:
             self._mongo_sessions.pop(digest, None)
 
+    def _signed_claims(self, token: str, digest: str) -> dict[str, Any]:
+        """Check everything about a token that can never change.
+
+        Every request and every streamed block asks for this.
+        """
+        payload = self._claims.get(digest)
+        if payload is None:
+            payload = self._read_claims(token)
+            if len(self._claims) >= _CHECKED_SESSIONS:
+                self._claims.clear()
+            self._claims[digest] = payload
+        return payload
+
+    def _read_claims(self, token: str) -> dict[str, Any]:
+        encoded, supplied_signature = token.split(".", 1)
+        expected_signature = _b64encode(
+            hmac.new(self._key, encoded.encode("ascii"), hashlib.sha256).digest()
+        )
+        ordinary_signature = hmac.compare_digest(supplied_signature, expected_signature)
+        administrator_signature = False
+        if self._demo_admin_key is not None:
+            administrator_signature = hmac.compare_digest(
+                supplied_signature,
+                _b64encode(
+                    hmac.new(
+                        self._demo_admin_key,
+                        encoded.encode("ascii"),
+                        hashlib.sha256,
+                    ).digest()
+                ),
+            )
+        if not (ordinary_signature or administrator_signature):
+            raise InvalidSession("invalid session signature")
+        payload = json.loads(_b64decode(encoded))
+        if not isinstance(payload, dict):
+            raise InvalidSession("malformed session")
+        elevated = payload.get("demo_admin") is True
+        if not (administrator_signature if elevated else ordinary_signature):
+            raise InvalidSession("invalid session capability signature")
+        if payload.get("v") != _TOKEN_VERSION:
+            raise InvalidSession("unsupported session version")
+        if not isinstance(payload.get("exp"), int):
+            raise InvalidSession("session expired")
+        if not isinstance(payload.get("iat"), int):
+            raise InvalidSession("invalid session timestamp")
+        if not isinstance(payload.get("nonce"), str):
+            raise InvalidSession("invalid session nonce")
+        return payload
+
     def verify(self, token: str, *, now: int | None = None) -> dict[str, int | str]:
         try:
-            encoded, supplied_signature = token.split(".", 1)
-            expected_signature = _b64encode(
-                hmac.new(self._key, encoded.encode("ascii"), hashlib.sha256).digest()
-            )
-            ordinary_signature = hmac.compare_digest(
-                supplied_signature, expected_signature
-            )
-            administrator_signature = False
-            if self._demo_admin_key is not None:
-                administrator_signature = hmac.compare_digest(
-                    supplied_signature,
-                    _b64encode(
-                        hmac.new(
-                            self._demo_admin_key,
-                            encoded.encode("ascii"),
-                            hashlib.sha256,
-                        ).digest()
-                    ),
-                )
-            if not (ordinary_signature or administrator_signature):
-                raise InvalidSession("invalid session signature")
-            payload = json.loads(_b64decode(encoded))
-            if not isinstance(payload, dict):
-                raise InvalidSession("malformed session")
-            elevated = payload.get("demo_admin") is True
-            if not (administrator_signature if elevated else ordinary_signature):
-                raise InvalidSession("invalid session capability signature")
-            current_time = int(time.time() if now is None else now)
-            if payload.get("v") != _TOKEN_VERSION:
-                raise InvalidSession("unsupported session version")
-            if (
-                not isinstance(payload.get("exp"), int)
-                or payload["exp"] <= current_time
-            ):
-                raise InvalidSession("session expired")
-            if (
-                not isinstance(payload.get("iat"), int)
-                or payload["iat"] > current_time + 60
-            ):
-                raise InvalidSession("invalid session timestamp")
-            if not isinstance(payload.get("nonce"), str):
-                raise InvalidSession("invalid session nonce")
-            if (
-                self._mongo is not None
-                and self._mongo_sessions.get(
-                    hashlib.sha256(token.encode()).hexdigest(), 0
-                )
-                <= current_time
-            ):
-                raise InvalidSession("Session was revoked")
-            return payload
+            digest = hashlib.sha256(token.encode()).hexdigest()
+            payload = self._signed_claims(token, digest)
         except InvalidSession:
             raise
         except (ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
             raise InvalidSession("malformed session") from exc
+        current_time = int(time.time() if now is None else now)
+        if payload["exp"] <= current_time:
+            raise InvalidSession("session expired")
+        if payload["iat"] > current_time + 60:
+            raise InvalidSession("invalid session timestamp")
+        if (
+            self._mongo is not None
+            and self._mongo_sessions.get(digest, 0) <= current_time
+        ):
+            raise InvalidSession("Session was revoked")
+        return dict(payload)
 
 
 @dataclass(frozen=True, slots=True)

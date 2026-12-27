@@ -1,5 +1,7 @@
 """Owner backup status/actions and cancellation boundaries through real routes."""
 
+import asyncio
+import threading
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -10,6 +12,7 @@ from tests.support.app_fixtures import FakeRuntime, login, make_settings
 from tests.support.mongo_fixtures import new_store, register_test_backend
 from tgdrive.recovery.backup import RecoveryConflict
 from tgdrive.transfers.manager import BackupPending
+from tgdrive.web import api_v1_system
 from tgdrive.web.app import create_app
 
 
@@ -150,6 +153,40 @@ def test_manual_backup_failure_never_claims_confirmation_or_exposes_provider_err
     assert "not confirmed" in response.json()["detail"]
     assert "private-provider" not in response.text
     assert client.get("/api/v1/status").json()["recovery"]["state"] == "pending"
+
+
+def test_long_backup_answers_early_and_continues(owner, monkeypatch):
+    """A proxy would end the request; the backup must not start twice."""
+    client, store, runtime, _ = owner
+    login(client)
+    monkeypatch.setattr(api_v1_system, "BACKUP_REPLY_SECONDS", 0.01)
+    finish = threading.Event()
+    started = []
+
+    async def slow(_store):
+        started.append(True)
+        await asyncio.to_thread(finish.wait, 10)
+        runtime.backup.confirmed = store.revision
+
+    runtime.backup.snapshot_now = slow
+    try:
+        for _ in range(2):
+            response = client.post("/api/v1/backup", json={})
+            assert response.status_code == 202
+            assert response.json()["recovery"]["protected_revision"] == 0
+        assert len(started) == 1
+    finally:
+        finish.set()
+
+    async def finished():
+        await asyncio.wait({runtime.backup.running}, timeout=10)
+
+    client.portal.call(finished)
+    assert client.get("/api/v1/status").json()["recovery"]["state"] == "protected"
+    # The next request starts a new backup.
+    monkeypatch.setattr(api_v1_system, "BACKUP_REPLY_SECONDS", 10)
+    assert client.post("/api/v1/backup", json={}).status_code == 200
+    assert len(started) == 2
 
 
 def test_backup_unavailable_is_explicit(owner):

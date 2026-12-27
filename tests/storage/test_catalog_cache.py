@@ -119,6 +119,41 @@ def test_a_change_during_a_shared_listing_starts_it_over(
     assert sessions == [None]
 
 
+@pytest.mark.parametrize("by_id", [False, True], ids=["path", "id"])
+@pytest.mark.parametrize("whole", [False, True], ids=["paged", "whole"])
+def test_a_folder_that_moves_away_during_a_listing_never_shows_new_contents(
+    store, shared, monkeypatch, whole, by_id
+):
+    _, inner, _, token = shared
+    private = "/" + store.create_folder("/", "Private")["id"]
+    secret = private + "/" + store.add_file(private, "secret.txt", 9, 3)["id"]
+    identity = inner.rsplit("/", 1)[-1]
+    # An old full path is gone after the move. The ID still finds the folder, and
+    # then the link does not cover it.
+    asked, refused = ("/" + identity, ShareDenied) if by_id else (inner, NotFoundError)
+    home = store._shares.authorized_home
+    allowed = []
+
+    def move_once_allowed(*args):
+        allowed.append(home(*args))
+        if len(allowed) == 1:
+            store.move(inner, private)
+            store.move(secret, f"{private}/{identity}")
+        return allowed[-1]
+
+    def listing():
+        if whole:
+            return store.get_shared_directory(asked, token)
+        return store.list_page(asked, share_token=token)
+
+    monkeypatch.setattr(store._shares, "authorized_home", move_once_allowed)
+    with pytest.raises(refused):
+        listing()
+    assert allowed[0] is not None
+    with pytest.raises(refused):  # The same answer as for any later request.
+        listing()
+
+
 def test_an_unrelated_change_during_a_shared_listing_still_answers(
     store, shared, monkeypatch
 ):

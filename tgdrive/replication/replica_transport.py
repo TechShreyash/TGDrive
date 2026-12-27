@@ -44,6 +44,7 @@ from tgdrive.telegram.channel_state import (
     storage_bot_rights_problem,
     storage_channel_problem,
 )
+from tgdrive.telegram.telethon_client import SessionFile
 from tgdrive.transfers.bandwidth import BudgetedReader, FileBandwidth, payload_timeout
 
 BACKUP_NAME = "tgdrive-backup.tgdb"
@@ -423,7 +424,7 @@ class ReplicaTransport:
             self._session_file = self._persistent_session(identity)
             try:
                 self._client = TelegramClient(
-                    str(self._session_file),
+                    SessionFile(str(self._session_file)),
                     self._settings.api_id,
                     self._settings.api_hash.get_secret_value(),
                     receive_updates=False,

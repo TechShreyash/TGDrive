@@ -1,8 +1,14 @@
 import { createTransferApiClient } from "../../shared/api";
 import type { DeviceLockPort, TransferApiPort } from "./transferPorts";
 
+export interface MemoryDeviceLocks extends DeviceLockPort {
+    /** Ends every tab that is open now, like closing its window. */
+    closeTabs(): void;
+}
+
 /** Serializes mocked browser owners and aborts queued lock requests. */
-export function createMemoryDeviceLocks(): DeviceLockPort {
+export function createMemoryDeviceLocks(): MemoryDeviceLocks {
+    const tabs = new Map<string, { closed: Promise<void>; close(): void }>();
     const tails = new Map<string, Promise<void>>();
     const request = <T>(
         name: string,
@@ -47,6 +53,18 @@ export function createMemoryDeviceLocks(): DeviceLockPort {
         available: () => true,
         run: (key, work, signal) =>
             request("tgdrive.device-upload:" + key, { signal }, work),
+        holdTab: (id) => {
+            let close!: () => void;
+            const closed = new Promise<void>((resolve) => {
+                close = resolve;
+            });
+            tabs.set(id, { closed, close });
+        },
+        watchTab: async (id) => tabs.get(id),
+        closeTabs: () => {
+            for (const tab of tabs.values()) tab.close();
+            tabs.clear();
+        },
     };
 }
 
@@ -67,6 +85,8 @@ export function createTestTransferApi(
         clearTransferHistory:
             overrides.clearTransferHistory ?? (async () => ({ cleared: 0 })),
         cancelJob: overrides.cancelJob ?? unexpected("cancelJob"),
+        cancelTransfers:
+            overrides.cancelTransfers ?? unexpected("cancelTransfers"),
         retryJob: overrides.retryJob ?? unexpected("retryJob"),
         reviewBotIntake:
             overrides.reviewBotIntake ?? unexpected("reviewBotIntake"),

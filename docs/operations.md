@@ -91,7 +91,7 @@ Start the **same deployment**, then check **Transfers**, **Connections** and **B
 | Interrupted work | Next step |
 | --- | --- |
 | Completed file | Its MongoDB [catalog](reference.md#terms-used-here) and Telegram documents survive a normal restart. |
-| Browser upload | After a server restart, files that TGDrive had received completely continue by themselves. They need the same data and cache folders. A file that was still being sent, or whose staged copy is missing or damaged, appears as **Failed** in Transfers; start a new upload if it is missing from My Files. If only the browser or network stopped, resume the existing upload while the same server process is running. |
+| Browser upload | After a server restart, files that TGDrive had received completely continue by themselves. A file that was still being sent continues where it stopped: by itself in an open tab, or after choosing the same file again. Both need the same data and cache folders. A file whose staged copy is missing or damaged appears as **Failed** in Transfers; start a new upload if it is missing from My Files. |
 | URL import | An unfinished import appears as **Failed** in Transfers after a restart. Start a new URL import if the file is missing from My Files. |
 | Torrent import | An unfinished import appears as **Failed** in Transfers after a restart, including imports waiting for file selection. Start a new torrent import for the files you still need. Files already saved remain in My Files. |
 | Telegram outage | Restore connectivity and observe the displayed retry/cooldown time; restarting does not bypass it. |
@@ -276,7 +276,7 @@ bytes and retry the existing job when needed.
 <details>
 <summary>Why an upload may need its original account</summary>
 
-Failed accounts are excluded from new work. Healthy accounts can serve eligible reads. An upload part can switch accounts only before dispatch. After dispatch, TGDrive keeps its sender, request ID and staged bytes for retries during the same server run. If the sender loses access, restore it in Connections before retrying. If TGDrive restarts during a browser upload, check My Files and start a new upload if the file is missing.
+Failed accounts are excluded from new work. Healthy accounts can serve eligible reads. An upload part can switch accounts only before dispatch. After dispatch, TGDrive keeps its sender, request ID and staged bytes for retries during the same server run. If the sender loses access, restore it in Connections before retrying. If a browser upload shows **Failed** after a restart, check My Files and start a new upload if the file is missing.
 
 The independent backup bot has separate credentials and permissions; check its [backup status](backup-recovery.md) too.
 
@@ -386,6 +386,10 @@ Login password resets do not change `ENCRYPTION_KEY` or affect backups.
    through Coolify. Sign in, check **Connections**, and download a known
    original. [Confirm a new backup](backup-recovery.md#how-backups-work).
 
+**Before a rollback, wait until Transfers shows no unfinished upload.** This version
+continues uploads after a restart. An older one marks them as failed and
+deletes the received bytes, so you would have to upload those files again.
+
 For a rollback within a compatible database format, stop the current app and
 redeploy the recorded image digest or source revision using its own Compose
 files. Check that you can sign in, open the expected files, and download a
@@ -394,9 +398,8 @@ representative original.
 To return to v2.2 after the schema upgrade, stop v2.3 and restore the pre-upgrade
 archive with its original recovery key in a separate empty database using
 [tagged v2.2.0](https://github.com/TechShreyash/TGDrive/blob/v2.2.0/docs/backup-recovery.md).
-Keep the upgraded database available for inspection. Use the
-[legacy recovery route](backup-recovery.md#upgrade-or-restore-an-older-drive)
-for the detailed sequence.
+Keep the upgraded database available for inspection. v2.2 cannot open a backup
+made by v2.3.
 
 ### Upgrade from 2.2 or earlier
 
@@ -431,7 +434,7 @@ after a partial migration or remove the recorded copy name to bypass the error.
 
 Use the [rollback procedure](#upgrade-and-rollback) to run v2.2 again after
 upgrading. To recover from an archive instead of migrating a surviving
-database, [match the archive to its restore version](backup-recovery.md#upgrade-or-restore-an-older-drive).
+database, [open it with its original key](backup-recovery.md#upgrade-or-restore-an-older-drive).
 
 ## Troubleshooting
 
@@ -447,7 +450,7 @@ database, [match the archive to its restore version](backup-recovery.md#upgrade-
 | Backup fails or the recovery file cannot open | [Confirm pin and backup status](backup-recovery.md#how-backups-work). [Choose the version and key for the archive](backup-recovery.md#upgrade-or-restore-an-older-drive). |
 | Upload waits for server space | [Read the staging budget, reservations, and available space](performance-tuning.md#diagnose-an-upload-space-wait). |
 | `ACTIVATION_RESOURCE_LIMIT` | Preserve the rejected pending record, database, volumes and keys. Follow the separate-deployment procedure only with an intact compatible archive; [prerequisites and limits](backup-recovery.md#restore-after-losing-mongodb). |
-| Upload cannot resume | After a browser or network interruption, reselect the original in the existing transfer. After a server restart, start a new upload for files shown as **Failed**. |
+| Upload cannot resume | Reselect the original in the existing transfer. Start a new upload for files shown as **Failed**. |
 | Archive job fails | Read its error in Transfers, free temporary server storage if needed, then retry the existing job. Unsupported, encrypted or damaged archives need a corrected source; non-Docker installations also need libarchive. Earlier committed outputs remain; see [archive workflow and limits](guides/files.md#create-zips-and-extract-archives). |
 | Video/download slow or fails | Check [performance](performance.md), connections and the Telegram document; unsupported codecs need original download. |
 | Browser slow, server download fast | Check [HTTP delivery](#http-delivery-and-proxy-configuration). |

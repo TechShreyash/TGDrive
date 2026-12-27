@@ -3,6 +3,8 @@
 import asyncio
 import gzip
 import io
+import shutil
+import sqlite3
 import struct
 import time
 from types import SimpleNamespace
@@ -15,12 +17,16 @@ from telethon import functions, types
 from telethon.crypto import AuthKey
 from telethon.errors import ServerError
 from telethon.network.requeststate import RequestState
-from telethon.sessions import MemorySession
+from telethon.sessions import MemorySession, SQLiteSession
 from telethon.tl.core.gzippacked import GzipPacked
 
 from tests.media.test_telegram_cache import message
 from tgdrive.telegram import telethon_client
-from tgdrive.telegram.telethon_client import MediaTelegramClient, request_retries
+from tgdrive.telegram.telethon_client import (
+    MediaTelegramClient,
+    SessionFile,
+    request_retries,
+)
 
 PART = b"\0" * (512 * 1024)  # Highly compressible, so skipping gzip is visible.
 SMALL = functions.upload.SaveFilePartRequest(file_id=1, file_part=0, bytes=PART)
@@ -315,3 +321,53 @@ def test_message_from_a_send_reply_accepts_the_installed_client():
     stored: Any = message(9, 3, channel_id=1234567890)
     stored._finish_init(client(), {}, None)
     assert stored.chat_id == -1001234567890 and stored.document.id == 9
+
+
+def test_session_file_is_saved_without_waiting_for_the_disk(tmp_path):
+    path = tmp_path / "storage-bot.session"
+    session = SessionFile(str(path))
+    session.set_dc(4, "149.154.167.92", 443)
+    session.auth_key = AuthKey(b"k" * 256)
+    session.save()
+    assert session._execute("PRAGMA journal_mode") == ("wal",)
+    # 1 is NORMAL: a save writes the log but does not wait for the disk.
+    assert session._execute("PRAGMA synchronous") == (1,)
+
+    # A killed process leaves its log behind; the next one reads both files.
+    left = tmp_path / "killed"
+    left.mkdir()
+    for file in tmp_path.glob("storage-bot.session*"):
+        shutil.copy(file, left)
+    assert (left / "storage-bot.session-wal").stat().st_size
+    session.close()
+    # Older TGDrive versions open the same file with Telethon's own class.
+    for opened in (
+        SessionFile(str(left / "storage-bot.session")),
+        SQLiteSession(str(path)),
+    ):
+        assert opened.dc_id == 4
+        assert opened.auth_key == AuthKey(b"k" * 256)
+        opened.close()
+    assert not path.with_name(path.name + "-wal").exists()
+
+
+def test_session_file_works_where_a_write_ahead_log_does_not(tmp_path, monkeypatch):
+    class Cursor(sqlite3.Cursor):
+        def execute(self, statement, *values):
+            if statement == "PRAGMA journal_mode=WAL":
+                raise sqlite3.OperationalError("locking protocol")
+            return super().execute(statement, *values)
+
+    monkeypatch.setattr(
+        SQLiteSession,
+        "_cursor",
+        lambda session, original=SQLiteSession._cursor: Cursor(
+            original(session).connection
+        ),
+    )
+    session = SessionFile(str(tmp_path / "network.session"))
+    session.set_dc(2, "149.154.167.51", 443)
+    session.save()
+    assert session._execute("PRAGMA journal_mode") == ("delete",)
+    assert session._execute("PRAGMA synchronous") == (2,)
+    session.close()

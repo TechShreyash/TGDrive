@@ -37,6 +37,7 @@ class _Change:
         # IDs whose remembered copies end with this commit; None means all.
         self.nodes: set[str] | None = set()
         self.deletions = False
+        self.links = False
         # False while no Starred or Trash listing can look different.
         self.listed = False
         self.metadata: dict[str, Any] | None = None
@@ -45,13 +46,15 @@ class _Change:
 
     @property
     def touched(self) -> bool:
-        return self.nodes is None or bool(self.nodes) or self.deletions
+        return self.nodes is None or bool(self.nodes) or self.deletions or self.links
 
     def note(
         self, collection: str, nodes: Iterable[str] | None, *, listed: bool
     ) -> None:
         if collection == "deletions":
             self.deletions = self.listed = True
+        elif collection == "shares":
+            self.links |= listed
         elif collection == "nodes":
             if nodes is None or self.nodes is None:
                 self.nodes = None
@@ -187,7 +190,7 @@ class CatalogSession:
                     committing = True
             except TransactionConflict:
                 if committing and noticed:
-                    self._cache.end_commit((), deletions=False)
+                    self._cache.end_commit((), deletions=False, links=False)
                 raise
             except BaseException:
                 if committing:
@@ -196,7 +199,9 @@ class CatalogSession:
             # Forget old entries before publishing the new revision. A reader that
             # sees this revision can then never find an answer from before it.
             if noticed:
-                self._cache.end_commit(change.nodes, deletions=change.deletions)
+                self._cache.end_commit(
+                    change.nodes, deletions=change.deletions, links=change.links
+                )
             if change.metadata is not None:
                 if change.listed:
                     self._cache.listing_revision = change.metadata["revision"]
@@ -342,7 +347,7 @@ class CatalogSession:
 
         Every catalog write goes through here or ``apply``. For the ``nodes``
         collection, ``nodes`` names the changed items; leaving it out forgets
-        all remembered items.
+        all remembered items. ``listed=False`` keeps what listings show.
         """
         change = self._pending
         assert change is not None, "Catalog changes need a write transaction"

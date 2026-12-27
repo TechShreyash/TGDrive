@@ -67,7 +67,7 @@ import SelectAllCheckbox from "./SelectAllCheckbox";
 import FileRow, { type FileRowHandlers } from "./FileRow";
 import { useFileListKeys } from "./useFileListKeys";
 import { hideItemMenus, useItemContextMenu } from "./useItemContextMenu";
-import { useFileRowEnrichment } from "./useFileRowEnrichment";
+import { shareLabel, useFileRowEnrichment } from "./useFileRowEnrichment";
 import { ROW_CONTROL, useFileSelection } from "./useFileSelection";
 import type { ListingViewModel } from "./useDriveListing";
 
@@ -121,7 +121,7 @@ export interface FileBrowserProps {
     listing: ListingViewModel;
     header?: ReactNode;
     auth: string;
-    shareRefreshKey: string;
+    refreshKey: string;
     progressMode?: ReaderProgressMode;
     thumbnailsPaused: boolean;
     refreshing?: boolean;
@@ -139,7 +139,7 @@ export default function FileBrowser({
     listing,
     header,
     auth,
-    shareRefreshKey,
+    refreshKey,
     progressMode,
     thumbnailsPaused,
     refreshing = false,
@@ -496,10 +496,10 @@ export default function FileBrowser({
               : (pageSlots as DriveItem[])
           : filteredItems.slice(page * 100, (page + 1) * 100);
 
-    const { sharing, visibleVideoProgress } = useFileRowEnrichment({
+    const visibleVideoProgress = useFileRowEnrichment({
         visibleItems,
         listingKey,
-        shareRefreshKey,
+        refreshKey,
         isPublic,
         isTrash,
         loading,
@@ -1439,7 +1439,7 @@ export default function FileBrowser({
                                             share={
                                                 isPublic || isTrash
                                                     ? ""
-                                                    : sharing(item)
+                                                    : shareLabel(item)
                                             }
                                             progress={visibleVideoProgress?.get(
                                                 item.id,

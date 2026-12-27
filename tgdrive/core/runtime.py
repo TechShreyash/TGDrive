@@ -237,9 +237,9 @@ class Runtime:
         self.backup_discovery_unconfirmed = False
 
     def remaining_staging_bytes(self) -> int:
-        from tgdrive.transfers.staging import staging_usage
+        from tgdrive.transfers.staging import remaining_staging
 
-        return staging_usage(self.transfers)[1] if self.transfers else 0
+        return remaining_staging(self.transfers) if self.transfers else 0
 
     def _remaining_staging_bytes(self) -> int:
         return self.remaining_staging_bytes()
@@ -270,6 +270,7 @@ class Runtime:
             def acquire():
                 self.mongo.acquire()
                 self._mongo_acquired = True
+                self._remember_owner()
 
             deadline = time.monotonic() + OWNERSHIP_WAIT_SECONDS
             waiting = False
@@ -282,6 +283,8 @@ class Runtime:
                     if remaining <= 0:
                         raise
                     if not waiting:
+                        if ended := self._ended_owner():
+                            await _worker(self.mongo.shorten_lease, ended)
                         logger.info(
                             "MongoDB drive ownership is held by another instance; "
                             "waiting up to %.0fs for handoff",
@@ -494,7 +497,7 @@ class Runtime:
         """Own DATA_DIR, giving a stopping instance time to finish with it."""
         lock = self._owner_lock = (
             self.settings.resolved_data_dir / ".instance.lock"
-        ).open("a")
+        ).open("a+")
         deadline = time.monotonic() + OWNERSHIP_WAIT_SECONDS
         waiting = False
         while True:
@@ -517,6 +520,26 @@ class Runtime:
                     )
                     waiting = True
             await asyncio.sleep(min(OWNERSHIP_RETRY_INTERVAL, remaining))
+
+    def _ended_owner(self) -> str | None:
+        """The database owner that used this DATA_DIR before.
+
+        The lock on the same file is ours now, so that process has ended.
+        """
+        if self._owner_lock is None:
+            return None
+        self._owner_lock.seek(0)
+        return self._owner_lock.read(64).strip() or None
+
+    def _remember_owner(self) -> None:
+        token = getattr(self.mongo, "token", None)
+        if self._owner_lock is None or not isinstance(token, str):
+            return
+        # Saves only waiting time after a crash, so a full disk does not matter.
+        with suppress(OSError):
+            self._owner_lock.truncate(0)
+            self._owner_lock.write(token)
+            self._owner_lock.flush()
 
     def _watch_ownership(self) -> None:
         self._loop = asyncio.get_running_loop()

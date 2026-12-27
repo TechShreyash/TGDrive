@@ -41,6 +41,8 @@ PERFORMANCE_SECTIONS = (
     "traffic",
     "tuning",
 )
+# "cache" without its list of files, for a page that reads it every few seconds.
+CACHE_USAGE = "cache_usage"
 
 
 class PrepareFile(BaseModel):
@@ -299,6 +301,7 @@ def register_performance_routes(
                     "max_bytes": policy.cache_disk_bytes,
                 },
                 "files": [],
+                "file_counts": {"ready": 0, "partial": 0},
                 "pending_writes": 0,
             }
         }
@@ -328,9 +331,17 @@ def register_performance_routes(
         """Leave out live samples that the page already has."""
         if since is None or not isinstance(section.get("history"), list):
             return section
-        return section | {
+        section = section | {
             "history": [row for row in section["history"] if row["at"] > since]
         }
+        if "accounts" in section:
+            section["accounts"] = [
+                account | {"requests": newer(account["requests"], since)}
+                if account.get("requests")
+                else account
+                for account in section["accounts"]
+            ]
+        return section
 
     @app.get("/api/v1/performance", dependencies=admin)
     async def performance(
@@ -342,16 +353,15 @@ def register_performance_routes(
         sections = set(PERFORMANCE_SECTIONS)
         if include is not None:
             sections = {name.strip() for name in include.split(",") if name.strip()}
-            if not sections or sections - set(PERFORMANCE_SECTIONS):
-                raise HTTPException(
-                    422, "Choose from: " + ", ".join(PERFORMANCE_SECTIONS)
-                )
+            choices = (*PERFORMANCE_SECTIONS, CACHE_USAGE)
+            if not sections or sections - set(choices):
+                raise HTTPException(422, "Choose from: " + ", ".join(choices))
         value = await service(request)
         runtime = get_runtime(request)
         pending = []
         if "drive" in sections:
             pending.append(drive_section(get_store(request)))
-        if "cache" in sections:
+        if sections & {"cache", CACHE_USAGE}:
             pending.append(cache_section(request, value.value))
         if sections & {"server", "management_stats"}:
             pending.append(server_section(request, sections))
@@ -364,6 +374,10 @@ def register_performance_routes(
         result: dict[str, Any] = {}
         for part in await asyncio.gather(*pending):
             result |= part
+        if "cache" in result and "cache" not in sections:
+            result["cache"] = {
+                key: value for key, value in result["cache"].items() if key != "files"
+            }
         if "tuning" in sections:
             governor = getattr(runtime, "governor", None)
             result["tuning"] = governor.snapshot() if governor is not None else None

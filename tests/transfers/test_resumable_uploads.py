@@ -5,6 +5,7 @@ import copy
 import gc
 import hashlib
 import logging
+import os
 import threading
 import weakref
 from collections.abc import Awaitable, Callable
@@ -20,7 +21,7 @@ from pymongo.errors import ConnectionFailure
 
 import tgdrive.transfers.uploads as module
 from tests.support.mongo_fixtures import new_store, register_test_backend
-from tgdrive.storage.mongo import for_directory
+from tgdrive.storage.mongo import DatabaseUnavailable, for_directory
 from tgdrive.storage.store import folder_upload_at_destination
 from tgdrive.transfers.tasks import (
     TransferCapacityError,
@@ -101,17 +102,20 @@ def make(tmp_path: Path, *, manager=None, **overrides):
     return ResumableUploads(SimpleNamespace(**config), manager), manager
 
 
-async def test_restart_fails_incomplete_receipt_and_reclaims_its_reservation(
-    tmp_path, monkeypatch
+async def lose_staged_bytes(uploads, upload_id):
+    """Stop as planned, then return with fewer bytes than were saved."""
+    await uploads.save_progress()
+    os.truncate(uploads.path(upload_id), uploads.get(upload_id)["offset"] - 1)
+    uploads.close()
+
+
+async def test_restart_fails_receipt_without_its_bytes_and_reclaims_its_reservation(
+    tmp_path,
 ):
-    monkeypatch.setattr(module, "_SAVE_SECONDS", 0.0)
     uploads, manager = make(tmp_path, staging_budget_bytes=CHUNK_SIZE + 4)
     item = uploads.create("example.bin", "/", CHUNK_SIZE + 4)
     await uploads.append(item["id"], 0, b"a" * CHUNK_SIZE)
-    # The process can stop after writing bytes but before acknowledging them.
-    with uploads.path(item["id"]).open("ab") as handle:
-        handle.write(b"uncommitted tail")
-    uploads.close()
+    await lose_staged_bytes(uploads, item["id"])
     active = await manager.registry.create("queued", context={"kind": "remote"})
     manager.registry.close()
     backend = for_directory(tmp_path / "data")
@@ -152,7 +156,7 @@ async def test_failed_receipt_cleanup_retries_without_restoring_expired_history(
     uploads, manager = make(tmp_path, staging_budget_bytes=CHUNK_SIZE + 4)
     item = uploads.create("stuck.bin", "/", CHUNK_SIZE + 4)
     await uploads.append(item["id"], 0, b"a" * CHUNK_SIZE)
-    uploads.close()
+    await lose_staged_bytes(uploads, item["id"])
     manager.registry.close()
     restarted, manager = make(tmp_path, staging_budget_bytes=CHUNK_SIZE + 4)
 
@@ -409,10 +413,13 @@ async def test_failed_disk_write_leaves_the_offset_for_a_safe_replay(
     ]
 
 
-async def test_chunks_need_no_database_and_save_progress_once_a_minute(
+async def test_chunks_need_no_database_and_save_progress_every_ten_seconds(
     tmp_path, monkeypatch, caplog
 ):
     monkeypatch.setattr(module, "CHUNK_SIZE", 1)
+    monkeypatch.setattr(module, "_SMALL_UPLOAD_BYTES", 9)
+    sync = Mock(wraps=os.fsync)
+    monkeypatch.setattr(module.os, "fsync", sync)
     uploads, manager = make(tmp_path)
     item = uploads.create("ten.bin", "/", 10)
     backend, reads = uploads._mongo_backend, Mock(side_effect=AssertionError)
@@ -421,25 +428,63 @@ async def test_chunks_need_no_database_and_save_progress_once_a_minute(
     monkeypatch.setattr(manager.store, "upload_destination", reads)
     for offset in range(4):
         await uploads.append(item["id"], offset, b"x")
-    assert write.call_count == 0
+    assert write.call_count == sync.call_count == 0
 
     clock = module.time.monotonic
-    monkeypatch.setattr(module.time, "monotonic", lambda: clock() + 61)
+    monkeypatch.setattr(module.time, "monotonic", lambda: clock() + 11)
     write.side_effect = ConnectionFailure("synthetic outage")
     # The bytes are safe on disk, so an outage must not refuse them.
     for offset in range(4, 6):
         await uploads.append(item["id"], offset, b"x")
     assert write.call_count == 1
     assert "Could not save upload progress" in caplog.text
-    monkeypatch.setattr(module.time, "monotonic", lambda: clock() + 122)
+    monkeypatch.setattr(module.time, "monotonic", lambda: clock() + 22)
     write.side_effect = None
     for offset in range(6, 10):
         await uploads.append(item["id"], offset, b"x")
-    assert write.call_count == 2
+    assert write.call_count == sync.call_count == 2
     row = backend.db.receipts.find_one({"_id": item["id"]})
     assert row is not None
     assert row["data"]["offset"] == len(row["data"]["checksums"]) == 7
     assert uploads.get_unchecked(item["id"])["offset"] == 10
+
+
+async def test_small_uploads_and_last_chunks_cost_no_save_and_no_sync(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(module, "CHUNK_SIZE", 1)
+    monkeypatch.setattr(module, "_SAVE_SECONDS", 0.0)
+    monkeypatch.setattr(module, "_SMALL_UPLOAD_BYTES", 4)
+    sync = Mock(wraps=os.fsync)
+    monkeypatch.setattr(module.os, "fsync", sync)
+    uploads, _ = make(tmp_path)
+    write = Mock(wraps=uploads._mongo_backend.write)
+    monkeypatch.setattr(uploads._mongo_backend, "write", write)
+    for size, saves in ((4, 0), (5, 4)):
+        item = uploads.create("file.bin", "/", size)
+        write.reset_mock()
+        for offset in range(size):
+            await uploads.append(item["id"], offset, b"x")
+        assert write.call_count == sync.call_count == saves
+
+
+async def test_disk_confirms_a_fast_upload_in_steps(tmp_path, monkeypatch):
+    monkeypatch.setattr(module, "CHUNK_SIZE", 1)
+    monkeypatch.setattr(module, "_SMALL_UPLOAD_BYTES", 4)
+    monkeypatch.setattr(module, "_SYNC_BYTES", 3)
+    sync = Mock(wraps=os.fsync)
+    monkeypatch.setattr(module.os, "fsync", sync)
+    uploads, _ = make(tmp_path)
+    item = uploads.create("ten.bin", "/", 10)
+    write = Mock(wraps=uploads._mongo_backend.write)
+    monkeypatch.setattr(uploads._mongo_backend, "write", write)
+    calls = []
+    for offset in range(10):
+        await uploads.append(item["id"], offset, b"x")
+        calls.append(sync.call_count)
+    # One step holds at most three bytes, and none of them needs the database.
+    assert calls == [0, 0, 1, 1, 1, 2, 2, 2, 3, 3]
+    assert write.call_count == 0
 
 
 async def test_parallel_uploads_open_their_receipts_together(tmp_path, monkeypatch):
@@ -1222,3 +1267,216 @@ async def test_completion_ends_when_its_check_is_cancelled(tmp_path, monkeypatch
     with pytest.raises(asyncio.CancelledError):
         await uploads.complete(item["id"])
     assert uploads.get_unchecked(item["id"])["state"] == "receiving"
+
+
+async def test_repeated_creation_returns_the_same_receipt(tmp_path):
+    uploads, _ = make(tmp_path, staging_budget_bytes=3)
+    # The budget holds one file, so a second receipt would also be refused.
+    first, again = await asyncio.gather(
+        uploads.create_async("one.bin", "/", 3, request_key="a" * 64),
+        uploads.create_async("one.bin", "/", 3, request_key="a" * 64),
+    )
+    assert again["id"] == first["id"]
+
+    await uploads.append(first["id"], 0, b"one")
+    later = await uploads.create_async("one.bin", "/", 3, request_key="a" * 64)
+    assert (later["id"], later["offset"]) == (first["id"], 3)
+    assert later["checksums"][0]["sha256"] == hashlib.sha256(b"one").hexdigest()
+
+    for name, parent, size in [
+        ("two.bin", "/", 3),
+        ("one.bin", "/", 2),
+        ("one.bin", "/other", 3),
+    ]:
+        with pytest.raises(UploadError, match="different upload") as refused:
+            await uploads.create_async(name, parent, size, request_key="a" * 64)
+        assert refused.value.code == "UPLOAD_REQUEST_CONFLICT"
+    assert [row["id"] for row in uploads._all()] == [first["id"]]
+
+
+async def test_repeated_creation_after_acceptance_stores_the_file_once(tmp_path):
+    uploads, manager = make(tmp_path)
+    item = await uploads.create_async("one.bin", "/", 3, request_key="a" * 64)
+    await uploads.append(item["id"], 0, b"one")
+    job = await uploads.complete(item["id"])
+    uploads.close()
+
+    # The accepted upload continues after a restart, and so does its request ID.
+    restarted, _ = make(tmp_path, manager=manager)
+    again = await restarted.create_async("one.bin", "/", 3, request_key="a" * 64)
+    assert again["id"] == item["id"]
+    assert (await restarted.complete(again["id"])).id == job.id
+    assert manager.enqueued == 1
+
+
+async def test_ended_receipt_is_replaced_when_its_creation_is_repeated(
+    tmp_path, monkeypatch
+):
+    uploads, manager = make(tmp_path)
+    cancelled = await uploads.create_async("one.bin", "/", 3, request_key="a" * 64)
+    await uploads.cancel(cancelled["id"])
+    expired = await uploads.create_async("one.bin", "/", 3, request_key="a" * 64)
+    assert expired["id"] != cancelled["id"]
+    monkeypatch.setattr(module.time, "time", lambda: expired["expires_at"] + 1)
+    interrupted = await uploads.create_async("one.bin", "/", 3, request_key="a" * 64)
+    assert interrupted["id"] != expired["id"]
+    assert not uploads.path(expired["id"]).exists()
+    uploads.close()
+    manager.registry.close()
+
+    # A restart without the staged file ends the receipt.
+    uploads.path(interrupted["id"]).unlink()
+    restarted, manager = make(tmp_path)
+    fresh = await restarted.create_async("one.bin", "/", 3, request_key="a" * 64)
+    assert fresh["id"] != interrupted["id"]
+    await restarted.settle_interrupted()
+    assert (await restarted.create_async("one.bin", "/", 3, request_key="a" * 64))[
+        "id"
+    ] == fresh["id"]
+    assert manager.enqueued == 0
+
+
+async def test_repeated_creation_saves_a_receipt_whose_first_save_failed(
+    tmp_path, monkeypatch
+):
+    from tgdrive.storage.mongo import DatabaseUnavailable
+
+    uploads, manager, backend, rows = make_cloud(tmp_path, monkeypatch)
+    write = backend.write
+    monkeypatch.setattr(
+        backend, "write", Mock(side_effect=DatabaseUnavailable("Synthetic outage"))
+    )
+    try:
+        with pytest.raises(DatabaseUnavailable):
+            await uploads.create_async("one.bin", "/", 3, request_key="a" * 64)
+        assert rows == {}
+        [unsaved] = uploads._all()
+        await uploads.append(unsaved["id"], 0, b"one")
+        monkeypatch.setattr(backend, "write", write)
+        item = await uploads.create_async("one.bin", "/", 3, request_key="a" * 64)
+        assert [row["id"] for row in uploads._all()] == [item["id"]]
+        assert list(rows) == [item["id"]]
+        # The disk has not confirmed the chunk, so a restart must not rely on it.
+        assert item["offset"] == 3
+        stored = rows[item["id"]]["data"]
+        assert stored["offset"] == len(stored["checksums"]) == 0
+    finally:
+        uploads.close()
+        manager.registry.close()
+        manager.store.close()
+
+
+async def test_request_ids_are_forgotten_with_their_receipts(tmp_path, monkeypatch):
+    uploads, _ = make(tmp_path)
+    item = await uploads.create_async("one.bin", "/", 3, request_key="a" * 64)
+    await uploads.cancel(item["id"])
+    deadline = uploads._terminal_expiry[item["id"]]
+    monkeypatch.setattr(module.time, "time", lambda: deadline + 1)
+    assert uploads._all() == []
+    assert uploads._requests == {}
+
+
+async def interrupt(tmp_path, identity, uploads, manager):
+    """Stop TGDrive while this receipt still receives bytes, and lose them."""
+    uploads.path(identity).unlink()
+    uploads.close()
+    manager.registry.close()
+    restarted, manager = make(tmp_path)
+    await restarted.settle_interrupted()
+    failed = manager.registry.get(identity)
+    assert failed.as_dict()["interrupted_upload_recovery"] == "start_again"
+    return restarted, manager
+
+
+async def test_file_sent_again_replaces_every_earlier_interrupted_try(tmp_path):
+    uploads, manager = make(tmp_path)
+    first = uploads.create("one.bin", "/", 3)
+    uploads, manager = await interrupt(tmp_path, first["id"], uploads, manager)
+    second = await uploads.create_async("one.bin", "/", 3, replaces=first["id"])
+    uploads, manager = await interrupt(tmp_path, second["id"], uploads, manager)
+    third = await uploads.create_async("one.bin", "/", 3, replaces=second["id"])
+    await uploads.append(third["id"], 0, b"one")
+    # Nothing replaces the failed upload before all bytes have arrived.
+    ended = [manager.registry.get(row["id"]) for row in (first, second)]
+    assert {job.status for job in ended} == {TransferStatus.ERROR}
+    record = await uploads.complete(third["id"])
+    for job in ended:
+        row = job.as_dict()
+        assert (row["status"], row["phase"]) == ("cancelled", "replaced")
+        assert row["replaced_by"] == record.id and row["error"] is None
+        assert "interrupted_upload_recovery" not in row
+        assert not row["is_retryable"]
+        with pytest.raises(ValueError, match="Start a new upload"):
+            await manager.registry.retry(job.id)
+    manager.registry.close()
+    reopened = Manager(tmp_path).registry
+    assert reopened.get(first["id"]).as_dict()["replaced_by"] == record.id
+
+
+@pytest.mark.parametrize("difference", ["name", "size", "folder", "completed"])
+async def test_only_the_same_interrupted_file_can_be_replaced(tmp_path, difference):
+    uploads, manager = make(tmp_path)
+    first = uploads.create("one.bin", "/", 3)
+    if difference == "completed":
+        await uploads.append(first["id"], 0, b"one")
+        await uploads.complete(first["id"])
+        await manager.registry.update(first["id"], status=TransferStatus.COMPLETED)
+    else:
+        uploads, manager = await interrupt(tmp_path, first["id"], uploads, manager)
+    before = manager.registry.get(first["id"]).as_dict()
+    name = "two.bin" if difference == "name" else "one.bin"
+    data = b"four" if difference == "size" else b"one"
+    folder = (
+        "/" + manager.store.create_folder("/", "Other")["id"]
+        if difference == "folder"
+        else "/"
+    )
+    item = await uploads.create_async(name, folder, len(data), replaces=first["id"])
+    await uploads.append(item["id"], 0, data)
+    assert (await uploads.complete(item["id"])).status is TransferStatus.QUEUED
+    assert manager.registry.get(first["id"]).as_dict() == before
+
+
+async def test_a_file_is_accepted_when_its_old_try_cannot_be_marked(tmp_path, caplog):
+    uploads, manager = make(tmp_path)
+    first = uploads.create("one.bin", "/", 3)
+    uploads, manager = await interrupt(tmp_path, first["id"], uploads, manager)
+    item = await uploads.create_async("one.bin", "/", 3, replaces=first["id"])
+    await uploads.append(item["id"], 0, b"one")
+    manager.registry.mark_replaced = AsyncMock(side_effect=DatabaseUnavailable("down"))
+    assert (await uploads.complete(item["id"])).id == item["id"]
+    assert manager.registry.get(first["id"]).status is TransferStatus.ERROR
+    assert "Could not mark an interrupted upload as sent again" in caplog.text
+
+
+async def test_a_replaced_file_of_a_folder_leaves_the_folder(tmp_path):
+    uploads, manager = make(tmp_path)
+    root = "/" + manager.store.create_folder("/", "Photos")["id"]
+    folder = {
+        "id": "folder-session-0001",
+        "name": "Photos",
+        "root_path": root,
+        "created_at": 1.0,
+    }
+    first = uploads.create("one.bin", root, 3, folder_upload=folder)
+    uploads, manager = await interrupt(tmp_path, first["id"], uploads, manager)
+    # The test store of a new manager starts empty.
+    manager.store.db.nodes.rows.extend(
+        [
+            {
+                "_id": root[1:],
+                "parent_id": "root",
+                "name": "Photos",
+                "kind": "folder",
+                "trashed": False,
+            }
+        ]
+    )
+    item = await uploads.create_async(
+        "one.bin", root, 3, folder_upload=folder, replaces=first["id"]
+    )
+    await uploads.append(item["id"], 0, b"one")
+    record = await uploads.complete(item["id"])
+    page = await manager.registry.task_history()
+    assert [job["id"] for job in page["jobs"]] == [record.id]
+    assert manager.registry.get(first["id"]).history_hidden

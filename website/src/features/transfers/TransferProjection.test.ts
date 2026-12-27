@@ -228,6 +228,35 @@ describe("TransferProjection", () => {
         expect(progress.rows[0]?.fileCount).toBe("2 files");
     });
 
+    it("says that an interrupted upload was sent again, and does not ask for help", () => {
+        const job = {
+            id: "old",
+            name: "movie.mkv",
+            kind: "upload",
+            status: "cancelled",
+            phase: "replaced",
+            stage_phase: "replaced",
+            current: 500,
+            total: 1000,
+        };
+        const item = transfer({
+            ...fromJob({ ...job, replaced_by: "new" }),
+            key: "old",
+            jobId: "old",
+        });
+        expect(item).toMatchObject({
+            state: "cancelled",
+            stagePhase: "replaced",
+            phase: "Interrupted by a restart. Sent again as a new upload.",
+        });
+        const row = projectTransferRow(item, 10000, {
+            deviceStage: false,
+            hasOnLocate: false,
+        });
+        expect(row).toMatchObject({ canRetry: false, needsOriginal: false });
+        expect(fromJob({ ...job, phase: "cancelled" }).phase).toBe("Cancelled");
+    });
+
     it("projects retry countdown, row flags, and collapsed summary from structural state", () => {
         const retrying = transfer({
             ...fromJob({

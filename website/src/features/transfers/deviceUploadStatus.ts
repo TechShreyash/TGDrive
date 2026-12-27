@@ -87,10 +87,11 @@ export function deviceUploadMessage(
     )
         return null;
 
-    const pending = deviceItems.filter(needsDeviceUpload).length;
-    if (pending) {
-        return "Keep this tab open";
-    }
+    const pending = deviceItems.filter(needsDeviceUpload);
+    if (pending.length)
+        return pending.every((item) => item.sentElsewhere)
+            ? "Uploading in another tab. Keep that tab open"
+            : "Keep this tab open";
 
     if (otherDeviceUploadsPending)
         return "Keep this tab open for other uploads";

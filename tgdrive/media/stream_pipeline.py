@@ -8,8 +8,10 @@ import secrets
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine
 from contextlib import suppress
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
+from tgdrive.core import encryption
+from tgdrive.core.concurrency import owned_cpu
 from tgdrive.media.media_metadata import get_message
 from tgdrive.media.media_scheduler import (
     MediaAdmissionTurns,
@@ -45,6 +47,19 @@ HEAD_WAIT_SECONDS = 30
 # waited longer than active viewers normally take to finish a block.
 STALLED_SECONDS = 60
 PATIENCE_SECONDS = 2
+
+
+class Checksum(Protocol):
+    """The part of a hashlib object that takes the bytes of a stream."""
+
+    def update(self, data: bytes, /) -> None: ...
+
+
+async def decrypted(nonce: str | None, offset: int, data: bytes) -> bytes:
+    """The plain bytes of one block that starts at ``offset`` in its document."""
+    if nonce is None:
+        return data
+    return await owned_cpu(len(data), encryption.crypt, nonce, offset, data)
 
 
 class _AdaptiveReadAhead:
@@ -134,10 +149,10 @@ class _ScratchBudget:
         self.limit = max(2, maximum // BLOCK)
         self.used = self.peak = self.waiters = 0
         self.foreground_waiters = 0
-        self.changed = asyncio.Event()
         self._turns = MediaAdmissionTurns()
-        self._heads: list[object] = []
-        self._head_groups: dict[object, tuple[Any, str]] = {}
+        # Each waiting head is the event that wakes it.
+        self._heads: list[asyncio.Event] = []
+        self._head_groups: dict[asyncio.Event, tuple[Any, str]] = {}
         self._last_group: Any = object()
         self._streams: set[_StreamFrames] = set()
 
@@ -147,6 +162,25 @@ class _ScratchBudget:
         self.used += 1
         self.peak = max(self.peak, self.used)
         return True
+
+    def _first(self) -> asyncio.Event:
+        """The waiting head whose turn it is."""
+        ranks = fair_group_ranks(
+            (self._head_groups[item][0] for item in self._heads), self._last_group
+        )
+        return min(
+            self._heads,
+            key=lambda item: (
+                self._turns.rank(self._head_groups[item][1]),
+                ranks[self._head_groups[item][0]],
+            ),
+        )
+
+    def _wake_first(self) -> None:
+        # Only the first head can use a change. Waking all of them would make
+        # every freed block cost time for every waiting viewer.
+        if self._heads:
+            self._first().set()
 
     def _end_stalled(self, waiting_since: float) -> float | None:
         """End the longest-stalled response, or say how soon one may be ended."""
@@ -170,31 +204,26 @@ class _ScratchBudget:
         return None
 
     async def acquire(self, *, foreground: bool = True, playback: bool = False) -> None:
-        ticket = object()
+        priority = "playback" if playback else "demand" if foreground else "preload"
+        if not self._heads and self.used < self.limit:
+            self._turns.admitted(priority)
+            self.used += 1
+            self.peak = max(self.peak, self.used)
+            return
+        ticket = asyncio.Event()
         self._heads.append(ticket)
         self._head_groups[ticket] = (
             current_fair_group() if foreground else None,
-            "playback" if playback else "demand" if foreground else "preload",
+            priority,
         )
         self.waiters += 1
         self.foreground_waiters += int(foreground)
         waiting_since = asyncio.get_running_loop().time()
         try:
             while True:
-                self.changed.clear()
+                ticket.clear()
                 recheck_after = None
-                ranks = fair_group_ranks(
-                    (self._head_groups[item][0] for item in self._heads),
-                    self._last_group,
-                )
-                first = min(
-                    self._heads,
-                    key=lambda item: (
-                        self._turns.rank(self._head_groups[item][1]),
-                        ranks[self._head_groups[item][0]],
-                    ),
-                )
-                if first is ticket:
+                if self._first() is ticket:
                     if self.used >= self.limit:
                         # Prefer the largest speculative window and reclaim its
                         # farthest block. Never revoke its awaited/yielded head.
@@ -220,7 +249,7 @@ class _ScratchBudget:
                         return
                 with suppress(TimeoutError):
                     async with asyncio.timeout(recheck_after):
-                        await self.changed.wait()
+                        await ticket.wait()
         finally:
             self._heads.remove(ticket)
             del self._head_groups[ticket]
@@ -228,17 +257,17 @@ class _ScratchBudget:
                 self._last_group = object()
             self.waiters -= 1
             self.foreground_waiters -= int(foreground)
-            self.changed.set()
+            self._wake_first()
 
     def release(self) -> None:
         if self.used <= 0:
             raise RuntimeError("Media scratch reservation underflow")
         self.used -= 1
-        self.changed.set()
+        self._wake_first()
 
     def resize(self, maximum: int) -> None:
         self.limit = max(2, maximum // BLOCK)
-        self.changed.set()
+        self._wake_first()
 
 
 class _StreamFrames:
@@ -391,6 +420,8 @@ async def stream_pooled_media(
     retain_hot: bool = False,
     transfer: MediaTransfer | None = None,
     cache: MediaReadCache | None = None,
+    nonce: str | None = None,
+    checksum: Checksum | None = None,
     _read_ahead_cls: type[_AdaptiveReadAhead] | None = None,
     _cache_resolver: Callable[[TelegramMediaPort], MediaReadCache] | None = None,
 ) -> AsyncGenerator[bytes]:
@@ -401,6 +432,9 @@ async def stream_pooled_media(
     its own account. Content keys include channel, message, immutable
     document/rendition, size and block index. Cached payloads are shared across
     clients; Telegram access hashes are not.
+
+    ``nonce`` is the one the catalog stores for an encrypted document. ``checksum``
+    gets every yielded block in order, before the last access check.
     """
     if limit <= 0:
         return
@@ -410,8 +444,13 @@ async def stream_pooled_media(
     if identity is None:
         assert client is not None
         iterator = client.stream_media(message, limit=limit, offset=offset)
+        position = offset * BLOCK
         try:
             async for data in iterator:
+                data = await decrypted(nonce, position, data)
+                position += len(data)
+                if checksum is not None:
+                    await owned_cpu(len(data), checksum.update, data)
                 if authorize is not None:
                     await authorize()
                 yield data
@@ -570,9 +609,10 @@ async def stream_pooled_media(
             # Temporary plaintext belongs only in the private staging file.
             token = media_priority.set("preload")
             try:
-                return await fetch_remote(index)
+                data = await fetch_remote(index)
             finally:
                 media_priority.reset(token)
+            return await decrypted(nonce, index * BLOCK, data)
         key, expected = block
         return cast(
             bytes,
@@ -580,6 +620,8 @@ async def stream_pooled_media(
                 key,
                 expected,
                 lambda: remote(index),
+                nonce=nonce,
+                offset=index * BLOCK,
                 background=background,
                 retain_hot=retain_hot,
                 priority=priority_for(index),
@@ -694,6 +736,8 @@ async def stream_pooled_media(
                 frame.task = asyncio.create_task(read(index))
                 chunk = await asyncio.shield(frame.task)
             data = chunk
+            if checksum is not None:
+                await owned_cpu(len(chunk), checksum.update, chunk)
             if authorize is not None:
                 await authorize()
             idle_timer = asyncio.get_running_loop().call_later(
