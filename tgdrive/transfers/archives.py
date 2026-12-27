@@ -12,8 +12,10 @@ import shutil
 import stat
 import struct
 import sys
+from collections import deque
 from contextlib import aclosing
 from functools import partial
+from itertools import accumulate
 from pathlib import Path
 from zipfile import ZIP_BZIP2, ZIP_DEFLATED, ZIP_LZMA, ZIP_STORED, BadZipFile, ZipFile
 
@@ -31,13 +33,14 @@ from tgdrive.transfers.archive_worker import (
     WorkerError,
     archive_format,
 )
+from tgdrive.transfers.lifecycle import ARCHIVE_KINDS
 from tgdrive.transfers.manager import BackupPending, TransferCancelled
 from tgdrive.transfers.staging import (
     check_staging,
     pending_staging_claim,
     reserve_staging,
 )
-from tgdrive.transfers.tasks import TransferRecord, TransferStatus
+from tgdrive.transfers.tasks import TransferStatus
 from tgdrive.transfers.worker_process import (
     cancel_worker_tasks,
     start_worker,
@@ -116,20 +119,13 @@ async def _open(callback, *args):
         raise
 
 
-def public_destination(store, path):
-    return any(
-        path == row["path"] or path.startswith(row["path"].rstrip("/") + "/")
-        for row in store.list_shares()
-    )
-
-
 def _signature(file):
     media = {key: file.get(key) for key in ("message_id", "size", "sha256", "parts")}
     return hashlib.sha256(json.dumps(media, sort_keys=True).encode()).hexdigest()
 
 
 def _source(store, member):
-    file = store.get_file(store.resolve_id(member["id"]))
+    file = store.get_file("/" + member["id"])
     if _signature(file) != member["signature"]:
         raise ArchiveError("An archive source changed. Start a new archive job.")
     return file
@@ -392,27 +388,38 @@ async def _destination(manager, record):
     path = await manager._resolve_upload_destination(
         record, record.context["destination"]
     )
-    if not record.context.get("allow_public_exposure") and public_destination(
-        manager.store, path
-    ):
+    await check_exposure(manager, record, path)
+    return path
+
+
+async def check_exposure(manager, record, path):
+    """Keep new files out of a folder that was shared after the owner confirmed."""
+    context = record.context
+    if (
+        context.get("source_kind") not in ARCHIVE_KINDS
+        and not context.get("archive_parent_id")
+    ) or context.get("allow_public_exposure"):
+        return
+    if await _worker(manager.store.is_public, path):
         raise ArchiveError(
             "The destination is now publicly shared. "
             "Start again and confirm public access."
         )
-    return path
 
 
 async def _bytes(manager, record, member):
-    async def authorize():
+    """Read one source, confirming it first and again after each stored part."""
+
+    async def check_cancelled():
         if record.cancel_event.is_set():
             raise TransferCancelled("Transfer cancelled")
-        _source(manager.store, member)
 
-    file = _source(manager.store, member)
+    file = await _worker(_source, manager.store, member)
     digest, length = hashlib.sha256(), 0
     parts = file.get("parts") or [
         {"message_id": file["message_id"], "size": file["size"], "offset": 0}
     ]
+    part_ends = deque(accumulate(part["size"] for part in parts))
     selected = ByteRange(0, file["size"] - 1, file["size"], is_partial=False)
     async with aclosing(
         read_logical_range(
@@ -420,14 +427,18 @@ async def _bytes(manager, record, member):
             manager.settings.storage_channel,
             part_ranges(parts, selected),
             background=True,
-            authorize=authorize,
+            # Runs for every block, so it must not reach the catalog.
+            authorize=check_cancelled,
         )
     ) as stream:
         async for chunk in stream:
-            if record.cancel_event.is_set():
-                raise TransferCancelled("Transfer cancelled")
+            await check_cancelled()
             digest.update(chunk)
             length += len(chunk)
+            if part_ends and length >= part_ends[0]:
+                while part_ends and length >= part_ends[0]:
+                    part_ends.popleft()
+                await _worker(_source, manager.store, member)
             yield chunk
     if length != file["size"] or (
         file.get("sha256") and digest.hexdigest() != file["sha256"]
@@ -625,7 +636,7 @@ async def _create_zip(manager, record, directory, *, password=None):
     if not context.get("archive_ready"):
         if context.get("archive_password_required") and not password:
             raise ArchiveError("Enter the ZIP password to retry.")
-        async with manager._semaphore:
+        async with manager._archive_slots:
             context["staging_written"] = 0
             await manager.registry.update(
                 record.id, status=TransferStatus.RUNNING, phase="archiving", current=0
@@ -735,7 +746,7 @@ async def _extract_files(manager, record, directory, *, password=None):
     source = directory / "source.zip"
     context.update(local_path=str(source), staging_directory=str(directory))
     await manager.registry.persist(record)
-    async with manager._semaphore:
+    async with manager._archive_slots:
         if not context.get("archive_extracted"):
             await _stage_source(manager, record, source)
             await _decode_archive(manager, record, source, directory, password=password)
@@ -800,7 +811,7 @@ async def _rewrite_pdf(manager, record, directory, password, new_password):
     if not context.get("archive_ready"):
         operation = context["pdf_password_operation"]
         validate_passwords(operation, password, new_password)
-        async with manager._semaphore:
+        async with manager._archive_slots:
             await _stage_source(manager, record, source)
             await manager.registry.update(
                 record.id, status=TransferStatus.RUNNING, phase="rewriting_pdf"
@@ -1132,8 +1143,10 @@ async def _upload_extracted(manager, record, directory):
             context.update(destination=binding["path"], destination_id=binding["id"])
         await manager.registry.persist(record)
     from tgdrive.transfers.workspace_runner import (
+        WorkspaceChildren,
         WorkspaceChildRunner,
         WorkspaceChildSpec,
+        WorkspaceFile,
     )
 
     files = context["archive_plan"]["files"]
@@ -1146,41 +1159,33 @@ async def _upload_extracted(manager, record, directory):
         current=sum(files[i]["size"] for i in completed),
     )
 
-    async def make_resolve_child(index: int, file: dict) -> TransferRecord:
-        await _destination(manager, record)
-        identity = f"{record.id}_{index}"
-        try:
-            return manager.registry.get(identity)
-        except KeyError:
-            relative, _, name = file["name"].rpartition("/")
-            target = context["archive_folders"][relative]
-            target = (
-                await _worker(manager.store.resolve_id, target.rsplit("/", 1)[-1])
-                if target != "/"
-                else "/"
+    done = set(completed)
+    children = WorkspaceChildren(
+        manager,
+        record,
+        "archive",
+        (
+            WorkspaceFile(
+                index=index,
+                folder=context["archive_folders"][file["name"].rpartition("/")[0]],
+                name=file["name"].rpartition("/")[2],
+                size=file["size"],
+                local_path=directory / f"{index}.file",
+                context={
+                    "allow_public_exposure": bool(context.get("allow_public_exposure"))
+                },
             )
-            binding = await _worker(manager.store.upload_destination, target)
-            return await manager.registry.create(
-                "queued",
-                total=file["size"],
-                transfer_id=identity,
-                context=dict(
-                    kind="upload",
-                    archive_parent_id=record.id,
-                    archive_file_index=index,
-                    local_path=str(directory / f"{index}.file"),
-                    destination=binding["path"],
-                    destination_id=binding["id"],
-                    name=name,
-                    size=file["size"],
-                ),
-            )
+            for index, file in enumerate(files)
+            if index not in done
+        ),
+        before_group=partial(_destination, manager, record),
+    )
 
     async def before_start(child) -> None:
         if (
             child.status is not TransferStatus.COMPLETED
-            and not manager._metadata_committed(child)
             and not await _worker(Path(child.context["local_path"]).exists)
+            and not await _worker(manager._metadata_committed, child)
         ):
             raise ArchiveError(
                 "Temporary extracted files are missing. Cancel this extraction "
@@ -1190,13 +1195,12 @@ async def _upload_extracted(manager, record, directory):
     async def on_complete(spec, _child) -> None:
         context["staging_written"] = max(0, context["staging_written"] - spec.size)
         context["staging_size"] = max(0, context["staging_size"] - spec.size)
-        await manager.registry.persist(record)
 
     specs = [
         WorkspaceChildSpec(
             index=index,
             size=file["size"],
-            resolve_child=partial(make_resolve_child, index, file),
+            resolve_child=partial(children.get, index),
             before_start=before_start,
             on_complete=on_complete,
             missing_error=(
@@ -1227,7 +1231,7 @@ async def _upload_extracted(manager, record, directory):
 async def run_archive(manager, record, *, password=None, new_password=None):
     directory = _directory(manager, record)
     try:
-        committed = manager._metadata_committed(record)
+        committed = await _worker(manager._metadata_committed, record)
         if committed or (
             record.context.get("source_kind") in {"archive", "pdf_password"}
             and record.context.get("archive_ready")

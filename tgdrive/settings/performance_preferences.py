@@ -185,6 +185,13 @@ class PerformanceSettings:
             set_limit = getattr(limiter, "set_limit", None)
             if callable(set_limit):
                 set_limit(value.max_concurrent_transfers)
+        archive_slots = getattr(manager, "_archive_slots", None)
+        if archive_slots is not None:
+            from tgdrive.transfers.manager import ARCHIVE_JOB_LIMIT
+
+            archive_slots.set_limit(
+                min(ARCHIVE_JOB_LIMIT, value.max_concurrent_transfers)
+            )
         remote = getattr(manager, "remote", None) or getattr(
             self.runtime, "remote", None
         )

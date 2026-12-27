@@ -6,6 +6,7 @@ import asyncio
 import logging
 import shutil
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from tgdrive.core.concurrency import journalled, owned_worker
@@ -80,6 +81,17 @@ async def run_remote_pipeline(
 
     download_dir = manager.cache_dir / "remote" / record.id
     try:
+        context = record.context
+        if context.get("local_path") and context.get("size"):
+            # An automatic retry after the download only repeats the upload.
+            await manager._upload_path(
+                record,
+                Path(context["local_path"]),
+                context["destination"],
+                context["name"],
+                context["size"],
+            )
+            return
         destination = await manager._check_destination_or_cancel(record, destination)
         if record.cancel_event.is_set():
             raise TransferCancelled("Transfer destination is unavailable")

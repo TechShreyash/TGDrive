@@ -1,5 +1,7 @@
 """Archive admission, owner access and explicit public-destination consent."""
 
+import asyncio
+
 import pytest
 
 from tests.support.app_fixtures import app_client as app_client
@@ -110,6 +112,35 @@ def test_archive_routes_confirm_inherited_public_folder_access_before_start(
     assert allowed.json()["job"]["destination"] == destination
     assert calls[0][1]["allow_public_exposure"] is True
     assert allowed.json()["job"]["kind"] == ("extract" if extract else "archive")
+
+
+def test_destination_checks_do_not_block_the_event_loop(app_client, monkeypatch):
+    client, store, runtime, _ = app_client
+    capture_starts(runtime, monkeypatch)
+    login(client)
+    on_loop = []
+
+    def watched(name):
+        original = getattr(store, name)
+
+        def call(*args, **kwargs):
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                pass
+            else:
+                on_loop.append(name)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(store, name, call)
+
+    watched("upload_destination")
+    watched("is_public")
+    response = client.post(
+        "/api/v1/archives", json={"paths": ["/source"], "name": "Bundle.zip"}
+    )
+    assert response.status_code == 202
+    assert on_loop == []
 
 
 @pytest.mark.parametrize("extract", [False, True])

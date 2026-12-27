@@ -554,7 +554,8 @@ Never rotate identities around provider waits.
 ZIP creation stores entries without recompression to keep CPU use low. Extraction
 stages the source and decoded files on the server before uploading outputs, so it
 uses server disk and Telegram bandwidth. Native decoding runs outside the main
-application process and shares the existing transfer slots and staging admission.
+application process. Two archive or PDF jobs can run at once, on their own limit,
+so they never hold back uploads. They share staging admission with other transfers.
 Single compressed files have no trusted expanded size; their disk reservation
 grows in 8 MiB steps as bytes arrive, with a free-space check before each write.
 
