@@ -90,7 +90,7 @@ async def test_no_peer_stall_is_reported_for_a_later_attempt(tmp_path, monkeypat
     engine.call = AsyncMock(return_value={"status": "error", "errorCode": "7"})
     with pytest.raises(torrent.TorrentStalled):
         await engine.wait("gid")
-    method, _gid, fields = engine.call.await_args.args
+    method, _gid, fields = engine.call.await_args_list[-1].args
     assert method == "tellStatus" and "files" not in fields and "status" in fields
 
 
