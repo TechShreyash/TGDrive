@@ -19,7 +19,12 @@ from tgdrive.core import encryption
 from tgdrive.recovery import mongo_backup
 from tgdrive.recovery.backup import BackupError
 from tgdrive.recovery.mongo_backup import MongoProtection
-from tgdrive.recovery.schedule import MINIMUM_INTERVAL_SECONDS, SETTLE_SECONDS
+from tgdrive.recovery.schedule import (
+    LOOK_INTERVAL_SECONDS,
+    MINIMUM_INTERVAL_SECONDS,
+    QUIET_START_SECONDS,
+    SETTLE_SECONDS,
+)
 from tgdrive.replication.replica import ChannelReplica
 from tgdrive.storage.mongo import MongoBackend
 from tgdrive.storage.mongo_store import MongoStore
@@ -184,6 +189,59 @@ async def test_busy_drive_is_saved_at_most_about_once_an_hour(drive, clock):
             service._observe_backup(row | {"confirmed_at": moment})
     assert len(saved) == 2
     assert saved[1] - saved[0] >= 60
+
+
+async def test_backups_of_a_large_drive_use_a_small_part_of_the_processor(
+    drive, clock, monkeypatch
+):
+    """The pause follows the work of the last backup, but a day is the limit."""
+    service, store = drive.service, drive.store
+    use_clock(service, clock)
+    work = 15 * 60.0
+
+    def timed(function, *args, **kwargs):
+        return function(*args, **kwargs), work
+
+    monkeypatch.setattr(mongo_backup, "timed", timed)
+    assert await service.snapshot_now(store)
+    started = clock.value
+    for restarted in (False, True):
+        clock.value = started
+        if restarted:
+            service = MongoProtection(service.settings, service.pool, drive.backend)
+            use_clock(service, clock)
+            await service.restore()
+        store.create_folder("/", f"New {restarted}")
+        assert not service._due(store)
+        clock.value = started + 20 * work - 1
+        assert not service._due(store)
+        clock.value += 2
+        assert service._due(store)
+
+    service._last_work_seconds = 10.0 * DAY
+    clock.value = started + DAY - 1
+    assert not service._due(store)
+    clock.value += 2
+    assert service._due(store)
+    # The owner never waits for the pause.
+    clock.value = started
+    assert await service.snapshot_now(store)
+
+
+async def test_nothing_is_saved_right_after_a_start(drive, monkeypatch):
+    waits, wait_for = [], asyncio.wait_for
+    monkeypatch.setattr(drive.service, "_due", lambda _store: False)
+
+    async def waited(work, timeout):
+        waits.append(timeout)
+        if len(waits) == 2:
+            drive.service.request_stop()
+        return await wait_for(work, 0.01)
+
+    monkeypatch.setattr(mongo_backup.asyncio, "wait_for", waited)
+    await drive.service._loop(drive.store)
+    assert waits[0] == QUIET_START_SECONDS >= 120
+    assert waits[1] == LOOK_INTERVAL_SECONDS
 
 
 async def test_unchanged_drive_is_saved_again_after_the_interval(drive, clock):

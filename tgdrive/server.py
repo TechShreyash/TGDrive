@@ -88,7 +88,11 @@ class Server(uvicorn.Server):
         self.should_exit = True
 
     async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
-        self.app.state.gate.begin_shutdown()
+        state = self.app.state
+        state.gate.begin_shutdown()
+        # A drive that is still opening is stopped by the end of its start task.
+        if not state.gate.starting:
+            state.runtime.stop_backups()
         await super().shutdown(sockets)
 
 

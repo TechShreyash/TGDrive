@@ -487,7 +487,7 @@ async def test_pause_during_local_snapshot_does_not_restart_telegram_work(
     selected = replica._credentials if stage == "credentials" else replica._capture
 
     async def blocked_snapshot(function, *args, **kwargs):
-        if function == selected:
+        if selected in (function, *args[:1]):
             entered.set()
             await release.wait()
         return await original_thread(function, *args, **kwargs)
@@ -497,7 +497,7 @@ async def test_pause_during_local_snapshot_does_not_restart_telegram_work(
     )
 
     async def blocked_worker(function, *args, **kwargs):
-        if function == selected:
+        if selected in (function, *args[:1]):
             entered.set()
             await release.wait()
         return await original_worker(function, *args, **kwargs)

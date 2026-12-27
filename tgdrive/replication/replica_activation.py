@@ -27,6 +27,7 @@ from pymongo.errors import PyMongoError
 
 from tgdrive.core.config import Settings
 from tgdrive.recovery.staged_snapshot import RecoveryResourceLimit
+from tgdrive.recovery.stopping import check_stop, file_sha256
 from tgdrive.replication.replica_state import (
     PrivateRecoveryFileTooLarge,
     atomic_private,
@@ -229,10 +230,8 @@ def _checked_settings(settings, catalog, credentials, document=None, *, revision
     return Settings(_env_file=None, **value)
 
 
-def staged_source(settings, descriptor):
-    """Bind a private, completed validation index to its immutable file digest."""
-    from tgdrive.recovery.staged_snapshot import StagedSnapshot
-
+def staged_path(settings, descriptor) -> Path:
+    """Return where a saved index lies, refusing any path outside DATA_DIR."""
     if (
         not isinstance(descriptor, dict)
         or set(descriptor) != {"path", "sha256"}
@@ -260,15 +259,23 @@ def staged_source(settings, descriptor):
         path = path / part
         if path.is_symlink():
             raise ValueError("Unsafe staged recovery path")
+    return path
+
+
+def staged_source(settings, descriptor):
+    """Bind a private, completed validation index to its immutable file digest."""
+    from tgdrive.recovery.staged_snapshot import StagedSnapshot
+
+    path = staged_path(settings, descriptor)
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as source:
         before = os.fstat(source.fileno())
         if not stat.S_ISREG(before.st_mode) or before.st_mode & 0o077:
             raise ValueError("Staged recovery index must be a private regular file")
-        if hashlib.file_digest(source, "sha256").hexdigest() != descriptor["sha256"]:
+        if file_sha256(source) != descriptor["sha256"]:
             raise ValueError("Staged recovery index changed")
-        snapshot = StagedSnapshot(path)
+        snapshot = StagedSnapshot(path, digest=descriptor["sha256"])
         after = path.stat(follow_symlinks=False)
-        if snapshot.digest != descriptor["sha256"] or (
+        if (
             before.st_dev,
             before.st_ino,
             before.st_size,
@@ -710,6 +717,9 @@ def _archive_dir(directory, identity):
     return archive
 
 
+_ARCHIVE_CHUNK = 1024 * 1024
+
+
 def _preserve_mongo(backend, archive, *, min_free_bytes=0, probe_directory=None):
     destination = archive / "mongodb-before.json"
     if destination.exists() or destination.is_symlink():
@@ -732,8 +742,9 @@ def _preserve_mongo(backend, archive, *, min_free_bytes=0, probe_directory=None)
     pending = bytearray()
 
     def flush(target):
-        for offset in range(0, len(pending), 64 * 1024):
-            chunk = bytes(pending[offset : offset + 64 * 1024])
+        check_stop()
+        for offset in range(0, len(pending), _ARCHIVE_CHUNK):
+            chunk = bytes(pending[offset : offset + _ARCHIVE_CHUNK])
             require_headroom(
                 measure_capacity(archive, probe_directory=probe_directory),
                 len(chunk),
@@ -759,7 +770,7 @@ def _preserve_mongo(backend, archive, *, min_free_bytes=0, probe_directory=None)
                         pending.extend(
                             json_util.dumps(row, separators=(",", ":")).encode()
                         )
-                        if len(pending) >= 64 * 1024:
+                        if len(pending) >= _ARCHIVE_CHUNK:
                             flush(target)
                 pending.extend(b"]")
             pending.extend(b"}")

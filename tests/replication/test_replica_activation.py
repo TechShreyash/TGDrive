@@ -25,6 +25,7 @@ from pymongo.errors import AutoReconnect, OperationFailure
 from tests.support.mongo_fixtures import Collection as FixtureCollection
 from tests.support.mongo_fixtures import new_store
 from tgdrive.core.config import Settings
+from tgdrive.recovery.stopping import WorkStopped, stop_when
 from tgdrive.replication import replica_activation, restore_switch
 from tgdrive.replication.replica_activation import (
     MANIFEST,
@@ -845,6 +846,36 @@ def test_restore_is_complete_after_two_failures_at_any_steps(
         if not failures:
             break
     assert first_step > 30
+
+
+@pytest.mark.parametrize("target", ["empty", "live"])
+def test_restore_that_is_stopped_at_any_point_is_finished_by_the_next_start(
+    settings, monkeypatch, target
+):
+    """A shutdown ends the long steps, but never a switch that has begun."""
+    restart = Restart(settings, monkeypatch, target)
+    monkeypatch.setattr("tgdrive.recovery.stopping._SQLITE_STEPS", 50)
+    phases, stop_at = set(), 0
+    for stop_at in itertools.count(1):
+        restart.reset()
+        looks = itertools.count(1)
+
+        def stop(looks=looks, stop_at=stop_at):
+            return next(looks) >= stop_at
+
+        try:
+            with stop_when(stop):
+                assert restart.run()
+            break
+        except WorkStopped:
+            marker = restore_switch.pending_restore(restart.backend) or {}
+            phases.add(marker.get("phase"))
+        assert restart.backend.data["catalog"] == restart.start["catalog"]
+        assert restart.run()
+        restart.check_clean()
+        assert live(restart.backend) == restart.restored, stop_at
+    assert stop_at > 5
+    assert phases == {None, "loading"}
 
 
 @pytest.mark.parametrize("target", ["empty", "live"])

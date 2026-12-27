@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import secrets
+import shutil
 import sqlite3
 import tempfile
 import time
@@ -27,10 +29,12 @@ from tgdrive.recovery.staged_snapshot import (
     missing_stand_in,
     relocate_file,
 )
+from tgdrive.recovery.stopping import check_stop, stoppable_queries
 from tgdrive.replication.replica_activation import (
     load_manifest,
     resource_error,
     staged_catalog,
+    staged_path,
     staged_source,
 )
 from tgdrive.replication.replica_state import (
@@ -52,6 +56,8 @@ from tgdrive.storage.capacity import (
     probe_for_directory,
     require_headroom,
 )
+
+logger = logging.getLogger(__name__)
 
 PROGRESS_SECONDS = 5
 MAX_DUPLICATE_TRIES = 5
@@ -141,7 +147,7 @@ class CopyMapping:
             db.commit()
 
     def _all(self, query, *values):
-        with closing(sqlite3.connect(self.path)) as db:
+        with closing(sqlite3.connect(self.path)) as db, stoppable_queries(db):
             return db.execute(query, values).fetchall()
 
     def add(self, documents):
@@ -156,6 +162,7 @@ class CopyMapping:
     def load(self, prefix, rows):
         """Take over what the journal knows about these documents."""
         for batch in batched(rows, 5000, strict=False):
+            check_stop()
             known = []
             for row in batch:
                 source, _, size = row["_id"][len(prefix) :].partition(":")
@@ -244,7 +251,7 @@ class CopyMapping:
         return _Locations(self.path)
 
     def pairs(self, *, reverse=False):
-        with closing(sqlite3.connect(self.path)) as db:
+        with closing(sqlite3.connect(self.path)) as db, stoppable_queries(db):
             for source, destination in db.execute(
                 "SELECT source,destination FROM copies "
                 "WHERE destination IS NOT NULL ORDER BY source"
@@ -516,12 +523,52 @@ class StagedSnapshotStore:
             return
         from tgdrive.recovery.snapshot_stream import _sync_directory
 
+        # Checking the content first would read a large index only to delete it.
+        path = staged_path(self.settings, value["staged"])
         try:
-            staged = self.open(value)
+            path.unlink()
         except FileNotFoundError:
             return
-        staged.path.unlink()
-        _sync_directory(staged.path.parent)
+        _sync_directory(path.parent)
+
+    def remove_leftovers(self) -> None:
+        """Delete files that a killed process left behind.
+
+        Only for the start of TGDrive, before a backup or restore uses these
+        folders. An index that a saved step still needs is kept.
+        """
+        try:
+            saved = self.journal.get_many(
+                {"job": None, "candidate": None, "activation": None}
+            )
+            if saved.pop("activation"):
+                return
+            manifest = load_manifest(self.settings)
+            needed = [*saved.values(), (manifest or {}).get("candidate")]
+            kept = {
+                staged_path(self.settings, row["staged"])
+                for row in needed
+                if row and row.get("staged")
+            }
+            leftovers = [
+                *self.directory.glob(".replica-*"),
+                *self.directory.glob(".pinned-*"),
+                *(self.directory / "recovery-staging").glob("*"),
+                *(self.directory / "replica-bundles").glob(".*"),
+                *(self.settings.resolved_cache_dir / "mongo-backups").glob(".*"),
+            ]
+            for path in leftovers:
+                if path in kept:
+                    continue
+                if path.is_dir() and not path.is_symlink():
+                    shutil.rmtree(path)
+                else:
+                    path.unlink()
+        except Exception as error:
+            logger.warning(
+                "Could not look for files of an interrupted backup (%s)",
+                type(error).__name__,
+            )
 
     @staticmethod
     def staged_fields(bundle):

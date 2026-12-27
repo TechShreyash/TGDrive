@@ -34,6 +34,7 @@ from telethon.errors import (
 
 from tgdrive.core.concurrency import owned_worker
 from tgdrive.recovery.recovery_file import MAX_STAGED_RECOVERY_BYTES
+from tgdrive.recovery.stopping import file_sha256
 from tgdrive.storage.capacity import (
     measure_capacity,
     probe_for_directory,
@@ -1044,9 +1045,7 @@ class ReplicaTransport:
             with ExitStack() as opened:
                 # Own a late open even if cancellation discards its returned handle.
                 source = await _worker(lambda: opened.enter_context(path.open("rb")))
-                digest = await _worker(
-                    lambda: hashlib.file_digest(source, "sha256").hexdigest()
-                )
+                digest = await _worker(file_sha256, source)
                 if size != expected_size or digest != expected_sha256:
                     raise ReplicaTransportError(
                         "The staged recovery archive changed before publication.",
