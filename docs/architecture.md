@@ -419,7 +419,8 @@ final confirmation/publication are excluded from byte-based ETA claims.
 5. Publish the logical file once using its stable operation ID.
 6. Save the finished job, report completion and release staging.
 
-A lost response resumes at the acknowledged offset; reselected files must match
+A receipt remembers a digest of its creation request, so a repeated creation cannot
+open a second one. A lost response resumes at the acknowledged offset; reselected files must match
 saved checksums, not just names and sizes. Fully received files finish verification
 and enqueue after a completion-request disconnect; polling recovers their job ID.
 The job's first durable record includes its staged path, destination, name and
@@ -545,7 +546,8 @@ See [deviceUploadConcurrency.ts](../website/src/features/transfers/deviceUploadC
   Confirmed byte progress or a manual retry resets the retry budget. Other
   conflicts and checksum mismatches need owner action. A creation whose reply was
   lost is repeated only after the server answers, with the same
-  `client_request_id`. Other creation failures are not replayed.
+  `client_request_id`, and gets the receipt that the first request opened. Other
+  creation failures are not replayed.
 - Signing out stops sending but keeps the files in the tab. They continue after
   signing in again.
 - Uploads to Telegram automatically retry transient transport failures up to

@@ -12,6 +12,7 @@ import asyncio
 import copy
 import errno
 import hashlib
+import json
 import logging
 import os
 import re
@@ -71,6 +72,15 @@ _FOLDER_UNAVAILABLE = (
 )
 
 
+def _request_content(
+    name: str, parent_id: str, total_size: int, folder_upload: dict[str, Any] | None
+) -> str:
+    """Identify what one creation request asks for, without keeping its text."""
+    folder_id = folder_upload.get("id") if folder_upload else None
+    content = json.dumps([name, parent_id, total_size, folder_id])
+    return hashlib.sha256(content.encode()).hexdigest()
+
+
 def chunk_receiver_limit(max_concurrent_transfers: int) -> int:
     """How many chunks may arrive at once; each one holds CHUNK_SIZE in memory."""
     return min(8, 2 * max_concurrent_transfers)
@@ -106,6 +116,11 @@ class ResumableUploads:
             self._items[row["_id"]] = row["data"]
             if "purge_at" in row:
                 self._terminal_expiry[row["_id"]] = row["purge_at"].timestamp()
+        # The newest receipt of each creation request that a client may repeat.
+        self._requests: dict[str, str] = {}
+        requested = [item for item in self._items.values() if "request" in item]
+        for item in sorted(requested, key=lambda item: item["created_at"]):
+            self._remember_request(item)
         # Held contexts and waiting tasks own locks; idle entries retain no lock.
         self.locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self.slots = ResizableSemaphore(settings.max_concurrent_transfers)
@@ -253,7 +268,10 @@ class ResumableUploads:
                 )
                 if not settled or (record.task is not None and not record.task.done()):
                     continue
-            del self._items[upload_id]
+            item = self._items.pop(upload_id)
+            request = item.get("request")
+            if request and self._requests.get(request["key"]) == upload_id:
+                del self._requests[request["key"]]
             del self._terminal_expiry[upload_id]
             self._saved_at.pop(upload_id, None)
 
@@ -276,6 +294,10 @@ class ResumableUploads:
         self._saved_at[item["id"]] = time.monotonic()
         self._unsaved.discard(item["id"])
         self._items[item["id"]] = copy.deepcopy(item)
+
+    def _remember_request(self, item: dict[str, Any]) -> None:
+        if request := item.get("request"):
+            self._requests[request["key"]] = item["id"]
 
     def _existing_job(self, upload_id: str) -> Any | None:
         try:
@@ -477,6 +499,7 @@ class ResumableUploads:
         upload_id = item["id"]
         path = self.root / (upload_id + ".part")
         os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+        self._remember_request(item)
         try:
             self._save(item)
         except BaseException:
@@ -548,6 +571,54 @@ class ResumableUploads:
         total_size: int,
         *,
         folder_upload: dict[str, Any] | None = None,
+        request_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Open a receipt. Repeating a request with its key returns the same one."""
+        if request_key is None:
+            return await self._create(name, parent_id, total_size, folder_upload)
+        request = {
+            "key": request_key,
+            "content": _request_content(name, parent_id, total_size, folder_upload),
+        }
+        async with self.locks.setdefault(request_key, asyncio.Lock()):
+            return await self._requested(request) or await self._create(
+                name, parent_id, total_size, folder_upload, request
+            )
+
+    async def _requested(self, request: dict[str, str]) -> dict[str, Any] | None:
+        """The receipt that this request opened before, while it can still be used."""
+        upload_id = self._requests.get(request["key"])
+        if upload_id is None:
+            return None
+        async with self.locks.setdefault(upload_id, asyncio.Lock()):
+            item = copy.deepcopy(self._items.get(upload_id))
+            if item is None:
+                return None
+            if item["request"]["content"] != request["content"]:
+                raise UploadError(
+                    "This request ID was already used for a different upload",
+                    code="UPLOAD_REQUEST_CONFLICT",
+                )
+            if (
+                item["state"] in {"cancelled", "failed"}
+                or upload_id in self._interrupted_on_open
+            ):
+                return None
+            if self._expired(item):
+                await owned_worker(self._cancel_receiving, item)
+                return None
+            if item["state"] == "receiving" and upload_id not in self._saved_at:
+                # Its first save had no answer, so a restart might not know it.
+                await owned_worker(self._save, item)
+            return item
+
+    async def _create(
+        self,
+        name: str,
+        parent_id: str,
+        total_size: int,
+        folder_upload: dict[str, Any] | None,
+        request: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         # Refuse before the browser sends any bytes, not after all of them.
         self.manager.registry.require_room(
@@ -562,6 +633,8 @@ class ResumableUploads:
             total_size,
             copy.deepcopy(folder_upload),
         )
+        if request is not None:
+            item["request"] = request
         with self._reserve(item) as remaining:
             await owned_worker(
                 lambda: self._open_receipt(item, outstanding_bytes=remaining)

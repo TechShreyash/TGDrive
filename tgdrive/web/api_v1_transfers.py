@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, Literal
@@ -12,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.requests import ClientDisconnect
 
 from tgdrive.core.concurrency import ResizableSemaphore
+from tgdrive.core.security import SESSION_COOKIE
 from tgdrive.storage.demo_files import (
     check_path,
     check_receipt,
@@ -66,6 +68,21 @@ class UploadCreate(BaseModel):
     parent_id: str = Field(default="/")
     total_size: int = Field(gt=0)
     folder_upload: FolderUploadMetadata | None = None
+    client_request_id: str | None = Field(
+        default=None, min_length=16, max_length=128, pattern=r"^[A-Za-z0-9_-]+$"
+    )
+
+
+def _request_key(request: Request, client_request_id: str | None) -> str | None:
+    """A creation request is repeated only by the sign-in that sent it."""
+    if client_request_id is None:
+        return None
+    session = request.cookies.get(SESSION_COOKIE, "")
+    return hashlib.sha256(f"{session}\n{client_request_id}".encode()).hexdigest()
+
+
+def _receipt(item: dict[str, object]) -> dict[str, object]:
+    return {key: value for key, value in item.items() if key != "request"}
 
 
 async def _enrich_history_jobs(
@@ -171,19 +188,21 @@ def build_transfers_router(
             raise UploadError(
                 f"File exceeds the currently available {limit}-byte upload limit", 413
             )
-        return await uploads(request).create_async(
+        item = await uploads(request).create_async(
             payload.name,
             payload.parent_id,
             payload.total_size,
             folder_upload=(
                 payload.folder_upload.model_dump() if payload.folder_upload else None
             ),
+            request_key=_request_key(request, payload.client_request_id),
         )
+        return _receipt(item)
 
     @router.get("/api/v1/uploads/{upload_id}", dependencies=admin)
     async def inspect_upload(upload_id: str, request: Request) -> dict[str, object]:
         with write_policy(False):
-            return await uploads(request).inspect(upload_id)
+            return _receipt(await uploads(request).inspect(upload_id))
 
     @router.head("/api/v1/uploads/{upload_id}", dependencies=admin)
     async def upload_offset(upload_id: str, request: Request) -> Response:
@@ -259,7 +278,7 @@ def build_transfers_router(
             context.store(request),
             uploads(request).get_unchecked(upload_id),
         )
-        return await uploads(request).cancel(upload_id)
+        return _receipt(await uploads(request).cancel(upload_id))
 
     @router.get("/api/v1/jobs", dependencies=admin)
     async def jobs(
