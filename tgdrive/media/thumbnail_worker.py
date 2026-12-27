@@ -57,7 +57,10 @@ AUDIO_FORMATS = {
 }
 MAX_BYTES = 64 * 1024
 MAX_POSTER_BYTES = 1024 * 1024
-MAX_STORYBOARD_BYTES = 512 * 1024
+MAX_STORYBOARD_BYTES = 1024 * 1024
+# New sheets stay below the smaller limit of earlier versions, so a drive can
+# still go back to one of them.
+STORYBOARD_TARGET_BYTES = 512 * 1024
 MAX_HEIF_META = 4 * 1024**2
 MAX_WEBP_FRAME = 64 * 1024**2
 # One 48 MP RGBA picture needs 192 MiB; ADDRESS_SPACE_BYTES still bounds the total.
@@ -65,8 +68,9 @@ IMAGE_MAX_ALLOC = 256 * 1024**2
 # Exit status for audio that was read successfully and has no embedded artwork.
 NO_ARTWORK_EXIT = 3
 STORYBOARD_MIN_DURATION = 15.0
-STORYBOARD_TILE_W = 160
-STORYBOARD_TILE_H = 90
+# 16:10, like Grid tiles.
+STORYBOARD_TILE_W = 240
+STORYBOARD_TILE_H = 150
 STORYBOARD_MAX_COLS = 10
 STORYBOARD_MAX_FRAMES = 100
 STORYBOARD_MIN_INTERVAL = 5.0
@@ -691,10 +695,22 @@ def storyboard_layout(duration: float) -> dict[str, int | float]:
     }
 
 
+def storyboard_command(source: list[str], filters: str, quality: int) -> list[str]:
+    return [
+        *("ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin"),
+        *("-threads", "1", "-filter_threads", "1", "-max_alloc", "67108864"),
+        *("-protocol_whitelist", "file,pipe"),
+        *source,
+        *("-map", "0:v:0", "-an", "-sn", "-dn", "-vf", filters),
+        *("-frames:v", "1", "-threads", "1", "-q:v", str(quality)),
+        *("-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"),
+    ]
+
+
 def render_storyboard(
     path: Path, suffix: str
 ) -> tuple[str, bytes, dict[str, int | float] | None]:
-    """Generate one JPEG Storyboard (<= 512 KiB) for videos >= 15 s."""
+    """Generate one JPEG Storyboard for videos >= 15 s."""
     if suffix not in VIDEO_FORMATS:
         return "skipped", b"", None
     duration = video_duration(path, suffix)
@@ -703,60 +719,36 @@ def render_storyboard(
     if duration < STORYBOARD_MIN_DURATION:
         return "skipped", b"", None
     meta = storyboard_layout(duration)
-    vf = (
-        f"fps=1/{meta['interval_sec']},"
-        f"scale={STORYBOARD_TILE_W}:{STORYBOARD_TILE_H}:force_original_aspect_ratio=decrease,"
-        f"pad={STORYBOARD_TILE_W}:{STORYBOARD_TILE_H}:(ow-iw)/2:(oh-ih)/2,"
+    width, height = STORYBOARD_TILE_W, STORYBOARD_TILE_H
+    video = ["-f", VIDEO_FORMATS[suffix], "-skip_frame", "nokey", "-i", str(path)]
+    tiles = (
+        f"fps=1/{meta['interval_sec']}:start_time=0:eof_action=pass,"
+        # Fill the tile and crop the overflow, using the displayed shape.
+        f"scale=w='ceil(max({width},{height}*dar))':h='ceil(max({height},{width}/dar))',"
+        f"crop={width}:{height},setsar=1,"
+        # The last key frame can come long before the end. Repeat it instead of
+        # leaving black tiles.
+        "tpad=stop=-1:stop_mode=clone,"
         f"tile={meta['cols']}x{meta['rows']}"
     )
+    # The video is decoded once. A sheet above the size limit is only encoded
+    # again, and a very noisy one is blurred, so there is always a result.
+    soften = "scale=iw/2:ih/2,scale=iw*2:ih*2"
+    attempts = [(video, tiles, 4)]
+    attempts += [(["-f", "mjpeg", "-i", "pipe:0"], "null", q) for q in (7, 11, 16, 24)]
+    attempts += [(["-f", "mjpeg", "-i", "pipe:0"], soften, q) for q in (16, 31)]
     deadline = time.monotonic() + LOCAL_SECONDS
-    for quality in (6, 10, 15, 22):
+    sheet = None
+    for source, filters, quality in attempts:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return "failed", b"", None
-        command = [
-            "ffmpeg",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-nostdin",
-            "-threads",
-            "1",
-            "-filter_threads",
-            "1",
-            "-max_alloc",
-            "67108864",
-            "-protocol_whitelist",
-            "file,pipe",
-            "-f",
-            VIDEO_FORMATS[suffix],
-            "-skip_frame",
-            "nokey",
-            "-i",
-            str(path),
-            "-map",
-            "0:v:0",
-            "-an",
-            "-sn",
-            "-dn",
-            "-vf",
-            vf,
-            "-frames:v",
-            "1",
-            "-threads",
-            "1",
-            "-q:v",
-            str(quality),
-            "-f",
-            "image2pipe",
-            "-c:v",
-            "mjpeg",
-            "pipe:1",
-        ]
+        command = storyboard_command(source, filters, quality)
         try:
             # Fixed tool/flags and a resolved staged path; no shell parses input.
             result = subprocess.run(  # noqa: S603  # nosec B603
                 command,
+                input=sheet,
                 capture_output=True,
                 timeout=remaining,
                 check=False,
@@ -772,8 +764,10 @@ def render_storyboard(
         ):
             note_failure(command, result)
             return "failed", b"", None
-        if len(data) <= MAX_STORYBOARD_BYTES:
+        if len(data) <= STORYBOARD_TARGET_BYTES:
             return "ok", data, meta
+        sheet = sheet or data
+    failures.append("the Storyboard stayed above its size limit")
     return "failed", b"", None
 
 

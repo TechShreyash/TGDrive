@@ -37,10 +37,13 @@ Supported videos staged by TGDrive for device, URL, or torrent uploads generate:
 - a **Thumbnail** for Grid, List, and search,
 - a **Poster** (JPEG up to **1920 × 1080**, capped at **1 MiB**, preserving
   aspect ratio without enlarging smaller videos), and
-- a **Storyboard** for videos **≥ 15 s** (a single JPEG sprite sheet of up to
-  100 frames for timeline hover previews and chapter cards). **Storyboard**
-  rendering is capped at ~60 s during upload so large 4K files never stall
-  uploads. Waiting for another upload's previews does not count toward that cap.
+- a **Storyboard** for videos **≥ 15 s** (a single JPEG sheet of up to 100
+  pictures, shown when you point at the seek bar and on chapter cards). Each
+  picture is **240 × 150**, the 16:10 shape of Grid: it is filled and cropped,
+  so portrait video shows the middle of the picture. A sheet is at most
+  **1 MiB**. **Storyboard** rendering is capped at ~60 s during upload so large
+  4K files never stall uploads. Waiting for another upload's previews does not
+  count toward that cap.
 
 Each asset is stored as its own encrypted Telegram document (and copied to the
 **Channel Replica** when enabled), so MKVs and other document uploads do not
@@ -58,8 +61,9 @@ reject them.
 
 The player opens paused with the stored **Poster** and does not autoplay.
 **Play** resumes a known saved position; the timeline lets you scrub using the
-stored **Storyboard** or jump back to the beginning. Seeking and decoding can
-still produce a black frame on some videos.
+stored **Storyboard** or jump back to the beginning. Without a **Storyboard**,
+the seek bar and the chapters show only the time and the title. Seeking and
+decoding can still produce a black frame on some videos.
 
 Preview failures never fail the upload. If Telegram interrupts or delays a
 preview, TGDrive retries it for up to about a minute, then finishes the file
@@ -129,6 +133,10 @@ When generation fails, existing **Thumbnails**, **Posters**, and **Storyboards**
 stay in place. Changed or removed files are skipped. Videos over 64 MiB can get a
 **Thumbnail** and **Poster** this way, but not a **Storyboard**; those are made
 during upload.
+
+Early v2.3 test versions made **Storyboards** with smaller 160 × 90 pictures.
+TGDrive treats those as missing: **Missing or failed only** replaces just the
+**Storyboard** and keeps a good **Thumbnail** and **Poster**.
 
 ## Existing files and fallback
 

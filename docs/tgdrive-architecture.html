@@ -1041,7 +1041,7 @@
               edges: ['e-receipt-jobs'],
               badge: { x: 1060, y: 354 },
               plain: 'After the final chunk, a separate verification lane (up to 2 concurrent) confirms checksums, hands off to a server-owned Durable Job (now safe to close the browser tab!), and generates Thumbnails, Posters, and Storyboards locally.',
-              tech: 'tgdrive/transfers/manager.py creates the job in MongoDB jobs. tgdrive/media/thumbnail_worker.py runs FFmpeg / pdftoppm (1 thread, 768 MiB VAS, 30s CPU) for Thumbnail (≤320px, ≤64 KiB), Poster (≤1920×1080, ≤1 MiB), and Storyboard (videos ≥15s, ≤100 frames, ≤512 KiB, ~60s cap).'
+              tech: 'tgdrive/transfers/manager.py creates the job in MongoDB jobs. tgdrive/media/thumbnail_worker.py runs FFmpeg / pdftoppm (1 thread, 768 MiB VAS, 30s CPU) for Thumbnail (≤320px, ≤64 KiB), Poster (≤1920×1080, ≤1 MiB), and Storyboard (videos ≥15s, ≤100 frames of 240×150, ≤1 MiB, ~60s cap).'
             },
             {
               n: '5',
@@ -1527,7 +1527,7 @@
           ],
           limits: [
             'Document part cap: 2000 MiB (split pref 1–2000; 0 = 2000 MiB); 512 KiB RPCs (4 pipeline)',
-            'Thumbnail: ≤320px, ≤64 KiB | Poster: ≤1920×1080, ≤1 MiB | Storyboard: ≥15s, ≤100 frames, ≤512 KiB (~60s cap)',
+            'Thumbnail: ≤320px, ≤64 KiB | Poster: ≤1920×1080, ≤1 MiB | Storyboard: ≥15s, ≤100 frames of 240×150, ≤1 MiB (~60s cap)',
             'FFmpeg limits: 1 thread, 64 MiB/alloc, 768 MiB VAS, 30s CPU, forced demuxers (no network)'
           ],
           flows: ['upload', 'ingest', 'lifecycle']

@@ -1083,6 +1083,16 @@ HEIC, HEIF, AVIF, and WebP files locally, like PDFs, within the 64 MiB budget.
 FFmpeg cannot read animated WebP, so the worker repacks its first frame as a
 still image.
 
+**Storyboard sheets:** the worker decodes the key frames of a staged video once
+and writes one JPEG with up to **100 tiles of 240 × 150**, filled and cropped to
+that shape. The last key frame is repeated up to the end of the sheet, so no tile
+is black. The catalog accepts sheets up to **1 MiB**. New sheets are encoded again
+at a lower quality until they are at most **512 KiB**, which the previous version
+also accepts, so going back to it stays possible. The player gets the layout from
+the response headers and shows tiles from that one image
+([when it loads](performance.md#seek-and-chapter-previews)). Sheets in another
+shape stay in the catalog, backups and replicas, but count as missing.
+
 **Settled results:** a rebuild records `no_artwork` for readable audio without a
 picture and `too_short` for videos under 15 seconds. **Missing or failed only**
 skips those files, and also skips videos over 64 MiB that lack only a Storyboard

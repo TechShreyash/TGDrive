@@ -12,11 +12,14 @@ import pytest
 import tests.support.app_fixtures as fixtures
 from tgdrive.core.errors import ValidationError
 from tgdrive.media import generated_thumbnails as covers
+from tgdrive.media import thumbnail_worker
 from tgdrive.media.thumbnail_worker import render_storyboard, storyboard_layout
 from tgdrive.replication.replica_state import parts_in, remap_catalog
 from tgdrive.storage.deletion_batches import node_messages
 from tgdrive.storage.file_parts import (
     MAX_STORYBOARD_BYTES,
+    STORYBOARD_TILE_SIZE,
+    current_storyboard,
     validate_poster,
     validate_storyboard,
     validate_thumbnail,
@@ -50,8 +53,8 @@ def _storyboard_doc(
         "rows": 1,
         "count": 4,
         "interval_sec": 5.0,
-        "tile_w": 160,
-        "tile_h": 90,
+        "tile_w": 240,
+        "tile_h": 150,
     }
 
 
@@ -61,24 +64,24 @@ def test_storyboard_layout_math() -> None:
         "rows": 1,
         "count": 3,
         "interval_sec": 5.0,
-        "tile_w": 160,
-        "tile_h": 90,
+        "tile_w": 240,
+        "tile_h": 150,
     }
     assert storyboard_layout(500.0) == {
         "cols": 10,
         "rows": 10,
         "count": 100,
         "interval_sec": 5.0,
-        "tile_w": 160,
-        "tile_h": 90,
+        "tile_w": 240,
+        "tile_h": 150,
     }
     assert storyboard_layout(2000.0) == {
         "cols": 10,
         "rows": 10,
         "count": 100,
         "interval_sec": 20.0,
-        "tile_w": 160,
-        "tile_h": 90,
+        "tile_w": 240,
+        "tile_h": 150,
     }
 
 
@@ -109,7 +112,7 @@ def test_validate_storyboard_and_cross_sidecar_isolation() -> None:
         validate_storyboard(
             {**storyboard, "message_id": 21}, message_id=10, thumbnail=thumbnail
         )
-    with pytest.raises(ValidationError, match="512 KiB"):
+    with pytest.raises(ValidationError, match="1 MiB"):
         validate_storyboard(
             {**storyboard, "size": MAX_STORYBOARD_BYTES + 1}, message_id=10
         )
@@ -125,8 +128,27 @@ def test_validate_storyboard_and_cross_sidecar_isolation() -> None:
         validate_storyboard(bad, message_id=10)
 
 
-def test_catalog_schema_v5_replica_and_deletion_include_storyboard() -> None:
+def test_worker_and_catalog_agree_on_the_storyboard_format() -> None:
+    # The isolated worker keeps its own copy of these values.
+    assert thumbnail_worker.MAX_STORYBOARD_BYTES == MAX_STORYBOARD_BYTES
+    layout = storyboard_layout(60)
+    assert (layout["tile_w"], layout["tile_h"]) == STORYBOARD_TILE_SIZE
+
+
+def test_older_tile_shapes_count_as_missing_but_stay_valid() -> None:
+    current = _storyboard_doc(sha256=_SHA_C)
+    older = {**current, "tile_w": 160, "tile_h": 90}
+    assert current_storyboard({"storyboard": current}) == current
+    assert current_storyboard({"storyboard": older}) is None
+    assert current_storyboard({"storyboard": None}) is None
+    assert current_storyboard({}) is None
+    assert validate_storyboard(older, message_id=10) == older
+
+
+@pytest.mark.parametrize("tile", [(240, 150), (160, 90)])
+def test_catalog_schema_v5_replica_and_deletion_include_storyboard(tile) -> None:
     storyboard = _storyboard_doc(message_id=30, sha256=_SHA_C)
+    storyboard["tile_w"], storyboard["tile_h"] = tile
     file_node = {
         "id": "vid1",
         "name": "movie.mp4",
@@ -210,8 +232,8 @@ def test_multipart_plan_validates_storyboard_and_includes_in_upload_effects() ->
             "rows": 1,
             "count": 3,
             "interval_sec": 5.0,
-            "tile_w": 160,
-            "tile_h": 90,
+            "tile_w": 240,
+            "tile_h": 150,
             "random_id": 3,
             "sender": None,
             "send_started": False,
@@ -275,13 +297,130 @@ def test_ffmpeg_storyboard_generates_for_long_video_and_skips_short(
         "rows": 1,
         "count": 3,
         "interval_sec": 5.0,
-        "tile_w": 160,
-        "tile_h": 90,
+        "tile_w": 240,
+        "tile_h": 150,
     }
 
     short_video = make_clip("short.mp4", 10)
     short_status, short_data, short_meta = render_storyboard(short_video, ".mp4")
     assert (short_status, short_data, short_meta) == ("skipped", b"", None)
+
+
+def _tile_colors(
+    sheet: bytes, points: list[tuple[int, int]], size: tuple[int, int] = (240, 150)
+) -> list[str]:
+    """Name the strongest color at each point, in the first tile by default."""
+    width, height = size
+    ffmpeg = shutil.which("ffmpeg")
+    assert ffmpeg is not None
+    raw = subprocess.run(  # noqa: S603
+        [
+            *(ffmpeg, "-v", "error", "-f", "mjpeg", "-i", "pipe:0"),
+            *("-vf", f"crop={width}:{height}:0:0"),
+            *("-f", "rawvideo", "-pix_fmt", "rgb24", "-"),
+        ],
+        input=sheet,
+        capture_output=True,
+        check=True,
+    ).stdout
+    assert len(raw) == width * height * 3
+    names = []
+    for x, y in points:
+        red, green, blue = raw[(y * width + x) * 3 :][:3]
+        names.append(max((red, "red"), (green, "green"), (blue, "blue"))[1])
+    return names
+
+
+@pytest.mark.skipif(
+    not shutil.which("ffmpeg") or not shutil.which("ffprobe"),
+    reason="ffmpeg/ffprobe unavailable",
+)
+@pytest.mark.parametrize(
+    ("size", "sar", "cropped_sides"),
+    [
+        ("640x360", "1", True),  # Widescreen loses a little width.
+        ("480x360", "1", False),  # 4:3 loses height.
+        ("360x640", "1", False),  # Portrait shows only its middle.
+        ("360x360", "16/9", True),  # Stored square, displayed as widescreen.
+    ],
+)
+def test_storyboard_tiles_are_filled_and_cropped_to_the_grid_shape(
+    tmp_path: Path, size: str, sar: str, cropped_sides: bool
+) -> None:
+    ffmpeg = shutil.which("ffmpeg")
+    assert ffmpeg is not None
+    target = tmp_path / "shape.mp4"
+    # A green picture with a thin red edge on the sides, or a blue one above and below.
+    edge = (
+        "drawbox=0:0:iw/50:ih:red:fill,drawbox=iw-iw/50:0:iw/50:ih:red:fill"
+        if cropped_sides
+        else "drawbox=0:0:iw:ih/50:blue:fill,drawbox=0:ih-ih/50:iw:ih/50:blue:fill"
+    )
+    subprocess.run(  # noqa: S603
+        [
+            *(ffmpeg, "-v", "error", "-f", "lavfi"),
+            *("-i", f"color=c=0x00ff00:s={size}:r=1:d=16"),
+            *("-vf", f"{edge},setsar={sar}", "-c:v", "mpeg4", "-q:v", "2", "-g", "5"),
+            str(target),
+        ],
+        check=True,
+    )
+    status, data, _ = render_storyboard(target, ".mp4")
+    assert status == "ok"
+    # Corners and edges are picture, with neither black bars nor the outer edge.
+    points = [(2, 2), (237, 2), (2, 147), (237, 147), (120, 75), (2, 75), (120, 2)]
+    assert _tile_colors(data, points) == ["green"] * len(points)
+
+
+@pytest.mark.skipif(
+    not shutil.which("ffmpeg") or not shutil.which("ffprobe"),
+    reason="ffmpeg/ffprobe unavailable",
+)
+def test_storyboard_size_limit_and_last_tiles(tmp_path: Path) -> None:
+    ffmpeg = shutil.which("ffmpeg")
+    assert ffmpeg is not None
+
+    def clip(name: str, source: str, *options: str) -> Path:
+        target = tmp_path / name
+        subprocess.run(  # noqa: S603
+            [ffmpeg, "-v", "error", "-f", "lavfi", "-i", source, *options, str(target)],
+            check=True,
+        )
+        return target
+
+    # Colored noise is the worst case for JPEG: 100 tiles still fit the limit
+    # that the version before this one accepts.
+    noise = clip(
+        "noise.avi",
+        "nullsrc=s=240x150:r=1:d=500,"
+        "geq=random(1)*255:random(2)*255:random(3)*255,format=yuv420p",
+        *("-c:v", "mjpeg", "-q:v", "2"),
+    )
+    status, data, meta = render_storyboard(noise, ".avi")
+    assert status == "ok" and meta is not None and meta["count"] == 100
+    assert 100 * 1024 < len(data) <= thumbnail_worker.STORYBOARD_TARGET_BYTES
+    assert thumbnail_worker.STORYBOARD_TARGET_BYTES == 512 * 1024
+
+    # Only the first picture is a key frame, so every later tile repeats it.
+    long_gap = clip(
+        "gap.mp4",
+        "color=c=0x00ff00:s=320x200:r=2:d=62",
+        *("-c:v", "mpeg4", "-g", "600"),
+    )
+    status, data, meta = render_storyboard(long_gap, ".mp4")
+    assert status == "ok" and meta is not None and meta["count"] == 12
+    last = (11 % 10) * 240 + 120, (11 // 10) * 150 + 75
+    assert _tile_colors(data, [(120, 75), last], size=(2400, 300)) == ["green"] * 2
+
+
+def test_older_storyboards_are_not_served(app_client) -> None:
+    client, store, _, _ = app_client
+    older = {**_storyboard_doc(message_id=302), "tile_w": 160, "tile_h": 90}
+    item = store.add_file("/", "older.mp4", 103, 50_000_000, storyboard=older)
+    fixtures.login(client)
+    response = client.get("/api/v1/storyboard", params={"path": "/" + item["id"]})
+    assert response.status_code == 204
+    assert "x-storyboard-cols" not in response.headers
 
 
 def test_storyboard_endpoint_serves_cached_jpeg_and_grid_metadata(
@@ -315,8 +454,8 @@ def test_storyboard_endpoint_serves_cached_jpeg_and_grid_metadata(
     assert res.headers["x-storyboard-rows"] == "1"
     assert res.headers["x-storyboard-count"] == "4"
     assert res.headers["x-storyboard-interval-sec"] == "5.0"
-    assert res.headers["x-storyboard-tile-w"] == "160"
-    assert res.headers["x-storyboard-tile-h"] == "90"
+    assert res.headers["x-storyboard-tile-w"] == "240"
+    assert res.headers["x-storyboard-tile-h"] == "150"
 
     not_mod = client.get(
         "/api/v1/storyboard",

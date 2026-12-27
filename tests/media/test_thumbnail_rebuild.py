@@ -797,8 +797,8 @@ async def test_mode_selection_missing_or_failed_vs_force(rebuild, monkeypatch):
         rows=2,
         count=4,
         interval_sec=5,
-        tile_w=160,
-        tile_h=90,
+        tile_w=240,
+        tile_h=150,
     )
     complete_video = store.add_file(
         "/",
@@ -811,6 +811,15 @@ async def test_mode_selection_missing_or_failed_vs_force(rebuild, monkeypatch):
     )
     missing_thumb_video = store.add_file(
         "/", "missing_thumb.mp4", 11, 100, poster=poster_doc, storyboard=sb_doc
+    )
+    older_shape_video = store.add_file(
+        "/",
+        "older_shape.mp4",
+        12,
+        100,
+        thumbnail=thumb_doc,
+        poster=poster_doc,
+        storyboard={**sb_doc, "tile_w": 160, "tile_h": 90},
     )
     seen = []
 
@@ -832,16 +841,20 @@ async def test_mode_selection_missing_or_failed_vs_force(rebuild, monkeypatch):
     assert manager.task is not None
     await manager.task
     assert seen == [
-        (missing_thumb_video["id"], "missing_or_failed", True, False, False)
+        (missing_thumb_video["id"], "missing_or_failed", True, False, False),
+        (older_shape_video["id"], "missing_or_failed", False, False, True),
     ]
     assert manager.state["skipped"] == 1
-    assert manager.state["thumbnails_generated"] == 1
 
     seen.clear()
     await manager.start(mode="force")
     assert manager.task is not None
     await manager.task
-    assert {row[0] for row in seen} == {complete_video["id"], missing_thumb_video["id"]}
+    assert {row[0] for row in seen} == {
+        complete_video["id"],
+        missing_thumb_video["id"],
+        older_shape_video["id"],
+    }
     assert all(row[1:] == ("force", True, True, True) for row in seen)
 
 

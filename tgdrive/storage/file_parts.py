@@ -11,7 +11,8 @@ from tgdrive.core.errors import ValidationError
 MAX_FILE_SIZE = (1 << 63) - 1
 MAX_THUMBNAIL_BYTES = 64 * 1024
 MAX_POSTER_BYTES = 1024 * 1024
-MAX_STORYBOARD_BYTES = 512 * 1024
+MAX_STORYBOARD_BYTES = 1024 * 1024
+STORYBOARD_TILE_SIZE = (240, 150)
 STORYBOARD_MAX_COLS = 10
 STORYBOARD_MAX_ROWS = 10
 STORYBOARD_MAX_FRAMES = 100
@@ -165,7 +166,7 @@ def validate_storyboard(
         "storyboard",
         value,
         max_bytes=MAX_STORYBOARD_BYTES,
-        max_label="512 KiB",
+        max_label="1 MiB",
         message_id=message_id,
         parts=parts,
         other_sidecars=[poster, thumbnail],
@@ -174,6 +175,17 @@ def validate_storyboard(
     if result is not None:
         validate_storyboard_meta(result)
     return result
+
+
+def current_storyboard(data: dict[str, Any]) -> dict[str, Any] | None:
+    """The 16:10 Storyboard, or None: sheets in an older shape count as missing."""
+    storyboard = data.get("storyboard")
+    if (
+        storyboard is None
+        or (storyboard["tile_w"], storyboard["tile_h"]) != STORYBOARD_TILE_SIZE
+    ):
+        return None
+    return storyboard
 
 
 def validate_preview_failures(value: Any) -> dict[str, str] | None:

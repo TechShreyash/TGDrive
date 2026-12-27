@@ -49,7 +49,7 @@ from tgdrive.media.thumbnail_worker import (
 )
 from tgdrive.media.thumbnails import ThumbnailBusy
 from tgdrive.storage import pacing
-from tgdrive.storage.file_parts import STORYBOARD_META_KEYS
+from tgdrive.storage.file_parts import STORYBOARD_META_KEYS, current_storyboard
 from tgdrive.storage.mongo import DatabaseUnavailable
 
 __all__ = [
@@ -577,7 +577,10 @@ class ThumbnailRebuild:
         recorded = data.get("preview_failures") or {}
 
         def missing(kind):
-            return data.get(kind) is None and (
+            stored = (
+                current_storyboard(data) if kind == "storyboard" else data.get(kind)
+            )
+            return stored is None and (
                 kind not in SETTLED or recorded.get(kind) != SETTLED[kind]
             )
 

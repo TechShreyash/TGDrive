@@ -50,6 +50,7 @@ from tgdrive.media.thumbnails import (
 )
 from tgdrive.recovery.backup import RecoveryConflict
 from tgdrive.storage.catalog_shares import CatalogShareDomain, ShareDenied
+from tgdrive.storage.file_parts import current_storyboard
 from tgdrive.storage.mongo import DatabaseUnavailable
 from tgdrive.storage.mongo_store import MongoStore
 from tgdrive.web.context import WebContext
@@ -651,7 +652,11 @@ def build_file_delivery_router(
             request, path, auth, file_data, source_identity=sidecar_source
         )
         request.scope[FILE_DELIVERY_CHECK] = authorize
-        sidecar = file_data.get(field_name)
+        sidecar = (
+            current_storyboard(file_data)
+            if field_name == "storyboard"
+            else file_data.get(field_name)
+        )
         if sidecar is None:
             await authorize()
             return Response(status_code=204, headers=headers)
@@ -770,7 +775,7 @@ def build_file_delivery_router(
             await recheck()
             raise HTTPException(404, exc.public_detail) from exc
         await recheck()
-        storyboard = file_data.get("storyboard")
+        storyboard = current_storyboard(file_data)
         if storyboard is not None:
             result = {
                 **result,

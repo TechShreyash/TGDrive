@@ -438,7 +438,7 @@ password requires a new unlock.
 | `GET /api/v1/media` | Original metadata and stored image variants | `/file?quality=<id>` selects an image variant. Unsupported IDs return `404` |
 | `GET /api/v1/thumbnail` | Cover JPEG up to 128 KiB | `204` none; `304` unchanged; `503 THUMBNAIL_BUSY` with `Retry-After: 5` |
 | `GET /api/v1/poster` | Stored video poster up to 1 MiB | `204` none; `304`; `503 POSTER_BUSY` with `Retry-After: 5` |
-| `GET /api/v1/storyboard` | One JPEG up to 512 KiB with small pictures from the whole video, for the seek bar | `X-Storyboard-*` headers give columns, rows, count, seconds between pictures and tile size. `204` none; `304`; `503 STORYBOARD_BUSY` with `Retry-After: 5` |
+| `GET /api/v1/storyboard` | One JPEG up to 1 MiB with up to 100 pictures from the whole video, for the seek bar and chapters | `X-Storyboard-*` headers give columns, rows, count, seconds between pictures and tile size (240 × 150). `204` none, also for a sheet in an older shape; `304`; `503 STORYBOARD_BUSY` with `Retry-After: 5` |
 | `GET /api/v1/file-status` | `request_id`: queue estimate, size, `phase`, `retry_after` | `TELEGRAM_QUEUE_FULL` matches a `503` from `/file` |
 | `GET /api/v1/settings/thumbnails/rebuild` | Owner: latest rebuild run | |
 | `POST /api/v1/settings/thumbnails/rebuild` | Owner: `{"confirmed": true}` starts a rebuild; optional `mode` is `missing_or_failed` (default) or `force` | `202`; reuses a running one |
