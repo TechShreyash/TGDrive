@@ -20,6 +20,7 @@ from tests.replication._replica_helpers import (
 )
 from tests.replication._replica_helpers import replica_backend as replica_backend
 from tgdrive.core import encryption
+from tgdrive.recovery.snapshot_stream import decrypt_snapshot
 from tgdrive.replication.replica import ChannelReplica
 from tgdrive.replication.replica_state import files_in
 
@@ -208,4 +209,75 @@ async def test_restore_keeps_the_entry_of_every_missing_file(tmp_path, target):
     finally:
         if server is not None:
             await server.close()
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_restore_keeps_every_stored_field(tmp_path):
+    """A field that a restore forgets would be lost without any message."""
+    configured, store, remote, replica, config = setup(tmp_path, multipart=True)
+    channel = configured.storage_channel
+    db = replica.runtime.mongo.db
+    added = store.add_file("/", "movie.mkv", 300, 3, sha256="d" * 64)
+    remote.messages[channel, 300] = b"abc"
+    for offset, kind in enumerate(("poster", "thumbnail"), 301):
+        remote.messages[channel, offset] = b"jpeg"
+        sidecar = {"message_id": offset, "size": 4, "sha256": "e" * 64}
+        db.nodes.update_one({"_id": added["id"]}, {"$set": {kind: sidecar}})
+    failures = {"storyboard": "Too short"}
+    db.nodes.update_one({"_id": added["id"]}, {"$set": {"preview_failures": failures}})
+    store.mark_opened(added["id"])
+    trashed = store.add_file("/", "old.txt", 310, 3)
+    remote.messages[channel, 310] = b"abc"
+    store.set_trashed("/" + trashed["id"], True)
+    store.create_share("/" + added["id"], label="Research")
+    db.bot_folders.insert_one({"_id": "chat:5", "folder": "/"})
+
+    def rows():
+        return {
+            name: {
+                row["_id"]: {key: value for key, value in row.items() if key != "id"}
+                for row in db[name].find({})
+            }
+            for name in ("nodes", "shares", "bot_folders")
+        }
+
+    server = None
+    try:
+        before = rows()
+        assert before["nodes"][added["id"]]["active_at"]
+        await replica._sync(config)
+        server = new_server(replica, remote, keep_database=False)
+        assert await server.discover_backup()
+        await server.restore_discovered()
+        await wait_for_phase(server, "restart_required")
+        after = rows()
+        for name, documents in before.items():
+            assert after[name].keys() == documents.keys()
+            for identity, document in documents.items():
+                assert after[name][identity].items() >= document.items(), name
+    finally:
+        if server is not None:
+            await server.close()
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_complete_backup_stays_readable_for_the_previous_version(tmp_path):
+    """2.3.0 refuses a file with this field, so only an incomplete one has it."""
+    configured, store, remote, replica, config = setup(tmp_path)
+
+    def pinned(name):
+        path, plain = tmp_path / f"{name}.tgdb", tmp_path / f"{name}.json"
+        path.write_bytes(remote.messages[BACKUP, remote.pins[BACKUP]])
+        decrypt_snapshot(path, plain, replica.key(), configured)
+        return json.loads(plain.read_bytes())
+
+    try:
+        await replica._sync(config)
+        assert "missing" not in pinned("complete")["replica"]
+        store.add_file("/", "gone.bin", 400, 3)
+        await replica._sync(config)
+        assert pinned("incomplete")["replica"]["missing"] == [400]
+    finally:
         await dispose(replica, store)

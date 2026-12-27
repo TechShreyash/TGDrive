@@ -6,19 +6,21 @@ import copy
 import itertools
 import json
 import math
+import pickle
 import shutil
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 from unittest.mock import Mock
 
 import pytest
+from argon2 import PasswordHasher
 from bson import Binary, Decimal128, Int64, json_util
 from pydantic import SecretStr
-from pymongo.errors import OperationFailure
+from pymongo.errors import AutoReconnect, OperationFailure
 
 from tests.support.mongo_fixtures import Collection as FixtureCollection
 from tests.support.mongo_fixtures import new_store
@@ -552,7 +554,7 @@ class Backend:
             raise
 
     def transaction(self, operation):
-        before = copy.deepcopy(self.data)
+        before = copied(self.data)
         try:
             result = operation(object())
         except BaseException:
@@ -566,10 +568,15 @@ class Backend:
         return result
 
 
+def copied(data):
+    """Copy plain rows several times faster than ``copy.deepcopy``."""
+    return pickle.loads(pickle.dumps(data))  # noqa: S301  # nosec B301 - synthetic
+
+
 def live(backend):
     """Return the open drive's rows without those of an unfinished restore."""
     return {
-        name: copy.deepcopy(rows)
+        name: copied(rows)
         for name, rows in backend.data.items()
         if name != "runtime" and not name.startswith("restore_")
     }
@@ -721,15 +728,210 @@ def test_restore_survives_power_loss_after_every_step(settings, monkeypatch):
         assert outcomes[0] and not outcomes[-1]
 
 
+class Restart:
+    """Restore one backup again and again, each time with other failures."""
+
+    def __init__(self, settings, monkeypatch, target):
+        settings, self.backend, _ = mongo_settings(settings, monkeypatch)
+        # A random password hash would make two equal restores differ.
+        settings.admin_password_hash = SecretStr(PasswordHasher().hash("synthetic"))
+        self.settings = settings
+        source = candidate(
+            settings,
+            catalog(settings),
+            database=database_snapshot(settings),
+            tag=target,
+        )
+        self.nodes = {row["_id"] for row in self.backend.data["nodes"]}
+        self.backend.data["runtime"] = [{"_id": "owner"}]
+        if target == "empty":
+            for name in ("catalog", *restore_switch.COLLECTIONS):
+                self.backend.data[name] = []
+        self.manifest = settings.resolved_data_dir / MANIFEST
+        prepare_activation(settings, source)
+        self.prepared = self.manifest.read_bytes()
+        self.start = copy.deepcopy(self.backend.data)
+        # Every row is its own step, so a list can also stop half way.
+        monkeypatch.setattr(restore_switch, "_BATCH_ROWS", 1)
+        monkeypatch.setattr(
+            replica_activation, "time", SimpleNamespace(sleep=lambda _seconds: None)
+        )
+        write = replica_activation._write
+
+        def saved(*args, **kwargs):
+            write(*args, **kwargs)
+            self.backend.step()
+
+        check, checked = replica_activation._candidate, []
+
+        def check_once(*args, **kwargs):
+            # Checking the same saved settings again takes most of the time.
+            if not checked:
+                checked.append(check(*args, **kwargs))
+            return checked[0]
+
+        monkeypatch.setattr(replica_activation, "_candidate", check_once)
+        monkeypatch.setattr(replica_activation, "_write", saved)
+        monkeypatch.setattr(self.backend, "step", self.step)
+        self.plan, self.count = [], 0
+        self.reset()
+        assert self.run()
+        self.restored = live(self.backend)
+        assert {row["_id"] for row in self.restored["nodes"]} == self.nodes
+        assert len(self.nodes) > 1
+
+    def reset(self, *plan):
+        """``plan`` has (number of steps to do, then this error) pairs."""
+        self.backend.data = copied(self.start)
+        archive = self.settings.resolved_data_dir / "recovery-archive"
+        shutil.rmtree(archive, ignore_errors=True)
+        self.manifest.write_bytes(self.prepared)
+        self.manifest.chmod(0o600)
+        self.plan, self.count = list(plan), 0
+
+    def step(self):
+        self.count += 1
+        if self.plan and self.count == self.plan[0][0]:
+            self.count = 0
+            raise self.plan.pop(0)[1]
+
+    def run(self):
+        try:
+            return apply_activation(self.settings, self.backend)
+        except PowerLoss:
+            return None
+
+    def finish(self):
+        """Start again until no failure happens; return how many happened."""
+        planned = left = len(self.plan)
+        self.run()
+        while left != len(self.plan):
+            left = len(self.plan)
+            self.run()
+        return planned - left
+
+    def begin_switch(self) -> dict[str, Any]:
+        """Stop right after the switch began, and return its marker."""
+        for step in itertools.count(1):
+            self.reset((step, PowerLoss()))
+            assert not self.run(), "The switch never began"
+            marker = restore_switch.pending_restore(self.backend)
+            if marker and marker["phase"] == "switching":
+                return marker
+        raise AssertionError
+
+    def check_clean(self):
+        assert self.backend.data["runtime"] == [{"_id": "owner"}]
+        assert not [name for name in self.backend.data if name.startswith("restore_")]
+
+
+@pytest.mark.parametrize("target", ["empty", "live"])
+@pytest.mark.parametrize("first", [AutoReconnect("blip"), PowerLoss()], ids=repr)
+@pytest.mark.parametrize("second", [AutoReconnect("blip"), PowerLoss()], ids=repr)
+def test_restore_is_complete_after_two_failures_at_any_steps(
+    settings, monkeypatch, target, first, second
+):
+    """The retry of an interrupted switch must not fill its collections again."""
+    restart = Restart(settings, monkeypatch, target)
+    first_step, failures = 0, 2
+    for first_step in itertools.count(1):
+        for second_step in itertools.count(1):
+            restart.reset((first_step, first), (second_step, second))
+            failures = restart.finish()
+            restart.check_clean()
+            assert live(restart.backend) == restart.restored, (first_step, second_step)
+            if failures < 2:
+                break
+        if not failures:
+            break
+    assert first_step > 30
+
+
+@pytest.mark.parametrize("target", ["empty", "live"])
+@pytest.mark.parametrize("manifest", ["applied", "lost"])
+def test_use_of_an_earlier_version_after_an_unfinished_switch_is_kept(
+    settings, monkeypatch, target, manifest
+):
+    """That version finished the restore its own way, and days went by."""
+    restart = Restart(settings, monkeypatch, target)
+    backend, switched = restart.backend, 0
+    for step in itertools.count(1):
+        restart.reset((step, PowerLoss()))
+        if restart.run():
+            break
+        marker = restore_switch.pending_restore(backend) or {}
+        if backend.data["catalog"] and not marker:
+            continue
+        switched += marker.get("phase") == "switching"
+        # It replaces every row in one transaction and knows no marker.
+        for name, rows in restart.restored.items():
+            backend.data[name] = copy.deepcopy(rows)
+        uploaded = dict(backend.data["nodes"][-1], _id="later", name="later.bin")
+        backend.data["nodes"].append(uploaded)
+        backend.data["catalog"][0]["revision"] += 1
+        used = live(backend)
+        if manifest == "lost":
+            restart.manifest.unlink()
+        else:
+            value = json.loads(restart.manifest.read_bytes())
+            restart.manifest.write_text(json.dumps(value | {"phase": "applied"}))
+        assert restart.finish() == 0
+        assert live(backend) == used, step
+        restart.check_clean()
+    # After the switch began, after each rename.
+    assert switched == 1 + len(restore_switch.COLLECTIONS)
+
+
+def test_collections_of_a_begun_switch_are_never_filled_or_dropped(
+    settings, monkeypatch
+):
+    restart = Restart(settings, monkeypatch, "live")
+    backend = restart.backend
+    marker = restart.begin_switch()
+    identity, before = marker["id"], copy.deepcopy(backend.data)
+    for refused in (
+        lambda: restore_switch.begin_loading(backend, identity),
+        lambda: restore_switch.begin_loading(backend, "b" * 64),
+        lambda: restore_switch.load_rows(
+            backend, identity, "nodes", [{"_id": "x"}] * 9
+        ),
+        lambda: restore_switch.discard_loading(backend),
+    ):
+        with pytest.raises(DatabaseUnavailable):
+            refused()
+        assert backend.data == before
+
+
+@pytest.mark.parametrize("collection", ["nodes", "shares"])
+def test_incomplete_collection_never_becomes_the_drive(
+    settings, monkeypatch, collection
+):
+    restart = Restart(settings, monkeypatch, "live")
+    backend = restart.backend
+    marker = restart.begin_switch()
+    side = restore_switch.side_name(marker["id"], collection)
+    lost = backend.data[side].pop()
+    before = live(backend)
+    for _ in range(2):
+        with pytest.raises(ActivationError, match="not complete"):
+            apply_activation(restart.settings, backend)
+        assert live(backend) == before and not backend.data["catalog"]
+    # Nothing was dropped, so the restore still finishes with every row.
+    backend.data[side].append(lost)
+    assert apply_activation(restart.settings, backend)
+    assert live(backend) == restart.restored
+
+
 def test_changed_live_drive_stops_the_switch_after_loading(settings, monkeypatch):
     settings, backend, source = mongo_settings(settings, monkeypatch)
     prepare_activation(settings, source)
     load = replica_activation.load_rows
 
     def changed_meanwhile(backend, identity, name, rows):
-        load(backend, identity, name, rows)
+        count = load(backend, identity, name, rows)
         if name == "nodes":
             backend.data["catalog"][0]["revision"] += 1
+        return count
 
     monkeypatch.setattr(replica_activation, "load_rows", changed_meanwhile)
     with pytest.raises(ActivationError, match="metadata changed"):

@@ -86,7 +86,7 @@ modules from their owning package; package initializers do not load services.
 | `transfers/` | Typed lifecycles (`lifecycle.py`), `TransferHistoryStore`, concurrent `WorkspaceChildRunner`, durable jobs, upload receipts, staging, split uploads and URL/torrent/archive imports |
 | `media/` | `TelegramMediaPort` (`port.py`), `BlockCache`, 1..N range delivery, shared cache, scheduling, previews, readers and thumbnails |
 | `settings/` | Managed preferences, `ConnectionVerifier` connection management and Premium login |
-| `recovery/` | Complete database backups, staged snapshots and website archive restore |
+| `recovery/` | Complete database backups, their schedule and background checks, staged snapshots and website archive restore |
 | `replication/` | V2-only independent channel copies, metadata-only journal and recovery activation |
 | `observability/` | Resource metrics, traffic, history, performance endpoints (including staging/disk stats) and time spent in the database, locks, threads and event loop (`server_timings.py`) |
 
@@ -1073,8 +1073,19 @@ file is pinned in the storage channel (and the backup channel when configured).
 Standalone publication records the verified message ID before pinning and
 confirms only after reading back that pin. Pending publication retries the same
 message after restart with surviving MongoDB. Provider retry deadlines survive
-restart and delay both first-send and already-sent pin retries. Scheduled standalone backups run
-at the configured interval even when the catalog is unchanged.
+restart and delay both first-send and already-sent pin retries.
+
+`recovery/schedule.py` decides from the catalog revision in memory, so an idle
+drive sends no request. A backup is due 10 minutes after changes settle, at most
+about once an hour, and after the configured interval even when the catalog is
+unchanged. While the backup channel works, its cycle also pins the main channel;
+after an hour of delay, or when it is paused or fails, `MongoProtection` makes a
+backup without it. A pin is never replaced by an older backup, nor when it is a
+newer one or one of another drive.
+
+`recovery/storage_check.py` reads up to 100 stored messages a minute, one round a
+week, and lists files whose messages are gone. Once a week it downloads the pinned
+backup, decrypts and stages it, and discards the result.
 
 On startup, an existing MongoDB drive follows normal catalog validation.
 With an empty MongoDB, TGDrive checks the storage channel's pin with the
@@ -1098,10 +1109,26 @@ Current V2 recovery authenticates the complete staged ciphertext before
 decompression or trusted parsing. Private SQLite indexes validate records,
 ancestry, duplicate identities and replica mappings without constructing a
 whole-drive catalog. MongoDB remains the authoritative catalog. Activation
-consumes validated rows in batches bounded by count and encoded bytes; one
-accepted record can exceed the normal batch target. Media and recovered
-mappings must verify before activation, with deployment-key checks before
-replacement and schema/identity checks retained.
+loads validated rows into side collections (`restore_<id>_<name>`) in batches
+bounded by count and encoded bytes; one accepted record can exceed the normal batch
+target. A short transaction then hides the old catalog and saves a marker in
+`runtime`, the side collections are renamed into place, and the catalog appears
+last. Every start, and every retry, finishes a switch that has begun, or removes a
+load that has not. The marker has the row count of each side collection, and one
+with fewer rows is never renamed. A catalog beside the marker means that another
+version used the database since then; its rows are kept.
+Deployment-key checks come before replacement, and schema/identity checks are
+retained.
+
+A document that Telegram no longer has does not block a backup or a restore. The
+file stays in the catalog, and the owner sees its name. A backup with a second
+channel saves these messages in an optional `missing` list next to the copy
+mapping. The list is written only when it is needed, because earlier 2.3 versions
+refuse a file that has it. Restoring from the second channel gives such a part a message ID that
+Telegram never uses, so it can never open a wrong message.
+
+`recovery/legacy_backup.py` reads the containers of 2.0, 2.1 and 2.2 with their
+original key and converts the rows like the in-place upgrade does.
 
 New **Recovery Activation** manifests reference validated V2 staged data exclusively.
 Their internal staged-index descriptor path must fit **4,096 UTF-8 bytes**,
@@ -1129,10 +1156,12 @@ upload tuning. For setup, status meanings and recovery actions, use the
 
 | Policy | Behavior |
 | --- | --- |
-| Changed checkpoints | Coalesce new revisions/settings into bounded 60-second windows after confirmation. Initial setup, explicit backup/sync and destructive-operation barriers do not wait for this window. Copy/verification time and provider cooldowns still apply. |
+| Changed checkpoints | About 10 minutes after changes settle, at most about once an hour, and once a day without changes. Initial setup, explicit backup and sync do not wait. Provider cooldowns still apply. |
+| Copying | New documents are read and copied in groups of up to 25, and their copies are verified in one request. One channel check serves 30 seconds. Progress is saved after each group. |
 | Operation pacing | One-second gap between explicit Telegram metadata reads, sends and verification calls. Each FloodWait doubles it, up to four seconds. A confirmed checkpoint resets it to one second. |
-| Retry verification | Recheck confirmed destination documents in batches of at most 32 parts, with a fresh channel inspection and grouped message read per batch. |
-| Idle checks | Recheck healthy unchanged checkpoints after one hour. Changed data follows the shorter checkpoint batching policy. |
+| Older copies | Saved copies are loaded once per cycle and trusted. A background check looks at up to 2,000 of them an hour, one round a week, and a lost one is copied again. |
+| Idle checks | Recheck the restore point and its pin of an unchanged drive after one hour. |
+| Failures | Retry after 30 seconds, doubling up to an hour. Problems that only the owner can fix wait for **Retry**. |
 
 Replacement connections share the current pacer. A process restart resets its gap
 to one second, but persisted Telegram retry deadlines must still expire before
@@ -1142,7 +1171,8 @@ checksum verification; its internal chunk transfers retain Telethon's normal
 behavior. Existing old-format pending jobs finish with their original file/key
 identities rather than replacing bytes under a saved send identity.
 
-Missing, wrong-channel, protected or changed-size documents block confirmation.
+Missing or changed-size documents are listed with the restore point and do not
+block it. A copy in the wrong channel or of the wrong document is never confirmed.
 Only input peer references are cached within a connection; channel privacy,
 permissions and auto-delete checks remain fresh. New copies verify their
 destination documents and retain saved send identities. Confirmed mappings and
@@ -1156,14 +1186,11 @@ sign-in. Idle health-check waits retain the confirmed restore point and are
 identified separately in activity messages.
 
 Explicit **Sync now** requests an earlier check but cannot bypass a saved deadline.
-A failed check's saved retry time governs the next attempt. Destructive Telegram
-operations need a fresh checkpoint check; the hourly health check does not satisfy
-that barrier. Browser status refresh remains read-only.
+A failed check's saved retry time governs the next attempt. Permanent delete does
+not wait for a backup. Browser status refresh remains read-only.
 
 **Pause** and **Disable** remain effective after an in-flight failure; the retry
-deadline is still saved and **Resume** cannot bypass it. Destructive Telegram
-operations recheck backup controls after waiting and after checkpoint
-verification, so a concurrent pause keeps them blocked.
+deadline is still saved and **Resume** cannot bypass it.
 
 The latest confirmed local recovery file remains available for download. Cleanup
 removes older known confirmed files only after their replacement is durably

@@ -582,19 +582,17 @@ async def test_copy_that_disappeared_later_is_found_and_copied_again(
     monkeypatch.setattr(replica_module, "COPIES_PER_CHECK", 1)
     try:
         await replica._sync(config)
-        copies = {
-            row["message_id"]: row["_id"]
-            for row in replica.journal.copies(
-                f"{store.drive_id}:{replica.settings.storage_channel}:{BACKUP}:"
-            )
-        }
+        saved = journal_record(replica.journal, "copy_check")
+        copies = [row["message_id"] for row in replica.journal.copies(saved["prefix"])]
+        replica.journal.set("copy_check", {"prefix": saved["prefix"]})
         lost = max(copies)
         del remote.messages[BACKUP, lost]
         remote.calls.clear()
-        # The first backup checked one copy. The hourly check takes the next one.
-        assert not replica.status()["recopy"]
-        replica.update(checked_at=0)
-        await replica._sync(config)
+        # The first hourly check looks at one copy, the next one at the other.
+        for found in (False, True):
+            replica.update(checked_at=0)
+            await replica._sync(config)
+            assert replica.status()["recopy"] is found
         status = replica.status()
         assert status["recopy"] and "gone from the backup" in str(status["report"])
         assert not [call for call in remote.calls if call[0] == "copy"]
@@ -615,13 +613,12 @@ async def test_copy_that_disappeared_later_is_found_and_copied_again(
 async def test_finished_check_of_copies_rests_for_a_week(tmp_path, monkeypatch):
     _, store, remote, replica, config = setup(tmp_path)
     try:
+        # The first copies were all confirmed, so the first round starts later.
         await replica._sync(config)
-        assert [call for call in remote.calls if call[0] == "check"]
-        remote.calls.clear()
         replica.update(checked_at=0)
         await replica._sync(config)
         assert not [call for call in remote.calls if call[0] == "check"]
-        saved = replica.journal.get("copy_check")
+        saved = journal_record(replica.journal, "copy_check")
         replica.journal.set("copy_check", saved | {"finished_at": 1.0})
         replica.update(checked_at=0)
         await replica._sync(config)
