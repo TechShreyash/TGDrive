@@ -16,7 +16,6 @@ import time
 from collections import OrderedDict
 from contextlib import AsyncExitStack
 
-from tgdrive.core import encryption
 from tgdrive.media.media_metadata import get_message
 from tgdrive.media.media_policy import MediaCachePolicy
 from tgdrive.media.media_reader import (
@@ -624,6 +623,13 @@ class PreloadManager:
                 client, message = await self._source(channel_id, part)
                 offset = (lo - part["offset"]) // BLOCK
                 final = (hi - part["offset"] + BLOCK - 1) // BLOCK
+                digest = (
+                    hashlib.sha256()
+                    if lo == part["offset"]
+                    and hi == part["offset"] + part["size"]
+                    and "sha256" in part
+                    else None
+                )
                 stream = stream_pooled_media(
                     self.pool,
                     client,
@@ -635,22 +641,11 @@ class PreloadManager:
                     authorize=authorize,
                     retain_hot=row["mode"] == "manual",
                     cache=self.cache,
+                    nonce=part.get("nonce"),
+                    checksum=digest,
                 )
-                digest = (
-                    hashlib.sha256()
-                    if lo == part["offset"]
-                    and hi == part["offset"] + part["size"]
-                    and "sha256" in part
-                    else None
-                )
-                position = offset * BLOCK
                 try:
                     async for data in stream:
-                        if digest is not None:
-                            digest.update(
-                                encryption.crypt(part.get("nonce"), position, data)
-                            )
-                        position += len(data)
                         now = self._clock()
                         fill_bytes += len(data)
                         if now - previous_fill >= 0.05:

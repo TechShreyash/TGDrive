@@ -14,6 +14,7 @@ type Creation = {
     parent_id: string;
     folder_upload?: FolderUploadMetadata;
     client_request_id: string;
+    replaces_upload_id?: string;
 };
 
 /** Ends unfinished receipts on a restart, as TGDrive does. */
@@ -249,15 +250,31 @@ describe("a server restart during a device upload", () => {
             ]);
             expect(server.created[0]?.client_request_id).toBe(key);
             expect(server.created[1]?.client_request_id).not.toBe(key);
+            // The server shows the ended upload as sent again on other devices.
+            expect(
+                server.created.map((entry) => entry.replaces_upload_id),
+            ).toEqual([undefined, "receipt-1"]);
 
             // The job list still has the interrupted job.
             manager.refreshJobs();
             await vi.advanceTimersByTimeAsync(5000);
             expect(manager.snapshot()).toHaveLength(1);
             expect(row(manager)).toMatchObject({ key, state: "receiving" });
-            expect(manager.isSuperseded(server.jobs.get("receipt-1")!)).toBe(
-                true,
-            );
+            const ended = server.jobs.get("receipt-1")!;
+            expect(manager.isSuperseded(ended)).toBe(true);
+            const { interrupted_upload_recovery: _, ...job } = ended;
+            const replaced: Job = {
+                ...job,
+                status: "cancelled",
+                phase: "replaced",
+                replaced_by: "receipt-2",
+                updated_at: 6,
+            };
+            expect(manager.isSuperseded(replaced)).toBe(true);
+            server.jobs.set("receipt-1", replaced);
+            manager.refreshJobs();
+            await vi.advanceTimersByTimeAsync(5000);
+            expect(manager.snapshot()).toHaveLength(1);
         },
     );
 

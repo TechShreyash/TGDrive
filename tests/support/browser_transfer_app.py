@@ -35,6 +35,7 @@ from telethon.errors import (
 
 from tests.support.memory_mongo import FixtureMongoBackend
 from tests.support.mongo_fixtures import new_store
+from tgdrive.core import encryption
 from tgdrive.core.config import Settings
 from tgdrive.core.security import SESSION_COOKIE
 from tgdrive.media.preloading import PreloadManager
@@ -697,6 +698,7 @@ class FixtureReplica:
         self.owner = owner
         self.control = asyncio.Lock()
         self._operation = asyncio.Lock()
+        self._wake = asyncio.Event()
         self._temporary = tempfile.TemporaryDirectory(
             prefix="tgdrive-recovery-fixture-"
         )
@@ -1127,6 +1129,7 @@ class FixtureRuntime:
     async def start(self) -> None:
         from tgdrive.settings.performance_preferences import get_performance_settings
 
+        encryption.configure(settings.encryption_key)
         await get_performance_settings(settings, self).initialize()
         await self.pool.start()
         if os.environ.get("TGDRIVE_UI_SHOWCASE") == "1":
@@ -1366,7 +1369,6 @@ async def seed_large_pdf(request: Request):
 @app.post("/__test__/encrypted-video")
 async def seed_encrypted_video(request: Request):
     from tests.support.media_fixtures import build_parts
-    from tgdrive.core import encryption
 
     _control(request)
     name = "encrypted-original.mkv"

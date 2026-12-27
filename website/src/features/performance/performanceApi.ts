@@ -388,6 +388,7 @@ export interface CacheSnapshot {
         entries?: number;
     };
     files: CachedFile[];
+    file_counts?: { ready: number; partial: number };
     pending_writes: number;
 }
 export interface PreloadJob {
@@ -502,7 +503,7 @@ export interface PerformanceSnapshot {
             elapsed_seconds: number;
         }[];
     };
-    cache: CacheSnapshot;
+    cache: Omit<CacheSnapshot, "files">;
     resource_summary?: {
         sampled_at: number;
         memory: {
@@ -640,6 +641,19 @@ export interface TrafficSample {
     upload_bytes: number;
     errors: number;
 }
+/** Everything this page shows. Lists of cached files and timings stay out. */
+const LIVE_SECTIONS = [
+    "bandwidth",
+    "cache_usage",
+    "database",
+    "diagnosis",
+    "drive",
+    "management_stats",
+    "server",
+    "telegram",
+    "traffic",
+    "tuning",
+].join();
 export const performanceApi = {
     history: (start: number, end: number, signal?: AbortSignal) =>
         request<PerformanceHistory>(
@@ -682,8 +696,17 @@ export const performanceApi = {
             "/api/v1/preloads/" + encodeURIComponent(id) + "/cancel",
             {},
         ),
-    snapshot: (signal?: AbortSignal) =>
-        request<PerformanceSnapshot>("/api/v1/performance", undefined, {
-            signal,
-        }),
+    /** Pass the time of the newest known live sample to get only later ones. */
+    snapshot: (signal?: AbortSignal, historySince?: number) =>
+        request<PerformanceSnapshot>(
+            "/api/v1/performance?" +
+                new URLSearchParams({
+                    include: LIVE_SECTIONS,
+                    ...(historySince === undefined
+                        ? {}
+                        : { history_since: String(historySince) }),
+                }),
+            undefined,
+            { signal },
+        ),
 };

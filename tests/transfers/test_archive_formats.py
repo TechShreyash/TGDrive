@@ -6,6 +6,7 @@ import gzip
 import io
 import logging
 import lzma
+import sys
 import tarfile
 from compression import zstd
 from contextlib import contextmanager
@@ -277,8 +278,9 @@ async def test_raw_reservations_grow_in_chunks_and_release_unused_bytes(
         await dispose(manager)
 
 
+@pytest.mark.parametrize("reads_request", [True, False])
 async def test_worker_resource_failure_is_reaped_without_publishing(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, reads_request
 ):
     manager, ledger, _ = await manager_for(tmp_path)
     real_spawn = asyncio.create_subprocess_exec
@@ -292,7 +294,12 @@ async def test_worker_resource_failure_is_reaped_without_publishing(
             "resource.setrlimit(resource.RLIMIT_AS,(32*1024**2,32*1024**2)); "
             "bytearray(64*1024**2)"
         )
-        process = await real_spawn(args[0], "-c", script, **kwargs)
+        if not reads_request:
+            script = "import sys; sys.exit(1)"
+        process = await real_spawn(sys.executable, "-c", script, **kwargs)
+        if not reads_request:
+            # The request is then written to a pipe that nobody reads.
+            await process.wait()
         return process
 
     monkeypatch.setattr(archives.asyncio, "create_subprocess_exec", limited)

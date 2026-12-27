@@ -28,6 +28,10 @@ import {
     settlesRestart,
     uploadRestartFailed,
 } from "./transferTasks";
+import {
+    CANCELLATION_GROUP_SIZE,
+    CancellationGroup,
+} from "./cancellationGroup";
 import { sampleProgress, type ProgressSample } from "./progress";
 import { BatchProgressTracker } from "./batchProgress";
 import { summarizeBatches } from "./transferBatches";
@@ -44,6 +48,7 @@ import {
     DeviceReceiptRunner,
     verifyReceivedChunks,
 } from "./deviceReceiptRunner";
+import { JobList } from "./jobList";
 import { fromJob, jobNeedsBotIntakeCleanup } from "./TransferProjection";
 import {
     retainTransferBatches,
@@ -88,6 +93,8 @@ export interface Transfer {
     reportedPercentage?: number;
     total: number;
     uploadId?: string;
+    /** The receipt of this file that a server restart ended. */
+    replacesUploadId?: string;
     jobId?: string;
     remoteRequestId?: string;
     kind?: string;
@@ -135,7 +142,7 @@ const JOB_POLL_INTERVAL_MS = 1500;
 const HIDDEN_JOB_POLL_INTERVAL_MS = 5000;
 /** One dropped request is routine. Three in a row are worth a notice. */
 const POLL_FAILURES_BEFORE_NOTICE = 3;
-const CANCEL_CONCURRENCY = 4;
+const RETRY_CONCURRENCY = 4;
 export interface UploadEntry {
     file: File;
     destination: string;
@@ -199,6 +206,7 @@ export class TransferManager {
     private readonly recovery: TransferRecoveryStore;
     private readonly deletions: DeletionJobTracker;
     private readonly receipts: DeviceReceiptRunner;
+    private readonly cancellations: CancellationGroup;
     private items: Transfer[] = [];
     private listeners = new Set<() => void>();
     private batchProgress = new BatchProgressTracker();
@@ -206,11 +214,14 @@ export class TransferManager {
     private admissionPaused = false;
     private timer: ReturnType<typeof setTimeout> | undefined;
     private progressTimer: ReturnType<typeof setTimeout> | undefined;
+    /** Rows that changed together are shown and saved once. */
+    private changedTogether: Transfer[] = [];
     private polling = false;
     private pollGeneration = 0;
     private pollController: AbortController | undefined;
     private lastPollAt = 0;
     private pollFailures = 0;
+    private readonly jobList = new JobList();
     /** Cancellation is on its way, so an older server state must not replace it. */
     private cancelRequests = new Set<string>();
     private refreshRequested = false;
@@ -233,6 +244,7 @@ export class TransferManager {
         this.recovery = new TransferRecoveryStore(
             deps.storage ?? defaultRecoveryStoragePort,
         );
+        this.cancellations = new CancellationGroup(this.api);
         this.deletions = new DeletionJobTracker({
             api: this.api,
             onChange: () => this.publish(false),
@@ -383,7 +395,14 @@ export class TransferManager {
         this.items = this.recovery.persist(this.items, changed);
         for (const listener of this.listeners) listener();
     }
-    private update(key: string, values: Partial<Transfer>) {
+    private publishTogether(item: Transfer) {
+        this.changedTogether.push(item);
+        if (this.changedTogether.length === 1)
+            setTimeout(() =>
+                this.publish(true, this.changedTogether.splice(0)),
+            );
+    }
+    private update(key: string, values: Partial<Transfer>, together = false) {
         const item = this.items.find((item) => item.key === key);
         if (item) {
             Object.assign(item, values);
@@ -409,6 +428,7 @@ export class TransferManager {
                     () => this.publish(false),
                     PROGRESS_UPDATE_MS,
                 );
+            else if (together) this.publishTogether(item);
             else this.publish(!progressOnly, [item]);
         }
     }
@@ -421,6 +441,7 @@ export class TransferManager {
             this.pollController = undefined;
             this.polling = false;
             this.refreshRequested = false;
+            this.jobList.clear();
             window.removeEventListener("storage", this.deviceStorageChanged);
             window.removeEventListener("focus", this.pollVisibilityChanged);
             if (typeof document !== "undefined")
@@ -891,7 +912,8 @@ export class TransferManager {
     /** This browser already sent the file again with another receipt. */
     isSuperseded(job: Job): boolean {
         return (
-            job.interrupted_upload_recovery === "start_again" &&
+            (job.interrupted_upload_recovery === "start_again" ||
+                Boolean(job.replaced_by)) &&
             this.recovery.isDismissed(job.id)
         );
     }
@@ -984,17 +1006,19 @@ export class TransferManager {
         item.controller?.abort();
         await this.confirmCancellation(item);
     }
-    private async confirmCancellation(item: Transfer) {
+    private async confirmCancellation(item: Transfer, together = false) {
         this.cancelRequests.add(item.key);
         try {
-            await this.requestCancellation(item);
+            await this.requestCancellation(item, together);
         } finally {
             this.cancelRequests.delete(item.key);
         }
     }
     /** Ends an item already shown as cancelling, on the server and in every tab. */
-    private async requestCancellation(item: Transfer) {
+    private async requestCancellation(item: Transfer, together: boolean) {
         const key = item.key;
+        const update = (values: Partial<Transfer>) =>
+            this.update(key, values, together);
         this.receipts.clearRetryState(key);
         const cancel = async () => {
             if (
@@ -1008,15 +1032,14 @@ export class TransferManager {
             const dispatchedJobUpdatedAt = item.jobUpdatedAt;
             try {
                 if (dispatchedJobId) {
-                    const result = await this.api.cancelJob(dispatchedJobId);
+                    const job = together
+                        ? await this.cancellations.cancel(dispatchedJobId)
+                        : (await this.api.cancelJob(dispatchedJobId)).data;
                     if (
-                        result.data &&
-                        !olderJobState(
-                            result.data.updated_at,
-                            item.jobUpdatedAt,
-                        )
+                        job &&
+                        !olderJobState(job.updated_at, item.jobUpdatedAt)
                     )
-                        this.update(key, fromJob(result.data, item.kind));
+                        update(fromJob(job, item.kind));
                 } else if (isServerImport(item) && item.remoteRequestId) {
                     this.acceptRemote(
                         key,
@@ -1026,13 +1049,16 @@ export class TransferManager {
                     );
                     this.remoteStarts.delete(key);
                 } else {
-                    if (item.uploadId)
+                    let job: Job | undefined;
+                    if (item.uploadId && together)
+                        job = await this.cancellations.cancel(item.uploadId);
+                    else if (item.uploadId)
                         await this.api.cancelUpload(item.uploadId);
-                    this.update(key, {
-                        state: "cancelled",
-                        phase: "Cancelled",
-                        file: undefined,
-                    });
+                    // The server can have accepted the upload just before.
+                    if (job && job.status !== "error")
+                        update({ ...fromJob(job, item.kind), jobId: job.id });
+                    else update({ state: "cancelled", phase: "Cancelled" });
+                    item.file = undefined;
                 }
             } catch (error) {
                 if (
@@ -1045,7 +1071,7 @@ export class TransferManager {
                     error instanceof ApiError &&
                     error.code === "BACKUP_PENDING"
                 ) {
-                    this.update(key, {
+                    update({
                         state: "uploading",
                         stage: "backup_pending",
                         error: undefined,
@@ -1062,7 +1088,7 @@ export class TransferManager {
                     error.status === 404 &&
                     error.code
                 ) {
-                    this.update(key, {
+                    update({
                         state: "cancelled",
                         phase: "Cancelled",
                         error: undefined,
@@ -1070,7 +1096,7 @@ export class TransferManager {
                     });
                     return;
                 }
-                this.update(key, {
+                update({
                     state: "cancelling",
                     error: errorMessage(error),
                     phase: "Cancellation not yet confirmed. Try Again.",
@@ -1174,8 +1200,10 @@ export class TransferManager {
             remaining.push(item);
         }
         this.publish(true, items);
-        const failed = await this.settleEach(remaining, (item) =>
-            this.confirmCancellation(item),
+        const failed = await this.settleEach(
+            remaining,
+            (item) => this.confirmCancellation(item, true),
+            CANCELLATION_GROUP_SIZE,
         );
         if (failed)
             throw new Error(
@@ -1186,11 +1214,12 @@ export class TransferManager {
     private async settleEach(
         items: Transfer[],
         work: (item: Transfer) => Promise<void>,
+        concurrency: number,
     ): Promise<number> {
         const queue = items.values();
         let failed = 0;
         await Promise.all(
-            Array.from({ length: CANCEL_CONCURRENCY }, async () => {
+            Array.from({ length: concurrency }, async () => {
                 for (const item of queue)
                     try {
                         await work(item);
@@ -1214,8 +1243,10 @@ export class TransferManager {
             (item) =>
                 transferTaskId(item) === batchId && canRetryTransfer(item),
         );
-        const failed = await this.settleEach(items, (item) =>
-            this.retry(item.key),
+        const failed = await this.settleEach(
+            items,
+            (item) => this.retry(item.key),
+            RETRY_CONCURRENCY,
         );
         if (failed)
             throw new Error(
@@ -1262,12 +1293,16 @@ export class TransferManager {
         const deletionVersion = this.deletions.captureVersion();
         const historyRevision = this.historyRevision;
         try {
-            const payload = await this.api.jobs(controller.signal);
+            const changes = await this.api.jobs(
+                controller.signal,
+                this.jobList.since,
+            );
             if (generation !== this.pollGeneration) return;
+            const { jobs, sent } = this.jobList.merge(changes);
             this.pollFailures = 0;
             let filesChanged = false;
             const deletionChanged = this.deletions.reconcilePolledJobs(
-                payload.jobs,
+                jobs,
                 deletionVersion,
             );
             this.items = this.recovery.mergeDismissed(
@@ -1276,7 +1311,11 @@ export class TransferManager {
             );
             const changed: Transfer[] = [];
             const clearedKeys = new Set<string>();
-            for (const job of payload.jobs) {
+            const rows = new Map<string, Transfer>();
+            for (const item of this.items)
+                for (const id of [item.uploadId, item.jobId])
+                    if (id && !rows.has(id)) rows.set(id, item);
+            for (const job of jobs) {
                 // Deletions are a single file-operation notice, never upload transfers.
                 const cleanupPending = jobNeedsBotIntakeCleanup(job);
                 if (
@@ -1290,9 +1329,17 @@ export class TransferManager {
                     ["completed", "cancelled", "error"].includes(job.status)
                 )
                     continue;
-                let item = this.items.find(
-                    (item) => item.jobId === job.id || item.uploadId === job.id,
-                );
+                let item = rows.get(job.id);
+                // This result was applied before and did not change.
+                if (
+                    !sent.has(job.id) &&
+                    !job.history_cleared &&
+                    item?.jobId === job.id &&
+                    item.jobUpdatedAt === job.updated_at &&
+                    item.serverStatus === job.status &&
+                    item.state === fromJob(job).state
+                )
+                    continue;
                 if (job.history_cleared && !item && !cleanupPending) continue;
                 if (item && restartsHere(item, job)) continue;
                 // This status was read before the cancellation reached the server.

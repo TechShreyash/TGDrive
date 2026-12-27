@@ -18,6 +18,8 @@ import type {
     TransferTaskHistoryPage,
     FolderUploadMetadata,
     TransferLocation,
+    CancelledTransfer,
+    JobChanges,
 } from "./types";
 export class ApiError extends Error {
     constructor(
@@ -177,11 +179,16 @@ export function createTransferApiClient(fetcher: Fetcher = fetch) {
     const send = <T>(url: string, body?: unknown, options: RequestInit = {}) =>
         request<T>(url, body, { ...options, fetcher });
     return {
-        jobs: (signal?: AbortSignal) =>
-            send<{ jobs: Job[] }>("/api/v1/jobs", undefined, {
-                cache: "no-store",
-                signal,
-            }),
+        jobs: (signal?: AbortSignal, since = "") =>
+            send<JobChanges>(
+                "/api/v1/jobs" +
+                    (since ? "?since=" + encodeURIComponent(since) : ""),
+                undefined,
+                {
+                    cache: "no-store",
+                    signal,
+                },
+            ),
         job: (id: string, signal?: AbortSignal) =>
             send<Job>("/api/v1/jobs/" + encodeURIComponent(id), undefined, {
                 signal,
@@ -204,6 +211,11 @@ export function createTransferApiClient(fetcher: Fetcher = fetch) {
                 {},
             ),
         }),
+        /** Jobs, and uploads that have no job yet. */
+        cancelTransfers: (ids: string[]) =>
+            send<{ results: CancelledTransfer[] }>("/api/v1/jobs/cancel", {
+                ids,
+            }),
         retryJob: (id: string, password?: string, newPassword?: string) =>
             send<Job>(
                 "/api/v1/jobs/" + encodeURIComponent(id) + "/retry",
@@ -222,12 +234,14 @@ export function createTransferApiClient(fetcher: Fetcher = fetch) {
             total_size: number,
             folderUpload?: FolderUploadMetadata,
             client_request_id?: string,
+            replaces_upload_id?: string,
         ) =>
             send<UploadSnapshot>("/api/v1/uploads", {
                 name,
                 parent_id,
                 total_size,
                 client_request_id,
+                replaces_upload_id,
                 ...(folderUpload ? { folder_upload: folderUpload } : {}),
             }),
         uploadHead: async (

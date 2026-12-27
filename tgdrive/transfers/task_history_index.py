@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import secrets
+import time
 from typing import Any
 
 from pymongo import DeleteOne, ReplaceOne, UpdateOne
@@ -16,6 +17,7 @@ from tgdrive.transfers.task_history import (
     HistoryQuery,
     ProjectedTask,
     TaskPosition,
+    can_be_replaced,
     cursor_page,
     observe_task,
     ordered_members,
@@ -240,40 +242,74 @@ class TaskHistoryIndex:
             self.backend.fence(session)
             previous = self.jobs.find_one(query, {"archive_task": 1}, session=session)
             self.jobs.replace_one(query, document, upsert=True, session=session)
-            head = (
-                self._header(session)
-                if previous and previous.get("archive_task")
-                else None
-            )
-            if head is None:
-                return
-            identity = previous["archive_task"]
-            generation = head["generation"]
-            removed = self.tasks.delete_one(
-                {"_id": f"{generation}:{identity}"}, session=session
-            ).deleted_count
-            added = 0
-            with self.jobs.find(
-                {"archived": True, "archive_task": identity},
-                {"summary": 1},
-                session=session,
-            ) as members:
-                updates = []
-                for member in members:
-                    _, task_update = self._index_entry(member, generation)
-                    updates.append(task_update)
-                    if len(updates) == _BATCH:
-                        added += self.tasks.bulk_write(
-                            updates, ordered=False, session=session
-                        ).upserted_count
-                        updates.clear()
-                if updates:
+            if previous and previous.get("archive_task"):
+                self._rebuild_task(session, previous["archive_task"])
+
+        self.backend.transaction(commit)
+
+    def _rebuild_task(self, session, identity):
+        """Read one task again after one of its archived members changed."""
+        head = self._header(session)
+        if head is None:
+            return
+        generation = head["generation"]
+        removed = self.tasks.delete_one(
+            {"_id": f"{generation}:{identity}"}, session=session
+        ).deleted_count
+        added = 0
+        with self.jobs.find(
+            {"archived": True, "archive_task": identity},
+            {"summary": 1},
+            session=session,
+        ) as members:
+            updates = []
+            for member in members:
+                _, task_update = self._index_entry(member, generation)
+                updates.append(task_update)
+                if len(updates) == _BATCH:
                     added += self.tasks.bulk_write(
                         updates, ordered=False, session=session
                     ).upserted_count
-            self._adjust_total(session, head, added - removed)
+                    updates.clear()
+            if updates:
+                added += self.tasks.bulk_write(
+                    updates, ordered=False, session=session
+                ).upserted_count
+        self._adjust_total(session, head, added - removed)
 
-        self.backend.transaction(commit)
+    def mark_replaced(self, identity: str, by: HistoryJob) -> bool:
+        """Show an archived upload as sent again, if it is the same file."""
+
+        def commit(session):
+            self.backend.fence(session)
+            query = {"_id": identity, "archived": True}
+            row = self.jobs.find_one(query, session=session)
+            if row is None or not can_be_replaced(row["summary"], by):
+                return False
+            if row["summary"].get("folder_upload"):
+                # The folder shows the new upload of this file instead.
+                self.jobs.delete_one(query, session=session)
+            else:
+                summary = row["summary"] | {
+                    "status": "cancelled",
+                    "phase": "replaced",
+                    "stage_state": "cancelled",
+                    "stage_phase": "replaced",
+                    "error": None,
+                    "updated_at": time.time(),
+                    "replaced_by": by["id"],
+                }
+                del summary["interrupted_upload_recovery"]
+                self.jobs.update_one(
+                    query,
+                    {"$set": {"status": "cancelled", "summary": summary}},
+                    session=session,
+                )
+            if row.get("archive_task"):
+                self._rebuild_task(session, row["archive_task"])
+            return True
+
+        return self.backend.transaction(commit)
 
     def clear(self, query, keep_folders, live_ids, marker):
         def commit(session):

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from tests.support.browser_fixtures import ARTIFACTS, expect, login
@@ -29,13 +31,15 @@ def test_shared_filename_opens_location_with_one_click(server, desktop):
     shared_name = page.get_by_role("button", name="資料", exact=True)
     expect(shared_name).to_be_visible()
     pending = []
-    page.route("**/api/v1/shares{,?*}", lambda route: pending.append(route))
+    # The page first asks whether the item is still where the list says.
+    location = re.compile(r"/api/v1/nodes\?.*\blimit=1(?:&|$)")
+    page.route(location, lambda route: pending.append(route))
     shared_name.click()
     expect(shared_name).to_have_attribute("aria-busy", "true")
     shared_name.press("Enter")
     assert len(pending) == 1
     pending[0].continue_()
-    page.unroute("**/api/v1/shares{,?*}")
+    page.unroute(location)
     expect(page.get_by_role("heading", name="My Files", exact=True)).to_be_visible()
     expect(page.locator("tr.selected")).to_contain_text("資料")
 

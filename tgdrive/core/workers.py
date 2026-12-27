@@ -3,7 +3,7 @@
 Python's default pool has CPU count + 4 threads. Most of TGDrive's blocking work
 waits for the network, so that is far too few on a small server. Catalog writes
 also wait for each other, and password hashing is slow and needs much memory, so
-both have their own small pool.
+both have their own small pool. A fourth pool computes on file bytes.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from functools import partial
 from typing import TypedDict
 
+from tgdrive.core.system_resources import cpu_snapshot
 from tgdrive.core.timings import RecentTimings, TimingSummary
 
 # Reads, disk and other short blocking work: everything sent to asyncio.to_thread.
@@ -26,6 +27,11 @@ IO_THREADS = 32
 WRITE_THREADS = 4
 # Each Argon2 check can use 64 MiB or more.
 HASH_THREADS = 2
+# Decryption and checksums release Python's lock, so each of these threads can keep
+# one more CPU busy. With a single CPU that work stays on the event loop.
+CPU_THREADS = min(8, int(cpu_snapshot()["capacity_cores"] or 1))
+# Handing over fewer bytes costs the event loop more than the work itself.
+CPU_THREAD_BYTES = 512 * 1024
 
 
 class WorkerPoolSnapshot(TypedDict):
@@ -82,7 +88,7 @@ class WorkerPool(ThreadPoolExecutor):
 
 _guard = threading.Lock()
 _pools: dict[str, WorkerPool] = {}
-_SIZES = {"write": WRITE_THREADS, "hash": HASH_THREADS}
+_SIZES = {"write": WRITE_THREADS, "hash": HASH_THREADS, "cpu": CPU_THREADS}
 
 
 def install_default_pool() -> None:
@@ -93,16 +99,19 @@ def install_default_pool() -> None:
         _pools["io"] = pool
 
 
-async def _run[T](name: str, call: Callable[[], T]) -> T:
-    # Request policy travels in context variables, as with asyncio.to_thread.
-    context = contextvars.copy_context()
+def _submit[T](name: str, call: Callable[[], T]) -> Future[T]:
     with _guard:
         pool = _pools.get(name)
         if pool is None:
             pool = _pools[name] = WorkerPool(name, _SIZES[name])
         # Submit under the guard so close_worker_pools cannot come in between.
-        future: Future[T] = pool.submit(lambda: context.run(call))
-    return await asyncio.wrap_future(future)
+        return pool.submit(call)
+
+
+async def _run[T](name: str, call: Callable[[], T]) -> T:
+    # Request policy travels in context variables, as with asyncio.to_thread.
+    context = contextvars.copy_context()
+    return await asyncio.wrap_future(_submit(name, lambda: context.run(call)))
 
 
 async def write_thread[**P, T](
@@ -117,6 +126,15 @@ async def hash_thread[**P, T](
 ) -> T:
     """Like asyncio.to_thread, for password hashing."""
     return await _run("hash", partial(callback, *args, **kwargs))
+
+
+def submit_cpu[**P, T](
+    size: int, callback: Callable[P, T], *args: P.args, **kwargs: P.kwargs
+) -> Future[T] | None:
+    """Start work on ``size`` bytes in a thread, or None if the caller is faster."""
+    if CPU_THREADS < 2 or size < CPU_THREAD_BYTES:
+        return None
+    return _submit("cpu", partial(callback, *args, **kwargs))
 
 
 def close_worker_pools() -> None:

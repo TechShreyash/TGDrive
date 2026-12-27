@@ -207,3 +207,27 @@ def test_recent_records_distinct_opens_while_writer_is_busy(app_client, monkeypa
         release.set()
     assert finished.wait(2)
     assert recorded == [first, second]
+
+
+def test_owner_listings_show_what_is_shared_and_public_ones_do_not(app_client):
+    client, store, _runtime, _settings = app_client
+    fixtures.login(client)
+    folder = "/" + store.create_folder("/", "Holiday")["id"]
+    file = "/" + store.add_file(folder, "beach photo.jpg", 5, 3)["id"]
+    store.set_starred(folder + file, True)
+    token = store.create_share(folder, expires_at=None)
+    by_folder = {"by": "folder", "expires_at": None}
+    for path in ("nodes?parent_id=" + folder, "recent", "search?q=beach"):
+        [item] = client.get("/api/v1/" + path).json()["items"]
+        assert item["shared"] == by_folder, path
+    [item] = client.get("/api/v1/starred?sort=name").json()["items"]
+    assert item["shared"] == by_folder
+    [item] = client.get("/api/v1/starred").json()["data"]["contents"].values()
+    assert item["shared"] == by_folder
+    [item] = client.get("/api/v1/nodes").json()["items"]
+    assert item["shared"] == {"by": "link", "expires_at": None}
+    public = client.get(
+        "/api/v1/shared/nodes", params={"parent_id": folder, "auth": token}
+    ).json()
+    assert [item["name"] for item in public["items"]] == ["beach photo.jpg"]
+    assert "shared" not in public["items"][0] | public["folder"]

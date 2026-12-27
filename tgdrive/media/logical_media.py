@@ -9,7 +9,6 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable
 from contextlib import AbstractAsyncContextManager, aclosing
 from typing import Any, NotRequired, TypedDict, cast
 
-from tgdrive.core import encryption
 from tgdrive.core.concurrency import finish_owned
 from tgdrive.media.media_metadata import get_message
 from tgdrive.media.media_scheduler import (
@@ -196,6 +195,9 @@ class PartLease:
         plan = plan_telegram_chunks(selected)
         from tgdrive.media.media_reader import stream_pooled_media
 
+        whole_part = selected.start == 0 and selected.length == self.part["size"]
+        sha256 = self.part.get("sha256") if whole_part else None
+        digest = hashlib.sha256() if sha256 is not None else None
         iterator = stream_pooled_media(
             self.pool,
             self.client,
@@ -208,11 +210,9 @@ class PartLease:
             background=self.background,
             transfer=self.transfer,
             cache=self.cache,
+            nonce=self.part.get("nonce"),
+            checksum=digest,
         )
-        whole_part = selected.start == 0 and selected.length == self.part["size"]
-        sha256 = self.part.get("sha256") if whole_part else None
-        digest = hashlib.sha256() if sha256 is not None else None
-        nonce = self.part.get("nonce")
         try:
             for planned in plan.iter_chunks():
                 chunk = await anext(iterator, b"")
@@ -221,18 +221,15 @@ class PartLease:
                     raise OSError(
                         "Telegram read did not match the declared block length"
                     )
-                chunk = encryption.crypt(nonce, planned.offset, chunk)
-                selected_bytes = chunk[planned.cut_start : planned.cut_end]
-                if digest is not None:
-                    digest.update(selected_bytes)
-                    if (
-                        planned.offset + expected == self.part["size"]
-                        and digest.hexdigest() != sha256
-                    ):
-                        # Withhold the last block so an incorrect full part can never
-                        # satisfy Content-Length and appear to download successfully.
-                        raise OSError("Telegram file part failed its checksum")
-                yield selected_bytes
+                if (
+                    digest is not None
+                    and planned.offset + expected == self.part["size"]
+                    and digest.hexdigest() != sha256
+                ):
+                    # Withhold the last block so an incorrect full part can never
+                    # satisfy Content-Length and appear to download successfully.
+                    raise OSError("Telegram file part failed its checksum")
+                yield chunk[planned.cut_start : planned.cut_end]
         finally:
             await iterator.aclose()
 

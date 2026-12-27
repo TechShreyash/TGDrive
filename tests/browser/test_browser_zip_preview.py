@@ -1,5 +1,6 @@
 """ZIP listing uses real authenticated routes and the isolated parser."""
 
+import time
 from urllib.parse import urlencode
 
 import pytest
@@ -110,6 +111,10 @@ def test_zip_preview_uses_public_link_outcomes(
             server.url + "/embed?" + urlencode({"path": path, "auth": share["auth"]})
         )
         expect(page.get_by_text("Reading ZIP directory…")).to_be_visible()
+        # The same message shows while the viewer's own script loads.
+        deadline = time.monotonic() + 5
+        while not pending and time.monotonic() < deadline:
+            page.wait_for_timeout(20)
         assert len(pending) == 1
         held = pending.pop()
         if outcome == "temporary":

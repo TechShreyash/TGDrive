@@ -54,7 +54,7 @@ def test_transfer_progress_and_safe_panel_controls(
                 )
         route.fulfill(response=response, json=payload)
 
-    page.route("**/api/v1/jobs", measured_progress)
+    page.route("**/api/v1/jobs*", measured_progress)
     upload(page, ["single-progress.bin"])
     server.wait_started(1)
     single = row(page, "single-progress.bin")
@@ -471,7 +471,7 @@ def test_four_transfers_leave_history_controls_in_view(server, desktop):
                 job.update(current=48 * 1024)
         route.fulfill(response=response, json=payload)
 
-    page.route("**/api/v1/jobs", job_progress)
+    page.route("**/api/v1/jobs*", job_progress)
     upload(page, names)
     server.wait_started(len(names))
     page.get_by_role("link", name="Transfers", exact=False).click()

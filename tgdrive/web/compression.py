@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import gzip
+import os
+import stat
 from compression import zstd
+from pathlib import Path
 from typing import Any
 
 from starlette.datastructures import Headers, MutableHeaders
@@ -62,6 +65,27 @@ def _compressible(content_type: str) -> bool:
     return kind.startswith(_TEXT_TYPES) or kind in _OTHER_TYPES
 
 
+class InterfacePage:
+    """One HTML page of the interface, read again only when its file changes."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._version: tuple[int, int] | None = None
+        self._content = b""
+
+    def content(self) -> bytes | None:
+        """The page, or None if the interface was not built."""
+        try:
+            found = os.stat(self.path)
+            version = found.st_mtime_ns, found.st_size
+            if version != self._version:
+                self._content = self.path.read_bytes()
+                self._version = version
+        except FileNotFoundError, NotADirectoryError:
+            return None
+        return self._content
+
+
 class CompressedStaticFiles(StaticFiles):
     """Static files with a cache policy, compressed once and kept in memory."""
 
@@ -71,9 +95,36 @@ class CompressedStaticFiles(StaticFiles):
         # The interface has a fixed set of files, a few MiB when compressed.
         self._ready: dict[tuple[str, str, str], bytes] = {}
         self._compressing: SingleFlight[tuple[str, str, str], bytes] = SingleFlight()
+        # Files served before. They passed the check that keeps requests inside
+        # the folder, so only their current size and time have to be read. Starlette
+        # normalizes paths, so there is one entry per file.
+        self._served: dict[str, str] = {}
+
+    def lookup_path(self, path: str) -> tuple[str, os.stat_result | None]:
+        full_path, found = super().lookup_path(path)
+        if found is not None and stat.S_ISREG(found.st_mode):
+            self._served[path] = full_path
+        return full_path, found
+
+    def _served_before(self, path: str, scope: Scope) -> Response | None:
+        full_path = self._served.get(path)
+        if full_path is None or scope["method"] not in {"GET", "HEAD"}:
+            return None
+        try:
+            found = os.stat(full_path)
+        except OSError:
+            found = None
+        if found is None or not stat.S_ISREG(found.st_mode):
+            del self._served[path]
+            return None
+        return self.file_response(full_path, found, scope)
 
     async def get_response(self, path: str, scope: Scope) -> Response:
-        response = await super().get_response(path, scope)
+        # The first lookup of a file reads folders in a thread; one more look at a
+        # known file takes the system less time than waking a thread.
+        response = self._served_before(path, scope)
+        if response is None:
+            response = await super().get_response(path, scope)
         cache_control = (
             MONTH_CACHE if path.startswith(_MONTH_PATHS) else self._cache_control
         )

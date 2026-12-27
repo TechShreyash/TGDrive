@@ -11,6 +11,7 @@ import "./PerformanceAccounts.css";
 import PerformanceOverviewTab from "./PerformanceOverviewTab";
 import ServerResourcesTab from "./ServerResourcesTab";
 import TelegramAccountsTab from "./TelegramAccountsTab";
+import { newestSharedSample, withEarlierSamples } from "./liveSnapshot";
 import { performanceApi, type PerformanceSnapshot } from "./performanceApi";
 import { sampleDeadline } from "./performanceReadings";
 
@@ -35,11 +36,19 @@ export default function PerformancePanel({
     const resourcesTab = useRef<HTMLButtonElement>(null);
     const accountsTab = useRef<HTMLButtonElement>(null);
 
+    const loaded = useRef<PerformanceSnapshot>(undefined);
     const loadSnapshot = useCallback(async (signal: AbortSignal) => {
         const requestedAtMs = Date.now();
         try {
-            const value = await performanceApi.snapshot(signal);
+            const value = withEarlierSamples(
+                loaded.current,
+                await performanceApi.snapshot(
+                    signal,
+                    newestSharedSample(loaded.current),
+                ),
+            );
             if (signal.aborted) return false;
+            loaded.current = value;
             setReading({ snapshot: value, requestedAtMs });
             const stats = value.management_stats;
             if (

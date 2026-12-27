@@ -57,11 +57,14 @@ Selected thumbnail and preload catalog rechecks share a process-local pacer to
 reduce competition with browsing. This is not a global database-operation cap
 or a reservation of capacity for owner requests.
 
-Blocking work runs in three separate groups of threads: 32 for database reads,
+Blocking work runs in separate groups of threads: 32 for database reads,
 disk and other short work, 4 for job and settings writes, and 2 for password
 hashing. Only one catalog write runs at a time, so waiting writes stay in
 their own group and do not hold up reads. MongoDB allows 40 connections to match.
-Threads and connections start only when they are needed.
+Decryption and checksums of 512 KiB or more get one thread per CPU, at most 8, so
+they use more than one CPU core. With one CPU they stay on the event loop, because
+a thread would only add work. Threads and connections start only when they are
+needed.
 
 Run **one installation and one FastAPI worker per drive**. Background work runs
 inside that process without Redis or a separate task broker. Accepted server
@@ -80,7 +83,7 @@ modules from their owning package; package initializers do not load services.
 | Package | Responsibility |
 | --- | --- |
 | `core/` | Configuration, lifecycle (`DriveAdmission`), concurrency (`SingleFlight`, `ResizableSemaphore`, `owned_worker`), worker threads (`workers.py`), volume check (`container_storage.py`), security, errors and deployment policy |
-| `web/` | Application factory, route admission (`admission.py`), HTTP routes (`api_v1.py`, `reader_progress.py`, `transfer_api.py`, `media_streaming.py`, `thumbnail_api.py`, `file_requests.py`), schemas, guards, share links, starting page and stop (`service_gate.py`), proxy and visitor addresses (`client_address.py`) and compression (`compression.py`) |
+| `web/` | Application factory, route admission (`admission.py`), HTTP routes (`api_v1.py`, `reader_progress.py`, `transfer_api.py`, `media_streaming.py`, `thumbnail_api.py`, `file_requests.py`), schemas, guards, share links, starting page and stop (`service_gate.py`), proxy and visitor addresses (`client_address.py`), direct lookup of fixed paths (`routing.py`) and compression (`compression.py`) |
 | `storage/` | Catalog facade (`mongo_store.py`), fenced `CatalogSession`, `PortableCatalog`, schema/domain collaborators (`catalog_*.py`), `reader_progress.py` and file-part records |
 | `telegram/` | Client pools, origin admission (`origin_admission.py`), channel state, account identity and bot commands/mode |
 | `transfers/` | Typed lifecycles (`lifecycle.py`), `TransferHistoryStore`, concurrent `WorkspaceChildRunner`, durable jobs, upload receipts, staging, split uploads and URL/torrent/archive imports |
@@ -157,6 +160,10 @@ database changes the catalog, so these stay correct under four rules:
 
 Revoking, trashing and moving therefore apply to the next access check, as before.
 
+The process also remembers which items have links, up to 10,000 links; above that it
+looks up the items of each page. This only draws the "Shared" label in the owner's
+listings. Access checks always read the link itself.
+
 Search hydration and shared-folder pages read one MongoDB snapshot per request,
 so their scope checks and returned records use consistent state. Separate page
 requests can observe later catalog changes.
@@ -210,7 +217,9 @@ The ownership lease is a renewable lock that permits one installation to write. 
 renews in the background, without waiting for running changes, and is checked inside
 writes. An expired lease can be renewed while the record still names this instance,
 because a takeover always replaces that name. A new process waits up to 65 seconds
-for the previous one, both for this lease and for the lock on `DATA_DIR`. Until the
+for the previous one, both for this lease and for the lock on `DATA_DIR`. After a crash
+it waits about 20 seconds: the free lock on the same `DATA_DIR` proves that the process
+named in the lease has ended, so the lease is shortened. Until the
 drive is open, the container answers `/healthz` with `starting`, shows a page that reloads itself, and answers every other request
 with `503` and code `STARTING`: nobody can sign in or reach a share before
 ownership and recovery state are known. Saved sign-ins are read again after
@@ -391,6 +400,8 @@ dispatched only after its write is acknowledged. Job reads use memory while a wr
 is pending and expose the last acknowledged lifecycle state with live byte counts; a
 new job is hidden until its first commit. Slow MongoDB can still delay admission and
 state transitions.
+An open page asks for the whole job list once and then only for changes. Each tab keeps
+its own list in memory and starts again after signing in or when the server restarted.
 Cancellation intent is saved before signalling workers; a rejected commit keeps
 the prior state authoritative. Staged receipt bytes remain until completion is
 acknowledged, including while its final job-state write is pending.
@@ -419,7 +430,8 @@ final confirmation/publication are excluded from byte-based ETA claims.
 5. Publish the logical file once using its stable operation ID.
 6. Save the finished job, report completion and release staging.
 
-A lost response resumes at the acknowledged offset; reselected files must match
+A receipt remembers a digest of its creation request, so a repeated creation cannot
+open a second one. A lost response resumes at the acknowledged offset; reselected files must match
 saved checksums, not just names and sizes. Fully received files finish verification
 and enqueue after a completion-request disconnect; polling recovers their job ID.
 The job's first durable record includes its staged path, destination, name and
@@ -477,7 +489,8 @@ recovery storage is available, a waiting tab reloads saved ownership before
 sending, so it reuses an accepted receipt or job instead of creating another.
 Cross-tab cancellation signals the current sender to stop, waits for its
 in-flight work to drain, then cancels the latest
-server identity. Web Locks are required for device sending; unsupported browsers
+server identity. **Cancel All** and cancelling a folder send up to 100 of these
+cancellations in one request, and each file keeps its own result. Web Locks are required for device sending; unsupported browsers
 fail explicitly. The locks coordinate tabs in one browser origin, not other
 devices, and closing a tab releases its lock. Server-owned work remains durable
 independently of browser ownership. If recovery storage fails, keep the original
@@ -545,7 +558,8 @@ See [deviceUploadConcurrency.ts](../website/src/features/transfers/deviceUploadC
   Confirmed byte progress or a manual retry resets the retry budget. Other
   conflicts and checksum mismatches need owner action. A creation whose reply was
   lost is repeated only after the server answers, with the same
-  `client_request_id`. Other creation failures are not replayed.
+  `client_request_id`, and gets the receipt that the first request opened. Other
+  creation failures are not replayed.
 - Signing out stops sending but keeps the files in the tab. They continue after
   signing in again.
 - Uploads to Telegram automatically retry transient transport failures up to
@@ -590,7 +604,7 @@ See [deviceUploadConcurrency.ts](../website/src/features/transfers/deviceUploadC
 | Destination moved | Follow stable folder ID |
 | Receiving destination trashed | Keep receiving, but refuse to complete; restore or cancel |
 | Destination gone before commit | Cancel/reconcile unpublished remote work |
-| Upload ended by restart before all bytes arrived | Keep its failed history. Permanent deletion of its destination can proceed. |
+| Upload ended by restart before all bytes arrived | Keep its failed history, until the browser has sent the file again as a new upload. Permanent deletion of its destination can proceed. |
 | Cancel after adding to the catalog was tried | Keep the Telegram messages. A restore point may list them. |
 | Database persistence fails | Retain staged bytes and remote identities, then try again |
 | URL retrieval interrupted | Continues with the missing bytes while the source proves the same file version, otherwise from byte zero; live byte progress is advisory, while reservations and lifecycle changes are journaled |
@@ -841,7 +855,9 @@ before revealing the correct list page.
 
 `Client._upload_parts` encrypts nonce-bearing parts as they stream. Logical
 reads, preload checksum verification and cached-source thumbnail repair decrypt
-them. The read cache keeps fetched Telegram bytes, including ciphertext. See
+them. `MediaReadCache` decrypts a block when it loads it, so everyone who reads
+the block from RAM shares one decryption. Only fetched Telegram bytes, including
+ciphertext, go to the disk cache. See
 [stored file encryption](reference.md#stored-file-encryption).
 
 Telethon with cryptg uses MTProto, distinct from the hosted HTTP Bot API. Requests

@@ -8,10 +8,12 @@ upgrade that moves them fails there first.
 import asyncio
 import logging
 import secrets
+import sqlite3
 import struct
 import time
 from collections import deque
 from collections.abc import Awaitable
+from contextlib import suppress
 from contextvars import ContextVar
 from copy import copy
 from dataclasses import dataclass
@@ -23,6 +25,7 @@ from telethon.errors import RPCError
 from telethon.extensions.messagepacker import MessagePacker
 from telethon.network import MTProtoSender
 from telethon.network.mtprotostate import MTProtoState
+from telethon.sessions import SQLiteSession
 from telethon.tl.alltlobjects import LAYER
 
 from tgdrive.core.concurrency import journalled
@@ -56,6 +59,28 @@ _FILE_PART_PREFIXES = tuple(
 
 # Callers with their own retry loop set this to 0, so attempts do not multiply.
 request_retries: ContextVar[int | None] = ContextVar("request_retries", default=None)
+
+
+class SessionFile(SQLiteSession):
+    """The session file of one account, saved without waiting for the disk.
+
+    Telethon saves every account once a minute on the event loop. By default each
+    save waits until the disk confirms it, and a busy disk then stops every
+    request and stream for seconds. With a write-ahead log SQLite writes the
+    change and leaves the timing to the system: the file stays valid after a
+    power cut, which can only undo the last few saves.
+    """
+
+    def _cursor(self):
+        opening = self._conn is None
+        cursor = super()._cursor()
+        if opening:
+            # Some network drives have no write-ahead log; they keep the default.
+            with suppress(sqlite3.Error):
+                [mode] = cursor.execute("PRAGMA journal_mode=WAL").fetchone()
+                if mode == "wal":
+                    cursor.execute("PRAGMA synchronous=NORMAL")
+        return cursor
 
 
 class _MediaState(MTProtoState):

@@ -168,3 +168,34 @@ def test_demo_write_checks_read_the_catalog_in_a_worker(app_client, monkeypatch)
 
     asyncio.run(check())
     assert reads == [folder["id"]]
+
+
+def test_a_finished_job_is_sent_again_when_its_task_has_ended(app_client):
+    client, _store, runtime, _ = app_client
+    registry = runtime.transfers.registry
+    login(client)
+    saved, end = asyncio.Event(), asyncio.Event()
+
+    async def work(record):
+        await registry.update(record.id, status=TransferStatus.ERROR, error="failed")
+        saved.set()
+        await end.wait()
+
+    async def start():
+        record = await registry.create("queued", context={"kind": "upload"})
+        registry.spawn(record.id, work)
+        await saved.wait()
+        return record
+
+    record = on_loop(client, start)
+    first = client.get("/api/v1/jobs").json()
+
+    async def finish():
+        end.set()
+        await record.task
+
+    on_loop(client, finish)
+    second = client.get("/api/v1/jobs", params={"since": first["revision"]}).json()
+    assert [row["id"] for row in second["jobs"]] == [record.id]
+    third = client.get("/api/v1/jobs", params={"since": second["revision"]}).json()
+    assert third["jobs"] == []

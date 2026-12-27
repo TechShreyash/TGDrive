@@ -205,7 +205,8 @@ export function TransferRow({
                     (row.received ||
                         !row.finished ||
                         botCleanupPending(item) ||
-                        phase === "bot_intake_reviewed") && (
+                        phase === "bot_intake_reviewed" ||
+                        phase === "replaced") && (
                         <span
                             className={
                                 "transfer-phase" +

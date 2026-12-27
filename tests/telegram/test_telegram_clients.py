@@ -19,6 +19,7 @@ from tgdrive.core.config import Settings
 from tgdrive.media import media_scheduler
 from tgdrive.settings.performance_preferences import get_performance_settings
 from tgdrive.telegram.connection_errors import TelegramConnectionError
+from tgdrive.telegram.telethon_client import SessionFile
 
 
 @pytest.fixture(autouse=True)
@@ -53,11 +54,11 @@ class NativeClient:
         self._disconnected: asyncio.Future | None = None
         self.authorized = True
         self.sign_ins: list[dict[str, str]] = []
-        if isinstance(session, str):
-            account_id = int(Path(session).name.rsplit("-", 1)[1])
-            path = Path(session + ".session")
-            path.write_bytes(b"synthetic session")
+        if isinstance(session, SessionFile):
+            session.close()
+            path = Path(session.filename)
             path.chmod(0o644)
+            account_id = int(path.stem.rsplit("-", 1)[1])
             self.session = SimpleNamespace(filename=str(path))
             self.me = SimpleNamespace(id=account_id, bot=True, premium=False)
         else:
