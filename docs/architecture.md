@@ -1026,6 +1026,11 @@ that may have reached Telegram repeats with the same random ID, for up to
 **60 seconds** across the file's previews. After that the file is committed
 without the preview, which can leave one unreferenced encrypted preview message
 in the channel.
+A thumbnail or poster that was not sent stays encrypted in `unsent-previews` in the
+cache folder (at most **200 pictures**, for **3 days**). `preview_retry.py` sends it
+later without reading or rendering the file again: first after **10 minutes**, then at
+growing pauses of up to **6 hours**, only while no transfer or playback runs, and not
+during a rebuild. The owner's rebuild also covers these files.
 Generating both sizes normally decodes the source video once, then derives the
 small thumbnail from that picture; unsuccessful poster generation can fall back
 to the existing small-cover renderer within its operation deadline.

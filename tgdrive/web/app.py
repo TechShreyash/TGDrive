@@ -295,6 +295,7 @@ def create_app(
                 cleanup.push_async_callback(_app.state.posters.close)
                 cleanup.push_async_callback(_app.state.thumbnails.close)
                 cleanup.push_async_callback(_app.state.thumbnail_rebuild.close)
+                cleanup.push_async_callback(_app.state.preview_retry.close)
                 cleanup.push_async_callback(
                     asyncio.gather, *opened_tracker.opened_tasks, return_exceptions=True
                 )
@@ -327,6 +328,10 @@ def create_app(
             try:
                 await owned_worker(sessions.reload)
                 await _app.state.thumbnail_rebuild.restore()
+                _app.state.preview_retry.start()
+                transfers = getattr(app_runtime, "transfers", None)
+                if transfers is not None:
+                    transfers.keep_previews = _app.state.preview_retry.keep
                 demo_store = app_runtime.store if settings.demo_mode else None
                 if demo_store is not None:
                     await owned_worker(demo_store.ensure_demo_files)
