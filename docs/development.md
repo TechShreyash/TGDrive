@@ -135,7 +135,8 @@ For URL intake changes, the focused offline checks are:
 ```bash
 uv run --frozen --all-groups python -m pytest -W error \
   tests/transfers/test_remote.py tests/transfers/test_remote_ranges.py tests/transfers/test_remote_retries.py \
-  tests/transfers/test_remote_scheduler.py tests/transfers/test_transfers.py \
+  tests/transfers/test_remote_scheduler.py tests/transfers/test_remote_sources.py \
+  tests/transfers/test_remote_storage.py tests/transfers/test_transfers.py \
   tests/observability/test_transfer_metrics.py tests/transfers/test_staging_admission.py -q
 ```
 

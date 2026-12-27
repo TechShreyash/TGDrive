@@ -39,6 +39,11 @@ other encrypted archives, unsafe or duplicate paths, links, and empty regular
 files. Some RAR features and large dictionaries are unsupported. Docker
 includes libarchive, the reader used for extraction.
 
+Names in ZIPs from Windows and older programs are converted: backslashes become
+folders, spaces around a name are removed, and names that are not Unicode are read
+as Japanese (CP932) or Western (CP437) text. Drive names ignore case, so a second
+name that only differs in case gets ` (1)`.
+
 [Create or extract an archive](guides/files.md#create-zips-and-extract-archives) ·
 [Archive job limits](api.md#archive-jobs)
 
@@ -53,6 +58,7 @@ uploads, bare infohashes, v2-only torrents, and IPv6 are unsupported.
 | Trackers | IP-pinned UDP trackers (direct) and HTTP/HTTPS trackers via TGDrive's loopback validating proxy. Mixed tracker lists skip unsafe or unreachable entries and proceed. |
 | Web seeds | HTTP/HTTPS `url-list` and magnet `ws=` via the loopback validating proxy (post-DNS and redirect-safe private-IP blocking). The server does not need to host padding files. |
 | Peer discovery | IPv4 DHT (direct) plus supported trackers. Imports need reachable peers or web seeds. |
+| Long names | A name over 255 bytes is stored on the server under a shorter one. The file keeps its full name in your drive. |
 | Padding & 0-byte files | BitTorrent padding files (`attr` containing `p`) and 0-byte files are omitted from the manifest and file picker. Torrents with zero non-empty, non-pad files fail clearly. |
 
 [Import a torrent](guides/import.md#import-a-torrent-or-magnet-link) ·

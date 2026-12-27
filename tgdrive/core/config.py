@@ -218,6 +218,9 @@ class Settings(BaseSettings):
     )
     remote_read_timeout: float = Field(default=120.0, alias="REMOTE_READ_TIMEOUT", gt=0)
     remote_max_redirects: int = Field(default=5, alias="REMOTE_MAX_REDIRECTS", ge=0)
+    torrent_port: int | None = Field(
+        default=None, alias="TORRENT_PORT", ge=1024, le=65535
+    )
     transfer_ttl_seconds: int = Field(default=3600, alias="TRANSFER_TTL_SECONDS", ge=60)
     max_concurrent_transfers: int = Field(
         default=2, alias="MAX_CONCURRENT_TRANSFERS", ge=1

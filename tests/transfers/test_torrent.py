@@ -4,6 +4,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import socket
 import sys
 import threading
 from pathlib import Path
@@ -16,6 +17,7 @@ import pytest
 
 from tgdrive.transfers import torrent
 from tgdrive.transfers.remote import RemoteClient
+from tgdrive.transfers.worker_process import yielding
 
 
 async def test_torrent_process_holds_workspace_lock_until_exit(tmp_path, monkeypatch):
@@ -75,16 +77,118 @@ async def test_rpc_transport_failure_has_a_safe_typed_error(tmp_path, error):
         await engine.call("tellStatus", "gid")
 
 
-async def test_no_peer_stall_is_terminal(tmp_path, monkeypatch):
+async def test_no_peer_stall_is_reported_for_a_later_attempt(tmp_path, monkeypatch):
     engine = torrent._Aria2(tmp_path)
     engine.call = AsyncMock(return_value={"status": "active", "connections": "0"})
     clock = iter([0, 0, torrent.STALL_TIMEOUT + 1])
     monkeypatch.setattr(torrent, "time", SimpleNamespace(monotonic=lambda: next(clock)))
-    with pytest.raises(
-        torrent.TorrentError, match="no progress for 5 minutes"
-    ) as caught:
+    with pytest.raises(torrent.TorrentStalled, match="no progress for 5 minutes"):
         await engine.wait("gid")
-    assert not isinstance(caught.value, torrent.TorrentTransportError)
+    # aria2 can end a stalled download itself, just before TGDrive does.
+    monkeypatch.setattr(torrent, "time", SimpleNamespace(monotonic=lambda: 0))
+    engine = torrent._Aria2(tmp_path)
+    engine.call = AsyncMock(return_value={"status": "error", "errorCode": "7"})
+    with pytest.raises(torrent.TorrentStalled):
+        await engine.wait("gid")
+    method, _gid, fields = engine.call.await_args_list[-1].args
+    assert method == "tellStatus" and "files" not in fields and "status" in fields
+
+
+async def test_magnet_metadata_timeout_has_its_own_error(tmp_path, monkeypatch):
+    class Engine:
+        def __init__(self, _directory, *, workspace=None, bandwidth=None):
+            self.call = AsyncMock(return_value="gid")
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            pass
+
+        async def wait(self, _gid):
+            raise torrent.TorrentStalled("stalled")
+
+    monkeypatch.setattr(torrent, "_Aria2", Engine)
+    with pytest.raises(torrent.TorrentMetadataTimeout, match="within 5 minutes"):
+        await torrent.download_torrent(
+            "magnet:?xt=urn:btih:" + "a" * 40,
+            tmp_path / "job",
+            remote=cast(RemoteClient, SimpleNamespace(min_free_bytes=0)),
+            cancel_event=asyncio.Event(),
+            progress=AsyncMock(),
+            admit=AsyncMock(),
+        )
+
+
+def test_long_names_are_staged_under_a_shorter_path():
+    cyrillic = "\u0436" * 130 + ".mkv"
+    assert torrent.staged_path("Album/short.mkv").as_posix() == "Album/short.mkv"
+    first = torrent.staged_path(f"Album/{cyrillic}")
+    second = torrent.staged_path(f"Album/Disc/{cyrillic}")
+    assert first != second and first.suffix == ".mkv"
+    assert all(len(part.encode()) <= 255 for part in first.parts)
+    folder = torrent.staged_path("\u0436" * 130 + "/a.txt")
+    assert folder.parts[0] == first.parts[0] and folder.suffix == ".txt"
+    # A torrent cannot put its own file in the folder used for long names.
+    with pytest.raises(torrent.TorrentError):
+        torrent._name(first.parts[0].encode())
+
+
+async def test_long_names_are_mapped_and_checked_at_their_staged_path(
+    monkeypatch, tmp_path
+):
+    name = "\u0436" * 130 + ".mkv"
+    source = metadata(
+        [
+            {b"length": 4, b"path": [b"one.txt"]},
+            {b"length": 6, b"path": [name.encode()]},
+        ]
+    )
+    staged = tmp_path / torrent.staged_path(f"Collection/{name}")
+    options = {}
+
+    class Engine:
+        def __init__(self, _directory, *, workspace=None, bandwidth=None):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            pass
+
+        async def call(self, method, *params):
+            if method == "addTorrent":
+                options.update(params[2])
+                return "gid"
+            if method == "getFiles":
+                return [
+                    {"path": str(tmp_path / "Collection/one.txt"), "length": "4"},
+                    {"path": str(staged), "length": "6"},
+                ]
+
+        async def wait(self, _gid, *, progress):
+            staged.parent.mkdir()
+            staged.write_bytes(b"222222")
+
+    async def download(_url, directory, **_kwargs):
+        path = directory / "source.torrent"
+        path.write_bytes(torrent._encode(source))
+        return SimpleNamespace(path=path)
+
+    monkeypatch.setattr(torrent, "_Aria2", Engine)
+    remote = SimpleNamespace(download=AsyncMock(side_effect=download), min_free_bytes=0)
+    manifest = await torrent.download_torrent(
+        "https://files.example/a.torrent",
+        tmp_path,
+        remote=cast(RemoteClient, remote),
+        cancel_event=asyncio.Event(),
+        progress=AsyncMock(),
+        admit=AsyncMock(return_value=[1]),
+    )
+    # The file that is not wanted can share a piece, so its name matters too.
+    assert options["index-out"] == [f"2={staged.relative_to(tmp_path)}"]
+    assert manifest.files[1].path == f"Collection/{name}"
 
 
 def metadata(files=None) -> dict[bytes, object]:
@@ -522,12 +626,16 @@ async def test_aria2_passes_loopback_proxy_flags_and_closes_proxy(
     metadata_dir = tmp_path / "metadata"
     metadata_dir.mkdir()
     captured_args: list[str] = []
+    environment: dict[str, str] = {}
     process = SimpleNamespace(returncode=None, wait=AsyncMock())
     process.terminate = lambda: setattr(process, "returncode", -15)
 
-    async def fake_spawn(*args, **_kwargs):
+    async def fake_spawn(*args, **kwargs):
         captured_args.extend(str(a) for a in args)
+        environment.update(kwargs["env"])
         return process
+
+    monkeypatch.setenv("ENCRYPTION_KEY", "not for the engine")
 
     monkeypatch.setattr(torrent.shutil, "which", lambda _: "aria2c")
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_spawn)
@@ -544,6 +652,100 @@ async def test_aria2_passes_loopback_proxy_flags_and_closes_proxy(
         assert "--all-proxy=" in captured_args
         assert "--no-proxy=" in captured_args
     assert engine.proxy is None
+    assert set(environment) <= {
+        "PATH",
+        "LANG",
+        "HOME",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+    }
+    assert captured_args[:4] == list(yielding())
+    assert "--core=0" in captured_args and "--split=8" in captured_args
+    assert f"--listen-port={torrent.PEER_PORTS}" in captured_args
+
+
+async def test_default_peer_upload_limit_yields_to_the_owners_limit(tmp_path):
+    engine = torrent._Aria2(tmp_path)
+    applied = {}
+
+    async def call(method, *params):
+        if method == "changeGlobalOption":
+            applied.update(params[0])
+        return applied
+
+    engine.call = call
+    await engine.set_bandwidth(None, None)
+    assert applied == {
+        "max-overall-upload-limit": str(2 * 1024 * 1024),
+        "max-overall-download-limit": "0",
+    }
+    await engine.set_bandwidth(5_000_000, 7)
+    assert applied["max-overall-upload-limit"] == "5000000"
+
+
+def test_configured_peer_port_is_used_only_while_it_is_free():
+    assert torrent._peer_ports(None) == torrent.PEER_PORTS
+    with socket.socket() as listener:
+        listener.bind(("", 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        assert torrent._peer_ports(port) == torrent.PEER_PORTS
+    assert torrent._peer_ports(port) == str(port)
+
+
+async def test_known_peers_are_kept_for_the_next_torrent(tmp_path, monkeypatch):
+    async def fake_spawn(*_args, **_kwargs):
+        process = SimpleNamespace(returncode=None, wait=AsyncMock())
+        process.terminate = lambda: setattr(process, "returncode", -15)
+        return process
+
+    monkeypatch.setattr(torrent.shutil, "which", lambda _: "aria2c")
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_spawn)
+    known = []
+    for name in ("first", "second"):
+        directory = tmp_path / name / "metadata"
+        directory.mkdir(parents=True)
+        engine = torrent._Aria2(directory, workspace=tmp_path / name)
+        monkeypatch.setattr(engine, "call", AsyncMock())
+        async with engine:
+            table = directory / "dht.dat"
+            known.append(table.read_bytes() if table.exists() else None)
+            table.write_bytes(name.encode())
+    assert known == [None, b"first"]
+    assert (tmp_path / "dht.dat").read_bytes() == b"second"
+
+
+def test_unsafe_peer_tables_are_ignored(tmp_path):
+    target = tmp_path / "dht.dat"
+    target.write_bytes(b"good")
+    secret = tmp_path / "secret"
+    secret.write_bytes(b"secret")
+    link = tmp_path / "link"
+    link.symlink_to(secret)
+    large = tmp_path / "large"
+    large.write_bytes(bytes(torrent.MAX_PEER_TABLE_BYTES + 1))
+    empty = tmp_path / "empty"
+    empty.touch()
+    for source in (link, large, empty, tmp_path, tmp_path / "missing"):
+        torrent._copy_peer_table(source, target)
+    assert target.read_bytes() == b"good"
+    assert not list(tmp_path.glob(".dht.dat.*"))
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Uses the Linux process files")
+async def test_helper_processes_give_way_to_the_server():
+    script = (
+        "import os; print(os.getpid(), os.nice(0),"
+        " open('/proc/self/oom_score_adj').read().strip())"
+    )
+    process = await asyncio.create_subprocess_exec(
+        *yielding(sys.executable, "-c", script), stdout=asyncio.subprocess.PIPE
+    )
+    output, _ = await process.communicate()
+    identity, niceness, score = map(int, output.split())
+    # The same process ID means that stopping the helper still reaches it.
+    assert identity == process.pid
+    assert niceness >= 10 and score == 1000
 
 
 async def test_child_preserves_validated_url_list_and_drops_invalid_seeds(tmp_path):

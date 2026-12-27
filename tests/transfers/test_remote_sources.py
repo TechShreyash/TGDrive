@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip
 from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock
 
 import pytest
 from aiohttp import web
@@ -55,6 +56,22 @@ async def test_gzip_file_labelled_as_encoded_is_saved_as_received(
     client = client_for(encoded(body, Content_Type=content_type))
     result = await client.download(f"https://files.example/{link}", tmp_path)
     assert result.path.read_bytes() == body
+
+
+async def test_interrupted_encoded_response_is_never_continued(tmp_path, monkeypatch):
+    body = gzip.compress(TEXT)
+    broken = encoded(body[:-20])
+    broken.headers["Content-Length"] = str(len(body))
+    client = client_for(broken, encoded(body))
+    monkeypatch.setattr(client, "_wait_for_retry", AsyncMock())
+    kept = []
+    result = await client.download(
+        "https://files.example/a.tar.gz",
+        tmp_path,
+        retry=lambda *args: kept.append(args[-1]),
+    )
+    assert result.path.read_bytes() == body
+    assert kept == [0]
 
 
 async def test_compressed_response_is_decoded_within_the_size_limit(tmp_path):

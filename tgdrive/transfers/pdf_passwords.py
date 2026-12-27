@@ -9,7 +9,7 @@ import signal
 from typing import Any
 
 from tgdrive.transfers.manager import TransferCancelled, TransferError
-from tgdrive.transfers.worker_process import start_worker, stop_worker
+from tgdrive.transfers.worker_process import start_worker, stop_worker, yielding
 
 MIB = 1024**2
 MAX_SOURCE_BYTES = 256 * MIB
@@ -45,14 +45,16 @@ async def rewrite_pdf(
         if cancelled.is_set():
             raise TransferCancelled("Transfer cancelled")
         process = await start_worker(
-            "prlimit",
-            f"--fsize={limit}",
-            f"--as={512 * MIB}",
-            "--cpu=60",
-            "--core=0",
-            "--",
-            executable,
-            "--job-json-file=/dev/stdin",
+            *yielding(
+                "prlimit",
+                f"--fsize={limit}",
+                f"--as={512 * MIB}",
+                "--cpu=60",
+                "--core=0",
+                "--",
+                executable,
+                "--job-json-file=/dev/stdin",
+            ),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL,

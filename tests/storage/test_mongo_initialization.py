@@ -1,6 +1,5 @@
 """MongoDB-only startup must not replace saved or partially lost drive state."""
 
-from threading import RLock
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import MagicMock, Mock
@@ -9,6 +8,7 @@ import pytest
 from pymongo.errors import InvalidURI
 
 from tgdrive.core.errors import CorruptStoreError
+from tgdrive.observability.server_timings import MeasuredWriteLock
 from tgdrive.recovery.mongo_backup import COLLECTIONS
 from tgdrive.storage.mongo import (
     DatabaseUnavailable,
@@ -139,7 +139,7 @@ def test_recovery_shell_session_survives_clean_catalog_initialization(
 
 def test_archive_restore_pause_blocks_old_writers_but_allows_restore_transaction():
     backend = object.__new__(MongoBackend)
-    backend._write_lock = RLock()
+    backend._write_lock = MeasuredWriteLock()
     backend._writes_paused = False
     session = Mock()
     backend.client = MagicMock()

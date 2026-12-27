@@ -670,6 +670,8 @@ class TransferRecord:
             )
             result["source_attempt"] = attempt
             result["source_max_attempts"] = REMOTE_MAX_ATTEMPTS
+            if isinstance(lc, WorkspaceJob) and lc.source_stalled:
+                result["source_stalled"] = True
         if download_mode in {"full", "warm", "queued", "waiting_storage"}:
             result["download_mode"] = download_mode
         plan = lc.multipart_plan

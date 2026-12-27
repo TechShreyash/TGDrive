@@ -188,6 +188,8 @@ async def test_public_lookup_follows_parents_and_ignores_expired_links(tmp_path)
         assert not store.is_public(inner)
         store.create_share(outer, expires_at="2099-01-01T00:00:00+00:00")
         assert store.is_public(outer) and store.is_public(inner)
+        # A path may name only the folder; its parents still count.
+        assert store.is_public("/" + inner.rsplit("/", 1)[-1])
         assert not store.is_public(other) and not store.is_public("/")
         store.db.shares.update_many(
             {}, {"$set": {"expires_at": "2020-01-01T00:00:00+00:00"}}

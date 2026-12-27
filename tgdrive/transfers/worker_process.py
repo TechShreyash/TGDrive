@@ -6,6 +6,16 @@ from typing import Any
 
 from tgdrive.core.concurrency import journalled
 
+_YIELD = 'echo 1000 2>/dev/null >/proc/self/oom_score_adj; exec nice -n 10 "$@"'
+
+
+def yielding(*command: str) -> tuple[str, ...]:
+    """Run a helper at low CPU priority, and end it first when memory runs out.
+
+    The shell replaces itself, so the process ID and inherited files stay the same.
+    """
+    return ("/bin/sh", "-c", _YIELD, "sh", *command)
+
 
 async def _drain(reader: asyncio.StreamReader | None) -> None:
     if reader is not None:

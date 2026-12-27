@@ -400,6 +400,7 @@ retry and cancellation rules.
 | `REMOTE_CONNECT_TIMEOUT` | 20 | Seconds, greater than 0. |
 | `REMOTE_READ_TIMEOUT` | 120 | Seconds, greater than 0. A source that sends no new bytes for this long counts as stalled and is retried; imports have no overall time limit. |
 | `REMOTE_MAX_REDIRECTS` | 5 | Integer, 0 or more. Every redirect target is checked like the first address. |
+| `TORRENT_PORT` | Unset | Integer 1024–65535. Optional fixed port for incoming torrent peers and DHT. Publish the same port for TCP and UDP on the container and in the firewall. One torrent uses it at a time; others, and all torrents without this setting, use a random port and connect outward only. |
 
 URL requests validate destinations and redirects, request identity encoding,
 and enforce declared and observed sizes. The configured global ceiling still

@@ -330,7 +330,8 @@ smaller of the upload limit and the original size plus 4 MiB.
 | ZIP creation | Stored entries, no recompression. Password-protected files use AES-256 |
 | Disk space | Shares `STAGING_BUDGET_BYTES` and `MIN_FREE_BYTES` with uploads; extraction needs the archive and its output together |
 | Entries | At most 1,000 files/folders, including implicit parent folders; applies to ZIP creation and extraction |
-| Paths | At most 64 components and 4,096 characters |
+| Paths | At most 64 components and 4,096 characters. [Name conversion](formats.md#archive-extraction) |
+| Early check | A ZIP of 8 MiB or more is refused from its directory alone, before the archive is downloaded from Telegram. This covers names, limits, unsupported compression and a missing password |
 | Metadata | 4 MiB manifest/job-plan bound; ZIP central directory at most 8 MiB, checked before allocating entry objects |
 | Concurrency | Two archive or PDF jobs at once, or one when **Concurrent transfers** is 1; separate from upload limits |
 | Failed files | Other extracted files continue. The job then reports how many were saved; **Retry** uploads the rest. Five failures in a row stop the job |
@@ -651,12 +652,13 @@ cancel and retry. Job snapshots omit the source link.
 | Engine | `aria2c` on `PATH`; included in Docker |
 | Concurrency | Live **Concurrent transfers** setting (`max_concurrent_transfers`, `1–8`, default `2`, seeded from `MAX_CONCURRENT_TRANSFERS`) |
 | Sources | [Torrent and magnet compatibility](formats.md#torrents-and-magnet-links) |
-| Metadata | `.torrent` up to 256 MiB input; decoded complexity and parser-worker limits also apply. Magnet lookup times out after 120 seconds |
+| Metadata | `.torrent` up to 256 MiB input; decoded complexity and parser-worker limits also apply. Magnet lookup times out after 5 minutes and is tried twice. Known DHT peers are kept for later torrents |
 | File choice | With `select_files: true`, the job waits in `torrent_select` with `torrent_choice`; send indexes to `/torrent-files`. Padding (`attr` containing `p`) and 0-byte files are omitted; piece-count validation still checks the full declared torrent length, true 1-based `select-file` indexes are preserved, empty subfolders for omitted entries are not created, and torrents with zero non-empty, non-pad files fail clearly |
 | Peers | HTTP/HTTPS trackers and web seeds (`url-list` and magnet `ws=`) route through TGDrive's loopback validating HTTP/`CONNECT` proxy (post-DNS and redirect-safe private-IP blocking); IP-pinned UDP trackers and IPv4 DHT stay direct. Mixed tracker lists skip unsafe or unreachable entries and proceed. See [peer discovery support](formats.md#torrents-and-magnet-links). |
-| Stall | Five minutes without progress fails with a retry option |
+| Stall | After five minutes without progress the job waits 5, 15 and then every 60 minutes and tries again. `source_stalled` is true and `retry_at` holds the next time. Waiting releases the download slot and all staging except pieces on disk. New data starts the waits over; 24 hours without new data fails the job |
+| Peer connections | Peers receive at most 2 MiB/s while downloading unless an upload limit is set. Optional fixed port: [`TORRENT_PORT`](reference.md#remote-https-uploads) |
 | Automatic retry | Typed timeout/network interruptions only; four total attempts with 15/30/60-second waits. Waiting releases the download slot while retaining staging and file selection |
-| Terminal failures / manual retry | No-peer stalls and permanent peer, disk or input errors need owner action. Verified pieces and already uploaded files are kept. Manual retry starts a fresh attempt budget. |
+| Terminal failures / manual retry | Permanent peer, disk or input errors need owner action. Verified pieces and already uploaded files are kept. Manual retry starts a fresh attempt budget. |
 | Server restart | Unfinished imports and their unfinished files become Failed. Start a new import to continue. Already saved files remain available. |
 
 <details>

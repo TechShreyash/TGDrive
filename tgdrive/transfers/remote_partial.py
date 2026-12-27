@@ -117,6 +117,16 @@ class PartialFile:
             self.missing[0] = (stop, end)
         return start, stop
 
+    def take_last(self, limit: int) -> tuple[int, int] | None:
+        """Claim up to ``limit`` of the last missing bytes."""
+        if not self.missing:
+            return None
+        start, end = self.missing.pop()
+        if end - start > limit:
+            self.missing.append((start, end - limit))
+            start = end - limit
+        return start, end
+
     def give_back(self, start: int, end: int) -> None:
         """Return the unwritten rest of a claim."""
         if start >= end:
