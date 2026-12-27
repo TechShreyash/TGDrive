@@ -250,6 +250,24 @@ async def test_extraction_groups_child_jobs_and_looks_each_folder_up_once(
         await dispose(manager)
 
 
+async def test_trashing_the_destination_during_an_upload_cancels_that_file(tmp_path):
+    manager, ledger, _ = await manager_for(tmp_path)
+    try:
+        item = source(manager, ledger, "source.txt", b"data")
+        folder = manager.store.create_folder("/", "Private")
+        ledger.hold = True
+        job = await manager.start_archive(
+            paths=["/" + item["id"]], destination="/" + folder["id"], name="one.zip"
+        )
+        await asyncio.wait_for(ledger.dispatched.wait(), 5)
+        manager.store.set_trashed("/" + folder["id"], True)
+        ledger.release.set()
+        await finish(job)
+        assert job.status is TransferStatus.CANCELLED, job.error
+    finally:
+        await dispose(manager)
+
+
 async def test_sharing_the_destination_during_an_upload_keeps_the_file_out(tmp_path):
     manager, ledger, _ = await manager_for(tmp_path)
     try:
