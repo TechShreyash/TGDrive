@@ -153,6 +153,13 @@ export interface Job {
     progress_updated_at?: number | null;
     download_mode?: "full" | "warm" | "queued" | "waiting_storage";
 }
+/** The job list, or only what changed since an earlier `revision` of it. */
+export interface JobChanges {
+    jobs: Job[];
+    revision?: string;
+    removed?: string[];
+    complete?: boolean;
+}
 /** One item of a group cancellation. Refused items carry an error. */
 export interface CancelledTransfer {
     id: string;

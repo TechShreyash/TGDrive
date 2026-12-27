@@ -48,6 +48,7 @@ import {
     DeviceReceiptRunner,
     verifyReceivedChunks,
 } from "./deviceReceiptRunner";
+import { JobList } from "./jobList";
 import { fromJob, jobNeedsBotIntakeCleanup } from "./TransferProjection";
 import {
     retainTransferBatches,
@@ -218,6 +219,7 @@ export class TransferManager {
     private pollController: AbortController | undefined;
     private lastPollAt = 0;
     private pollFailures = 0;
+    private readonly jobList = new JobList();
     /** Cancellation is on its way, so an older server state must not replace it. */
     private cancelRequests = new Set<string>();
     private refreshRequested = false;
@@ -437,6 +439,7 @@ export class TransferManager {
             this.pollController = undefined;
             this.polling = false;
             this.refreshRequested = false;
+            this.jobList.clear();
             window.removeEventListener("storage", this.deviceStorageChanged);
             window.removeEventListener("focus", this.pollVisibilityChanged);
             if (typeof document !== "undefined")
@@ -1287,12 +1290,16 @@ export class TransferManager {
         const deletionVersion = this.deletions.captureVersion();
         const historyRevision = this.historyRevision;
         try {
-            const payload = await this.api.jobs(controller.signal);
+            const changes = await this.api.jobs(
+                controller.signal,
+                this.jobList.since,
+            );
             if (generation !== this.pollGeneration) return;
+            const { jobs, sent } = this.jobList.merge(changes);
             this.pollFailures = 0;
             let filesChanged = false;
             const deletionChanged = this.deletions.reconcilePolledJobs(
-                payload.jobs,
+                jobs,
                 deletionVersion,
             );
             this.items = this.recovery.mergeDismissed(
@@ -1301,7 +1308,11 @@ export class TransferManager {
             );
             const changed: Transfer[] = [];
             const clearedKeys = new Set<string>();
-            for (const job of payload.jobs) {
+            const rows = new Map<string, Transfer>();
+            for (const item of this.items)
+                for (const id of [item.uploadId, item.jobId])
+                    if (id && !rows.has(id)) rows.set(id, item);
+            for (const job of jobs) {
                 // Deletions are a single file-operation notice, never upload transfers.
                 const cleanupPending = jobNeedsBotIntakeCleanup(job);
                 if (
@@ -1315,9 +1326,17 @@ export class TransferManager {
                     ["completed", "cancelled", "error"].includes(job.status)
                 )
                     continue;
-                let item = this.items.find(
-                    (item) => item.jobId === job.id || item.uploadId === job.id,
-                );
+                let item = rows.get(job.id);
+                // This result was applied before and did not change.
+                if (
+                    !sent.has(job.id) &&
+                    !job.history_cleared &&
+                    item?.jobId === job.id &&
+                    item.jobUpdatedAt === job.updated_at &&
+                    item.serverStatus === job.status &&
+                    item.state === fromJob(job).state
+                )
+                    continue;
                 if (job.history_cleared && !item && !cleanupPending) continue;
                 if (item && restartsHere(item, job)) continue;
                 // This status was read before the cancellation reached the server.

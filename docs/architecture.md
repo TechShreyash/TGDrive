@@ -391,6 +391,8 @@ dispatched only after its write is acknowledged. Job reads use memory while a wr
 is pending and expose the last acknowledged lifecycle state with live byte counts; a
 new job is hidden until its first commit. Slow MongoDB can still delay admission and
 state transitions.
+An open page asks for the whole job list once and then only for changes. Each tab keeps
+its own list in memory and starts again after signing in or when the server restarted.
 Cancellation intent is saved before signalling workers; a rejected commit keeps
 the prior state authoritative. Staged receipt bytes remain until completion is
 acknowledged, including while its final job-state write is pending.

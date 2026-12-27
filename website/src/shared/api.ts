@@ -19,6 +19,7 @@ import type {
     FolderUploadMetadata,
     TransferLocation,
     CancelledTransfer,
+    JobChanges,
 } from "./types";
 export class ApiError extends Error {
     constructor(
@@ -178,11 +179,16 @@ export function createTransferApiClient(fetcher: Fetcher = fetch) {
     const send = <T>(url: string, body?: unknown, options: RequestInit = {}) =>
         request<T>(url, body, { ...options, fetcher });
     return {
-        jobs: (signal?: AbortSignal) =>
-            send<{ jobs: Job[] }>("/api/v1/jobs", undefined, {
-                cache: "no-store",
-                signal,
-            }),
+        jobs: (signal?: AbortSignal, since = "") =>
+            send<JobChanges>(
+                "/api/v1/jobs" +
+                    (since ? "?since=" + encodeURIComponent(since) : ""),
+                undefined,
+                {
+                    cache: "no-store",
+                    signal,
+                },
+            ),
         job: (id: string, signal?: AbortSignal) =>
             send<Job>("/api/v1/jobs/" + encodeURIComponent(id), undefined, {
                 signal,
