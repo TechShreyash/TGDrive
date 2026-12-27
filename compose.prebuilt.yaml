@@ -35,12 +35,16 @@ services:
         volumes:
             - tgdrive-data:/app/data
             - tgdrive-cache:/app/cache
-        stop_grace_period: 60s
+        # A stop saves transfers and gives up the database lease. If Docker kills the
+        # app first, the next start waits about a minute for the old lease to end.
+        stop_grace_period: 90s
         security_opt:
             - no-new-privileges:true
         cap_drop:
             - ALL
         pids_limit: 256
+        # Keeps a spike in TGDrive from stopping other programs on the server.
+        mem_limit: ${TGDRIVE_MEMORY_LIMIT:-2g}
         logging:
             driver: local
             options:

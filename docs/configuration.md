@@ -97,12 +97,15 @@ refuses new writes rather than falling back to the larger guest value. These
 are observed headroom checks, not an atomic quota against other applications.
 [Backing-probe setup and scope](reference.md#deployment-variables-outside-application-settings).
 
-Use Docker memory and CPU limits as well when sharing a server:
+The Compose files stop TGDrive at 2 GB of memory. Set `TGDRIVE_MEMORY_LIMIT` in `.env`
+to change it, for example `4g`, and repeat your `up -d` command. Below `1g`, large
+archives and PDF previews can fail. [Choose a server size](hosting.md#choose-a-server-size).
+
+To limit the processor too, add this to your own Compose file:
 
 ~~~yaml
 services:
     app:
-        mem_limit: 2g
         cpus: 2
 ~~~
 

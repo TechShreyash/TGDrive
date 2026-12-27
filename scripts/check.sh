@@ -61,13 +61,25 @@ run_frontend() {
 }
 
 run_full() {
+    local tests=(uv run --frozen python -m pytest -q --tb=short)
+    local mongo=true
+    if ! docker info >/dev/null 2>&1; then
+        mongo=false
+    fi
     uv lock --check
     python3 scripts/check_release_version.py
     run_ruff
     uv run --frozen --all-groups pyright
     uv run --frozen --all-groups bandit -c pyproject.toml -r tgdrive -q
-    uv run --frozen python -m pytest -q --tb=short
+    if [[ "$mongo" == true ]]; then
+        bash scripts/with-test-mongo.sh "${tests[@]}"
+    else
+        "${tests[@]}"
+    fi
     run_frontend
+    if [[ "$mongo" == false ]]; then
+        printf '\nThe MongoDB tests were SKIPPED because Docker is not running. CI runs them.\n' >&2
+    fi
 }
 
 case "$mode" in

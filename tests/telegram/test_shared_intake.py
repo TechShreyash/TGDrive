@@ -88,9 +88,11 @@ async def shared(tmp_path, *, payload=b"relay payload", gate=None, backend=None)
     return mode, manager, client, accounts, source, record, target
 
 
-async def cleaned(row):
-    async with asyncio.timeout(3):
-        while not row.committed.context["bot_intake"].get("cleaned"):  # noqa: ASYNC110
+async def cleaned(manager, row):
+    """Wait until the cleanup result is saved, not only set in memory."""
+    saved = manager.registry._durable
+    async with asyncio.timeout(5):
+        while not saved[row.id]["lifecycle"]["bot_intake"].get("cleaned"):  # noqa: ASYNC110
             await asyncio.sleep(0.01)
 
 
@@ -669,7 +671,9 @@ async def test_adaptive_shared_intake_runs_two_imports_alongside_preview(
         await settled(mode.intake)
         await asyncio.gather(*(row.task for row in (first_row, second_row) if row.task))
         assert dict(completed) == {first_row.id: payload, second_row.id: payload}
-        await asyncio.gather(*(cleaned(row) for row in (first_row, second_row)))
+        await asyncio.gather(
+            *(cleaned(manager, row) for row in (first_row, second_row))
+        )
         assert intake_priorities == {"preload"}
         assert staging_usage(manager) == (0, 0)
         reopened = registry_for(tmp_path)
@@ -775,7 +779,7 @@ async def test_copy_floodwait_is_definite_rejection_and_retries_after_deadline(
                 await asyncio.sleep(0.01)
         assert row.status is TransferStatus.COMPLETED
         assert client.copy_media.await_count == 2
-        await cleaned(row)
+        await cleaned(manager, row)
         client.delete_messages.assert_awaited_once_with(CHANNEL, 77)
     finally:
         await manager.close()

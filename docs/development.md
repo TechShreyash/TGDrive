@@ -21,7 +21,7 @@ through [Setup](setup.md). How to propose changes: [CONTRIBUTING.md](../CONTRIBU
 ## Install the development environment
 
 ```bash
-uv sync --frozen --all-groups --python 3.14.8
+uv sync --frozen --all-groups
 npm ci --prefix website
 npm run build --prefix website
 ```
@@ -90,6 +90,9 @@ bash scripts/check.sh backend   # Ruff, full Pyright, pytest
 bash scripts/check.sh frontend  # Prettier, oxlint, tsc, test:viewers, Vitest, build
 bash scripts/check.sh full      # Offline CI-equivalent pass
 ```
+
+`full` also runs the [MongoDB tests](#opt-in-mongodb-replica-set-tests) when Docker
+is running. Without Docker it skips them and says so at the end.
 
 Run relevant checks for a small change (use `uv run --frozen --all-groups pyright <files>`
 for fast targeted Python typechecking while iterating). Before release, run full
@@ -307,6 +310,10 @@ primary, then passes `TGDRIVE_MONGO_TESTS=1` and `TGDRIVE_TEST_MONGODB_URI` to t
 command. It removes the container, volumes and network on exit. Startup failures
 print the container state and recent MongoDB logs before cleanup.
 
+`tests/web/test_latency_budget.py` limits how many database commands a page, a change
+and a small upload may send. Each command costs one trip to the database. When you make
+a request cheaper, lower its limit in the same change.
+
 To use a replica set you manage separately, set both variables for the test
 command. Use a dedicated test URI. Tests use only explicitly configured test
 URIs and create randomly named `tgdrive_test_` databases for cleanup.
@@ -336,31 +343,37 @@ The [CI workflow](../.github/workflows/ci.yml) keeps routine pushes focused:
 
 | Trigger | Checks |
 | --- | --- |
-| Push to `main` | Quality/security, frontend and backend tests with isolated MongoDB and coverage |
+| Push to `main` | Quality/security, frontend, native media, and backend tests with isolated MongoDB and coverage |
 | Push to `dev` | Core checks, fast Chromium, and focused Chromium for the pushed changes |
 | Pull request | Core checks, fast Chromium, and focused Chromium for matched source changes or changed browser tests. Container-related changes also build and smoke-check the AMD64 container. |
 | Manual CI run | Core checks, plus the selected additional suite |
-| Manual Build deployment image on dev | Native AMD64 and ARM64 test images, with optional Coolify redeploy |
+| Manual Build deployment image on dev | Waits for [passing CI on that commit](#deployment-images-need-passing-ci), then builds native AMD64 and ARM64 test images, with optional Coolify redeploy |
+| Every Monday | [Weekly audit](#weekly-audit) of locked packages and published images |
 | Application version tag push | Core checks, full Chromium and GitHub source archive verification before release image publication |
 
-All Python jobs use **3.14.8**, the sole supported runtime pinned in
-`.python-version` and the Docker image. There is no older-version test matrix.
-The backend job uses Ubuntu 24.04 and the
-[disposable MongoDB harness](#opt-in-mongodb-replica-set-tests). It then runs the
-native media and PDF password tests with the Debian tools TGDrive ships.
+All Python jobs use the version in `.python-version`, which matches the Docker
+image. There is no older-version test matrix. The backend job uses Ubuntu 24.04 and
+the [disposable MongoDB harness](#opt-in-mongodb-replica-set-tests).
+
+The native media job builds the `system` stage of the Dockerfile. That stage holds
+Python and the Debian tools TGDrive ships. The job runs the media and PDF password
+tests in it, also when a backend test fails.
 
 Pushes confined to Markdown, `docs/` or `LICENSE` skip automatic CI. Every pull
 request runs CI, including documentation-only changes, so required merge checks
 can finish. Check relative guide links when preparing a release.
 
 Release pull requests should pass `Quality and security`, `Frontend behavior`,
-`Backend tests` and `Chromium end-to-end` before merging into `main`.
+`Backend tests`, `Native media tests` and `Chromium end-to-end` before merging into
+`main`.
 Repository branch protection is currently disabled; maintainers follow this
 release process without GitHub enforcing a merge gate.
-PRs that change `Dockerfile`, `.dockerignore`, `.python-version`, Python or
+PRs that change `Dockerfile`, `.dockerignore`, a Compose file, `.python-version`, Python or
 frontend manifests/locks, `website/vendor/`, `tgdrive/server.py`, the container
 smoke scripts, or the CI and container image workflows also need a passing
 `Container build (amd64)`.
+That job also starts the MongoDB service from `compose.mongodb.yaml` and writes to it
+with TGDrive's account.
 The manual `container`, `release` and `all` suites run the same check on native
 AMD64 and ARM64 runners. Application tag pushes verify the GitHub source
 archive, then build and smoke-check the local AMD64 Compose image from that
@@ -390,11 +403,43 @@ browser evidence for 14 days.
 This avoids rebuilding Docker images and extracted releases for every push
 while keeping installation and packaging verification available before shipping.
 
+### Deployment images need passing CI
+
+**Build deployment image** reads the newest CI run on `dev` for the exact commit. It
+waits up to an hour for a running one and stops unless CI succeeded. Pushes that
+change only documentation have no CI run, so start the CI workflow on `dev` first.
+In an emergency, select the option to build without passing CI. The run summary then
+says that CI was not checked.
+
+### Weekly audit
+
+The [weekly audit](../.github/workflows/weekly-audit.yml) checks the locked Python and
+frontend packages on `dev` and on the latest release. It also looks for Debian
+security updates that the published images lack. When a check fails, it opens an issue
+or comments on the open one. For a missing Debian update, build a new image.
+
+GitHub runs scheduled workflows from `main`, so changes to it start after a release.
+You can also start it by hand.
+
+### Debian updates in the image
+
+Each image build installs the current Debian security updates. Builds in GitHub Actions
+reuse the package layer for at most a week. A local build reuses its cached layer until
+you pass a new value:
+
+```bash
+docker compose -f compose.yaml -f compose.override.yaml -f compose.source.yaml \
+  build --build-arg APT_REFRESH="$(date +%s)" app
+```
+
+The image does not unpack Mesa's graphics drivers (about 190 MB). FFmpeg needs them
+only to open a window, which TGDrive never does.
+
 ## Version baseline and dependency policy
 
 | Tool/runtime | Baseline |
 | --- | --- |
-| App Python | 3.14.8 only |
+| App Python | 3.14.8 |
 | uv | 0.13.4 |
 | Frontend Node | 24.22.0 LTS |
 | Container targets | Linux AMD64/ARM64 |
@@ -402,8 +447,20 @@ while keeping installation and packaging verification available before shipping.
 Exact libraries live in [pyproject.toml](../pyproject.toml), [uv.lock](../uv.lock),
 [package.json](../website/package.json), [package-lock.json](../website/package-lock.json)
 and [Dockerfile](../Dockerfile). Do not replace locks with unconstrained installs.
-Updates need affected integration checks. CI uses Python 3.14.8 only;
-configuration alone is not executed evidence.
+Updates need affected integration checks; configuration alone is not executed
+evidence.
+
+`requires-python` in `pyproject.toml` accepts every 3.14 release from the baseline on.
+Dependabot needs that range, because it resolves updates with a newer 3.14 release. The
+app still runs on the exact version in the table. To change it, update these places
+together, then run `uv lock`:
+
+- `.python-version`
+- the `python:` image tag and digest in `Dockerfile`
+- the ignored `python` versions in `.github/dependabot.yml`
+- the table above
+
+A test checks that they agree.
 
 ### Dependabot updates
 
@@ -414,8 +471,8 @@ four ecosystems allows at most two open routine PRs targeting `dev`, eight in
 total. Grouping reduces review work; it does not establish compatibility or
 merge updates automatically.
 
-Docker Python stays at the baseline above so its image matches the project and
-CI pins; same-version digest updates remain eligible. Docker Node and
+Docker Python stays at the baseline above so its image matches `.python-version`;
+same-version digest updates remain eligible. Docker Node and
 `@types/node` stay below 25. Change these constraints together with the runtime
 pins, locks and CI when deliberately upgrading the supported versions. Dependabot
 does not track the uv image in `COPY --from`; update it manually alongside CI's

@@ -7,9 +7,12 @@ WORKDIR /frontend
 COPY website/package.json website/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --ignore-scripts
 COPY website/ ./
-RUN npm run build
+# The app runs as another user, so its files must be readable by everyone.
+RUN npm run build && chmod -R a+rX dist
 
-FROM python:3.14.8-slim-trixie@sha256:a2b82f3c48559aa0a8446d9af49826b6e2b2016f4cd2afabfe6013ec53729170 AS builder
+FROM python:3.14.8-slim-trixie@sha256:a2b82f3c48559aa0a8446d9af49826b6e2b2016f4cd2afabfe6013ec53729170 AS base
+
+FROM base AS builder
 
 COPY --from=ghcr.io/astral-sh/uv:0.13.4@sha256:9f130421e930bfbdc563c00740466603f8723158e90297d07957c2294640262b /uv /uvx /usr/local/bin/
 
@@ -21,16 +24,29 @@ WORKDIR /app
 COPY pyproject.toml uv.lock .python-version ./
 
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-dev --no-install-project
+    uv sync --frozen --no-dev --no-install-project \
+    && python -m compileall -qf -j 0 --invalidation-mode unchecked-hash .venv/lib
+
+COPY tgdrive ./tgdrive
+RUN chmod -R a+rX tgdrive \
+    && python -m compileall -qf -j 0 --invalidation-mode unchecked-hash tgdrive
 
 
-FROM python:3.14.8-slim-trixie@sha256:a2b82f3c48559aa0a8446d9af49826b6e2b2016f4cd2afabfe6013ec53729170 AS runtime
+# Python and the Debian tools TGDrive runs. CI runs the native media tests here.
+FROM base AS system
 
-WORKDIR /app
+# The app may not write bytecode, so without these files every start and every
+# helper process would compile the same modules again.
+RUN python -m compileall -qf -j 0 --invalidation-mode unchecked-hash \
+    -x '/(ensurepip|idlelib|pydoc_data|site-packages|tkinter|turtledemo)/' \
+    /usr/local/lib/python3.14
 
 # Distrust the compromised emSign G3 chain in Python/MongoDB system TLS too.
 # https://github.com/astral-sh/uv/security/advisories/GHSA-hq85-5cpj-mr62
 ARG TARGETARCH
+# CI passes the current week, so Debian security updates are at most a week old.
+# For a local build, use: docker compose ... build --build-arg APT_REFRESH="$(date +%s)"
+ARG APT_REFRESH=default
 RUN --mount=type=cache,id=tgdrive-apt-downloads-${TARGETARCH},target=/var/cache/apt,sharing=locked \
     --mount=type=cache,id=tgdrive-apt-lists-${TARGETARCH},target=/var/lib/apt/lists,sharing=locked <<'SH'
 set -eu
@@ -43,9 +59,26 @@ Acquire::Retries "2";
 Acquire::http::Timeout "20";
 Acquire::https::Timeout "20";
 APT
+# FFmpeg depends on Mesa for a display window that TGDrive never opens. Mesa loads
+# these 190 MB of drivers only for such a window, so do not unpack them.
+cat > /etc/dpkg/dpkg.cfg.d/tgdrive-no-gpu-drivers <<'DPKG'
+path-exclude=/usr/lib/*/libLLVM*
+path-exclude=/usr/lib/*/libgallium*
+path-exclude=/usr/lib/*/libz3.so*
+DPKG
+echo "Debian package refresh: $APT_REFRESH"
 timeout 5m apt-get update -o APT::Update::Error-Mode=any
+DEBIAN_FRONTEND=noninteractive timeout 12m apt-get upgrade -y --no-install-recommends
 DEBIAN_FRONTEND=noninteractive timeout 12m apt-get install -y --no-install-recommends libarchive13t64 ffmpeg poppler-utils aria2 qpdf util-linux
-rm "$APT_CONFIG"
+for tool in ffmpeg ffprobe pdftoppm aria2c qpdf prlimit; do
+    # Fail the build if a tool needs a library that is not in the image.
+    ldd "$(command -v "$tool")" > /tmp/tgdrive-libraries
+    if grep 'not found' /tmp/tgdrive-libraries; then
+        echo "$tool cannot start" >&2
+        exit 1
+    fi
+done
+rm "$APT_CONFIG" /tmp/tgdrive-libraries
 unset APT_CONFIG
 if [ -f /tmp/tgdrive-docker-clean ]; then
     mv /tmp/tgdrive-docker-clean /etc/apt/apt.conf.d/docker-clean
@@ -53,6 +86,11 @@ fi
 sed -i 's|^mozilla/emSign_ECC_Root_CA_-_G3.crt$|!mozilla/emSign_ECC_Root_CA_-_G3.crt|' /etc/ca-certificates.conf
 update-ca-certificates
 SH
+
+
+FROM system AS runtime
+
+WORKDIR /app
 
 RUN groupadd --gid 10001 tgdrive \
     && useradd --uid 10001 --gid tgdrive --no-create-home --shell /usr/sbin/nologin tgdrive \
@@ -71,17 +109,21 @@ LABEL org.opencontainers.image.title="TGDrive" \
     org.opencontainers.image.licenses="MIT" \
     org.opencontainers.image.version="2.3.0"
 
+# Root owns the code, so the running app cannot change it.
 COPY --from=builder /app/.venv /app/.venv
-COPY --chown=tgdrive:tgdrive LICENSE ./
-COPY --chown=tgdrive:tgdrive tgdrive ./tgdrive
-COPY --from=frontend --chown=tgdrive:tgdrive /frontend/dist ./website/dist
+COPY LICENSE ./
+COPY --from=builder /app/tgdrive ./tgdrive
+COPY --from=frontend /frontend/dist ./website/dist
 
 USER 10001:10001
 
 EXPOSE 8000
 STOPSIGNAL SIGTERM
 
+# Only ask whether the app answers. If this also needed Telegram or MongoDB, an
+# outage there would make a proxy hide the pages the owner needs for the repair.
+# Use /health/ready for monitoring.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
-    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3).read()"]
+    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=3).read()"]
 
 CMD ["/app/.venv/bin/python", "-m", "tgdrive.server"]
