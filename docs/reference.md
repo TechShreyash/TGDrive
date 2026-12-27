@@ -309,6 +309,7 @@ For lost drive data, follow [backup recovery](backup-recovery.md).
 | Variable | Default | Validation and behavior |
 | --- | --- | --- |
 | `MONGODB_URI` | Required | Secret URI beginning mongodb:// or mongodb+srv://. Missing/invalid configuration or failed database access rejects startup; no local database fallback. |
+| `MONGODB_URI_FILE` | Unset | Path to a text file with the MongoDB address, for Docker secrets. Read only when `MONGODB_URI` is empty. Startup waits up to 30 seconds for a missing, empty or unreadable file, then stops. The address is never logged or saved in backups. |
 | `ENCRYPTION_KEY` | Required, secret | 64 hex characters. Protects new encrypted Telegram documents (AES-256-CTR); current backup-file keys derive from it. Never stored in MongoDB, backups or logs. The drive remembers a fingerprint; startup stops if the key differs. [Coverage and exceptions](#stored-file-encryption). |
 | `MONGODB_DATABASE` | tgdrive | 1–63 ASCII letters/digits, underscores or hyphens; dedicated to one drive. |
 | `MONGODB_BACKUP_SECONDS` | 1 day (`86400`) | Integer 60–604800 seconds between successful automatic standalone safety copies, including unchanged catalogs. Manual backup requests an immediate point or retries pending publication; recovery or paused independent protection can block it. Check the confirmed-backup date and errors. Separate standalone publication pauses while independent channel protection is enabled. |
