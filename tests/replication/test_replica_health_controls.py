@@ -355,28 +355,41 @@ async def test_expired_health_wait_is_checked_on_manual_retry(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["access", "pin", "document"])
-async def test_deletion_barrier_rechecks_recent_checkpoint_before_mutation(
-    tmp_path, failure
-):
-    from tgdrive.settings.managed_settings import SettingsProblem
-
+@pytest.mark.parametrize("state", ["access", "pin", "paused", "waiting", "busy"])
+async def test_deletion_never_waits_for_the_backup_channel(tmp_path, state):
+    """The previous restore point still holds the file, so nothing is checked."""
     _, store, remote, replica, config = setup(tmp_path)
     try:
         await replica._sync(config)
-        point = replica.journal.get("restore_point")
-        assert isinstance(point, dict)
-        if failure == "access":
+        if state == "access":
             remote.unavailable.add(BACKUP)
-        elif failure == "pin":
+        elif state == "pin":
             remote.pins[BACKUP] += 1
-        else:
-            remote.messages.pop((BACKUP, point["backup_message_id"]))
+        elif state == "paused":
+            await replica.action("pause")
+        elif state == "waiting":
+            replica.update(
+                phase="waiting",
+                error={"code": "REPLICA_FLOOD_WAIT", "retry_at": time.time() + 120},
+            )
         connections = len(remote.instances)
-        with pytest.raises((SettingsProblem, ReplicaTransportError)):
+        if state == "busy":
+            await replica._operation.acquire()
+        await asyncio.wait_for(replica.before_mutation(), 1)
+        assert len(remote.instances) == connections
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_unfinished_channel_recovery_still_refuses_changes(tmp_path):
+    from tgdrive.settings.managed_settings import SettingsProblem
+
+    _, store, _, replica, _ = setup(tmp_path)
+    try:
+        replica.journal.set("recovery", {"target": REPLACEMENT})
+        with pytest.raises(SettingsProblem, match="Channel recovery is in progress"):
             await replica.before_mutation()
-        assert len(remote.instances) == connections + 1
-        assert replica.journal.get("restore_point") == point
     finally:
         await dispose(replica, store)
 
@@ -402,19 +415,16 @@ async def test_pause_during_health_check_stays_paused(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("caller", ["worker", "mutation"])
 @pytest.mark.parametrize("action", ["pause", "disable"])
 @pytest.mark.parametrize("code", ["REPLICA_FLOOD_WAIT", "REPLICA_UNAVAILABLE"])
 async def test_stop_during_failed_request_preserves_control_and_saved_wait(
     tmp_path,
     monkeypatch,
-    caller,
     action,
     code,
 ):
     _, store, remote, replica, config = setup(tmp_path)
     entered, release, recorded = asyncio.Event(), asyncio.Event(), asyncio.Event()
-    mutation = None
     report = replica.report
 
     async def failed_start(self):
@@ -439,18 +449,11 @@ async def test_stop_during_failed_request_preserves_control_and_saved_wait(
         replica.update(checked_at=0)
         monkeypatch.setattr(Transport, "start", failed_start)
         monkeypatch.setattr(replica, "report", record_error)
-        if caller == "worker":
-            replica.start()
-        else:
-            mutation = asyncio.create_task(replica.before_mutation())
+        replica.start()
         await asyncio.wait_for(entered.wait(), 1)
         await replica.action(action)
         release.set()
-        if mutation is not None:
-            with pytest.raises(ReplicaTransportError):
-                await mutation
-        else:
-            await asyncio.wait_for(recorded.wait(), 1)
+        await asyncio.wait_for(recorded.wait(), 1)
         expected_phase = "paused" if action == "pause" else "disabled"
         state = replica.status()
         assert state["phase"] == expected_phase
@@ -465,68 +468,6 @@ async def test_stop_during_failed_request_preserves_control_and_saved_wait(
         assert len(remote.instances) == connections
     finally:
         release.set()
-        if mutation is not None and not mutation.done():
-            mutation.cancel()
-            await asyncio.gather(mutation, return_exceptions=True)
-        await dispose(replica, store)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("action", ["pause", "disable"])
-async def test_deletion_barrier_rechecks_control_after_waiting_for_operation_lock(
-    tmp_path,
-    action,
-):
-    from tgdrive.settings.managed_settings import SettingsProblem
-
-    _, store, remote, replica, config = setup(tmp_path)
-    mutation = None
-    try:
-        await replica._sync(config)
-        connections = len(remote.instances)
-        async with replica._operation:
-            mutation = asyncio.create_task(replica.before_mutation())
-            await asyncio.sleep(0)
-            assert not mutation.done()
-            await replica.action(action)
-        if action == "pause":
-            with pytest.raises(SettingsProblem, match="Resume independent backup"):
-                await mutation
-        else:
-            await mutation  # Explicitly disabling protection permits the mutation.
-        assert len(remote.instances) == connections
-        assert replica.status()["phase"] == (
-            "paused" if action == "pause" else "disabled"
-        )
-    finally:
-        if mutation is not None and not mutation.done():
-            mutation.cancel()
-            await asyncio.gather(mutation, return_exceptions=True)
-        await dispose(replica, store)
-
-
-@pytest.mark.asyncio
-async def test_deletion_barrier_rechecks_pause_after_successful_remote_check(
-    tmp_path,
-    monkeypatch,
-):
-    from tgdrive.settings.managed_settings import SettingsProblem
-
-    _, store, _remote, replica, config = setup(tmp_path)
-    try:
-        await replica._sync(config)
-        original_pin = Transport.pinned_message
-
-        async def pause_after_pin(self, channel):
-            result = await original_pin(self, channel)
-            await replica.action("pause")
-            return result
-
-        monkeypatch.setattr(Transport, "pinned_message", pause_after_pin)
-        with pytest.raises(SettingsProblem, match="Resume independent backup"):
-            await replica.before_mutation()
-        assert replica.status()["phase"] == "paused"
-    finally:
         await dispose(replica, store)
 
 
@@ -596,7 +537,7 @@ async def test_worker_rechecks_pause_after_waiting_for_operation_lock(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_deletion_poll_does_not_extend_a_short_saved_telegram_wait(
+async def test_repeated_attempts_do_not_extend_a_short_saved_telegram_wait(
     tmp_path,
     monkeypatch,
 ):
@@ -619,7 +560,7 @@ async def test_deletion_poll_does_not_extend_a_short_saved_telegram_wait(
         for current in (1000.0, 1001.0, 1002.9):
             timestamp[0] = current
             with pytest.raises(BackupError):
-                await replica.before_mutation()
+                await replica._sync(config)
             assert replica.status()["error"] == error
             assert len(remote.instances) == connections
     finally:
@@ -627,7 +568,7 @@ async def test_deletion_poll_does_not_extend_a_short_saved_telegram_wait(
 
 
 @pytest.mark.asyncio
-async def test_deletion_barrier_rejects_saved_wait_at_expiry_boundary(
+async def test_backup_respects_saved_wait_at_expiry_boundary(
     tmp_path,
     monkeypatch,
 ):
@@ -644,7 +585,7 @@ async def test_deletion_barrier_rejects_saved_wait_at_expiry_boundary(
             "tgdrive.replication.replica.time.time", lambda: next(timestamps, 1003.0)
         )
         with pytest.raises(BackupError):
-            await replica.before_mutation()
+            await replica._sync(config)
         assert replica.status()["error"] == error
         assert len(remote.instances) == connections
     finally:
@@ -652,13 +593,13 @@ async def test_deletion_barrier_rejects_saved_wait_at_expiry_boundary(
 
 
 @pytest.mark.asyncio
-async def test_manual_retry_and_mutations_do_not_bypass_persisted_provider_wait(
+async def test_manual_retry_does_not_bypass_persisted_provider_wait(
     tmp_path,
 ):
     from tgdrive.recovery.backup import BackupError
     from tgdrive.settings.managed_settings import SettingsProblem
 
-    _, store, remote, replica, _config = setup(tmp_path)
+    _, store, remote, replica, config = setup(tmp_path)
     try:
         deadline = time.time() + 120
         replica.update(
@@ -672,7 +613,7 @@ async def test_manual_retry_and_mutations_do_not_bypass_persisted_provider_wait(
         await replica.action("retry")
         assert replica.status()["error"]["retry_at"] == deadline
         with pytest.raises((BackupError, SettingsProblem, ReplicaTransportError)):
-            await replica.before_mutation()
+            await replica._sync(config)
         assert not [call for call in remote.calls if call[0] == "copy"]
     finally:
         await dispose(replica, store)

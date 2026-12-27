@@ -5,12 +5,14 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from pydantic import SecretStr
+from pydantic import BaseModel, ConfigDict, SecretStr
 from pymongo.errors import ConnectionFailure
 
 from tests.support.mongo_fixtures import register_test_backend
 from tests.support.recovery_fixtures import settings
 from tgdrive.core.governor import MANAGED
+from tgdrive.recovery.recovery_file import NewerRecoveryFile
+from tgdrive.replication import replica_settings
 from tgdrive.replication.replica_settings import (
     collect_credentials,
     credentials_from_snapshot,
@@ -236,3 +238,35 @@ def test_imported_settings_are_complete_allowlisted_and_strongly_typed(
         value["managed_document"]["clients"][0]["enabled"] = "yes"
     with pytest.raises(ValueError):
         validate_recovery_settings(value)
+
+
+def test_setting_added_after_a_backup_was_made_keeps_the_backup_valid(
+    tmp_path, mongo_backend, monkeypatch
+):
+    value = collect_credentials(
+        settings(tmp_path), SimpleNamespace(mongo=mongo_backend)
+    )
+    older = copy.deepcopy(value)
+    # Saved by a release that did not know these defaulted fields yet.
+    older["managed_document"]["clients"][0].pop("runtime_name")
+    older["preferences"]["bot-preferences.json"].pop("encrypt")
+    validate_recovery_settings(older)
+
+    class LaterPolicy(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+
+    monkeypatch.setitem(replica_settings.POLICIES, "later.json", LaterPolicy)
+    validate_recovery_settings(value)
+
+
+def test_unknown_setting_is_named_as_newer_without_repeating_its_value(
+    tmp_path, mongo_backend
+):
+    value = collect_credentials(
+        settings(tmp_path), SimpleNamespace(mongo=mongo_backend)
+    )
+    value["managed_document"]["later_setting"] = "private-value"
+    with pytest.raises(NewerRecoveryFile) as error:
+        validate_recovery_settings(value)
+    assert "newer TGDrive" in str(error.value)
+    assert "private-value" not in str(error.value)

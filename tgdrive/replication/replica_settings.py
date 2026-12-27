@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+from pydantic import ValidationError
+
 from tgdrive.core.governor import MANAGED
 from tgdrive.settings.bot_settings import BotUploadPreferences
 from tgdrive.settings.managed_settings import (
@@ -20,6 +22,8 @@ POLICIES = {
     "performance-preferences.json": PerformancePreferences,
     "bot-preferences.json": BotUploadPreferences,
 }
+# Every version 2 backup holds these. A policy added later is optional.
+_FIRST_POLICIES = frozenset({"performance-preferences.json", "bot-preferences.json"})
 
 
 def _performance_defaults(settings):
@@ -127,8 +131,42 @@ def credentials_from_snapshot(settings, records):
     return credentials
 
 
+def _agrees(saved, parsed):
+    """Saved fields must match exactly; fields an older file lacks may differ."""
+    if isinstance(saved, dict):
+        return isinstance(parsed, dict) and all(
+            key in parsed and _agrees(value, parsed[key])
+            for key, value in saved.items()
+        )
+    if isinstance(saved, list):
+        return (
+            isinstance(parsed, list)
+            and len(saved) == len(parsed)
+            and all(map(_agrees, saved, parsed, strict=True))
+        )
+    return type(saved) is type(parsed) and saved == parsed
+
+
+def _validated(model, value):
+    """Report a field from a later release by name instead of as damage."""
+    from tgdrive.recovery.recovery_file import NewerRecoveryFile
+
+    try:
+        return model.model_validate(value)
+    except ValidationError as error:
+        if any(item["type"] == "extra_forbidden" for item in error.errors()):
+            raise NewerRecoveryFile from None
+        raise
+
+
 def validate_recovery_settings(credentials):
-    """Validate bounded application settings and optional database archive details."""
+    """Validate bounded application settings and optional database archive details.
+
+    A setting added after a backup was made is simply absent from it and takes
+    its default, so older backups stay restorable.
+    """
+    from tgdrive.recovery.recovery_file import NewerRecoveryFile
+
     if "managed_document" in credentials:
         raw = credentials["managed_document"]
         # PrivateModel normally allows coercion. Serialized capsules must carry
@@ -145,12 +183,16 @@ def validate_recovery_settings(credentials):
             )
         ):
             raise ValueError
-        document = ManagedDocument.model_validate(raw)
-        if json.loads(document.private_bytes()) != raw:
+        document = _validated(ManagedDocument, raw)
+        if not _agrees(raw, json.loads(document.private_bytes())):
             raise ValueError
     if "preferences" in credentials:
         raw = credentials["preferences"]
-        if not isinstance(raw, dict) or set(raw) != set(POLICIES):
+        if not isinstance(raw, dict):
             raise ValueError
+        if not _FIRST_POLICIES <= set(raw):
+            raise ValueError
+        if set(raw) - set(POLICIES):
+            raise NewerRecoveryFile
         for filename, value in raw.items():
-            POLICIES[filename].model_validate(value)
+            _validated(POLICIES[filename], value)

@@ -83,22 +83,33 @@ class Transport:
             raise ReplicaTransportError("Channel access was lost.", "REPLICA_ACCESS")
         return {"id": channel, "title": "Dedicated private channel", "private": True}
 
-    async def copy(self, source, message, destination, *, random_id, expected_size):
-        self.remote.calls.append(("copy", source, message, destination, random_id))
-        if self.remote.copy_error:
-            raise self.remote.copy_error
+    async def copy_many(
+        self, source, destination, requests, outcome, *, stopped=lambda: False
+    ):
         await self.inspect(source)
         await self.inspect(destination)
-        content = self.remote.messages.get((source, message))
-        if content is None:
-            raise ReplicaTransportError(
-                "Source part is missing.", "REPLICA_MESSAGE_MISSING"
-            )
-        assert len(content) == expected_size
-        identity = (self.token.split(":")[0], destination, random_id)
+        outcome.unavailable |= self._lost(
+            source, [(row.message_id, row.size) for row in requests]
+        )
+        for request in requests:
+            if stopped():
+                break
+            if request.message_id not in outcome.unavailable:
+                sent = await self._copy(source, destination, request)
+                outcome.sent[request.message_id] = sent
+        outcome.verified |= set(outcome.sent)
+
+    async def _copy(self, source, destination, request):
+        self.remote.calls.append(
+            ("copy", source, request.message_id, destination, request.random_id)
+        )
+        if self.remote.copy_error:
+            raise self.remote.copy_error
+        await self.inspect(destination)
+        identity = (self.token.split(":")[0], destination, request.random_id)
         if identity not in self.remote.receipts:
             self.remote.receipts[identity] = self.remote.new_message(
-                destination, content
+                destination, self.remote.messages[source, request.message_id]
             )
         result = self.remote.receipts[identity]
         if self.remote.after_copy:
@@ -112,6 +123,29 @@ class Transport:
                 "Response lost.", "REPLICA_UNAVAILABLE", retryable=True
             )
         return result
+
+    def _lost(self, channel, documents):
+        reasons = {}
+        for message, size in documents:
+            content = self.remote.messages.get((channel, message))
+            if content is None:
+                reasons[message] = "missing"
+            elif len(content) != size:
+                reasons[message] = "changed"
+        return reasons
+
+    async def unusable_documents(self, channel, documents):
+        await self.inspect(channel, writable=False)
+        self.remote.calls.append(("check", channel, [row[0] for row in documents]))
+        return self._lost(channel, documents)
+
+    async def confirmed_copies(self, source, destination, copies):
+        return {
+            original
+            for original, sent, _ in copies
+            if (content := self.remote.messages.get((source, original))) is not None
+            and self.remote.messages.get((destination, sent)) == content
+        }
 
     async def publish(
         self,

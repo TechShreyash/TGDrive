@@ -6,6 +6,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
+from pydantic import SecretStr
 
 from tests.replication._replica_helpers import (
     BACKUP,
@@ -17,6 +18,7 @@ from tests.replication._replica_helpers import (
 )
 from tests.replication._replica_helpers import replica_backend as replica_backend
 from tests.support.mongo_fixtures import new_store
+from tgdrive.replication import replica_recovery, staged_snapshot_store
 from tgdrive.replication.replica import ChannelReplica
 from tgdrive.replication.replica_transport import ReplicaTransportError
 
@@ -91,10 +93,171 @@ async def test_empty_database_finds_pinned_backup_and_restores_in_one_click(
         await dispose(replica, store)
 
 
+def discovering(replica, remote, monkeypatch):
+    """Return a replica that starts like a new server without a drive."""
+    found = ChannelReplica(
+        replica.settings,
+        SimpleNamespace(store=None, mongo=replica.runtime.mongo),
+        transport_factory=lambda settings, token: DiscoveryTransport(
+            remote, settings, token
+        ),
+    )
+    monkeypatch.setattr(found, "start", lambda: None)
+    for name in ("replica_state", "replica_chunks", "replica_copies"):
+        replica.runtime.mongo.db[name].delete_many({})
+    replica.journal.forget()
+    return found
+
+
+@pytest.mark.asyncio
+async def test_restore_lists_missing_files_and_continues_after_a_pause(
+    tmp_path, monkeypatch
+):
+    configured, store, remote, replica, config = setup(tmp_path)
+    channel = configured.storage_channel
+    for index in range(230):
+        store.add_file("/", f"file-{index}.bin", 1000 + index, 1)
+        remote.messages[channel, 1000 + index] = b"x"
+    await replica._sync(config)
+    for lost in (1003, 1200):
+        remote.messages.pop((channel, lost))
+    found = discovering(replica, remote, monkeypatch)
+    pages = staged_snapshot_store.StagedSnapshotStore.documents
+
+    async def small_pages(self, staged, source, sequence=0):
+        async for position, _, documents in pages(self, staged, source, sequence):
+            for start in range(0, len(documents), 100):
+                part = documents[start : start + 100]
+                yield position - len(documents) + start + len(part), len(part), part
+
+    monkeypatch.setattr(
+        staged_snapshot_store.StagedSnapshotStore, "documents", small_pages
+    )
+    monkeypatch.setattr(replica_recovery, "PROGRESS_SECONDS", 0)
+    original = DiscoveryTransport.unusable_documents
+    try:
+        assert await found.discover_backup() is True
+        await found.restore_discovered()
+
+        async def pause_after_two_groups(self, *args):
+            result = await original(self, *args)
+            if len([call for call in remote.calls if call[0] == "check"]) == 2:
+                await found.action("pause")
+            return result
+
+        monkeypatch.setattr(
+            DiscoveryTransport, "unusable_documents", pause_after_two_groups
+        )
+        await found._recover_copy(found.journal.get("recovery"))
+        assert found.status()["phase"] == "paused"
+        assert not found.journal.get("candidate")["complete"]
+
+        found.update(phase="recovering")
+        await found._recover_copy(found.journal.get("recovery"))
+        checked = [call[2] for call in remote.calls if call[0] == "check"]
+        assert len(checked) == 3, "The two finished groups are not read again"
+        assert len({message for group in checked for message in group}) == 231
+
+        state = found.status()
+        assert state["recovery_candidate"]["complete"]
+        assert state["missing_files"]["count"] == 2
+        assert state["missing_files"]["complete"]
+        names = {row["name"] for row in state["missing_files"]["files"]}
+        assert names == {"file-3.bin", "file-200.bin"}
+        assert any(
+            row["level"] == "warning" and "file-3.bin" in row["message"]
+            for row in state["report"]
+        )
+    finally:
+        await found.close()
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_very_large_restore_leaves_part_of_the_check_for_later(
+    tmp_path, monkeypatch
+):
+    _, store, remote, replica, config = setup(tmp_path)
+    await replica._sync(config)
+    found = discovering(replica, remote, monkeypatch)
+    monkeypatch.setattr(replica_recovery, "RESTORE_CHECK_DOCUMENTS", 0)
+    try:
+        assert await found.discover_backup() is True
+        await found.restore_discovered()
+        await found._recover_copy(found.journal.get("recovery"))
+        state = found.status()
+        assert state["recovery_candidate"]["complete"]
+        assert state["missing_files"]["complete"] is False
+        assert not [call for call in remote.calls if call[0] == "check"]
+        assert any("in the background" in row["message"] for row in state["report"])
+    finally:
+        await found.close()
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backup_channel", ["reachable", "busy", "gone"])
+async def test_one_click_restore_keeps_the_backup_channel_and_other_storage_bots(
+    tmp_path, monkeypatch, backup_channel
+):
+    configured, store, remote, replica, config = setup(tmp_path)
+    spare = "345678:" + "z" * 30
+    replica.settings = replica._staged.settings = configured.model_copy(
+        update={"bot_tokens_csv": SecretStr(f"{configured.bot_tokens[0]},{spare}")}
+    )
+    await replica._sync(config)
+    copies = len([call for call in remote.calls if call[0] == "copy"])
+    found = discovering(replica, remote, monkeypatch)
+    found.settings = configured
+    inspect = DiscoveryTransport.inspect
+
+    async def limited(self, channel, **kwargs):
+        if channel == BACKUP and backup_channel == "busy":
+            raise ReplicaTransportError(
+                "Telegram requested a pause.",
+                "REPLICA_FLOOD_WAIT",
+                retry_after=60,
+                retryable=True,
+            )
+        return await inspect(self, channel, **kwargs)
+
+    monkeypatch.setattr(DiscoveryTransport, "inspect", limited)
+    if backup_channel == "gone":
+        remote.unavailable.add(BACKUP)
+    try:
+        assert await found.discover_backup() is True
+        await found.restore_discovered()
+        await found._recover_copy(found.journal.get("recovery"))
+        candidate = journal_record(found.journal, "candidate")
+        assert candidate["credentials"]["bot_tokens"] == [
+            configured.bot_tokens[0],
+            spare,
+        ]
+        if backup_channel == "gone":
+            assert "backup_config" not in candidate
+            assert any(
+                "Set up Channel Backup again" in row["message"]
+                for row in found.status()["report"]
+            )
+            return
+        assert candidate["backup_config"] == {"channel": BACKUP, "token": TOKEN}
+        # The restored drive goes on with the copies that already exist.
+        monkeypatch.setattr(DiscoveryTransport, "inspect", inspect)
+        store.create_folder("/", "After the restore")
+        for key in ("activation", "candidate", "recovery"):
+            found.journal.set(key, None)
+        found.update(phase="idle")
+        found.runtime.store = store
+        await found._sync(candidate["backup_config"])
+        assert found.status()["protected_revision"] == store.revision
+        assert len([call for call in remote.calls if call[0] == "copy"]) == copies
+    finally:
+        await found.close()
+        await dispose(replica, store)
+
+
 @pytest.mark.asyncio
 async def test_discovery_flood_wait_stops_other_bots_and_keeps_retry_time(tmp_path):
-    from pydantic import SecretStr
-
     from tgdrive.settings.managed_settings import SettingsProblem
 
     configured, store, remote, replica, config = setup(tmp_path)
@@ -337,6 +500,7 @@ async def test_discovery_stops_at_real_legacy_drive_json_marker(tmp_path):
     [
         ("resource", "ACTIVATION_RESOURCE_LIMIT", 409),
         ("malformed", "RECOVERY_FILE_INVALID", 422),
+        ("newer", "RECOVERY_FILE_NEWER", 409),
         ("truncated", "RECOVERY_FILE_INVALID", 422),
         ("wrong_key", "BACKUP_KEY_MISMATCH", 409),
     ],
@@ -375,6 +539,8 @@ async def test_recovery_admission_keeps_authenticated_resource_and_key_errors_di
                 {"_id": "too-many-items", "values": [{}] * 65_537}
             ]
         elif failure == "malformed":
+            payload["complete"] = False
+        elif failure == "newer":
             payload["version"] = 99
         nonce = secrets.token_bytes(12)
         key = bytes.fromhex("f" * 64 if failure == "wrong_key" else replica.key())

@@ -20,11 +20,17 @@ import stat
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import ExitStack, asynccontextmanager, suppress
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol, cast, runtime_checkable
+from typing import Any, cast
 
 from telethon import TelegramClient, functions, types, utils
-from telethon.errors import NetworkMigrateError, PhoneMigrateError, UserMigrateError
+from telethon.errors import (
+    NetworkMigrateError,
+    PhoneMigrateError,
+    RandomIdDuplicateError,
+    UserMigrateError,
+)
 
 from tgdrive.core.concurrency import owned_worker
 from tgdrive.recovery.recovery_file import MAX_STAGED_RECOVERY_BYTES
@@ -42,18 +48,44 @@ from tgdrive.transfers.bandwidth import BudgetedReader, FileBandwidth, payload_t
 
 BACKUP_NAME = "tgdrive-backup.tgdb"
 MAX_CAPSULE_BYTES = MAX_STAGED_RECOVERY_BYTES
-MAX_VERIFY_BATCH = 32
+# Telegram returns at most 100 messages for one channels.getMessages request.
+MAX_READ_BATCH = 100
+# Sends stay one request each, so a smaller group limits work repeated after a
+# crash while still sharing the read and the check.
+MAX_COPY_BATCH = 25
+CHANNEL_CHECK_SECONDS = 30
 
 
-@runtime_checkable
-class BatchVerifyTransport(Protocol):
-    """Transport capable of verifying multiple copied messages in one batch."""
+@dataclass(frozen=True, slots=True)
+class CopyRequest:
+    """One source document with the send identity that was saved for it."""
 
-    async def verify_many(
-        self, channel: int, documents: list[tuple[int, int]]
-    ) -> None: ...
+    message_id: int
+    size: int
+    random_id: int
 
 
+@dataclass(slots=True)
+class CopyOutcome:
+    """What is known about a group, also when a later request in it failed."""
+
+    # Source message -> destination message that Telegram accepted.
+    sent: dict[int, int] = field(default_factory=dict)
+    # Source messages whose copy was read back and matched.
+    verified: set[int] = field(default_factory=set)
+    # Source message -> reason its document cannot be copied.
+    unavailable: dict[int, str] = field(default_factory=dict)
+    # Source messages Telegram answered with RANDOM_ID_DUPLICATE.
+    in_flight: set[int] = field(default_factory=set)
+
+
+# Errors about one document, not about the channel or the connection.
+_DOCUMENT_REASONS = {
+    "REPLICA_MESSAGE_MISSING": "missing",
+    "REPLICA_DOCUMENT_MISSING": "missing",
+    "REPLICA_PROTECTED": "protected",
+    "REPLICA_SIZE_MISMATCH": "changed",
+}
 _BLOCK = 512 * 1024
 _worker = owned_worker
 _BOT = re.compile(r"[1-9][0-9]{4,14}:[A-Za-z0-9_-]{20,}")
@@ -133,6 +165,11 @@ class ReplicaTransportError(RuntimeError):
         self.retry_after = retry_after
         self.retryable = retryable
         self.operation: str | None = None
+
+
+def _transfer_seconds(size: int) -> float:
+    """Allow 512 KiB/s for one upload and one download of a recovery file."""
+    return 180 + 2 * size / (512 * 1024)
 
 
 def _provider_error(error: Exception) -> ReplicaTransportError:
@@ -278,6 +315,7 @@ class ReplicaTransport:
         self._lock = asyncio.Lock()
         self._pacer = pacer or ReplicaRequestPacer()
         self._peers = {}
+        self._checked: dict[int, tuple[float, bool]] = {}
         self._session_file: Path | None = None
         self._bandwidth = bandwidth
 
@@ -358,7 +396,7 @@ class ReplicaTransport:
         return self._peers[channel]
 
     @asynccontextmanager
-    async def _guard(self, seconds: int = 90):
+    async def _guard(self, seconds: float = 90):
         try:
             async with payload_timeout(seconds):
                 yield
@@ -446,6 +484,7 @@ class ReplicaTransport:
     async def close(self) -> None:
         self._started = False
         self._peers.clear()
+        self._checked.clear()
         if self._client is not None:
             with suppress(Exception):
                 async with asyncio.timeout(10):
@@ -461,6 +500,15 @@ class ReplicaTransport:
     async def inspect(self, channel: int, *, writable: bool = True) -> dict:
         chat, _ = await self._inspect_channel(channel, writable=writable)
         return {"id": channel, "title": str(chat.title)[:256], "private": True}
+
+    async def _check_channel(self, channel: int, *, writable: bool) -> None:
+        """Recheck access, privacy and auto-delete at most every 30 seconds."""
+        checked_at, was_writable = self._checked.get(channel, (float("-inf"), False))
+        if (
+            time.monotonic() - checked_at >= CHANNEL_CHECK_SECONDS
+            or writable > was_writable
+        ):
+            await self._inspect_channel(channel, writable=writable)
 
     async def _inspect_channel(self, channel: int, *, writable: bool):
         self._ready()
@@ -496,6 +544,7 @@ class ReplicaTransport:
                 code, detail = _REPLICA_CHANNEL_PROBLEMS[problem[0]]
                 raise ReplicaTransportError(detail, code)
             self._require_channel_permissions(chat, writable=writable)
+            self._checked[channel] = time.monotonic(), writable
             return chat, full_chat
 
     @staticmethod
@@ -577,6 +626,57 @@ class ReplicaTransport:
         )
         return self._document(channel, message_id, message)
 
+    async def _read(self, channel: int, message_ids: list[int]) -> dict[int, Any]:
+        """Read up to 100 messages; a deleted one is absent from the result."""
+        client = self._ready()
+        messages = await self._request(
+            "channels.getMessages", client.get_messages, channel, ids=message_ids
+        )
+        expected, found = set(message_ids), {}
+        for message in messages:
+            identity = getattr(message, "id", None)
+            if message is None:
+                continue
+            if identity not in expected or identity in found:
+                raise ReplicaTransportError(
+                    "Telegram returned an unexpected backup document.",
+                    "REPLICA_VERIFY_FAILED",
+                )
+            found[identity] = message
+        return found
+
+    async def _documents(
+        self, channel: int, sizes: dict[int, int]
+    ) -> tuple[dict[int, Any], dict[int, str]]:
+        """Return the usable documents and the reason for each one that is not."""
+
+        def sort_out(messages, wanted):
+            for message_id in wanted:
+                try:
+                    message, document = self._document(
+                        channel, message_id, messages.get(message_id)
+                    )
+                    if getattr(document, "size", None) != sizes[message_id]:
+                        raise ReplicaTransportError(
+                            "The document size differs from the catalog.",
+                            "REPLICA_SIZE_MISMATCH",
+                        )
+                except ReplicaTransportError as error:
+                    if error.code not in _DOCUMENT_REASONS:
+                        raise
+                    unusable[message_id] = _DOCUMENT_REASONS[error.code]
+                else:
+                    usable[message_id] = message, document
+
+        usable: dict[int, Any] = {}
+        unusable: dict[int, str] = {}
+        sort_out(await self._read(channel, list(sizes)), sizes)
+        if unusable:
+            # Ask again before telling the owner that a file is lost.
+            again, unusable = list(unusable), {}
+            sort_out(await self._read(channel, again), again)
+        return usable, unusable
+
     async def _sent(self, channel: int, result: Any, random_id: int) -> int:
         if isinstance(result, types.UpdateShortSentMessage):
             return _message(result.id)
@@ -621,65 +721,161 @@ class ReplicaTransport:
             )
         return _message(identity)
 
-    async def copy(
+    async def _send_copy(self, channel: int, document, random_id: int) -> int:
+        peer = await self._peer(channel)
+        result = await self._request(
+            "messages.sendMedia",
+            self._client,
+            functions.messages.SendMediaRequest(
+                peer=peer,
+                media=types.InputMediaDocument(id=utils.get_input_document(document)),
+                message="",
+                random_id=random_id,
+                silent=True,
+            ),
+        )
+        return await self._sent(channel, result, random_id)
+
+    async def copy_many(
         self,
         source_channel: int,
-        source_message: int,
         destination_channel: int,
+        requests: list[CopyRequest],
+        outcome: CopyOutcome,
         *,
-        random_id: int,
-        expected_size: int,
-    ) -> int:
+        stopped: Callable[[], bool] = lambda: False,
+    ) -> None:
+        """Copy one group and read the copies back.
+
+        ``outcome`` is filled as replies arrive, so the caller can save every
+        accepted send even if this raises or is cancelled.
+        """
         self._ready()
         source_channel, destination_channel = (
             _channel(source_channel),
             _channel(destination_channel),
         )
-        source_message, random_id = _message(source_message), _random(random_id)
-        _integer(expected_size, "document size", minimum=0, maximum=(1 << 63) - 1)
         if source_channel == destination_channel:
             raise ReplicaTransportError(
                 "Choose a backup channel different from the source channel.",
                 "REPLICA_SAME_CHANNEL",
             )
-        async with self._lock, self._guard():
-            await self.inspect(source_channel, writable=False)
-            await self.inspect(destination_channel)
-            _, document = await self._get(source_channel, source_message)
-            if getattr(document, "size", None) != expected_size:
-                raise ReplicaTransportError(
-                    "A source document size differs from the catalog. Preserve "
-                    "the current backup and review this file.",
-                    "REPLICA_SIZE_MISMATCH",
-                )
-            peer = await self._peer(destination_channel)
-            result = await self._request(
-                "messages.sendMedia",
-                self._client,
-                functions.messages.SendMediaRequest(
-                    peer=peer,
-                    media=types.InputMediaDocument(
-                        id=utils.get_input_document(document)
-                    ),
-                    message="",
-                    random_id=random_id,
-                    silent=True,
-                ),
+        if not 1 <= len(requests) <= MAX_COPY_BATCH:
+            raise ReplicaTransportError("Invalid copy group.", "REPLICA_INPUT")
+        sizes = {}
+        for request in requests:
+            _random(request.random_id)
+            sizes[_message(request.message_id)] = _integer(
+                request.size, "document size", minimum=0, maximum=(1 << 63) - 1
             )
-            identity = await self._sent(destination_channel, result, random_id)
-            sent, copied = await self._get(destination_channel, identity)
-            if (
-                copied.size != expected_size
-                or copied.id != document.id
-                or copied.access_hash != document.access_hash
-                or getattr(sent, "fwd_from", None) is not None
-            ):
-                raise ReplicaTransportError(
-                    "Telegram's copied document did not match the source. The "
-                    "replica has not been marked protected.",
-                    "REPLICA_VERIFY_FAILED",
+        async with self._lock, self._guard(90 + 15 * len(requests)):
+            await self._inspect_channel(source_channel, writable=False)
+            await self._inspect_channel(destination_channel, writable=True)
+            documents, unavailable = await self._documents(source_channel, sizes)
+            outcome.unavailable.update(unavailable)
+            for request in requests:
+                if request.message_id not in documents:
+                    continue
+                if stopped():
+                    break
+                await self._check_channel(destination_channel, writable=True)
+                try:
+                    outcome.sent[request.message_id] = await self._send_copy(
+                        destination_channel,
+                        documents[request.message_id][1],
+                        request.random_id,
+                    )
+                except ReplicaTransportError as error:
+                    if error.code != "REPLICA_IN_FLIGHT":
+                        raise
+                    outcome.in_flight.add(request.message_id)
+            if outcome.sent:
+                copies = await self._read(
+                    destination_channel, list(outcome.sent.values())
                 )
-            return identity
+                for source, identity in list(outcome.sent.items()):
+                    if identity not in copies:
+                        raise ReplicaTransportError(
+                            "Telegram accepted a copy but did not show it yet. "
+                            "Backup will check the same message again.",
+                            "REPLICA_NOT_CONFIRMED",
+                            retryable=True,
+                        )
+                    if not self._is_copy(
+                        destination_channel, identity, copies, documents[source][1]
+                    ):
+                        # Never remember a message that is not this document.
+                        del outcome.sent[source]
+                        raise ReplicaTransportError(
+                            "Telegram's copied document did not match the source. "
+                            "The replica has not been marked protected.",
+                            "REPLICA_VERIFY_FAILED",
+                        )
+                    outcome.verified.add(source)
+        if outcome.in_flight:
+            raise _provider_error(RandomIdDuplicateError(request=None))
+
+    def _is_copy(self, channel, identity, copies, document) -> bool:
+        sent, copied = self._document(channel, identity, copies.get(identity))
+        return (
+            copied.size == document.size
+            and copied.id == document.id
+            and copied.access_hash == document.access_hash
+            and getattr(sent, "fwd_from", None) is None
+        )
+
+    async def confirmed_copies(
+        self,
+        source_channel: int,
+        destination_channel: int,
+        copies: list[tuple[int, int, int]],
+    ) -> set[int]:
+        """Check sends whose verification was interrupted.
+
+        Each row is (source message, sent message, size). Returns the source
+        messages whose sent message really is their copy.
+        """
+        self._ready()
+        if not 1 <= len(copies) <= MAX_READ_BATCH:
+            raise ReplicaTransportError("Invalid verification batch.", "REPLICA_INPUT")
+        async with self._lock, self._guard():
+            await self._check_channel(source_channel, writable=False)
+            await self._check_channel(destination_channel, writable=False)
+            documents, _ = await self._documents(
+                source_channel, {source: size for source, _, size in copies}
+            )
+            sent = await self._read(
+                destination_channel, [identity for _, identity, _ in copies]
+            )
+            confirmed = set()
+            for source, identity, _size in copies:
+                with suppress(ReplicaTransportError):
+                    if source in documents and self._is_copy(
+                        destination_channel, identity, sent, documents[source][1]
+                    ):
+                        confirmed.add(source)
+            return confirmed
+
+    async def unusable_documents(
+        self, channel: int, documents: list[tuple[int, int]]
+    ) -> dict[int, str]:
+        """Check up to 100 documents and return the reason for each lost one."""
+        self._ready()
+        channel = _channel(channel)
+        if not 1 <= len(documents) <= MAX_READ_BATCH:
+            raise ReplicaTransportError("Invalid verification batch.", "REPLICA_INPUT")
+        sizes: dict[int, int] = {}
+        for message_id, size in documents:
+            _integer(size, "document size", minimum=0, maximum=(1 << 63) - 1)
+            if sizes.setdefault(_message(message_id), size) != size:
+                raise ReplicaTransportError(
+                    "Conflicting sizes for a backup document.", "REPLICA_SIZE_MISMATCH"
+                )
+        async with self._lock, self._guard():
+            await self._check_channel(channel, writable=False)
+            unusable = (await self._documents(channel, sizes))[1]
+        # A protected document cannot be copied, but it is still there to read.
+        return {key: why for key, why in unusable.items() if why != "protected"}
 
     async def verify(self, channel: int, message_id: int, expected_size: int) -> None:
         """Verify an existing committed document without reading original bytes."""
@@ -695,50 +891,6 @@ class ReplicaTransport:
                     "Preserve the current catalog and choose another recovery point.",
                     "REPLICA_SIZE_MISMATCH",
                 )
-
-    async def verify_many(self, channel: int, documents: list[tuple[int, int]]) -> None:
-        """Check a bounded group of journaled parts with one fresh channel read."""
-        client = self._ready()
-        channel = _channel(channel)
-        if not 1 <= len(documents) <= MAX_VERIFY_BATCH:
-            raise ReplicaTransportError("Invalid verification batch.", "REPLICA_INPUT")
-        expected = {}
-        for message_id, size in documents:
-            message_id = _message(message_id)
-            _integer(size, "document size", minimum=0, maximum=(1 << 63) - 1)
-            if message_id in expected and expected[message_id] != size:
-                raise ReplicaTransportError(
-                    "Conflicting sizes for a backup document.", "REPLICA_SIZE_MISMATCH"
-                )
-            expected[message_id] = size
-        async with self._lock, self._guard():
-            await self.inspect(channel, writable=False)
-            messages = await self._request(
-                "channels.getMessages",
-                client.get_messages,
-                channel,
-                ids=list(expected),
-            )
-            found = {}
-            for message in messages:
-                identity = getattr(message, "id", None)
-                if message is None:
-                    continue
-                if identity not in expected or identity in found:
-                    raise ReplicaTransportError(
-                        "Telegram returned an unexpected backup document.",
-                        "REPLICA_VERIFY_FAILED",
-                    )
-                found[identity] = message
-            for message_id, size in expected.items():
-                _, document = self._document(channel, message_id, found.get(message_id))
-                if document.size != size:
-                    raise ReplicaTransportError(
-                        "The channel document does not match its catalog size. "
-                        "Preserve the current catalog and choose another "
-                        "recovery point.",
-                        "REPLICA_SIZE_MISMATCH",
-                    )
 
     @staticmethod
     def _capsule(document, filename: str = "tgdrive-backup.tgdb") -> int:
@@ -857,7 +1009,7 @@ class ReplicaTransport:
         """Recheck the acknowledged encrypted file without staging another copy."""
         self._ready()
         channel, message_id = _channel(channel), _message(message_id)
-        async with self._lock, self._guard(180):
+        async with self._lock, self._guard(_transfer_seconds(size)):
             await self.inspect(channel, writable=False)
             await self._verify_capsule(channel, message_id, size, digest, BACKUP_NAME)
 
@@ -878,7 +1030,7 @@ class ReplicaTransport:
         channel, random_id, path = _channel(channel), _random(random_id), Path(path)
         if not isinstance(caption, str) or len(caption) > 1024:
             raise ReplicaTransportError("Invalid checkpoint caption.", "REPLICA_INPUT")
-        async with self._lock, self._guard(180):
+        async with self._lock, self._guard(_transfer_seconds(expected_size)):
             await self.inspect(channel)
             size = path.stat().st_size
             if not 0 < size <= MAX_CAPSULE_BYTES:
@@ -962,19 +1114,20 @@ class ReplicaTransport:
         channel, destination = _channel(channel), Path(destination)
         if message_id is not None:
             message_id = _message(message_id)
-        async with self._lock, self._guard(180):
-            if message_id is None:
-                message_id = await self._pinned_message(channel)
+        async with self._lock:
+            async with self._guard():
                 if message_id is None:
-                    raise ReplicaTransportError(
-                        "No recovery checkpoint is pinned. Enter a confirmed "
-                        "TGDrive replica checkpoint message ID.",
-                        "REPLICA_CHECKPOINT_MISSING",
-                    )
-            else:
-                await self.inspect(channel, writable=False)
-            _, document = await self._get(channel, message_id)
-            size = self._capsule(document, filename)
+                    message_id = await self._pinned_message(channel)
+                    if message_id is None:
+                        raise ReplicaTransportError(
+                            "No recovery checkpoint is pinned. Enter a confirmed "
+                            "TGDrive replica checkpoint message ID.",
+                            "REPLICA_CHECKPOINT_MISSING",
+                        )
+                else:
+                    await self.inspect(channel, writable=False)
+                _, document = await self._get(channel, message_id)
+                size = self._capsule(document, filename)
             if destination.exists():
                 raise ReplicaTransportError(
                     "The recovery destination file already exists. Preserve it "
@@ -988,9 +1141,10 @@ class ReplicaTransport:
             try:
                 with temporary.open("xb", buffering=0) as target:
                     temporary.chmod(0o600)
-                    await self._read_to(
-                        document, target, size, outstanding_bytes=outstanding_bytes
-                    )
+                    async with self._guard(_transfer_seconds(size)):
+                        await self._read_to(
+                            document, target, size, outstanding_bytes=outstanding_bytes
+                        )
                     target.flush()
                     os.fsync(target.fileno())
                 # Link creates the final name exclusively; a concurrent file is
