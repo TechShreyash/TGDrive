@@ -359,11 +359,11 @@ export const api = {
         ),
     markedPage: (
         view: MarkedView,
-        query: MarkedQuery & { cursor?: string },
+        query: MarkedQuery & { cursor?: string; limit?: number },
         signal?: AbortSignal,
     ) =>
         request<Pick<NodePage, "items" | "next_cursor"> & { revision: number }>(
-            `/api/v1/${view}?${nodeParams({ ...query, limit: MARKED_PAGE_SIZE })}`,
+            `/api/v1/${view}?${nodeParams({ ...query, limit: query.limit ?? MARKED_PAGE_SIZE })}`,
             undefined,
             { signal },
         ),

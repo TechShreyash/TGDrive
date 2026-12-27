@@ -388,7 +388,7 @@ export default function StorageView({
                         </Alert>
                     ))}
                 {error && status && (
-                    <p className="backup-safety-note" role="status">
+                    <p className="backup-safety-note">
                         Last checked {formatTimestamp(checkedAt / 1000)}. Trying
                         again…
                     </p>

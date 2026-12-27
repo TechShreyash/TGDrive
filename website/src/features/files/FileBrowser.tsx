@@ -4,10 +4,10 @@ import {
     useMemo,
     useRef,
     useState,
-    type CSSProperties,
     type ReactNode,
     type SetStateAction,
 } from "react";
+import { NativeSelect } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
 import {
     Select,
@@ -33,6 +33,8 @@ import {
     RefreshCw,
     ChevronRight,
     ChevronLeft,
+    ChevronsLeft,
+    ChevronsRight,
     List,
     LayoutGrid,
     ArrowUp,
@@ -45,19 +47,12 @@ import {
     FolderOpen,
 } from "lucide-react";
 import type { ActionDialogState } from "./ActionDialog";
-import {
-    formatBytes,
-    formatDate,
-    formatShortDate,
-    type DriveItem,
-    type NodeType,
-} from "../../shared/types";
+import type { DriveItem, NodeType } from "../../shared/types";
 import { MARKED_PAGE_SIZE } from "../../shared/api";
-import { FileIcon, Spinner } from "../../shared/components";
+import { Spinner } from "../../shared/components";
+import { useTimezone } from "../../shared/useTimezone";
 import SortMenu from "./SortMenu";
-import FileThumbnail from "./FileThumbnail";
 import type { ReaderProgressMode } from "../previews/ReaderProgress";
-import { thumbnailCandidate } from "./thumbnails";
 import "./FileBrowser.css";
 import { COMPACT_LAYOUT_QUERY } from "../../shared/responsive";
 import {
@@ -69,7 +64,8 @@ import {
 } from "./fileSorting";
 import { filterGroup, type FileFilter } from "./fileFilters";
 import SelectAllCheckbox from "./SelectAllCheckbox";
-import FileRowActions from "./FileRowActions";
+import FileRow, { type FileRowHandlers } from "./FileRow";
+import { useFileListKeys } from "./useFileListKeys";
 import { hideItemMenus, useItemContextMenu } from "./useItemContextMenu";
 import { useFileRowEnrichment } from "./useFileRowEnrichment";
 import { ROW_CONTROL, useFileSelection } from "./useFileSelection";
@@ -94,35 +90,31 @@ const EMPTY_FILTER_TITLES: Record<NodeType, string> = {
     other: "No Other Files Here",
 };
 
-function rowDate(item: DriveItem, recent: boolean) {
-    return (recent && item.active_at) || item.upload_date;
-}
+/** Long enough to skip rows the pointer only crosses on its way. */
+const FOLDER_INTENT_MS = 100;
 
-function MobileFileMetadata({
-    item,
-    recent,
-}: {
-    item: DriveItem;
-    recent: boolean;
-}) {
-    const date = formatShortDate(rowDate(item, recent));
-
-    return (
-        <span className="file-mobile-meta">
-            <span>
-                {item.type === "folder" ? "Folder" : formatBytes(item.size)}
-            </span>
-            {date && (
-                <span className="file-mobile-date">
-                    <span aria-hidden="true"> · </span>
-                    <span className="sr-only">
-                        {recent ? "Activity " : "Added "}
-                    </span>
-                    {date}
-                </span>
-            )}
-        </span>
-    );
+/** Handlers that keep their identity and always run the latest version. */
+function useRowHandlers(current: FileRowHandlers): FileRowHandlers {
+    const latest = useRef(current);
+    latest.current = current;
+    const [handlers] = useState<FileRowHandlers>(() => ({
+        onClick: (event, item) => latest.current.onClick(event, item),
+        onDoubleClick: (event, item) =>
+            latest.current.onDoubleClick(event, item),
+        onContextMenu: (event, item) =>
+            latest.current.onContextMenu(event, item),
+        onKeyDown: (event, item) => latest.current.onKeyDown(event, item),
+        onFocus: (item) => latest.current.onFocus(item),
+        onIntent: (item) => latest.current.onIntent(item),
+        onToggle: (id) => latest.current.onToggle(id),
+        onOpen: (item) => latest.current.onOpen(item),
+        onLocate: (item) => latest.current.onLocate(item),
+        onStar: (item) => latest.current.onStar(item),
+        onAction: (action, items) => latest.current.onAction(action, items),
+        showDialog: (dialog) => latest.current.showDialog(dialog),
+        closeItemMenus: () => latest.current.closeItemMenus(),
+    }));
+    return handlers;
 }
 
 export interface FileBrowserProps {
@@ -165,6 +157,7 @@ export default function FileBrowser({
         listingKey,
         selectionKey,
         selectionReset,
+        removed,
         folderKey,
         rows: listingRows,
         serverManaged,
@@ -190,8 +183,10 @@ export default function FileBrowser({
         pageRestore,
         onReturnFocus,
         onItemFocus,
+        onFolderIntent,
         pagination,
     } = listing;
+    const { timezone } = useTimezone();
     const isCursor = pagination.kind === "cursor";
     const isOffset = pagination.kind === "offset";
     const isSearchPagination = pagination.kind === "search";
@@ -320,9 +315,10 @@ export default function FileBrowser({
     useEffect(() => {
         if (!loading) onPage?.(page);
     }, [onPage, page, listingRows, loading]);
-    const keepsSelection = isCursor;
+    // Pages of one list share a selection. Search results are separate lists.
+    const keepsSelection = isServerPaged;
     useEffect(() => {
-        if (keepsSelection || loading) return;
+        if (isCursor || loading) return;
         setPage((current) =>
             Math.min(
                 current,
@@ -339,7 +335,7 @@ export default function FileBrowser({
         allItems.length,
         isServerPaged,
         pagination.total,
-        keepsSelection,
+        isCursor,
         loading,
         setPage,
     ]);
@@ -525,6 +521,9 @@ export default function FileBrowser({
         exitSelection,
         cancelTouchHold,
         toggleItem,
+        pressItem,
+        extendSelection,
+        selectItems,
         chooseItem,
         openPrimary,
         clickItem,
@@ -535,7 +534,9 @@ export default function FileBrowser({
         listingKey,
         selectionKey,
         selectionReset,
+        removed,
         keepsSelection,
+        rowsComplete: isOffset && pagination.complete,
         isPublic,
         page,
         filter,
@@ -645,8 +646,110 @@ export default function FileBrowser({
         ) : null;
     const Collection = layout === "grid" ? "div" : "table";
     const CollectionBody = layout === "grid" ? "ul" : "tbody";
-    const Row = layout === "grid" ? "li" : "tr";
-    const Cell = layout === "grid" ? "div" : "td";
+
+    const intentTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+    useEffect(() => () => clearTimeout(intentTimer.current), []);
+    const rowHandlers = useRowHandlers({
+        onClick: clickItem,
+        onDoubleClick: (event, item) => {
+            if (
+                selectionMode === "manual" ||
+                event.shiftKey ||
+                event.ctrlKey ||
+                event.metaKey ||
+                pointerKind.current !== "mouse" ||
+                (event.target as Element).closest(ROW_CONTROL)
+            )
+                return;
+            openPrimary(item);
+        },
+        onContextMenu: (event, item) => {
+            if (
+                pointerKind.current === "touch" ||
+                (event.target as Element).closest("a,input,label,.action-menu")
+            )
+                return;
+            const pointer = { x: event.clientX, y: event.clientY };
+            if (openContextMenu(event.currentTarget, item, pointer))
+                event.preventDefault();
+        },
+        onKeyDown: (event, item) => {
+            if (
+                (event.key === "ContextMenu" ||
+                    (event.shiftKey && event.key === "F10")) &&
+                (event.target as Element).closest(
+                    ".item-name-button, summary",
+                ) &&
+                openContextMenu(event.currentTarget, item)
+            )
+                event.preventDefault();
+        },
+        onFocus: (item) => onItemFocus(item.id),
+        onIntent: (item) => {
+            clearTimeout(intentTimer.current);
+            if (item?.type !== "folder" || !onFolderIntent) return;
+            intentTimer.current = setTimeout(
+                () => onFolderIntent(item),
+                FOLDER_INTENT_MS,
+            );
+        },
+        onToggle: toggleItem,
+        onOpen,
+        onLocate: (item) => onLocate?.(item),
+        onStar: (item) => onStar?.(item),
+        onAction,
+        showDialog,
+        closeItemMenus,
+    });
+    const busy = loading || Boolean(error) || staleTypeRows;
+    const listKeys = useFileListKeys({
+        listKey: JSON.stringify([listingKey, page, layout]),
+        items: visibleItems,
+        ready: !busy && !pageMissing && !(isCursor && pagination.pending),
+        grid: layout === "grid",
+        readOnly: isPublic,
+        onToggle: pressItem,
+        onExtend: extendSelection,
+        onSelectAll: () => selectItems(visibleItems),
+        onRename: (item) => {
+            if (!isTrash) showDialog({ type: "rename", item });
+        },
+        onRemove: (item) => {
+            // Like a file manager: the selection when the row belongs to it.
+            const items = selected.has(item.id) ? chosen : [item];
+            if (isTrash) showDialog({ type: "delete", items });
+            else onAction("trash", items);
+        },
+    });
+
+    const lastPage = Math.ceil(itemCount / 100) - 1;
+    const turnPage = (next: number) => {
+        // Only a selection the owner can see in the toolbar goes along.
+        if (!selectionMode) clearSelection();
+        setPage(next);
+    };
+    // Recent has no known end to jump to.
+    const pageJump = isOffset && !isRecent && lastPage > 1;
+    const loadAll = isOffset && !isRecent ? pagination.onLoadAll : undefined;
+    const pageSelected =
+        visibleItems.length > 0 &&
+        visibleItems.every((item) => selected.has(item.id));
+    const [selectingAll, setSelectingAll] = useState<"loading" | "failed">();
+    const selectAllRequest = useRef(0);
+    const selecting = selectionMode !== null;
+    useEffect(() => {
+        // Leaving the folder or the selection abandons the request.
+        selectAllRequest.current++;
+        setSelectingAll(undefined);
+    }, [listingKey, selecting]);
+    const selectWholeFolder = async () => {
+        const request = ++selectAllRequest.current;
+        setSelectingAll("loading");
+        const items = await loadAll?.().catch(() => null);
+        if (selectAllRequest.current !== request) return;
+        setSelectingAll(items ? undefined : "failed");
+        if (items) selectItems(items);
+    };
 
     return (
         <div className="file-browser" {...rowPointerHandlers}>
@@ -811,6 +914,27 @@ export default function FileBrowser({
                                             <span>Select</span>
                                         </button>
                                     )}
+                                {isTrash &&
+                                    !error &&
+                                    !loading &&
+                                    allItems.length > 0 && (
+                                        <button
+                                            type="button"
+                                            className="text-button file-selection-toggle file-empty-trash"
+                                            title="Delete everything in Trash permanently"
+                                            onClick={() =>
+                                                showDialog({
+                                                    type: "empty-trash",
+                                                })
+                                            }
+                                        >
+                                            <Trash2
+                                                size={18}
+                                                aria-hidden="true"
+                                            />
+                                            <span>Empty Trash</span>
+                                        </button>
+                                    )}
                                 <SortMenu
                                     fixedSort={isRecent}
                                     value={sort}
@@ -861,6 +985,31 @@ export default function FileBrowser({
                     </ToggleGroup>
                 </div>
             </div>
+            {selecting &&
+                loadAll &&
+                itemCount > visibleItems.length &&
+                (pageSelected || selectingAll) &&
+                chosen.length < itemCount && (
+                    <p className="file-select-folder">
+                        <span role={selectingAll ? "status" : undefined}>
+                            {selectingAll === "loading"
+                                ? "Selecting every item…"
+                                : selectingAll === "failed"
+                                  ? "Could not load every item."
+                                  : `All ${visibleItems.length} items on this page are selected.`}
+                        </span>
+                        <button
+                            type="button"
+                            className="text-button"
+                            disabled={busy || selectingAll === "loading"}
+                            onClick={() => void selectWholeFolder()}
+                        >
+                            {selectingAll === "failed"
+                                ? "Try Again"
+                                : `Select all ${itemCount.toLocaleString()}${filter === "all" ? " in this folder" : " of this type"}`}
+                        </button>
+                    </p>
+                )}
             {!isPublic && directory.read_only && (
                 <p
                     className="settings-help demo-files-read-only-note"
@@ -981,9 +1130,14 @@ export default function FileBrowser({
                     "file-list-scroll" +
                     (layout === "grid" ? " file-grid-scroll" : "")
                 }
+                ref={listKeys.region}
                 tabIndex={-1}
                 role="region"
                 aria-label="File list"
+                onFocus={listKeys.onFocus}
+                onPointerDown={listKeys.onPointerDown}
+                onKeyDown={listKeys.onKeyDown}
+                onKeyUp={listKeys.onKeyUp}
                 aria-busy={(typePending || sortPending) && !typeError}
                 inert={staleTypeRows}
             >
@@ -1021,7 +1175,7 @@ export default function FileBrowser({
                         {page > 0 && (
                             <button
                                 className="text-button"
-                                onClick={() => setPage(page - 1)}
+                                onClick={() => turnPage(page - 1)}
                             >
                                 Previous Page
                             </button>
@@ -1271,300 +1425,45 @@ export default function FileBrowser({
                                             : undefined
                                     }
                                 >
-                                    {visibleItems.flatMap((item, index) => {
-                                        const itemShare =
-                                            !isPublic && !isTrash
-                                                ? sharing(item)
-                                                : "";
-                                        const rowLocation = [
-                                            "My Files",
-                                            ...(item.parent_names || []),
-                                        ].join(" / ");
-                                        return [
-                                            gridSection(item, index),
-                                            <Row
-                                                key={item.id}
-                                                className={
-                                                    "file-row " +
-                                                    (selected.has(item.id)
-                                                        ? "selected"
-                                                        : "")
-                                                }
-                                                data-item-id={item.id}
-                                                data-kind={item.type}
-                                                style={
-                                                    {
-                                                        "--i": Math.min(
-                                                            index,
-                                                            14,
-                                                        ),
-                                                    } as CSSProperties
-                                                }
-                                                onClick={(event) =>
-                                                    clickItem(event, item)
-                                                }
-                                                onContextMenu={(event) => {
-                                                    if (
-                                                        pointerKind.current ===
-                                                            "touch" ||
-                                                        (
-                                                            event.target as Element
-                                                        ).closest(
-                                                            "a,input,label,.action-menu",
-                                                        )
-                                                    )
-                                                        return;
-                                                    if (
-                                                        openContextMenu(
-                                                            event.currentTarget,
-                                                            item,
-                                                            {
-                                                                x: event.clientX,
-                                                                y: event.clientY,
-                                                            },
-                                                        )
-                                                    )
-                                                        event.preventDefault();
-                                                }}
-                                                onKeyDown={(event) => {
-                                                    if (
-                                                        (event.key ===
-                                                            "ContextMenu" ||
-                                                            (event.shiftKey &&
-                                                                event.key ===
-                                                                    "F10")) &&
-                                                        (
-                                                            event.target as Element
-                                                        ).closest(
-                                                            ".item-name-button, summary",
-                                                        ) &&
-                                                        openContextMenu(
-                                                            event.currentTarget,
-                                                            item,
-                                                        )
-                                                    )
-                                                        event.preventDefault();
-                                                }}
-                                                onDoubleClick={(event) => {
-                                                    if (
-                                                        selectionMode ===
-                                                            "manual" ||
-                                                        event.shiftKey ||
-                                                        event.ctrlKey ||
-                                                        event.metaKey ||
-                                                        pointerKind.current !==
-                                                            "mouse" ||
-                                                        (
-                                                            event.target as Element
-                                                        ).closest(ROW_CONTROL)
-                                                    )
-                                                        return;
-                                                    openPrimary(item);
-                                                }}
-                                            >
-                                                {layout === "grid" &&
-                                                    item.type !== "folder" && (
-                                                        <FileThumbnail
-                                                            item={item}
-                                                            progress={visibleVideoProgress?.get(
-                                                                item.id,
-                                                            )}
-                                                            auth={auth}
-                                                            disabled={isTrash}
-                                                            paused={
-                                                                thumbnailsPaused
-                                                            }
-                                                        />
-                                                    )}
-                                                <Cell className="name-cell">
-                                                    <div className="name-cell-content">
-                                                        {!isPublic &&
-                                                            selectionMode && (
-                                                                <span className="file-selection-slot">
-                                                                    <label className="file-checkbox-target">
-                                                                        <input
-                                                                            type="checkbox"
-                                                                            aria-label={
-                                                                                "Select " +
-                                                                                item.name
-                                                                            }
-                                                                            checked={selected.has(
-                                                                                item.id,
-                                                                            )}
-                                                                            onChange={() =>
-                                                                                toggleItem(
-                                                                                    item.id,
-                                                                                )
-                                                                            }
-                                                                        />
-                                                                    </label>
-                                                                </span>
-                                                            )}
-                                                        {layout === "list" &&
-                                                        thumbnailCandidate(
-                                                            item,
-                                                        ) ? (
-                                                            <FileThumbnail
-                                                                item={item}
-                                                                progress={visibleVideoProgress?.get(
-                                                                    item.id,
-                                                                )}
-                                                                auth={auth}
-                                                                disabled={
-                                                                    isTrash
-                                                                }
-                                                                paused={
-                                                                    thumbnailsPaused
-                                                                }
-                                                                compact
-                                                            />
-                                                        ) : (
-                                                            <FileIcon
-                                                                name={item.name}
-                                                                folder={
-                                                                    item.type ===
-                                                                    "folder"
-                                                                }
-                                                                inline={
-                                                                    layout ===
-                                                                    "grid"
-                                                                }
-                                                            />
-                                                        )}
-                                                        <div className="file-name-details">
-                                                            <div className="file-title-line">
-                                                                <button
-                                                                    className="file-name item-name-button"
-                                                                    onFocus={() =>
-                                                                        onItemFocus(
-                                                                            item.id,
-                                                                        )
-                                                                    }
-                                                                    aria-keyshortcuts="Shift+F10"
-                                                                    title={
-                                                                        item.name
-                                                                    }
-                                                                >
-                                                                    {item.name}
-                                                                </button>
-                                                                {!isPublic &&
-                                                                    ((!isStarred &&
-                                                                        item.starred) ||
-                                                                        itemShare ||
-                                                                        item.read_only) && (
-                                                                        <span className="file-item-status">
-                                                                            {item.read_only && (
-                                                                                <span
-                                                                                    className="file-status-label demo-files-read-only-label"
-                                                                                    title="Read-only in the public demo"
-                                                                                >
-                                                                                    Read-only
-                                                                                </span>
-                                                                            )}
-                                                                            {!isStarred &&
-                                                                                item.starred && (
-                                                                                    <span className="file-status-label file-status-starred">
-                                                                                        Starred
-                                                                                    </span>
-                                                                                )}
-                                                                            {itemShare && (
-                                                                                <span
-                                                                                    className="file-status-label file-status-shared"
-                                                                                    title={
-                                                                                        itemShare
-                                                                                    }
-                                                                                >
-                                                                                    Shared
-                                                                                </span>
-                                                                            )}
-                                                                        </span>
-                                                                    )}
-                                                            </div>
-                                                            {layout ===
-                                                                "list" &&
-                                                                compact && (
-                                                                    <MobileFileMetadata
-                                                                        item={
-                                                                            item
-                                                                        }
-                                                                        recent={
-                                                                            isRecent
-                                                                        }
-                                                                    />
-                                                                )}
-                                                            {(isSearch ||
-                                                                isTrash ||
-                                                                isStarred ||
-                                                                isRecent) && (
-                                                                <span
-                                                                    className="search-result-location"
-                                                                    title={
-                                                                        rowLocation
-                                                                    }
-                                                                >
-                                                                    {isTrash
-                                                                        ? "Deleted from: "
-                                                                        : ""}
-                                                                    {
-                                                                        rowLocation
-                                                                    }
-                                                                </span>
-                                                            )}
-                                                        </div>
-                                                        {item.type ===
-                                                            "folder" &&
-                                                            (layout ===
-                                                                "grid" ||
-                                                                !compact) && (
-                                                                <span className="sr-only">
-                                                                    Folder
-                                                                </span>
-                                                            )}
-                                                    </div>
-                                                </Cell>
-                                                {layout === "list" && (
-                                                    <>
-                                                        <Cell className="date-cell">
-                                                            {formatDate(
-                                                                rowDate(
-                                                                    item,
-                                                                    isRecent,
-                                                                ),
-                                                            )}
-                                                        </Cell>
-                                                        <Cell className="size-cell">
-                                                            {item.type ===
-                                                            "folder"
-                                                                ? "—"
-                                                                : formatBytes(
-                                                                      item.size,
-                                                                  )}
-                                                        </Cell>
-                                                    </>
-                                                )}
-                                                <Cell className="actions-cell">
-                                                    <FileRowActions
-                                                        item={item}
-                                                        isPublic={isPublic}
-                                                        isTrash={isTrash}
-                                                        compact={compact}
-                                                        auth={auth}
-                                                        directoryReadOnly={Boolean(
-                                                            directory.read_only,
-                                                        )}
-                                                        onOpen={onOpen}
-                                                        onLocate={onLocate}
-                                                        onStar={onStar}
-                                                        onAction={onAction}
-                                                        showDialog={showDialog}
-                                                        closeItemMenus={
-                                                            closeItemMenus
-                                                        }
-                                                    />
-                                                </Cell>
-                                            </Row>,
-                                        ];
-                                    })}
+                                    {visibleItems.flatMap((item, index) => [
+                                        gridSection(item, index),
+                                        <FileRow
+                                            key={item.id}
+                                            item={item}
+                                            index={index}
+                                            grid={layout === "grid"}
+                                            compact={compact}
+                                            auth={auth}
+                                            selected={selected.has(item.id)}
+                                            selecting={!isPublic && selecting}
+                                            share={
+                                                isPublic || isTrash
+                                                    ? ""
+                                                    : sharing(item)
+                                            }
+                                            progress={visibleVideoProgress?.get(
+                                                item.id,
+                                            )}
+                                            thumbnailsPaused={thumbnailsPaused}
+                                            directoryReadOnly={Boolean(
+                                                directory.read_only,
+                                            )}
+                                            isPublic={isPublic}
+                                            isTrash={isTrash}
+                                            isStarred={isStarred}
+                                            isRecent={isRecent}
+                                            showLocation={
+                                                isSearch ||
+                                                isTrash ||
+                                                isStarred ||
+                                                isRecent
+                                            }
+                                            canLocate={Boolean(onLocate)}
+                                            canStar={Boolean(onStar)}
+                                            timezone={timezone}
+                                            handlers={rowHandlers}
+                                        />,
+                                    ])}
                                 </CollectionBody>
                             </Collection>
                         </div>
@@ -1660,28 +1559,61 @@ export default function FileBrowser({
                                         {Math.min((page + 1) * 100, itemCount)}
                                         {isRecent ? "" : " of " + itemCount}
                                     </span>
+                                    {pageJump && (
+                                        <button
+                                            className="icon-button"
+                                            disabled={!page}
+                                            aria-label="First Page"
+                                            onClick={() => turnPage(0)}
+                                        >
+                                            <ChevronsLeft size={18} />
+                                        </button>
+                                    )}
                                     <button
                                         className="icon-button"
                                         disabled={!page}
                                         aria-label="Previous Page"
-                                        onClick={() => {
-                                            setPage(page - 1);
-                                            setSelected(new Set());
-                                        }}
+                                        onClick={() => turnPage(page - 1)}
                                     >
                                         <ChevronLeft size={18} />
                                     </button>
+                                    {pageJump && (
+                                        <NativeSelect
+                                            className="page-select"
+                                            aria-label={`Go to page, 1 to ${lastPage + 1}`}
+                                            value={String(page + 1)}
+                                            data={Array.from(
+                                                { length: lastPage + 1 },
+                                                (_, index) => String(index + 1),
+                                            )}
+                                            onChange={(event) =>
+                                                turnPage(
+                                                    Number(
+                                                        event.currentTarget
+                                                            .value,
+                                                    ) - 1,
+                                                )
+                                            }
+                                        />
+                                    )}
                                     <button
                                         className="icon-button"
                                         disabled={(page + 1) * 100 >= itemCount}
                                         aria-label="Next Page"
-                                        onClick={() => {
-                                            setPage(page + 1);
-                                            setSelected(new Set());
-                                        }}
+                                        onClick={() => turnPage(page + 1)}
                                     >
                                         <ChevronRight size={18} />
                                     </button>
+                                    {pageJump && (
+                                        <button
+                                            className="icon-button"
+                                            disabled={page >= lastPage}
+                                            aria-label="Last Page"
+                                            onClick={() => turnPage(lastPage)}
+                                        >
+                                            <ChevronsRight size={18} />
+                                        </button>
+                                    )}
                                 </div>
                             )}
                     </>

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { NativeSelect } from "@mantine/core";
+import { NativeSelect, TextInput } from "@mantine/core";
 import { ArrowUp, ChevronRight, Folder, Move } from "lucide-react";
 import { api, ApiError, errorMessage } from "../../shared/api";
 import { itemPath, type DriveItem } from "../../shared/types";
@@ -18,6 +18,18 @@ import {
     PUBLIC_EXPOSURE_MOVE_MESSAGE,
     PublicExposureConfirmation,
 } from "./PublicExposureNotice";
+
+/** Lists shorter than this are read faster than they are searched. */
+const FILTER_FROM = 10;
+
+export function matchingFolders(folders: DriveItem[], text: string) {
+    const wanted = text.trim().normalize("NFC").toLocaleLowerCase();
+    return wanted
+        ? folders.filter((folder) =>
+              folder.name.normalize("NFC").toLocaleLowerCase().includes(wanted),
+          )
+        : folders;
+}
 
 export default function MoveDialog({
     items,
@@ -54,6 +66,8 @@ export default function MoveDialog({
     const [exposure, setExposure] = useState(false);
     const [allow, setAllow] = useState(false);
     const [folderPending, setFolderPending] = useState(false);
+    const [filter, setFilter] = useState("");
+    const shownFolders = matchingFolders(folders, filter);
     const parent = trail.at(-2);
     const atSource = sameParent && initialPath === path;
     const destinationCrumb = useRef<HTMLButtonElement>(null);
@@ -62,6 +76,7 @@ export default function MoveDialog({
     const selectDestination = (next: BreadcrumbCrumb[]) => {
         setLoading(true);
         setFolders([]);
+        setFilter("");
         setError("");
         setAllow(false);
         setExposure(false);
@@ -277,6 +292,17 @@ export default function MoveDialog({
                     These items are already here. Choose another folder.
                 </p>
             )}
+            {!loading && !listingFailed && folders.length > FILTER_FROM && (
+                <TextInput
+                    type="search"
+                    className="move-filter"
+                    aria-label="Filter folders"
+                    placeholder={`Filter ${folders.length.toLocaleString()} folders`}
+                    value={filter}
+                    disabled={busy}
+                    onChange={(event) => setFilter(event.currentTarget.value)}
+                />
+            )}
             <div
                 className={
                     folders.length || loading
@@ -291,8 +317,12 @@ export default function MoveDialog({
                     </p>
                 ) : listingFailed ? (
                     <ErrorNotice message={error} />
+                ) : folders.length && !shownFolders.length ? (
+                    <p className="muted" role="status">
+                        No folder here matches “{filter.trim()}”.
+                    </p>
                 ) : folders.length ? (
-                    folders.map((folder) => (
+                    shownFolders.map((folder) => (
                         <button
                             key={folder.id}
                             disabled={busy}

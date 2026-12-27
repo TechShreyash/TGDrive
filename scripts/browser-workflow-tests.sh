@@ -3,12 +3,12 @@
 while IFS= read -r -d '' path; do
     case "$path" in
         website/src/app/App.tsx)
-            printf '%s\0' tests/browser/test_browser_{progressive_startup,shell_and_search,mobile_shell,mobile_interactions,workspace,notifications}.py tests/browser/test_owner_pages_ui.py ;;
-        website/src/app/Login.tsx|website/src/app/SidebarLogout.tsx|website/src/app/statusPolling*|tgdrive/web/api_v1.py)
+            printf '%s\0' tests/browser/test_browser_{progressive_startup,shell_and_search,mobile_shell,mobile_interactions,workspace,notifications,file_manager}.py tests/browser/test_owner_pages_ui.py ;;
+        website/src/app/Login.tsx|website/src/app/SidebarLogout.tsx|website/src/app/statusPolling*|website/src/app/sessionCheck*|tgdrive/web/api_v1.py)
             printf '%s\0' tests/browser/test_browser_auth_and_settings.py ;;
         website/src/app/location.ts)
             printf '%s\0' tests/browser/test_browser_{navigation_requests,progressive_startup,shell_and_search}.py ;;
-        website/src/app/style.css|website/src/shared/ThemeControl*|website/src/shared/theme*|website/src/shared/design-system.css|website/src/shared/responsive.ts)
+        website/src/app/style.css|website/src/app/entryStyles*|website/src/app/AppShell*|website/src/shared/ThemeControl*|website/src/shared/theme*|website/src/shared/design-system.css|website/src/shared/responsive.ts)
             printf '%s\0' tests/browser/test_browser_{shell_and_search,mobile_shell,mobile_interactions,workspace}.py ;;
         website/src/shared/DemoModeNotice*|tgdrive/web/demo_access.py)
             printf '%s\0' tests/browser/test_browser_{demo_access,demo_mode}.py ;;
@@ -39,7 +39,7 @@ while IFS= read -r -d '' path; do
         website/src/features/transfers/TorrentFilePicker*|tgdrive/transfers/torrent*.py)
             printf '%s\0' tests/browser/test_browser_torrent_import.py ;;&
         website/src/features/files/*)
-            printf '%s\0' tests/browser/test_browser_{file_views,file_actions,marked,recent,scoped_search,rename,move_start,mobile_interactions}.py ;;
+            printf '%s\0' tests/browser/test_browser_{file_views,file_actions,file_manager,marked,recent,scoped_search,rename,move_start,mobile_interactions}.py ;;
         website/src/features/shares/*|tgdrive/web/share_links.py)
             printf '%s\0' tests/browser/test_browser_{share_links,public_sharing,embeds}.py ;;
         website/src/features/previews/archives/*|tgdrive/media/archive_preview*.py)

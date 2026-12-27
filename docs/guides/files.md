@@ -29,6 +29,29 @@ Open **⋯** next to a file or folder for actions like **Rename**, **Move**, or 
 Use **Select** or hold **Ctrl** (**Command** on Mac) as you click items.
 **Shift**-click selects a range on the current page. Filters and sorting apply to the entire folder.
 
+A selection stays while you change pages. To take a whole folder, select every item on the page, then choose **Select all … in this folder**.
+
+</details>
+
+<details>
+<summary>Use the keyboard</summary>
+
+Select a file, or press **Tab** until its name is focused. Then:
+
+| Press | To… |
+| --- | --- |
+| Arrow keys, **Home**, **End** | Move between items |
+| The first letters of a name | Go to that item |
+| **Enter** | Open it |
+| **Space** | Select it or clear it |
+| **Shift** + arrow keys | Select a range |
+| **Ctrl + A** (**Command + A** on Mac) | Select every item on the page |
+| **F2** | Rename it |
+| **Delete** (**Command + Delete** on Mac) | Move it, or your selection, to Trash. In Trash, delete it permanently after you confirm. |
+| **Shift + F10** | Open its menu |
+
+In a shared folder, you can move, find and open items.
+
 </details>
 
 ### Search
@@ -70,8 +93,9 @@ Follow the job in **Transfers**. It can finish with the tab closed while TGDrive
 
 ## Trash and permanent deletion
 
-- **Move to Trash** revokes share links for the item and everything inside it.
+- **Move to Trash** revokes share links for the item and everything inside it. Choose **Undo** in the notice to restore the item. Its share links stay revoked.
 - **Restore** brings the item back. Create a new share link if you want to share it again.
+- **Empty Trash** counts every item in Trash and asks you to confirm before it deletes them permanently.
 - **Delete permanently** removes the item from TGDrive. If the job fails, check **View Failed Items** before retrying.
 
 Accepted deletions can continue after you close the tab or restart TGDrive. [Backup and recovery](../backup-recovery.md)

@@ -6,6 +6,7 @@ import {
     RestoreConfirmDialog,
 } from "./ConfirmItemDialogs";
 import DownloadLinkDialog from "./DownloadLinkDialog";
+import EmptyTrashDialog from "./EmptyTrashDialog";
 import ItemNameDialog from "./ItemNameDialog";
 import MoveDialog from "./MoveDialog";
 import PdfPasswordDialog from "./PdfPasswordDialog";
@@ -23,6 +24,7 @@ export type ActionDialogState =
     | { type: "move"; items: DriveItem[] }
     | { type: "delete"; items: DriveItem[] }
     | { type: "restore"; items: DriveItem[] }
+    | { type: "empty-trash" }
     | { type: "preview"; item: DriveItem }
     | { type: "download-link"; item: DriveItem }
     | { type: "prepare"; item: DriveItem };
@@ -108,6 +110,8 @@ export default function ActionDialog({
                 onDelete={onDelete}
             />
         );
+    if (dialog.type === "empty-trash")
+        return <EmptyTrashDialog onClose={onClose} onDelete={onDelete} />;
     if (dialog.type === "share")
         return (
             <ShareDialog

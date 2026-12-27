@@ -50,6 +50,7 @@ import {
     whenIdle,
 } from "../shared/lazyPage";
 import FileBrowser from "../features/files/FileBrowser";
+import { sessionHint } from "../shared/sessionHint";
 import {
     COMPACT_LAYOUT_QUERY,
     NAVIGATION_DRAWER_QUERY,
@@ -376,7 +377,7 @@ export default function App() {
     listingRef.current = listing;
     const { loading, loadFailure } = listingSnapshot;
     // Transfer history stays mounted between visits, once it has been opened.
-    const [transfersOpened, setTransfersOpened] = useState(view === "activity");
+    const [transfersOpened, setTransfersOpened] = useState(false);
     useEffect(() => {
         if (view === "activity") setTransfersOpened(true);
     }, [view]);
@@ -390,10 +391,14 @@ export default function App() {
     useEffect(() => {
         if (!listingShown) return;
         return whenIdle(() => {
-            ActionDialog.preload();
+            if (!isPublic) ActionDialog.preload();
             Preview.preload();
         });
-    }, [listingShown]);
+    }, [listingShown, isPublic]);
+    useEffect(() => {
+        // Without an earlier sign-in here, the login form comes next.
+        if (!isPublic && !sessionHint()) Login.preload();
+    }, [isPublic]);
     const { action, onStar, onDialogChanged, onMoveComplete } =
         useCatalogActions({
             view,
@@ -1209,7 +1214,7 @@ export default function App() {
                             </>
                         )
                     ) : null}
-                    {!isPublic && transfersOpened && (
+                    {!isPublic && (transfersOpened || view === "activity") && (
                         <Activity
                             mode={view === "activity" ? "visible" : "hidden"}
                         >

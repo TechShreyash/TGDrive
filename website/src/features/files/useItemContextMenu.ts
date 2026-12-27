@@ -8,6 +8,18 @@ interface ContextAnchor {
 }
 
 const contextAnchors = new WeakMap<HTMLDetailsElement, ContextAnchor>();
+const menuContents = new WeakMap<HTMLDetailsElement, () => void>();
+
+/**
+ * A row adds its menu's buttons when the menu first opens. `draw` must add them
+ * at once: the menu is measured and its first button focused right after.
+ */
+export function registerItemMenu(
+    details: HTMLDetailsElement,
+    draw: () => void,
+) {
+    menuContents.set(details, draw);
+}
 
 export function itemMenuInvoker(details: HTMLDetailsElement) {
     return (
@@ -25,6 +37,7 @@ export function positionItemMenu(details: HTMLDetailsElement) {
     }
     const bounds = itemMenuInvoker(details)?.getBoundingClientRect();
     if (!bounds) return;
+    menuContents.get(details)?.();
     const context = contextAnchors.get(details);
     panel.style.maxHeight = Math.max(0, window.innerHeight - 24) + "px";
     if (!panel.matches(":popover-open")) panel.showPopover();

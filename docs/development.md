@@ -661,6 +661,21 @@ navigation label.
   and during dialogs; selection must not shift the list vertically.
 - Mouse opens by double-click; touch/Enter opens once. Select explicitly enables
   selection and retains file icons. Small-screen actions have 44 px hit areas.
+- File rows keep every control in the Tab order. Arrow keys, Space, F2, Delete
+  and typing a name are shortcuts in `useFileListKeys.ts`. After a focused row
+  leaves the list, focus moves to the row that took its place.
+- Keep recent listings in `listingCache.ts` and clear them on every change,
+  sign-out and refused share. Show only the destination's own remembered rows,
+  then check them. A prefetch reads owner folders and Recent, one at a time.
+- Only the server's own answer signs the owner out. An unreachable server shows
+  a message and a retry, and one `connection-lost` line while files are open.
+- Load pages, dialogs and players with `lazyPage` and fetch the usual ones in
+  idle time. Their stylesheets stay in `app/entryStyles.ts`, because loading
+  them later changes the cascade. Add a Mantine component's stylesheet there
+  when you first use it; a test reports a missing one.
+- Wrap a part of the page that can fail on its own in `shared/ErrorBoundary`.
+- Components that show transfer progress subscribe to `transfers` themselves.
+  The shell reads `transferSummary.ts`, so progress does not re-render the page.
 - Background listing refresh preserves rows, scroll, pagination and selections.
   Failures retain the last listing and show errors. Placeholders belong to new
   listings. After a change to Starred or Trash, keep the existing rows visible
