@@ -201,7 +201,7 @@ def recount_totals(backend: MongoBackend) -> dict[str, int]:
     for identity in folders:
         path: list[str] = []
         current: str | None = identity
-        while current in folders and current not in hidden:
+        while current is not None and current in folders and current not in hidden:
             path.append(current)
             hidden[current] = None  # Ends a loop of folders inside each other.
             current = folders[current][0]
