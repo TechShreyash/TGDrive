@@ -326,13 +326,21 @@ async def test_refused_connections_leave_the_running_ones_alone(tmp_path, monkey
     assert progress == sorted(progress)
 
 
+@pytest.mark.parametrize("quick_answers", [0, 1, 2, 100])
 async def test_forbidden_extra_connections_never_end_a_running_download(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, quick_answers
 ):
     def forbid(response):
         response.status = 403
 
-    source = RangeSource(failure=forbid)
+    class SlowRefusals(RangeSource):
+        async def request(self, method, url, **kwargs):
+            if len(self.calls) > quick_answers:
+                # The full response reaches the end before this answer.
+                await asyncio.sleep(0.05)
+            return await super().request(method, url, **kwargs)
+
+    source = SlowRefusals(failure=forbid)
     client = client_for(source, chunk_size=4)
     client.range_policy = RangePolicy(
         minimum_size=16, block_size=8, max_connections=4, sample_seconds=0.001
