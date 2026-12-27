@@ -1025,11 +1025,11 @@ class ChannelReplica:
                     # A long copy can finish after a newer main-channel backup.
                     if self._main_channel_revision() > catalog["revision"]:
                         pin = False
+                if not await _worker(self._publication_active, expected_recovery):
+                    return None
                 # A restore has checked its new channel itself.
                 if pin and expected_recovery is None:
                     await self._recovery.check_replaced_pin(transport, channel, catalog)
-                if not await _worker(self._publication_active, expected_recovery):
-                    return None
                 identity = f"bundle:{channel}:{ciphertext_digest}"
                 random_id, message = await _worker(self.journal.intent, identity, size)
                 if not await _worker(self._publication_active, expected_recovery):
