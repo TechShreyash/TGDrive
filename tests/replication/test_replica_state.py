@@ -9,6 +9,7 @@ import json
 import threading
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
@@ -309,6 +310,8 @@ def test_journal_resource_rejection_is_memoized_until_a_replacement_write(
     assert chunk is not None and chunk["data"] == raw
     journal.set("candidate", {"repaired": True})
     assert journal.resource_error() is None
+    assert journal.get("candidate") == {"repaired": True}
+    journal.forget()
     before_refresh = len(reads)
     assert journal.get("candidate") == {"repaired": True}
     assert len(reads) == before_refresh + 1
@@ -359,6 +362,7 @@ def test_journal_chunk_stream_keeps_utf8_characters_and_legacy_bson_types(
         )
     )
     chunks.update_one({"key": "candidate", "index": 1}, {"$set": {"index": 2}})
+    journal.forget()  # Another writer changed the stored rows.
     with pytest.raises(ValueError, match="incomplete"):
         journal.get("candidate")
 
@@ -376,6 +380,7 @@ def test_related_journal_reads_cannot_mix_a_concurrent_commit(tmp_path, monkeypa
     old = {"config": {"enabled": True}, "status": {"phase": "protected"}}
     new = {"config": {"enabled": False}, "status": {"phase": "disabled"}}
     journal.set_many(old)
+    journal.forget()  # Exercise the MongoDB read path.
     first_read, writer_attempted = threading.Event(), threading.Event()
     original_lock = journal.lock
 
@@ -593,6 +598,99 @@ def test_presence_and_status_phase_skip_replica_chunks_for_written_state(
         {"candidate": None, "recovery": None, "activation": None},
         presence=("candidate", "recovery", "activation"),
     ) == {"candidate": True, "recovery": True, "activation": False}
+
+
+def _count_reads(backend, monkeypatch):
+    """Record each journal read; the fixture's find_one also goes through find."""
+    reads: list[str] = []
+    for name in ("replica_state", "replica_chunks"):
+        collection = backend.db[name]
+
+        def counted(*args, _find=collection.find, _name=name, **kwargs):
+            reads.append(_name)
+            return _find(*args, **kwargs)
+
+        monkeypatch.setattr(collection, "find", counted)
+    return reads
+
+
+def test_repeated_reads_use_the_kept_copy_and_never_share_it(tmp_path, monkeypatch):
+    backend = FakeMongoBackend()
+    journal = journal_for(tmp_path, backend)
+    journal.set_many({"status": {"phase": "idle", "rows": [1]}, "config": None})
+    reads = _count_reads(backend, monkeypatch)
+
+    value = journal.get("status")
+    value["rows"].append(2)
+    assert journal.get("status") == {"phase": "idle", "rows": [1]}
+    assert journal.get("config", {}) is None
+    assert journal.status_phase() == "idle"
+    assert journal.get_many({"status": {}, "config": {}}, presence=("config",)) == {
+        "status": {"phase": "idle", "rows": [1]},
+        "config": False,
+    }
+    assert reads == []
+
+    # A key that was never saved costs one read, then none.
+    assert journal.get("job", {"default": True}) == {"default": True}
+    assert journal.presence(("job",)) == {"job": False}
+    assert len(reads) == 1
+    assert journal.get("job", {"other": True}) == {"other": True}
+    assert len(reads) == 1
+
+
+def test_large_values_are_not_kept_in_memory(tmp_path, monkeypatch):
+    backend = FakeMongoBackend()
+    journal = journal_for(tmp_path, backend)
+    monkeypatch.setattr(journal, "KEEP_CHARACTERS", 20)
+    journal.set("candidate", {"value": "x" * 40})
+    reads = _count_reads(backend, monkeypatch)
+    assert journal.presence(("candidate",)) == {"candidate": True}
+    assert reads == []
+    assert journal.get("candidate") == {"value": "x" * 40}
+    assert reads == ["replica_state", "replica_chunks"]
+
+
+def test_uncertain_write_drops_the_kept_copy(tmp_path, monkeypatch):
+    backend = FakeMongoBackend()
+    journal = journal_for(tmp_path, backend)
+    journal.set("status", {"phase": "idle"})
+    commit = backend.transaction
+
+    def uncertain(operation):
+        commit(operation)
+        raise RuntimeError("The commit reply was lost")
+
+    monkeypatch.setattr(backend, "transaction", uncertain)
+    with pytest.raises(RuntimeError, match="reply was lost"):
+        journal.set("status", {"phase": "paused"})
+    # The write did commit, so an old in-memory value would be wrong.
+    assert journal.get("status") == {"phase": "paused"}
+    assert journal.status_phase() == "paused"
+
+
+def test_ownership_change_stops_use_of_the_kept_copy(tmp_path):
+    backend = FakeMongoBackend()
+    cast(Any, backend).token = "first"
+    cast(Any, backend)._lost = False
+    journal = journal_for(tmp_path, backend)
+    journal.set("status", {"phase": "idle"})
+
+    def write_elsewhere(phase):
+        other = journal_for(tmp_path, backend)
+        other.set("status", {"phase": phase})
+
+    write_elsewhere("paused")
+    cast(Any, backend).token = "second"
+    assert journal.get("status") == {"phase": "paused"}
+    assert journal.status_phase() == "paused"
+
+    # Without ownership another process may be writing: read MongoDB each time.
+    cast(Any, backend)._lost = True
+    for phase in ("error", "protected"):
+        write_elsewhere(phase)
+        assert journal.get("status") == {"phase": phase}
+        assert journal.status_phase() == phase
 
 
 def test_presence_lazily_backfills_pre_refactor_rows_once(tmp_path, monkeypatch):
