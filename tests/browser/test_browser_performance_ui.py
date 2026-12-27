@@ -347,6 +347,7 @@ def test_cache_inventory_filters_verified_coverage_and_clear_actions(server, des
     ).to_have_count(0)
     assert len(cancellations) == 1
     expect(partial.locator(".cache-ready-state")).to_have_text("Partial")
+    expect(partial).to_contain_text("The last preload was cancelled.")
 
     page.get_by_role("button", name="Clear Cache", exact=True).click()
     all_dialog = page.get_by_role(
@@ -1102,6 +1103,45 @@ def test_performance_staging_reads_from_performance_without_settings_polling(
     finally:
         for route in pending:
             route.fulfill(status=503, json={"detail": "End of fixture"})
+
+
+def test_performance_explains_unverified_headroom_and_background_waits(server, desktop):
+    _, page = desktop
+    login(page, server.url)
+    snapshot = measured_snapshot(page, server)
+    storage = snapshot["resource_summary"]["storage"]
+    for role, headroom in (("data", 75), ("cache", 74)):
+        storage[role] = {
+            **storage[role],
+            "backing": {
+                **storage[role]["backing"],
+                "configured": False,
+                "available": False,
+            },
+            "effective": {
+                **storage[role]["effective"],
+                "headroom_bytes": headroom * 1024**3,
+            },
+        }
+    snapshot["server"]["disk"]["capacity"] = storage["data"]
+    snapshot["management_stats"]["disk_capacity"] = storage["cache"]
+    snapshot["database"] = None
+    snapshot["tuning"]["background"] = {"active": 1, "limit": 1, "waiting": 2}
+    page.route(
+        "**/api/v1/performance",
+        lambda route: route.fulfill(json=snapshot),
+    )
+    page.goto(server.url + "/?view=performance")
+    waits = page.get_by_role("region", name="Current waits")
+    expect(waits).to_contain_text("2 jobs waiting for a turn")
+    page.get_by_role("tab", name="Server resources", exact=True).click()
+    media = page.get_by_role("region", name="Disk and caches")
+    expect(media).to_contain_text("75 GiB available after reserve")
+    expect(media).to_contain_text("MongoDB did not report its size")
+    staging = page.get_by_role("region", name="Temporary upload storage")
+    headroom = staging.get_by_text("Available after reserve", exact=True).locator("..")
+    expect(headroom).to_contain_text("74 GiB")
+    expect(headroom).to_contain_text("On the filesystem visible to TGDrive.")
 
 
 def test_performance_live_readings_expire_independently_of_chart_history(

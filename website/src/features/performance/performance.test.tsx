@@ -8,6 +8,7 @@ import {
     cachedFileComplete,
     cachedFileLabel,
     currentPreloadJobs,
+    partialCacheNote,
 } from "./Preloads";
 import { loadPoints, queueWait, recentSamples } from "./TelegramAccountsTab";
 import {
@@ -264,6 +265,31 @@ describe("performance settings and HTTP boundaries", () => {
 });
 
 describe("cache coverage and observed queue estimates", () => {
+    it("explains a partly cached file from its latest preload", () => {
+        const job = {
+            id: "job",
+            file_id: "file",
+            name: "a.mkv",
+            state: "ready",
+            mode: "manual",
+            bytes_done: 10,
+            target_bytes: 10,
+            size: 10,
+            start: 0,
+            end: 10,
+        };
+        expect(partialCacheNote()).toContain("recently used parts");
+        expect(partialCacheNote(job)).toContain("expired or made room");
+        expect(partialCacheNote({ ...job, target_bytes: 4 })).toContain(
+            "recently used parts",
+        );
+        expect(partialCacheNote({ ...job, state: "cancelled" })).toContain(
+            "was cancelled",
+        );
+        expect(partialCacheNote({ ...job, state: "failed" })).toContain(
+            "try again",
+        );
+    });
     it("uses authoritative names and purpose without inferring from identifiers", () => {
         const file = {
             id: "cache-key",

@@ -208,6 +208,16 @@ export function currentPreloadJobs(jobs: PreloadJob[]): PreloadJob[] {
         return true;
     });
 }
+/** Say why a file is only partly cached, using its latest preload outcome. */
+export function partialCacheNote(job?: PreloadJob): string {
+    if (job?.state === "failed")
+        return "To try again, choose Preload file from its menu in My Files.";
+    if (job?.state === "cancelled")
+        return "The last preload was cancelled. Bytes cached so far stay available.";
+    if (job?.state === "ready" && job.target_bytes >= job.size)
+        return "Some cached bytes have since expired or made room for other files.";
+    return "Only recently used parts are cached. Preload the file to cache all of it.";
+}
 function jobLabel(job: PreloadJob) {
     return job.state === "ready"
         ? job.target_bytes >= job.size
@@ -406,7 +416,13 @@ export default function Preloads({
                     <Spinner /> Loading cache inventory…
                 </p>
             )}
-            <ErrorNotice message={error} />
+            <ErrorNotice
+                message={
+                    error && snapshot
+                        ? error + " Showing the last loaded inventory."
+                        : error
+                }
+            />
             {cache && (
                 <>
                     <section
@@ -555,6 +571,9 @@ export default function Preloads({
                                     aria-label="Cached entries"
                                 >
                                     {visibleFiles.map((file) => {
+                                        const latest = currentJobs.find(
+                                            (job) => job.file_id === file.id,
+                                        );
                                         const job = pending.find(
                                             (job) => job.file_id === file.id,
                                         );
@@ -671,12 +690,26 @@ export default function Preloads({
                                                         {job.error}
                                                     </p>
                                                 )}
+                                                {!cachedFileComplete(file) &&
+                                                    file.purpose !== "poster" &&
+                                                    ![
+                                                        "queued",
+                                                        "preparing",
+                                                    ].includes(
+                                                        latest?.state ?? "",
+                                                    ) && (
+                                                        <p className="cached-file-note">
+                                                            {partialCacheNote(
+                                                                latest,
+                                                            )}
+                                                        </p>
+                                                    )}
                                             </li>
                                         );
                                     })}
                                 </ul>
                             </>
-                        ) : (
+                        ) : unlistedJobs.length ? null : (
                             <div className="preload-empty">
                                 <p>No cache entries yet</p>
                                 <span>

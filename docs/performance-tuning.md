@@ -77,8 +77,9 @@ traffic or link capacity.
 **Transfer activity** shows whether any work needs attention and links to
 **Transfers**. **Current waits** groups observed waits by source. Use **View
 Accounts** for Telegram queues, **Transfer limits** for waits at a configured
-speed limit, and **Server resources** for read buffer waits. Active, collecting,
-and unavailable readings appear separately from a reading with no observed waits.
+speed limit, **Server resources** for read buffer waits, and **View Transfers** for
+background jobs that wait for a turn. Active, collecting, and unavailable readings
+appear separately from a reading with no observed waits.
 
 **Accounts** shows account availability, active requests, queues and cooldowns.
 **Server resources** shows host disk, RAM, cache, and temporary upload storage.
@@ -105,9 +106,10 @@ together**.
 **Verified free disk space** combines the filesystem reading with the configured
 disk check. The **Disk and caches** section pairs the data drive reading
 (`DATA_DIR`) with the retained media cache reserve. **Temporary upload storage**
-pairs the upload drive reading (`CACHE_DIR`) with the staging reserve. If the
-corresponding disk check does not return a reading, verified free space and
-headroom show **Unavailable**. If the upload disk reading in `management_stats`
+pairs the upload drive reading (`CACHE_DIR`) with the staging reserve. Without a
+configured disk check, verified free space shows **Unavailable** and headroom uses
+the filesystem that TGDrive sees. If a configured check does not return a reading,
+both show **Unavailable**. If the upload disk reading in `management_stats`
 is missing or expired, the card uses the current cache-volume reading in the
 Performance snapshot. Upload disk readings expire after 15 seconds, even while a
 refresh is pending. The Performance reading's window includes time spent waiting
@@ -236,7 +238,7 @@ or the viewer's connection; unmeasured capacity stays unknown.
 | Useful cached coverage disappears between repeat accesses | Check free disk and competing files. More disk or memory can raise automatic cache budgets within saved ceilings. |
 | Cache or upload volume is nearly full | Clear disposable cache or finish or cancel transfers; preserve unfinished upload data. |
 | Telegram slots are busy and queues grow, with server headroom | Separate demand from background preloads, then add eligible bots or a Premium account in Connections. |
-| Telegram reports FloodWait or reduces effective request limits | Observe the retry deadline and reduce pressure. More queued work or higher limits do not shorten the wait. |
+| Telegram reports FloodWait or reduces effective request limits | Observe the retry deadline and reduce pressure. More queued work or higher limits do not shorten the wait. The wait covers the whole account, so with one bot, a limit reached by uploads also pauses uncached playback. |
 | The server is delivering quickly but one viewer buffers | Inspect that viewer's connection, browser, codec support and decoding load. Server CPU and bots cannot guarantee client playback. |
 | CPU and network look quiet but requests remain slow | Measure the [database distance](#database-distance). Then check Connections, logs, proxy behavior and MongoDB health. The website does not measure every dependency's latency. |
 

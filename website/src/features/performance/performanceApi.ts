@@ -479,6 +479,7 @@ export interface PerformanceSnapshot {
         measurements?: { sampled_at?: number };
         values: Record<string, number>;
         reasons: Record<string, string>;
+        background?: { active: number; limit: number; waiting: number };
     } | null;
     traffic?: TrafficSample & {
         started_at: number;

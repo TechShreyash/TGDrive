@@ -145,8 +145,15 @@ export default function PerformanceOverview({
     ]
         .filter(Boolean)
         .join(" · ");
+    const backgroundWaiting = current
+        ? (measuredNumber(snapshot.tuning?.background?.waiting) ?? 0)
+        : 0;
     const hasWait =
-        telegramReadings || limits.length > 0 || readBufferWait || otherWaits;
+        telegramReadings ||
+        limits.length > 0 ||
+        readBufferWait ||
+        backgroundWaiting > 0 ||
+        otherWaits;
     const quiet =
         current &&
         diagnosisCurrent &&
@@ -269,6 +276,23 @@ export default function PerformanceOverview({
                                     onClick={onResources}
                                 >
                                     Server resources
+                                </Button>
+                            </li>
+                        )}
+                        {backgroundWaiting > 0 && (
+                            <li>
+                                <div>
+                                    <h4>Background work</h4>
+                                    <p>
+                                        {`${backgroundWaiting} ${backgroundWaiting === 1 ? "job" : "jobs"} waiting for a turn`}
+                                    </p>
+                                </div>
+                                <Button
+                                    component="a"
+                                    className="secondary-button performance-next-action"
+                                    href="/?view=activity"
+                                >
+                                    View Transfers
                                 </Button>
                             </li>
                         )}
