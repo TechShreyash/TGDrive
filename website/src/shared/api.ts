@@ -455,7 +455,18 @@ export const api = {
             authenticated: boolean;
             demo_read_only?: boolean;
             demo_admin?: boolean;
+            demo_open?: boolean;
         }>("/api/v1/session", undefined, { cache: "no-store", signal }),
+    /** Start or extend a visit to an open demo; `renew_after` is in seconds. */
+    startDemoVisit: async (signal?: AbortSignal) => {
+        const result = await request<{ renew_after: number }>(
+            "/api/demo/session",
+            {},
+            { signal, notifySessionExpiry: false },
+        );
+        sessionGeneration++;
+        return result;
+    },
     login: async (password: string) => {
         for (let attempt = 1; ; attempt++) {
             try {

@@ -30,6 +30,8 @@ export interface AppLocation {
     position: ListingPosition;
     returningToListing: boolean;
     highlightId: string;
+    /** `/?signin=1` asks for the sign-in form of an open demo. */
+    signIn: boolean;
 }
 
 export interface LocationHost {
@@ -184,6 +186,7 @@ export function readLocation(
             typeof state?.tgdriveHighlight === "string"
                 ? state.tgdriveHighlight
                 : "",
+        signIn: url.searchParams.get("signin") === "1",
     };
 }
 
@@ -200,6 +203,23 @@ export function buildAppUrl(
     if (view === "settings") params.set("section", settingsSection);
     if (auth) params.set("auth", auth);
     return "/" + (params.size ? "?" + params.toString() : "");
+}
+
+/** Open the sign-in form of an open demo, or leave it after signing in. */
+export function signInLocation(
+    open: boolean,
+    host: LocationHost = browserLocationHost(),
+): AppLocation {
+    if (open) host.pushState({}, "/?signin=1");
+    else {
+        const url = new URL(host.href);
+        url.searchParams.delete("signin");
+        host.replaceState(
+            asRecord(host.state) ?? {},
+            url.pathname + url.search,
+        );
+    }
+    return readLocation(host);
 }
 
 export function navigateLocation(

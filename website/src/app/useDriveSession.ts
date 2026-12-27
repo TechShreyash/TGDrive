@@ -3,7 +3,7 @@ import { api, errorMessage } from "../shared/api";
 import { saveSessionHint } from "../shared/sessionHint";
 import { setTimezone, type View } from "../shared/types";
 import { transfers } from "../features/transfers/transfers";
-import { startSessionCheck } from "./sessionCheck";
+import { keepDemoVisit, startSessionCheck } from "./sessionCheck";
 import { startStatusPolling } from "./statusPolling";
 
 export interface DriveConfig {
@@ -12,8 +12,12 @@ export interface DriveConfig {
     demo_mode?: boolean;
     demo_read_only?: boolean;
     demo_admin?: boolean;
+    demo_open?: boolean;
     recovery_only?: boolean;
 }
+
+// A visit that ends sooner than this was not kept by the browser.
+const VISIT_KEPT_MS = 15_000;
 
 export interface TelegramWarning {
     detail: string;
@@ -46,6 +50,8 @@ export function deriveTelegramWarning(status: {
 export interface UseDriveSessionOptions {
     isPublic: boolean;
     view: View;
+    /** The owner asked for the sign-in form of an open demo. */
+    ownerSignIn: boolean;
     hasDeviceUploads: boolean;
     notify: (message: string, error?: boolean) => void;
     onReload: () => void;
@@ -58,6 +64,7 @@ export interface UseDriveSessionOptions {
 export function useDriveSession({
     isPublic,
     view,
+    ownerSignIn,
     hasDeviceUploads,
     notify,
     onReload,
@@ -86,6 +93,12 @@ export function useDriveSession({
     const [configError, setConfigError] = useState("");
     const [configReady, setConfigReady] = useState(false);
     const configGeneration = useRef(0);
+    const [sessionChecks, setSessionChecks] = useState(0);
+    const visitedAt = useRef(-Infinity);
+    const ownerSignInNow = useRef(ownerSignIn);
+    ownerSignInNow.current = ownerSignIn;
+    const openDemo = Boolean(config.demo_open);
+    const visiting = authenticated === true && openDemo && demoReadOnly;
 
     const loadConfig = useCallback(async () => {
         const generation = ++configGeneration.current;
@@ -112,12 +125,17 @@ export function useDriveSession({
             demo_read_only: Boolean(value.demo_mode),
             demo_admin: false,
         }));
-        setAuthenticated(false);
         onEndSessionReset();
         setConfigLoad("loading");
         setConfigReady(false);
         void loadConfig();
-    }, [loadConfig, onEndSessionReset]);
+        // Signing out of an open demo returns to a visit, not to the form. A
+        // browser that keeps no cookies would otherwise start visits forever.
+        const visitAgain =
+            openDemo && performance.now() - visitedAt.current > VISIT_KEPT_MS;
+        setAuthenticated(visitAgain ? null : false);
+        if (visitAgain) setSessionChecks((count) => count + 1);
+    }, [loadConfig, onEndSessionReset, openDemo]);
 
     const onLoginSuccess = useCallback(() => {
         setConfigLoad("loading");
@@ -155,16 +173,24 @@ export function useDriveSession({
             setAuthenticated(false);
             return;
         }
-        const check = startSessionCheck((signedIn) => {
-            setSessionError("");
-            setAuthenticated(signedIn);
-        }, setSessionError);
+        const check = startSessionCheck(
+            (signedIn) => {
+                setSessionError("");
+                setAuthenticated(signedIn);
+            },
+            setSessionError,
+            ownerSignInNow.current
+                ? undefined
+                : () => (visitedAt.current = performance.now()),
+        );
         sessionCheck.current = check;
         return () => {
             sessionCheck.current = null;
             check.stop();
         };
-    }, [isPublic]);
+    }, [isPublic, sessionChecks]);
+    const extendVisit = visiting && !isPublic && !ownerSignIn;
+    useEffect(() => (extendVisit ? keepDemoVisit() : undefined), [extendVisit]);
     const retrySession = useCallback(() => sessionCheck.current?.retry(), []);
 
     // During storage recovery the server refuses every listing.
@@ -226,7 +252,8 @@ export function useDriveSession({
     useEffect(() => {
         const expired = () => {
             endSession();
-            notify("Your session expired. Log in to continue.", true);
+            if (!visiting)
+                notify("Your session expired. Log in to continue.", true);
         };
         const filesChanged = (event: Event) => {
             if (
@@ -242,7 +269,7 @@ export function useDriveSession({
             window.removeEventListener("tgdrive:auth-required", expired);
             window.removeEventListener("tgdrive:files-changed", filesChanged);
         };
-    }, [endSession, notify, onReload, onReloadAfterChange, view]);
+    }, [endSession, notify, onReload, onReloadAfterChange, view, visiting]);
 
     useEffect(() => {
         const refused = () => onDemoFilesReadOnly();
@@ -258,6 +285,7 @@ export function useDriveSession({
         connectionLost,
         config,
         demoReadOnly,
+        openDemo,
         configLoad,
         configError,
         configReady,

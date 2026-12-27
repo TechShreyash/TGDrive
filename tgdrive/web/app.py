@@ -42,6 +42,7 @@ from tgdrive.core.security import (
     client_group,
     credential_session_key,
     demo_admin_session_key,
+    demo_visitor_session_key,
     verify_password,
 )
 from tgdrive.core.workers import (
@@ -77,7 +78,7 @@ from tgdrive.web.compression import (
     JsonCompressionMiddleware,
 )
 from tgdrive.web.context import AppWebContext
-from tgdrive.web.demo_access import session_access
+from tgdrive.web.demo_access import build_demo_router, session_access
 from tgdrive.web.file_delivery import (
     RECENT_WRITE_SECONDS,
     FileDeliveryHooks,
@@ -259,6 +260,11 @@ def create_app(
                 settings.session_key, demo_credential.get_secret_value()
             )
             if demo_credential
+            else None
+        ),
+        demo_visitor_key=(
+            demo_visitor_session_key(settings.session_key, owner_credential)
+            if settings.open_demo
             else None
         ),
     )
@@ -626,6 +632,7 @@ def create_app(
             "demo_mode": settings.demo_mode,
             "demo_read_only": access["demo_read_only"],
             "demo_admin": access["demo_admin"],
+            "demo_open": access["demo_open"],
             "recovery_only": drive_admission(
                 _runtime(request), check_replica=False
             ).recovery_only,
@@ -725,6 +732,8 @@ def create_app(
             path="/",
         )
         return response
+
+    add_router(app, build_demo_router(settings, sessions))
 
     base_context = AppWebContext(
         settings=settings,

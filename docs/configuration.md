@@ -174,16 +174,21 @@ Demo mode does not isolate visitors, reset content or add quotas.
 Configure accounts, limits and backups first. Then set `DEMO_MODE=true` in the
 deployment environment and recreate/redeploy; the default is `false`.
 
-Use the same login form with either of these passwords:
+Anyone who opens the website is then a visitor and lands in the drive. There is
+no login screen. To keep the login screen, also set `DEMO_OPEN=false`.
 
-| Password | Demo access |
-| --- | --- |
-| Existing `ADMIN_PASSWORD` or `ADMIN_PASSWORD_HASH` | Visitor access: settings/management stay read-only; files outside Demo Files remain editable. |
-| Separate `DEMO_ADMIN_PASSWORD` or `DEMO_ADMIN_PASSWORD_HASH` | Administrator access to settings, backups and sample files, except database archive restoration. Keep this password private. |
+| Who | How they get in | Access |
+| --- | --- | --- |
+| Visitor | Opens the website. With `DEMO_OPEN=false`: signs in with `ADMIN_PASSWORD`. | Settings and management stay read-only. Files outside Demo Files remain editable. |
+| Demo administrator | Chooses **Owner sign-in** in the sidebar, or opens `/?signin=1`, and uses `DEMO_ADMIN_PASSWORD`. | Settings, backups and sample files, except database archive restoration. Keep this password private. |
 
-The optional administrator password works only in demo mode. Without it, all
-web logins are restricted. Keep your existing visitor password and add a
-**different private password of at least 12 characters**:
+`ADMIN_PASSWORD` (or `ADMIN_PASSWORD_HASH`) stays required, although visitors no
+longer need it. Choose a private one: it becomes the owner password when you turn
+demo mode off.
+
+The administrator password works only in demo mode. Without it, nobody can manage
+the demo from the website. Add a **different private password of at least 12
+characters**:
 
 ```dotenv
 DEMO_MODE=true
@@ -197,9 +202,14 @@ Coolify, clear the hash variable's **Value**, save and redeploy if deletion is
 unavailable. Always sign in with the password, not its hash.
 [Password storage and reset](operations.md#forgotten-login-password).
 
-Both demo administrator variables are deployment-only and are not restored from
-the database. Log out and use the other password to switch access. Both login
-types use the configured session lifetime, **24 hours** by default.
+The demo variables are deployment-only and are not restored from the database.
+**Log Out** as the administrator returns to a normal visit. Password logins use the
+configured session lifetime, **24 hours** by default.
+
+A visit without a password lasts up to **6 hours** and the open page extends it. It
+is kept only in the visitor's browser, never in the database. One network address
+can start 60 visits in five minutes. Only the website's own page starts a visit:
+API calls, files, share links, embeds and health checks do not.
 
 Visitors can inspect Configuration and Management status but cannot change
 settings/accounts, start Premium login, refresh connections, manage backups or
@@ -208,7 +218,9 @@ credentials remain private. If configuration fails to load, **Try Again** appear
 before controls; file features remain accessible.
 
 Normal file features and background work continue with their usual limits.
-Visitors still need the demo password to sign in. Database archive restoration
+Anyone who opens the website can use them, so set
+[upload and storage limits](reference.md#file-capacity-staging-and-work-limits)
+that you can afford. Database archive restoration
 is disabled for **every login** in demo mode; use a separate private deployment
 for [recovery](backup-recovery.md#restore-after-losing-mongodb).
 
@@ -234,8 +246,8 @@ follows the [usual transfer rules](guides/transfers.md#what-upload-progress-mean
 
 ### Return to a private deployment
 
-1. Restrict public access and replace any published visitor credential with a
-   private owner password or hash. Follow the
+1. Restrict public access. If `ADMIN_PASSWORD` was ever published for visitors,
+   replace it with a private owner password or hash. Follow the
    [password-change instructions](operations.md#forgotten-login-password).
 2. Set `DEMO_MODE=false` and recreate/redeploy. Sign in with the private owner
    password.
@@ -244,6 +256,5 @@ The usual owner password grants full access once demo mode is off. The separate
 `DEMO_ADMIN_*` password does not become the normal owner credential. Demo variables
 cannot be changed in the app.
 
-Keep the public address and visitor sign-in instructions in the
-[public demo guide](faq.md#can-i-try-tgdrive-before-installing-it). Keep the full-access password
-private.
+The visitor instructions for TGDrive's own demo are in the
+[FAQ](faq.md#can-i-try-tgdrive-before-installing-it).

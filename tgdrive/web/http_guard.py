@@ -43,6 +43,7 @@ class ApiBodyGuardMiddleware:
         {
             "/api/checkPassword",
             "/api/logout",
+            "/api/demo/session",
             "/api/getDirectory",
             "/api/v1/shared/unlock",
             "/api/v1/shared/opens",

@@ -38,6 +38,7 @@ import {
     pushPreviewLocation,
     rememberListing,
     searchHistoryOrigin,
+    signInLocation,
 } from "./location";
 import {
     ErrorNotice,
@@ -276,6 +277,7 @@ export default function App() {
         connectionLost,
         config,
         demoReadOnly,
+        openDemo,
         configLoad,
         configError,
         configReady,
@@ -287,6 +289,7 @@ export default function App() {
     } = useDriveSession({
         isPublic,
         view,
+        ownerSignIn: location.signIn,
         hasDeviceUploads: transferSummary.hasDeviceUploads,
         notify,
         onReload: reload,
@@ -961,14 +964,22 @@ export default function App() {
                 onUnlocked={() => setLockedShare("")}
             />
         );
-    if (authenticated === null && !isPublic)
+    if (
+        !isPublic &&
+        (authenticated === null ||
+            (location.signIn && configLoad === "loading" && !configReady))
+    )
         return <StartupScreen error={sessionError} onRetry={retrySession} />;
-    if (authenticated === false && !isPublic)
+    // A visitor of an open demo can sign in as its owner at any time.
+    const ownerSignIn = location.signIn && openDemo && demoReadOnly;
+    if (!isPublic && (authenticated === false || ownerSignIn))
         return (
             <>
                 <Suspense fallback={<StartupScreen />}>
                     <Login
+                        openDemo={openDemo}
                         onSuccess={() => {
+                            setLocation(signInLocation(false));
                             onLoginSuccess();
                             setToast(null);
                         }}
@@ -978,6 +989,7 @@ export default function App() {
             </>
         );
 
+    const openSignIn = () => setLocation(signInLocation(true));
     const progressMode =
         isPublic || configLoad !== "ready"
             ? undefined
@@ -1011,6 +1023,9 @@ export default function App() {
                 }
                 toast={toast}
                 onCloseToast={() => setToast(null)}
+                onOwnerSignIn={
+                    openDemo && demoReadOnly ? openSignIn : undefined
+                }
                 onLoggedOut={endSession}
             />
         );
@@ -1038,6 +1053,8 @@ export default function App() {
                     connectionLost,
                     onNavigate: navigate,
                     onLoadSettingsPage: loadSettingsPage,
+                    onOwnerSignIn:
+                        openDemo && demoReadOnly ? openSignIn : undefined,
                     onLoggedOut: () => {
                         endSession();
                         notify("Logged out. Server transfers continue.");

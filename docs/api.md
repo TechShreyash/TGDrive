@@ -110,9 +110,10 @@ additional response fields. See [Architecture](architecture.md) and
 
 | Method and route | Access | Purpose | Notes and errors |
 | --- | --- | --- | --- |
-| `GET /api/config` | Public | `status`, `max_file_size`, `timezone`, `recovery_only`, `demo_mode`, `demo_read_only`, `demo_admin` | `no-store` |
+| `GET /api/config` | Public | `status`, `max_file_size`, `timezone`, `recovery_only`, `demo_mode`, `demo_read_only`, `demo_admin`, `demo_open` | `no-store` |
 | `POST /api/checkPassword` | Public | `{"pass": "..."}` signs in and sets the cookie | `401` wrong password; `429` after five failures per IP (IPv6: per /64) in five minutes, or `LOGIN_BUSY` when other sign-ins take too long |
 | `POST /api/logout` | Cookie | Revokes the session and clears the cookie | |
+| `POST /api/demo/session` | Public | Starts or extends a visit to an open demo and sets the cookie. `renew_after` is when to call again, in seconds | `404` unless `DEMO_MODE` and `DEMO_OPEN` are on; `429 DEMO_BUSY` after 60 visits per IP (IPv6: per /64) in five minutes. Keeps an existing session. Browsers must send it from the same origin |
 | `GET /api/v1/session` | Public | `{"authenticated": bool}` plus demo permission fields | `no-store` |
 | `GET /api/v1/status` | Owner | Connections, capacity, catalog revision, latest backup, client health, `telegram_issues`, `temporary_data` | `temporary_data` is `true` when the data directory is not on a mounted volume, so an update of the container deletes it. Does not query Telegram backup history |
 | `POST /api/v1/backup` | Owner | Requests an immediate backup or retries pending publication | `200` when confirmed; `202` when it still runs after 25 seconds, and `recovery` in the status shows the result; another request follows the same backup. `409` during recovery or while independent protection is paused; `503` if it can't be confirmed |
@@ -125,7 +126,9 @@ additional response fields. See [Architecture](architecture.md) and
 **Demo mode.** Restricted visitors get `403 DEMO_MODE_READ_ONLY` for writes under
 `/api/v1/settings`, `/api/v1/replica`, `POST /api/v1/backup` and
 `GET /api/v1/replica/file`, and `403 DEMO_FILES_READ_ONLY` for changes that touch
-Demo Files (ID `tgdrive-demo-files`). See [demo access boundaries](architecture.md#demo-access-boundaries).
+Demo Files (ID `tgdrive-demo-files`). A script needs `POST /api/demo/session` first; no
+other route starts a visit. See
+[demo access boundaries](architecture.md#demo-access-boundaries).
 
 ## Independent channel backup and recovery
 

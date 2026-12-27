@@ -129,6 +129,7 @@ def test_same_login_form_grants_only_the_passwords_signed_access(
             "demo_mode": True,
             "demo_admin": False,
             "demo_read_only": True,
+            "demo_open": True,
         }
         with pytest.raises(InvalidSession, match="revoked"):
             client.app.state.sessions.verify(token)

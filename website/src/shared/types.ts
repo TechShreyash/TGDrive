@@ -213,6 +213,7 @@ export interface PublicConfig {
     demo_mode?: boolean;
     demo_read_only?: boolean;
     demo_admin?: boolean;
+    demo_open?: boolean;
     max_file_size: number;
     timezone?: string;
 }

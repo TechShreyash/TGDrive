@@ -25,6 +25,7 @@ PRELOAD = re.compile(r"^Preload during playback")
 @pytest.fixture
 def demo_server(monkeypatch, request):
     monkeypatch.setenv("DEMO_MODE", "true")
+    monkeypatch.setenv("DEMO_OPEN", "false")
     return request.getfixturevalue("server")
 
 

@@ -339,11 +339,19 @@ authorizations are revoked.
 
 ## Demo access boundaries
 
-Demo mode keeps one shared drive with two session capabilities. The usual
-password grants visitor access; an optional separate demo administrator password
-grants full access. Its session signature uses a separate credential-bound key,
-so clients cannot promote a visitor cookie and credential rotation revokes the
-corresponding access. Deployment-only demo administrator credentials are
+Demo mode keeps one shared drive with two session capabilities. Everyone who opens
+the website gets visitor access; an optional separate demo administrator password
+grants full access. Each kind of session is signed with its own credential-bound
+key, so clients cannot promote a visitor cookie and credential rotation revokes the
+corresponding access.
+
+The page asks for a visitor session with `POST /api/demo/session` when it has no
+session. That route is the only one that creates one, so crawlers, API clients, share
+links and embeds stay without a session. A visitor session is proven by its signature
+and expiry alone. TGDrive stores nothing for it, so a flood of visitors costs one
+signature each and is limited per address. The key exists only while `DEMO_MODE` and
+`DEMO_OPEN` are on, so visitor cookies end when the demo closes. With
+`DEMO_OPEN=false`, visitors sign in with the usual password. Deployment-only demo administrator credentials are
 excluded from saved bootstrap settings. See [authentication](reference.md#owner-authentication).
 
 At startup, demo mode creates a catalog folder with reserved identity
