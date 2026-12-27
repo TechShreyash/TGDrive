@@ -424,9 +424,9 @@ def test_video_bytes_are_requested_once_while_the_player_loads(
     expect(player).to_be_attached(timeout=30000)
     # The engine has not arrived yet, but the video has been requested.
     assert len(asked) == 1 and asked[0].startswith("bytes=0-"), asked
-    page.unroute("**/*.wasm")
     for route in engine:
         route.continue_()
+    page.unroute("**/*.wasm")
     page.wait_for_function("()=>document.querySelector('movi-player')?.duration>0")
     assert "HEAD" not in asked
     assert sum(value.startswith("bytes=0-") for value in asked) == 1, asked
