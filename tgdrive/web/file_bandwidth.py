@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
+from tgdrive.observability.traffic import PREVIEW_IMAGE_ROUTES
 from tgdrive.transfers.bandwidth import PayloadBudget
 
 FILE_DELIVERY_CHECK = "tgdrive.file_delivery_check"
@@ -12,9 +13,8 @@ FILE_ROUTES = frozenset(
     {
         "/file",
         "/api/v1/books",
-        "/api/v1/thumbnail",
-        "/api/v1/poster",
         "/api/v1/replica/file",
+        *PREVIEW_IMAGE_ROUTES,
     }
 )
 

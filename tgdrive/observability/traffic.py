@@ -189,12 +189,15 @@ async def checkpoint_history(counters, pool, history, *, telegram=None, force=Fa
     await asyncio.to_thread(history.flush, force=force)
 
 
+# Also paced as file delivery in tgdrive/web/file_bandwidth.py.
+PREVIEW_IMAGE_ROUTES = frozenset(
+    {"/api/v1/thumbnail", "/api/v1/poster", "/api/v1/storyboard"}
+)
 _PREVIEW_PATHS = {
     "/api/v1/preview",
     "/api/v1/books",
-    "/api/v1/thumbnail",
-    "/api/v1/poster",
     "/api/v1/media",
+    *PREVIEW_IMAGE_ROUTES,
 }
 
 
