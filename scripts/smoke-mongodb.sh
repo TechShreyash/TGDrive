@@ -30,11 +30,11 @@ trap 'exit 143' TERM
 compose up --detach --wait --wait-timeout 180 mongodb
 compose exec -T mongodb mongosh --quiet "$uri" --eval '
     const session = db.getMongo().startSession();
-    session.withTransaction(() => {
-        const drive = session.getDatabase("tgdrive");
-        drive.smoke.insertOne({ _id: 1 });
-        drive.smoke.insertOne({ _id: 2 });
-    });'
+    session.startTransaction();
+    const drive = session.getDatabase("tgdrive");
+    drive.smoke.insertOne({ _id: 1 });
+    drive.smoke.insertOne({ _id: 2 });
+    session.commitTransaction();'
 
 if compose exec -T mongodb mongosh --quiet --host mongodb tgdrive \
     --eval 'db.smoke.countDocuments({})' >/dev/null 2>&1; then
