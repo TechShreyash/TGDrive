@@ -55,6 +55,11 @@ from tgdrive.media.posters import load_poster, load_storyboard
 from tgdrive.media.previews import describe_media, describe_preview
 from tgdrive.media.thumbnails import ThumbnailCache, load_thumbnail
 from tgdrive.recovery.backup import RecoveryConflict
+from tgdrive.speedcheck.api import (
+    close_speed_check,
+    register_speed_check_routes,
+    resume_speed_check_cleanup,
+)
 from tgdrive.storage.demo_files import request_policy
 from tgdrive.storage.file_parts import MAX_POSTER_BYTES, MAX_STORYBOARD_BYTES
 from tgdrive.storage.mongo import DatabaseUnavailable
@@ -293,6 +298,7 @@ def create_app(
                 if runtime_logs is None:
                     cleanup.push_async_callback(logs.close)
                 cleanup.push_async_callback(app_runtime.stop)
+                cleanup.push_async_callback(close_speed_check, _app)
                 cleanup.push_async_callback(_app.state.storyboards.close)
                 cleanup.push_async_callback(_app.state.posters.close)
                 cleanup.push_async_callback(_app.state.thumbnails.close)
@@ -342,6 +348,7 @@ def create_app(
                     name="tgdrive-performance-sampler",
                 )
                 _app.state.event_loop.start()
+                await resume_speed_check_cleanup(_app)
                 yield
             finally:
                 _app.state.event_loop.stop()
@@ -766,6 +773,7 @@ def create_app(
 
     register_replica_routes(app, settings, require_admin, _runtime)
     register_routes_with_context(app, context)
+    register_speed_check_routes(app, require_admin=require_admin)
     register_transfer_routes(
         app,
         require_admin=require_admin,
