@@ -806,7 +806,7 @@ def _database_nodes(rows):
             for key in ("parts", "sha256"):
                 if row.get(key):
                     values[key] = row[key]
-            for field in ("video_progress", "pdf_progress"):
+            for field in ("video_progress", "pdf_progress", "active_at"):
                 if field in row:
                     values[field] = row[field]
             for key in ("poster", "thumbnail", "storyboard", "preview_failures"):
