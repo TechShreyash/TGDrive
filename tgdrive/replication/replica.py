@@ -829,9 +829,11 @@ class ChannelReplica:
         detail = (
             str(error) if safe_error else "Backup operation could not be confirmed."
         )
-        # Discovery runs once at startup, so nothing repeats it without the owner.
+        # The search at startup is repeated only after a pause or an outage.
         needs_owner = _needs_owner(error, code) or (
-            startup_discovery and not getattr(error, "retry_after", None)
+            startup_discovery
+            and not getattr(error, "retry_after", None)
+            and not getattr(error, "retryable", False)
         )
         with self.journal.lock:
             saved = self.journal.get_many(
@@ -881,6 +883,22 @@ class ChannelReplica:
             )
         self.report("error", detail[:400])
         return error
+
+    def backup_search_pause(self) -> float | None:
+        """Seconds until the search at startup is tried again, or None if it is over.
+
+        It is over when only the owner can help, or when they chose a backup.
+        """
+        chosen = ("candidate", "recovery", "activation")
+        saved = self.journal.get_many(
+            {"status": {}} | dict.fromkeys(chosen), presence=chosen
+        )
+        error = saved["status"].get("error") or {}
+        if any(saved[name] for name in chosen) or not (
+            error.get("startup_discovery") and error.get("retry_at")
+        ):
+            return None
+        return max(0.0, error["retry_at"] - time.time())
 
     def clear_startup_discovery_failure(self) -> None:
         with self.journal.lock:

@@ -342,12 +342,70 @@ def test_unconfirmed_pin_reports_discovery_instead_of_running_restore(
         assert status["recovery_only"] is True
         assert status["backup_discovery_unconfirmed"] is True
         assert "Telegram channel could not be checked." in status["error"]["detail"]
-        assert "Check channel access" in status["error"]["action"]
+        assert "Leave TGDrive running" in status["error"]["action"]
+        assert status["error"]["retry_at"] > time.time()
         assert status.get("recovery_candidate") is None
         assert status["total_files"] == status["total_parts"] == 0
         assert runtime.store is None
     discovery.assert_awaited_once()
     initialize.assert_not_called()
+
+
+@pytest.mark.parametrize("answer", [True, False])
+def test_the_search_for_a_backup_continues_after_a_telegram_pause(
+    tmp_path, mongo_backend, monkeypatch, answer
+):
+    from tgdrive.replication import replica as module
+    from tgdrive.replication.replica_transport import ReplicaTransportError
+    from tgdrive.storage import mongo
+
+    monkeypatch.setattr(mongo, "database_is_empty", lambda backend: True)
+    pause = ReplicaTransportError(
+        "Telegram requested a pause.",
+        "REPLICA_FLOOD_WAIT",
+        retry_after=1,
+        retryable=True,
+    )
+    discovery = AsyncMock(side_effect=[pause, pause, answer])
+    monkeypatch.setattr(ChannelReplica, "discover_backup", discovery)
+    # Every wait in this test is over at once.
+    monkeypatch.setattr(
+        module.ChannelReplica,
+        "backup_search_pause",
+        lambda self, original=module.ChannelReplica.backup_search_pause: (
+            None if original(self) is None else 0
+        ),
+    )
+    settings = make_settings(tmp_path)
+    runtime = Runtime(settings)
+    with TestClient(
+        create_app(settings, runtime=runtime), base_url="https://testserver"
+    ) as client:
+        login(client)
+        deadline = time.monotonic() + 5
+        while discovery.await_count < 3 or not runtime._backup_search.done():
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        status = client.get("/api/v1/replica").json()
+        assert status["recovery_only"] is True
+        assert status["backup_discovery_unconfirmed"] is not answer
+        if not answer:
+            assert status["error"]["code"] == "REPLICA_NO_BACKUP"
+            assert "Restart TGDrive" in status["error"]["detail"]
+            assert not status["error"]["retry_at"]
+        assert runtime.store is None
+
+
+def test_the_search_for_a_backup_stops_when_the_owner_opened_one(owner):
+    from tgdrive.replication.replica_transport import ReplicaTransportError
+
+    _, _, replica = owner
+    failure = ReplicaTransportError("No answer.", "REPLICA_UNAVAILABLE", retryable=True)
+    replica._record_failure(failure, startup_discovery=True)
+    assert replica.backup_search_pause() > 0
+
+    replica.journal.set("candidate", {"complete": False})
+    assert replica.backup_search_pause() is None
 
 
 def test_channel_backup_recovery_pauses_writes_keeps_healthy_owner_reads(

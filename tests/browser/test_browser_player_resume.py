@@ -24,6 +24,7 @@ from tests.support.browser_fixtures import (
 from tests.support.browser_helpers import (
     open_admin,
     set_appearance,
+    wait_for_opening_picture,
 )
 
 pytestmark = pytest.mark.e2e
@@ -407,6 +408,8 @@ def test_close_while_begin_response_is_pending_sends_one_owned_final_save(
         ),
     )
     dialog, player, item_id = _open_video(page)
+    # The preview picture has a position too; only playback is worth saving.
+    wait_for_opening_picture(page)
     player.evaluate("el=>el.play()")
     page.wait_for_function("()=>document.querySelector('movi-player')?.currentTime>0.2")
     assert len(pending) == 1
