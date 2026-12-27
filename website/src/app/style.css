@@ -31,6 +31,9 @@
 @font-face {
     font-family: InterVariable;
     src: url("/static/fonts/InterVariable.woff2") format("woff2");
+    /* Letters Instrument Sans lacks: extended Latin, Greek and Cyrillic. Other
+       scripts and symbols use the device's fonts without this download. */
+    unicode-range: U+0100-052F, U+1D00-1FFF;
     font-style: normal;
     font-weight: 100 900;
     font-display: swap;
@@ -56,7 +59,7 @@
     --muted: light-dark(#536176, #acb8c9);
     --line: light-dark(#d5dfea, #354151);
     --line-subtle: light-dark(#e3eaf3, #2c3543);
-    --input-line: light-dark(#a2aab8, #697383);
+    --input-line: light-dark(#78829a, #7d8798);
     --action: light-dark(#1763c6, #8dbbff);
     --on-action: light-dark(#ffffff, #102849);
     --action-hover: light-dark(#1253a7, #b3d1ff);
