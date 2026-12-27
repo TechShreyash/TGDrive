@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 from contextlib import suppress
 from typing import TypeGuard
 
 from tgdrive.media import file_range
 from tgdrive.media.generated_thumbnails import read, save
+from tgdrive.media.media_cache import disk_call
 from tgdrive.media.media_reader import media_capacity_options
 from tgdrive.media.port import (
     MediaError,
@@ -75,7 +75,7 @@ async def _load_sidecar(
         )
 
     await authorize()
-    content = await asyncio.to_thread(
+    content = await disk_call(
         read, directory, channel_id, sidecar["message_id"], maximum=max_bytes
     )
     await authorize()
@@ -111,7 +111,7 @@ async def _load_sidecar(
     if not valid(content):
         return None
     with suppress(OSError):
-        await asyncio.to_thread(
+        await disk_call(
             save,
             directory,
             channel_id,

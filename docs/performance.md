@@ -150,10 +150,15 @@ do not add them as separate process memory.
   Leave headroom for the OS, uploads and backups.
 - Disk blocks include integrity overhead. RAM and disk may retain the same hot
   bytes, so their budgets cannot be added to decide whole-file capacity.
-- A bounded asynchronous disk-write queue shares the RAM budget. Atomic files
-  and block digests reject partial/corrupt entries; entry count scales with the
-  byte budget. Disk inventory survives clean restart; updates arriving during an
-  index flush trigger another flush.
+- A bounded asynchronous disk-write queue shares the RAM budget. When it is
+  full, a viewer's block stays in RAM only; preparation waits for the disk.
+  Atomic files and block digests reject partial/corrupt entries; entry count
+  scales with the byte budget.
+- The disk inventory is saved at most once a minute, after a manual preparation
+  and at shutdown. A crash can lose the names of recently cached files, never
+  the cached bytes: the next read finds and lists them again.
+- Cache files are read and written on their own threads, so a slow database does
+  not delay cached playback.
 - New blocks enter probation; reuse promotes them into a protected area,
   normally up to 75% of a tier. Protection favors reuse but does not pin bytes.
 - Disk failure falls back to origin where possible. Whole-file preparation fails

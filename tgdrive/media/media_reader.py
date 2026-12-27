@@ -17,7 +17,7 @@ from tgdrive.media.block_index import (
     CachedSourceVersion,
     MediaBlockIndex,
 )
-from tgdrive.media.media_cache import DiskMediaCache
+from tgdrive.media.media_cache import DiskMediaCache, disk_call
 from tgdrive.media.media_policy import (
     AUTO_STREAM_MEMORY_LIMIT_BYTES,
     STREAM_MEMORY_BASELINE_BYTES,
@@ -49,6 +49,8 @@ from tgdrive.media.stream_pipeline import (
 from tgdrive.storage import pacing as pacing
 
 BLOCK = MEDIA_BLOCK_BYTES
+# The index only names cached blocks. Each save rewrites all of it.
+INDEX_SAVE_SECONDS = 60
 
 __all__ = [
     "BLOCK",
@@ -298,6 +300,8 @@ class MediaReadCache:
         self._hot_keys = set()
         self._pending_bytes = 0
         self._writer = None
+        self._index_timer: asyncio.TimerHandle | None = None
+        self._index_save: asyncio.Task[None] | None = None
         self._flush_lock = asyncio.Lock()
         self._generation = 0
         self._closed = False
@@ -545,7 +549,7 @@ class MediaReadCache:
         async def disk_ready(keys):
             if self.disk is None:
                 return set()
-            return set(await asyncio.to_thread(self.disk.ready, keys))
+            return set(await disk_call(self.disk.ready, keys))
 
         def has_memory_or_pending(key):
             return key in self._pending or self.memory._hit(key) is not None
@@ -555,7 +559,7 @@ class MediaReadCache:
             if payload is None:
                 payload = self.memory._hit(key)
             if payload is None and self.disk is not None:
-                payload = await asyncio.to_thread(self.disk.read, key, expected)
+                payload = await disk_call(self.disk.read, key, expected)
             return payload
 
         async for payload in self.index.cached_file_blocks(
@@ -599,11 +603,7 @@ class MediaReadCache:
                     | set(self._active_keys)
                 )
                 disk_keys = (
-                    set(
-                        await asyncio.to_thread(
-                            self.disk.ready, list(self.index.blocks)
-                        )
-                    )
+                    set(await disk_call(self.disk.ready, list(self.index.blocks)))
                     if self.disk is not None
                     else set()
                 )
@@ -625,7 +625,7 @@ class MediaReadCache:
             if key in self._pending:
                 return self._pending[key]
             if self.disk is not None:
-                payload = await asyncio.to_thread(self.disk.read, key, expected)
+                payload = await disk_call(self.disk.read, key, expected)
                 if payload is not None:
                     return payload
             generation = self._generation
@@ -650,15 +650,18 @@ class MediaReadCache:
                     self._adjust_memory()
                     if self._writer is None or self._writer.done():
                         self._writer = asyncio.create_task(self._drain_writes())
-                else:
-                    await asyncio.to_thread(
+                elif not self._pending or priority_scope.priority == "preload":
+                    # Without RAM for a queue, every block waits for its write.
+                    # When the queue is full, only preparation waits; a viewer
+                    # gets the block now and it is kept in RAM alone.
+                    await disk_call(
                         self.disk.write,
                         key,
                         payload,
                         outstanding_bytes=self._outstanding_staging(),
                     )
                     if key in self._hot_keys:
-                        await asyncio.to_thread(self.disk.promote, key)
+                        await disk_call(self.disk.promote, key)
                         self._hot_keys.discard(key)
                     self.index.dirty = True
             return payload
@@ -685,7 +688,7 @@ class MediaReadCache:
                 self.memory._hit(key)
                 if key not in self._pending:
                     if self.disk is not None:
-                        await asyncio.to_thread(self.disk.promote, key)
+                        await disk_call(self.disk.promote, key)
                     self._hot_keys.discard(key)
             return payload
         finally:
@@ -716,25 +719,35 @@ class MediaReadCache:
         disk = self.disk
         if disk is None:
             return
-        while True:
-            while self._pending:
-                key = next(iter(self._pending))
-                payload = self._pending[key]
-                await asyncio.to_thread(
-                    disk.write,
-                    key,
-                    payload,
-                    outstanding_bytes=self._outstanding_staging(),
-                )
-                if key in self._hot_keys:
-                    await asyncio.to_thread(disk.promote, key)
-                    self._hot_keys.discard(key)
-                self._pending.pop(key, None)
-                self._pending_bytes -= len(payload)
-                self._adjust_memory()
-            await self._persist_index()
-            if not self._pending:
-                return
+        while self._pending:
+            key = next(iter(self._pending))
+            payload = self._pending[key]
+            await disk_call(
+                disk.write,
+                key,
+                payload,
+                outstanding_bytes=self._outstanding_staging(),
+            )
+            if key in self._hot_keys:
+                await disk_call(disk.promote, key)
+                self._hot_keys.discard(key)
+            self._pending.pop(key, None)
+            self._pending_bytes -= len(payload)
+            self._adjust_memory()
+        self._save_index_later()
+
+    def _save_index_later(self):
+        """Save at most once per interval; a crash loses only recent labels."""
+        if self._index_timer is None and not self._closed:
+            self._index_timer = asyncio.get_running_loop().call_later(
+                INDEX_SAVE_SECONDS, self._start_index_save
+            )
+
+    def _start_index_save(self):
+        self._index_timer = None
+        self._index_save = asyncio.create_task(
+            self._persist_index(), name="tgdrive-cache-index"
+        )
 
     async def flush(self):
         async with self._flush_lock:
@@ -772,7 +785,7 @@ class MediaReadCache:
         self.memory.protected_fraction = policy.protected_fraction
         self.refresh_capacity(force=True)
         if self.disk is not None:
-            await asyncio.to_thread(
+            await disk_call(
                 self.disk.reconfigure,
                 max_bytes=policy.disk_max_bytes,
                 ttl=policy.ttl_seconds,
@@ -787,7 +800,7 @@ class MediaReadCache:
         await self.flush()
         keys = self.index.keys_for_file(file_id)
         if self.disk is not None:
-            await asyncio.to_thread(self.disk.clear, None if file_id is None else keys)
+            await disk_call(self.disk.clear, None if file_id is None else keys)
         for key in keys:
             self.memory.discard(key)
             self._hot_keys.discard(key)
@@ -825,18 +838,42 @@ class MediaReadCache:
             },
         }
 
+    async def disk_state(self):
+        """Disk limits and headroom, without listing the cached blocks."""
+        if self.disk is None:
+            return {"available": False, "bytes": 0, "max_bytes": 0}
+        return await disk_call(
+            self.disk.snapshot, outstanding_bytes=self._outstanding_staging()
+        )
+
+    async def holds(self, file_id, start, end):
+        """Whether one file's byte range is completely cached right now."""
+        self.memory._hit(())
+        blocks = {
+            key: [row["start"], row["end"]]
+            for key, row in self.index.blocks.items()
+            if row["file_id"] == file_id and row["start"] < end and row["end"] > start
+        }
+        ready = {
+            key for key in blocks if key in self.memory.entries or key in self._pending
+        }
+        if self.disk is not None and len(ready) < len(blocks):
+            ready.update(
+                await disk_call(
+                    self.disk.ready, [key for key in blocks if key not in ready]
+                )
+            )
+        return any(
+            low <= start and high >= end
+            for low, high in merge_ranges([blocks[key] for key in ready])
+        )
+
     async def snapshot(self):
         self.refresh_capacity()
         self.memory._hit(())  # Expire idle RAM entries before reporting readiness.
-        disk = (
-            await asyncio.to_thread(
-                self.disk.snapshot, outstanding_bytes=self._outstanding_staging()
-            )
-            if self.disk is not None
-            else {"available": False, "bytes": 0, "max_bytes": 0}
-        )
+        disk = await self.disk_state()
         disk_keys = (
-            set(await asyncio.to_thread(self.disk.ready, list(self.index.blocks)))
+            set(await disk_call(self.disk.ready, list(self.index.blocks)))
             if self.disk is not None
             else set()
         )
@@ -894,8 +931,14 @@ class MediaReadCache:
 
     async def close(self):
         self._closed = True
+        if self._index_timer is not None:
+            self._index_timer.cancel()
+            self._index_timer = None
         await self.index.stop_metadata()
+        # The index lock orders this last save after one already running.
         await self.flush()
+        if self._index_save is not None:
+            await self._index_save
 
 
 async def stream_pooled_media(

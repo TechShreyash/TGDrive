@@ -16,7 +16,11 @@ from typing import Any
 
 from tgdrive.core import encryption
 from tgdrive.core.concurrency import journalled, owned_worker
-from tgdrive.media.media_cache import DiskMediaCache, write_checked_atomic
+from tgdrive.media.media_cache import (
+    DiskMediaCache,
+    disk_call,
+    write_checked_atomic,
+)
 from tgdrive.media.port import MEDIA_BLOCK_BYTES
 from tgdrive.storage import pacing
 
@@ -507,9 +511,7 @@ class MediaBlockIndex:
             self.dirty = False
             written = False
             try:
-                disk_keys = set(
-                    await asyncio.to_thread(self.disk.ready, list(self.blocks))
-                )
+                disk_keys = set(await disk_call(self.disk.ready, list(self.blocks)))
                 blocks = [
                     {"key": key, **row}
                     for key, row in self.blocks.items()
@@ -520,7 +522,7 @@ class MediaBlockIndex:
                     "files": [row for key, row in self.files.items() if key in owners],
                     "blocks": blocks,
                 }
-                await asyncio.to_thread(
+                await disk_call(
                     write_index or self.write_index,
                     value,
                     outstanding_bytes=outstanding_bytes,

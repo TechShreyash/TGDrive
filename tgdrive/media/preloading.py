@@ -423,8 +423,8 @@ class PreloadManager:
         )
 
     async def _capacity(self):
-        snapshot = await self.cache.snapshot()
-        disk = snapshot["disk"]
+        self.cache.refresh_capacity()
+        disk = await self.cache.disk_state()
         disk_capacity = 0
         headroom = disk.get("capacity", {}).get("effective", {}).get("headroom_bytes")
         if disk["available"] and headroom is not None:
@@ -672,15 +672,9 @@ class PreloadManager:
                 if digest is not None and digest.hexdigest() != part["sha256"]:
                     await self.cache.clear(row["file_id"])
                     raise OSError("Prepared Telegram part failed its checksum")
-            await self.cache.flush()
-            files = {
-                entry["id"]: entry for entry in (await self.cache.snapshot())["files"]
-            }
-            cached = files.get(row["file_id"], {})
-            if not any(
-                start <= row["start"] and end >= row["end"]
-                for start, end in cached.get("ready_ranges", [])
-            ):
+            if row["mode"] == "manual":
+                await self.cache.flush()
+            if not await self.cache.holds(row["file_id"], row["start"], row["end"]):
                 raise PreloadCapacityError(
                     "Cache capacity changed or blocks were evicted during preparation; "
                     "free space or increase the budget"
