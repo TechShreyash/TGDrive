@@ -459,12 +459,17 @@ def test_main_token_seeds_only_before_connections_are_managed(
 def test_a_saved_main_bot_token_wins_over_the_environment(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     data = tmp_path / "private"
-    register_test_backend(monkeypatch, data)
+    backend = register_test_backend(monkeypatch, data)
     saved = document()
     # Records from earlier versions have no Main Bot and must keep their exact form.
-    assert "main_bot" not in json.loads(saved.private_bytes())
+    earlier = json.loads(saved.private_bytes())
+    assert "main_bot" not in earlier
     saved.main_bot = ManagedMainBot(credential=SecretStr(RENEWED_TOKEN))
     save_document(data, saved, 0)
+    # An earlier version refuses unknown fields inside the document it reads.
+    row = backend.db.settings.find_one({"_id": "telegram"})
+    assert row["document"] == earlier
+    assert row["main_bot"]["credential"] == RENEWED_TOKEN
     for name, value in {
         "MONGODB_URI": "mongodb://synthetic.invalid",
         "DATA_DIR": str(data),
