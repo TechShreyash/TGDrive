@@ -13,7 +13,7 @@ inspect supported files before downloading.
 | File | Browser preview |
 | --- | --- |
 | Images, including SVG | Image viewer. Rendering depends on the browser. |
-| PDF | Page, zoom and fit controls. Up to 256 MiB and 10,000 pages. |
+| PDF | Page, zoom and fit controls. Up to 256 MiB and 10,000 pages. Page images up to 40 megapixels, or 16 on touch devices. |
 | Video or audio | Original playback with track and subtitle choices where available. Support depends on the container, codecs and browser. |
 | Markdown | Rendered headings, lists, emphasis and code, with a source view. Image captions and link text appear without loading external resources. |
 | Other supported text and code | Read-only preview of the first 256 KiB. Examples include plain text, CSV, JSON, YAML, HTML, JavaScript, Python, and shell scripts. See the [extension map](../tgdrive/media/previews.py). |

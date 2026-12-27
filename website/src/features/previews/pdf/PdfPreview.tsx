@@ -2,7 +2,9 @@ import {
     checkPdfSize,
     PdfRangeReader,
     PDF_RANGE_CHUNK_BYTES,
+    PdfReadError,
 } from "./pdfRange";
+import { largestImagePixels, lostPageImage } from "./pdfImages";
 import {
     useCallback,
     useEffect,
@@ -74,6 +76,22 @@ const MAX_ZOOM = 5;
 const ZOOM_PRESETS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 // Below this width (or on touch) zoom and fit move into one options menu.
 const COMPACT_PDF_QUERY = "(max-width: 1100px), (pointer: coarse)";
+type PdfFailureNotice = {
+    message: string;
+    canRetry: boolean;
+    canDownload: boolean;
+};
+
+/** Offer only the actions that can help after this failure. */
+function failureNotice(error: unknown): PdfFailureNotice {
+    const failure = error instanceof PdfReadError ? error.failure : null;
+    return {
+        message: errorMessage(error),
+        canRetry: failure !== "access" && failure !== "changed",
+        canDownload: failure !== "access",
+    };
+}
+
 type PageSize = { width: number; height: number };
 type PageFrame = PageSize & { top: number };
 type Layout = { pages: PageFrame[]; width: number; height: number };
@@ -186,6 +204,7 @@ function PdfPage({
     const [busy, setBusy] = useState(true);
     const [error, setError] = useState("");
     const [textUnavailable, setTextUnavailable] = useState(false);
+    const [imageLost, setImageLost] = useState(false);
     useEffect(() => {
         let cancelled = false;
         let page: PDFPageProxy | undefined;
@@ -196,6 +215,7 @@ function PdfPage({
         setBusy(true);
         setError("");
         setTextUnavailable(false);
+        setImageLost(false);
         void (async () => {
             page = await document.getPage(number);
             if (cancelled || !target || !text) {
@@ -259,6 +279,8 @@ function PdfPage({
             } catch {
                 if (!cancelled) setTextUnavailable(true);
             }
+            const lost = !cancelled && (await lostPageImage(page, target));
+            if (!cancelled) setImageLost(lost);
         })().catch((error) => {
             if (!cancelled) {
                 setError(errorMessage(error));
@@ -321,6 +343,12 @@ function PdfPage({
                     </p>
                 </div>
             )}
+            {imageLost && (
+                <p className="pdf-page-notice" role="note">
+                    The image on this page could not be shown. It may be too
+                    large to preview. Download the original to see it.
+                </p>
+            )}
             {textUnavailable && (
                 <span className="sr-only">
                     Text selection is unavailable on this page. Download the
@@ -372,7 +400,11 @@ export default function PdfPreview({
     const [received, setReceived] = useState(0);
     const [firstPaint, setFirstPaint] = useState(false);
     const onReady = useCallback(() => setFirstPaint(true), []);
-    const [error, setError] = useState("");
+    const [error, setError] = useState<PdfFailureNotice | null>(null);
+    // A read that ran out of retries. The document and its drawn pages stay.
+    const [readProblem, setReadProblem] = useState("");
+    const retryReads = useRef<(() => void) | null>(null);
+    const [attempt, setAttempt] = useState(0);
     const [savedPage, setSavedPage] = useState<PdfPosition | null>(null);
     const [progressReady, setProgressReady] = useState(false);
     const [progressNotice, setProgressNotice] = useState("");
@@ -574,7 +606,8 @@ export default function PdfPreview({
         let reader: PdfRangeReader | undefined;
         const fail = (error: unknown) => {
             if (controller.signal.aborted) return;
-            setError(errorMessage(error));
+            setError(failureNotice(error));
+            setReadProblem("");
             setBusy(false);
             setDocument(null);
             setPasswordChallenge(null);
@@ -592,7 +625,8 @@ export default function PdfPreview({
         restored.current = false;
         setFirstPaint(false);
         setReceived(0);
-        setError("");
+        setError(null);
+        setReadProblem("");
         setPasswordChallenge(null);
         setPassword("");
         providePassword.current = null;
@@ -605,10 +639,18 @@ export default function PdfPreview({
         if (scroll.current) scroll.current.scrollTop = 0;
         void (async () => {
             checkPdfSize(size);
-            reader = new PdfRangeReader(url, size, (value) => {
-                if (!controller.signal.aborted) setReceived(value);
+            reader = new PdfRangeReader(url, size, {
+                progress: (value) => {
+                    if (!controller.signal.aborted) setReceived(value);
+                },
+                trouble: (problem) => {
+                    if (!controller.signal.aborted)
+                        setReadProblem(problem?.message ?? "");
+                },
             });
             const ranges = reader;
+            retryReads.current = () => ranges.retry();
+            ranges.open();
             const transport = new (class extends PDFDataRangeTransport {
                 requestDataRange(begin: number, end: number) {
                     void ranges
@@ -636,7 +678,7 @@ export default function PdfPreview({
                 standardFontDataUrl: PDF_RESOURCE_BASE + "standard_fonts/",
                 wasmUrl: PDF_RESOURCE_BASE + "wasm/",
                 iccUrl: PDF_RESOURCE_BASE + "iccs/",
-                maxImageSize: 16777216,
+                maxImageSize: largestImagePixels(),
                 canvasMaxAreaInBytes: 16777216,
             });
             task.onPassword = (
@@ -668,13 +710,20 @@ export default function PdfPreview({
             controller.abort();
             providePassword.current = null;
             cancelOpening.current = null;
+            retryReads.current = null;
             reader?.close();
             void task
                 ?.destroy()
                 .then(() => TextLayer.cleanup())
                 .catch(() => {});
         };
-    }, [url, size]);
+    }, [url, size, attempt]);
+
+    useEffect(() => {
+        const retry = () => retryReads.current?.();
+        window.addEventListener("online", retry);
+        return () => window.removeEventListener("online", retry);
+    }, []);
 
     const firstSize = sizes.get(1) ?? DEFAULT_PAGE_SIZE;
     const fitWidth = Math.max(64, Math.min(view.width - 32, PDF_READING_WIDTH));
@@ -1138,7 +1187,22 @@ export default function PdfPreview({
                     </div>
                 </form>
             )}
-            {busy && !passwordReason && (
+            {readProblem && (
+                <div className="pdf-read-problem" role="alert">
+                    <span>{readProblem}</span>
+                    <button
+                        type="button"
+                        className="secondary-button"
+                        onClick={() => {
+                            retryReads.current?.();
+                            scroll.current?.focus({ preventScroll: true });
+                        }}
+                    >
+                        Try again
+                    </button>
+                </div>
+            )}
+            {busy && !passwordReason && !readProblem && (
                 <div className="preview-loading" role="status">
                     <Spinner /> Loading PDF…
                     {received > 0 && (
@@ -1154,10 +1218,22 @@ export default function PdfPreview({
                     ref={openingError}
                     tabIndex={-1}
                 >
-                    <ErrorNotice message={error} />
-                    <p>
-                        Download the original to open this PDF on your device.
-                    </p>
+                    <ErrorNotice message={error.message} />
+                    {error.canDownload && (
+                        <p>
+                            Download the original to open this PDF on your
+                            device.
+                        </p>
+                    )}
+                    {error.canRetry && (
+                        <button
+                            type="button"
+                            className="secondary-button"
+                            onClick={() => setAttempt((value) => value + 1)}
+                        >
+                            Try again
+                        </button>
+                    )}
                 </div>
             )}
             <div

@@ -48,6 +48,8 @@ Open a file and choose **Download** in the viewer to get the original. For files
 - **Jump to a page.** Enter its number and press **Enter**.
 - **Change the zoom.** Choose **Fit width** or **Fit page**. On a phone, tap the magnifier first.
 - **Open a locked PDF.** Enter its password when the viewer asks.
+- **Go on after a lost connection.** Choose **Try again**. Your page, zoom, and the pages already drawn stay.
+- **See a missing scan.** A very large page image is left out, and the page says so. Choose **Download** to see it.
 
 To change password protection, choose **PDF password** from the file menu. TGDrive saves a new copy. If the old password was incorrect, use **Retry** in **Transfers**.
 

@@ -803,12 +803,24 @@ public thumbnail views use scoped local progress, even with owner cookies.
 
 ## PDF and ZIP preview internals
 
-PDF.js retains a source buffer up to the [PDF file limit](formats.md#file-previews). HTTP requests use
-at most **1 MiB** ranges with **two** reader requests active. Combined active
-response buffers normally stay within **64 MiB**; a larger metadata request runs
-alone, bounded by source size. Queued requests hold descriptors, not response
-buffers. Success/failure releases claims. Reading more than 64 MiB over time does
-not close the document. Canvas/page/text budgets also apply; these limits do not
+PDF.js retains a source buffer up to the [PDF file limit](formats.md#file-previews).
+A file up to **4 MiB** arrives in one request. For a larger file, the first and
+the last **256 KiB** are requested together on opening, because the end holds the
+index. Later reads use **256 KiB** pieces, at most **4 MiB** per request, with
+**four** requests active. The newest waiting read runs first: it belongs to the
+page on the screen. Combined active response buffers normally stay within
+**64 MiB**; a larger metadata request runs alone, bounded by source size. Queued
+requests hold descriptors, not response buffers. Reading more than 64 MiB over
+time does not close the document.
+
+A read that fails because the server is busy or the connection is lost goes on
+from its last received byte, after 1 and 3 seconds or the delay the server asks
+for (up to 30 seconds). Then it waits for **Try again** or for the browser to
+come online; PDF.js keeps the document and its drawn pages. Lost access and a
+changed file end the preview at once.
+
+PDF.js leaves out images above **40 megapixels** (**16** on touch devices), and
+the page says so. Canvas/page/text budgets also apply; these limits do not
 guarantee a complex PDF will fit every device's memory.
 
 ZIP previews list directory entries without extracting payloads. The worker reads
