@@ -560,6 +560,16 @@ class ReplicaJournal:
         ) as rows:
             yield from rows
 
+    def copies_after(self, prefix, after, limit):
+        """Return the next confirmed copies in the order of their keys."""
+        rows = self.backend.db.replica_copies.find(
+            {
+                "_id": {"$gt": after or prefix, "$lt": prefix[:-1] + ";"},
+                "message_id": {"$ne": None},
+            }
+        )
+        return list(rows.sort("_id", 1).limit(limit))
+
     def import_copies(self, prefix, copies):
         """Take over confirmed (source, destination, size) copies from a backup."""
         self._write_copies(

@@ -9,6 +9,15 @@ from datetime import datetime
 SETTLE_SECONDS = 10 * 60
 # Leave at least this long between two backups of a busy drive.
 MINIMUM_INTERVAL_SECONDS = 60 * 60
+# How often a loop looks for changes in memory. It sends no database command.
+LOOK_INTERVAL_SECONDS = 15
+FIRST_RETRY_SECONDS = 30
+MAXIMUM_RETRY_SECONDS = 60 * 60
+
+
+def retry_seconds(attempts: int) -> int:
+    """Wait longer after each failure in a row, up to an hour."""
+    return min(MAXIMUM_RETRY_SECONDS, FIRST_RETRY_SECONDS * 2 ** min(attempts - 1, 10))
 
 
 def timestamp(value) -> float:
