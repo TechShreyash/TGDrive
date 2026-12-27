@@ -184,14 +184,6 @@
 .file-preview .empty-state .file-icon {
     color: #c0d1ff;
 }
-.file-preview .secondary-button {
-    background: #30353e;
-    color: #f1f3f6;
-    border-color: #545c69;
-}
-.file-preview .secondary-button:hover {
-    background: #414854;
-}
 .preview-surface-text {
     display: block;
     background: #e7eaf0;
@@ -1380,13 +1372,13 @@
     }
 }
 
-.file-preview .preview-feedback .secondary-button,
+.file-preview .secondary-button,
 .file-preview .preview-toolbar-toggle {
     border-color: var(--input-line);
     background: var(--surface-raised);
     color: var(--ink);
 }
-.file-preview .preview-feedback .secondary-button:hover,
+.file-preview .secondary-button:hover,
 .file-preview .preview-toolbar-toggle:hover {
     background: var(--surface-subtle);
 }
