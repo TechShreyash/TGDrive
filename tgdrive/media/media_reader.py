@@ -863,6 +863,7 @@ class MediaReadCache:
         files.sort(key=lambda row: (-row.get("last_download", 0), row["id"]))
         # Missing/evicted blocks must not grow an unbounded metadata registry.
         self.index.prune(memory_keys | disk_keys | set(self._active_keys))
+        complete = sum(row["complete"] for row in files)
         return {
             "policy": self.policy.as_dict(),
             "memory": {
@@ -877,6 +878,7 @@ class MediaReadCache:
             },
             "disk": disk,
             "files": files,
+            "file_counts": {"ready": complete, "partial": len(files) - complete},
             "pending_writes": len(self._pending),
             "scratch": self.activity_snapshot()["scratch"],
         }

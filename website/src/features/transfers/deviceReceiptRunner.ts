@@ -500,6 +500,7 @@ export class DeviceReceiptRunner {
         this.host.supersedeReceipt(uploadId);
         this.host.update(item.key, {
             uploadId: undefined,
+            replacesUploadId: uploadId,
             current: 0,
             ...(restarts > MAX_SERVER_RESTARTS
                 ? {
@@ -617,6 +618,7 @@ export class DeviceReceiptRunner {
                 item.size,
                 item.folderUpload,
                 this.creationIds.get(item.key) ?? item.key,
+                item.replacesUploadId,
             );
             this.connection.reached();
             // Cancellation can remove the row before creation returns. Retain the id
@@ -976,7 +978,11 @@ export class DeviceReceiptRunner {
             item.jobId ||
             ["cancelling", "cancelled", "completed"].includes(item.state)
         ) {
-            this.host.update(item.key, { jobId: id, file: undefined });
+            this.host.update(item.key, {
+                jobId: id,
+                file: undefined,
+                replacesUploadId: undefined,
+            });
         } else {
             const accepted = job ? fromJob(job, item.kind) : {};
             if (accepted.state && TERMINAL_STATES.has(accepted.state))
@@ -988,6 +994,7 @@ export class DeviceReceiptRunner {
                 current: 0,
                 total: item.size,
                 file: undefined,
+                replacesUploadId: undefined,
                 ...accepted,
             });
             if (

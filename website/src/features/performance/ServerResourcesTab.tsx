@@ -2,7 +2,6 @@ import { TabsPanel } from "@ui-sdk/react/tabs";
 import { ErrorNotice } from "../../shared/components";
 import SettingHelp from "../../shared/SettingHelp";
 import { formatTimestamp } from "../../shared/types";
-import { cachedFileComplete } from "./Preloads";
 import StreamMemoryFact from "./StreamMemoryFact";
 import { UsageMeter } from "./UsageMeter";
 import {
@@ -249,16 +248,10 @@ export default function ServerResourcesTab({
                     <a className="inline-link" href="/?view=preloads">
                         View cached files
                     </a>
-                    {snapshotCurrent && cache && (
+                    {snapshotCurrent && cache?.file_counts && (
                         <span>
-                            {cache.files.filter(cachedFileComplete).length}{" "}
-                            ready ·{" "}
-                            {
-                                cache.files.filter(
-                                    (file) => !cachedFileComplete(file),
-                                ).length
-                            }{" "}
-                            partial
+                            {cache.file_counts.ready} ready ·{" "}
+                            {cache.file_counts.partial} partial
                         </span>
                     )}
                 </p>

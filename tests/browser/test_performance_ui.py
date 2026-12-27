@@ -405,7 +405,7 @@ def test_performance_real_samples_nullable_eta_and_mobile_tables(
         "upload_bytes": MIB,
         "download_bytes": 2 * MIB,
     }
-    page.route("**/api/v1/performance", lambda route: route.fulfill(json=value))
+    page.route("**/api/v1/performance*", lambda route: route.fulfill(json=value))
     login(page, server.url + "/?view=performance")
     expect(
         page.get_by_role("heading", name="Server network", exact=True)

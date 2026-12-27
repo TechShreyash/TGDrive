@@ -243,6 +243,11 @@ Folders sort first. File rows include `part_count` but never message IDs or
 checksums. A file with a stored thumbnail also has `thumbnail_version`, an opaque
 value that changes with it.
 
+In the folder, search, Recent and Starred listings for the owner, an item that an
+active link covers has `shared: {"by", "expires_at"}`. `by` is `link` when the item
+has its own link and `folder` when only a folder above it has one. `expires_at` is
+when the last of these links ends, or `null` for never. Other items have no `shared`.
+
 Search ranks up to 1,000 visible matches. If more names match, `capped` is true and
 names that start with the query are always among the ranked ones. Items in Trash or
 inside a trashed folder do not count towards this limit.
@@ -299,7 +304,7 @@ All routes are **Owner**. Field meanings and limits are in
 | --- | --- | --- |
 | `GET /api/v1/settings/performance` | Owner preferences, revision, defaults, `auto_resource_limits` and `auto_free_space_reserve`; excludes managed live resource values | Live managed values are under `/api/v1/performance` → `tuning` |
 | `PATCH /api/v1/settings/performance` | `timezone`, `auto_preload`, `max_concurrent_transfers` (`1–8`, default `2`), `upload_split_mib`, `cache_ttl_seconds` and nullable `cache_disk_limit_bytes`, `cache_memory_limit_bytes`, `staging_limit_bytes`, `stream_memory_limit_bytes`, `protected_free_bytes`, `upload_limit_bytes_per_second`, `download_limit_bytes_per_second` ([bounds](reference.md#performance-and-cache-settings)) | Optional revision in `If-Match`; stale edits return `409`. Managed keys (including `max_file_size`, `staging_budget_bytes`, `min_free_bytes`) and unknown fields return `422` |
-| `GET /api/v1/performance` | Live accounts, queues, `traffic`, `server`, `drive`/`database` readings, `management_stats`, `tuning`, `diagnosis` and [`timings`](performance.md#find-out-what-is-slow) | Optional `include` returns only the named sections (`bandwidth`, `cache`, `database`, `diagnosis`, `drive`, `management_stats`, `server`, `telegram`, `timings`, `traffic`, `tuning`; comma-separated, `422` for others). Optional `history_since` (Unix seconds) returns only newer live samples. `database` is up to a minute old. Live samples reset on restart; includes staging reservation and disk capacity statistics (`management_stats`); recorded history/totals use the history route |
+| `GET /api/v1/performance` | Live accounts, queues, `traffic`, `server`, `drive`/`database` readings, `management_stats`, `tuning`, `diagnosis` and [`timings`](performance.md#find-out-what-is-slow) | Optional `include` returns only the named sections (`bandwidth`, `cache`, `database`, `diagnosis`, `drive`, `management_stats`, `server`, `telegram`, `timings`, `traffic`, `tuning`; comma-separated, `422` for others). `cache_usage` is `cache` without its list of files. Optional `history_since` (Unix seconds) returns only newer live samples. `database` is up to a minute old. Live samples reset on restart; includes staging reservation and disk capacity statistics (`management_stats`); recorded history/totals use the history route |
 | `GET /api/v1/performance/history` | `start`, `end` (Unix seconds, within 31 days): up to 360 bins plus lifetime `totals` | `422` bad range; `503` storage unavailable. Don't add the totals together |
 | `GET /api/v1/preloads` | Cached files, coverage as `[start, end)` intervals and jobs | |
 | `POST /api/v1/preloads` | `{"path"}`: preload a file | Rejected if it can't fit RAM or disk cache |
@@ -368,12 +373,24 @@ and reconciliation are in [the transfer pipeline](architecture.md#from-a-browser
 
 | Method and route | Purpose | Notes and errors |
 | --- | --- | --- |
-| `POST /api/v1/uploads` | `name`, `parent_id`, `total_size`, optional `folder_upload`: create a receipt | `201`; `413` too large; `429 TRANSFER_LIMIT_REACHED` too many unfinished transfers; `507` no staging space |
+| `POST /api/v1/uploads` | `name`, `parent_id`, `total_size`, optional `folder_upload`, `client_request_id` and `replaces_upload_id`: create a receipt | `201`; `409 UPLOAD_REQUEST_CONFLICT`; `413` too large; `429 TRANSFER_LIMIT_REACHED` too many unfinished transfers; `507` no staging space |
 | `GET /api/v1/uploads/{upload_id}` | Current receipt with chunk checksums | `410` for an expired or interrupted receipt |
 | `HEAD /api/v1/uploads/{upload_id}` | `Upload-Offset`, `Upload-Length` headers | An interrupted receipt returns `410` with `Upload-Error: UPLOAD_INTERRUPTED` |
 | `PATCH /api/v1/uploads/{upload_id}` | Raw `application/octet-stream` chunk with `Upload-Offset` | `204`; `409 UPLOAD_OFFSET_CHANGED`; `413` chunk above 8 MiB; `415` wrong content type; `422` invalid offset/chunk; empty `499` on a disconnected chunk body |
 | `POST /api/v1/uploads/{upload_id}/complete` | Hand the file to a server job | `202 {id, job}`; repeats return the same job. `409` if the folder is unavailable; `429 TRANSFER_LIMIT_REACHED` keeps the received bytes |
 | `POST /api/v1/uploads/{upload_id}/cancel` | Cancel the receipt | |
+
+When a creation gets no reply, send it again with the same `client_request_id`
+(16–128 letters, digits, `-` or `_`). TGDrive then returns the receipt that the
+first request opened, with its current offset. This works for the same sign-in, as
+long as TGDrive remembers the receipt. A cancelled, expired or interrupted receipt is
+replaced by a new one. The same ID with another name, size or destination returns
+`409 UPLOAD_REQUEST_CONFLICT`.
+
+`replaces_upload_id` names the upload of the same file that a restart ended. Once the
+new upload has all its bytes and is a job, the failed job becomes `cancelled` with
+the phase `replaced` and the new ID in `replaced_by`. In a folder upload the old job
+is hidden instead. A failed job with another name, size or destination does not change.
 
 For a prepared folder upload, use the preparation's `client_request_id` as
 `folder_upload.id` and its root and child paths for `folder_upload.root_path`
@@ -475,9 +492,17 @@ All routes are **Owner**.
 | `GET /api/v1/jobs` | All retained jobs, including finished ones and `history_cleared` markers | Optional `since`; see below |
 | `GET /api/v1/jobs/{job_id}` | One job | `404` |
 | `POST /api/v1/jobs/{job_id}/cancel` | Cancel | May stay `cancelling` while Telegram work settles |
+| `POST /api/v1/jobs/cancel` | `{"ids": [...]}`: cancel up to 1,000 jobs, or receipts without a job | One result per ID; see below. `422` for an empty or longer list |
 | `POST /api/v1/jobs/{job_id}/retry` | Retry with the same operation identity | `409` for invalid transitions, and for jobs that a restart ended with `interrupted_upload_recovery: "start_again"` |
 | `POST /api/v1/jobs/{job_id}/review-bot-intake` | Owner confirms review of an uncertain temporary copy | Offered as `bot_intake_review_required` on the job. Jobs awaiting cleanup expose `bot_intake_cleanup_pending`. A saved import keeps its completed status and phase. Repeating confirmation is safe. `409` if the copy is known or dispatch is still active |
 | `POST /api/v1/jobs/{job_id}/torrent-files` | `{"files": [indexes]}`: choose torrent files | `422` for empty, duplicate or out-of-range indexes |
+
+`POST /api/v1/jobs/cancel` returns `200` with `{results}`. An accepted item is
+`{id, status: 200, job}`, where `job` is `null` for a receipt that had no job. A refused
+item is `{id, status, code, error}` with the HTTP status that its own request would have,
+such as `404 TRANSFER_NOT_FOUND`, `409 BACKUP_PENDING` or `503 DATABASE_UNAVAILABLE`.
+`503 CANCELLATION_PENDING` means that the item is still busy; send it again. One refused
+item does not stop the others.
 
 `GET /api/v1/jobs` returns `{jobs, revision, removed, complete}`. Pass `revision` back
 as `since` to get only the jobs that are unfinished or changed after it. Then

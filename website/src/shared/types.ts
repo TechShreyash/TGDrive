@@ -13,6 +13,8 @@ export interface DriveItem {
     demo_files?: boolean;
     /** Changes with the stored thumbnail; absent when there is none. */
     thumbnail_version?: string;
+    /** Owner only: an active link covers this item, itself or a folder above. */
+    shared?: { by: "link" | "folder"; expires_at: string | null };
 }
 export interface Breadcrumb {
     id: string;
@@ -111,6 +113,8 @@ export interface Job {
         | "original_required"
         | "restore_staging"
         | "start_again";
+    /** The upload that sent this interrupted file again. */
+    replaced_by?: string;
     archive_password_required?: boolean;
     pdf_password_operation?: PdfPasswordOperation;
     folder_upload?: FolderUploadMetadata;
@@ -152,6 +156,21 @@ export interface Job {
     eta_seconds?: number | null;
     progress_updated_at?: number | null;
     download_mode?: "full" | "warm" | "queued" | "waiting_storage";
+}
+/** The job list, or only what changed since an earlier `revision` of it. */
+export interface JobChanges {
+    jobs: Job[];
+    revision?: string;
+    removed?: string[];
+    complete?: boolean;
+}
+/** One item of a group cancellation. Refused items carry an error. */
+export interface CancelledTransfer {
+    id: string;
+    status: number;
+    job?: Job | null;
+    error?: string;
+    code?: string;
 }
 export interface TransferTaskHistoryPage {
     jobs: Job[];

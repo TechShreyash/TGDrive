@@ -64,6 +64,7 @@ export function safeTransferMetadata(transfers: Transfer[]) {
             current,
             total,
             uploadId,
+            replacesUploadId,
             jobId,
             historyOnly,
             interruptedUploadRecovery,
@@ -90,6 +91,7 @@ export function safeTransferMetadata(transfers: Transfer[]) {
             current,
             total,
             uploadId,
+            ...(replacesUploadId ? { replacesUploadId } : {}),
             jobId,
             ...(historyOnly ? { historyOnly } : {}),
             ...(interruptedUploadRecovery === "start_again"
