@@ -60,6 +60,7 @@ class Manager:
         transfer_id,
         destination_id=None,
         folder_upload=None,
+        sha256=None,
     ):
         binding = self.store.upload_destination(
             destination, directory_id=destination_id
@@ -73,6 +74,7 @@ class Manager:
             destination_id=binding["id"],
             name=name,
             size=size,
+            sha256=sha256,
         )
         if folder_upload is not None:
             job.context["folder_upload"] = folder_upload_at_destination(
@@ -541,7 +543,7 @@ async def test_checking_a_large_file_does_not_hold_up_other_chunks(
         most.append(len(running))
         assert release.wait(5)
         running.remove(item["id"])
-        verify(item, path)
+        return verify(item, path)
 
     monkeypatch.setattr(uploads, "_verify", slow)
     checks = [asyncio.create_task(uploads.complete(item["id"])) for item in large]
@@ -1198,3 +1200,25 @@ async def test_receipt_append_refuses_unavailable_backing_without_losing_staged_
     assert unavailable.value.status == 503
     assert uploads.get(item["id"])["offset"] == 3
     assert uploads.path(item["id"]).read_bytes() == b"one"
+
+
+async def test_completion_ends_when_its_check_is_cancelled(tmp_path, monkeypatch):
+    uploads, _ = make(tmp_path)
+    item = uploads.create("one.bin", "/", 3)
+    await uploads.append(item["id"], 0, b"one")
+    waits = []
+    shield = asyncio.shield
+
+    def counted(work):
+        waits.append(work)
+        assert len(waits) < 10, "waits forever for a cancelled check"
+        return shield(work)
+
+    # Closing the event loop cancels every task, including the check itself.
+    monkeypatch.setattr(
+        uploads, "_verify_staged", AsyncMock(side_effect=asyncio.CancelledError)
+    )
+    monkeypatch.setattr(module.asyncio, "shield", counted)
+    with pytest.raises(asyncio.CancelledError):
+        await uploads.complete(item["id"])
+    assert uploads.get_unchecked(item["id"])["state"] == "receiving"

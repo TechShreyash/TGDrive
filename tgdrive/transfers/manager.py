@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import inspect
 import logging
 import math
+import os
 import secrets
 import time
 from collections.abc import Awaitable, Callable, Iterable
@@ -360,6 +362,7 @@ class TransferManager:
         finally:
             self._pending_staging.pop(transfer_id, None)
         written = 0
+        digest = hashlib.sha256()
         try:
             await self.registry.update(
                 record.id, status=TransferStatus.RUNNING, save=False
@@ -399,12 +402,16 @@ class TransferManager:
                             directory=upload_dir,
                         )
                     await output.write(chunk)
+                    await asyncio.to_thread(digest.update, chunk)
                     record.context["staging_written"] = written
                     await self.registry.update(
                         record.id,
                         current=written,
                         total=max(record.total, written),
                     )
+                # The client may leave now, so the bytes must survive a power loss.
+                await output.flush()
+                await asyncio.to_thread(os.fsync, output.fileno())
             if isinstance(declared_size, int) and written != declared_size:
                 raise TransferError(
                     f"multipart stream ended at {written} of {declared_size} bytes"
@@ -422,6 +429,7 @@ class TransferManager:
                 destination=destination,
                 name=file_name,
                 size=written,
+                sha256=digest.hexdigest(),
             )
             await self.registry.persist(record)
             self.registry.spawn(
@@ -585,7 +593,9 @@ class TransferManager:
         transfer_id: str | None = None,
         destination_id: str | None = None,
         folder_upload: dict[str, Any] | None = None,
+        sha256: str | None = None,
     ) -> TransferRecord:
+        """Accept a staged file. From its first save on, a restart continues it."""
         if self._check_upload_allowed is not None:
             await _worker(self._check_upload_allowed)
         binding = await _worker(
@@ -600,6 +610,8 @@ class TransferManager:
             name=file_name,
             size=size,
         )
+        if sha256 is not None:
+            context["sha256"] = sha256
         if folder_upload is not None:
             context["folder_upload"] = folder_upload_at_destination(
                 folder_upload, destination
@@ -997,6 +1009,8 @@ class TransferManager:
         context = record.context
         if context.get("metadata_committed"):
             return True
+        if record.resumed:
+            return False  # Startup has just looked.
         if record.ordinary_upload and not context.get("send_started"):
             # Only a dispatched message is ever added to the catalog.
             return False
@@ -1102,13 +1116,54 @@ class TransferManager:
                 "A dispatched upload is missing its part journal. "
                 "Preserve the staged file and inspect the transfer before retrying."
             )
-        from tgdrive.transfers.multipart_transfer import upload_multipart
+        from tgdrive.transfers.multipart_transfer import (
+            StagedFileChanged,
+            upload_multipart,
+        )
 
         async with self.background_slot():
             with media_priority.set("preload"):
-                await upload_multipart(
-                    self, record, local_path, destination, file_name, size
-                )
+                try:
+                    if record.resumed:
+                        await self._check_resumed(record, local_path, size)
+                    await upload_multipart(
+                        self, record, local_path, destination, file_name, size
+                    )
+                except StagedFileChanged:
+                    if not record.resumed:
+                        raise
+                    await self._recovery.fail_damaged_upload(record, local_path)
+
+    async def _check_resumed(
+        self, record: TransferRecord, local_path: Path, size: int
+    ) -> None:
+        """Compare bytes staged before a restart with what was accepted then."""
+        from tgdrive.transfers.multipart_transfer import StagedFileChanged
+        from tgdrive.transfers.uploads import UploadError
+
+        context = record.context
+        saved = context.get("sha256")
+
+        def check() -> None:
+            try:
+                if local_path.stat().st_size != size:
+                    raise StagedFileChanged
+                if saved is None:
+                    # Saved by an older version. Its receipt lists every chunk.
+                    if (uploads := getattr(self, "uploads", None)) is not None:
+                        uploads.check_staged(record.id)
+                elif "multipart_plan" in context:
+                    with local_path.open("rb") as source:
+                        if hashlib.file_digest(source, "sha256").hexdigest() != saved:
+                            raise StagedFileChanged
+            except FileNotFoundError, UploadError:
+                raise StagedFileChanged from None
+
+        async with self._hash_slots:
+            await _worker(check)
+        if "multipart_plan" in context:
+            record.resumed = False
+        # Without a plan, the upload compares the checksum while it makes one.
 
     async def _register_deletion(
         self, intent: dict[str, Any], *, recovering: bool = False

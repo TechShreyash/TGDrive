@@ -69,6 +69,13 @@ _DESTINATION_ERRORS = (
 )
 
 
+class StagedFileChanged(TransferError):
+    """The staged bytes are not the bytes that were accepted."""
+
+    def __init__(self) -> None:
+        super().__init__("Staged file changed. Reselect the source.")
+
+
 def upload_image_paths(path):
     return (
         path.with_name(path.name + ".thumb.jpg"),
@@ -130,7 +137,7 @@ def fingerprint(
 ) -> tuple[str, list[dict[str, Any]]]:
     """One bounded sequential pass computes whole-file and per-part checksums."""
     if path.stat().st_size != size:
-        raise TransferError("Staged file changed. Reselect the source.")
+        raise StagedFileChanged
     whole = hashlib.sha256()
     parts = []
     with path.open("rb") as source:
@@ -146,7 +153,7 @@ def fingerprint(
                     raise TransferCancelled("Transfer cancelled")
                 chunk = source.read(min(1024 * 1024, remaining))
                 if not chunk:
-                    raise TransferError("Staged file changed. Reselect the source.")
+                    raise StagedFileChanged
                 whole.update(chunk)
                 if digest is not whole:
                     digest.update(chunk)
@@ -167,7 +174,7 @@ def fingerprint(
             )
             offset += length
         if source.read(1):
-            raise TransferError("Staged file changed. Reselect the source.")
+            raise StagedFileChanged
     return whole.hexdigest(), parts
 
 
@@ -280,10 +287,10 @@ def _validate_plan(plan: Any, size: int, checksum: Any) -> None:
 async def upload_multipart(manager, record, local_path, destination, file_name, size):
     """Send one staged file to Telegram and add it to the catalog.
 
-    A restart never resumes a device upload, so the job is saved only where the
-    outside world changes: before each message is published, after each part of a
-    file with several parts, and when the file is finished. Everything between is
-    published to Transfers from memory and travels with the next save.
+    The job is saved only where a restart needs it to continue without storing
+    anything twice: before each message is published, after each part of a file with
+    several parts, and when the file is finished. Everything between is published to
+    Transfers from memory and travels with the next save.
     """
     context = record.context
     context.update(
@@ -352,7 +359,8 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
                     record.cancel_event,
                 )
             if context.get("sha256") and context["sha256"] != checksum:
-                raise TransferError("Staged file changed. Reselect the source.")
+                raise StagedFileChanged
+            record.resumed = False  # Its bytes are the accepted ones.
             context["sha256"] = checksum
             context["multipart_plan"] = dict(
                 version=1,

@@ -1,8 +1,9 @@
 """Browser uploads: bounded staging and resumable chunks, verified before use.
 
 A receipt is saved when it opens, about once a minute while bytes arrive, and when
-it ends. Offsets and checksums live in memory: a restart always ends an unfinished
-upload, so a saved offset would never be resumed.
+it ends. Offsets and checksums live in memory: a restart ends an upload that was
+still receiving, so a saved offset would never be resumed. An upload that received
+every byte belongs to its job, which continues after a restart.
 """
 
 from __future__ import annotations
@@ -112,15 +113,27 @@ class ResumableUploads:
         self._reconcile_lock = asyncio.Lock()
         self._pending: dict[str, dict[str, Any]] = {}
         self._reconcile_finished()
-        self._interrupted_on_open = {
-            identity
-            for identity, item in self._items.items()
-            if item["state"] in _ACTIVE
-        }
+        # Uploads whose job may continue, until startup has checked their bytes.
+        self.accepted_on_open: set[str] = set()
+        self._interrupted_on_open: set[str] = set()
+        for identity, item in self._items.items():
+            if item["state"] in _ACTIVE:
+                record = self._existing_job(identity)
+                if record is not None and record.accepted_upload:
+                    self.accepted_on_open.add(identity)
+                else:
+                    self._interrupted_on_open.add(identity)
         self._interrupted_recorded: set[str] = set()
 
     def owns_interrupted(self, identity: str) -> bool:
         return identity in self._interrupted_on_open
+
+    def settle_accepted(self, identity: str, *, keep: bool) -> None:
+        """Let a job from before the restart continue, or end it as interrupted."""
+        if identity in self.accepted_on_open:
+            self.accepted_on_open.discard(identity)
+            if not keep:
+                self._interrupted_on_open.add(identity)
 
     async def settle_interrupted(self, *, report_failures: bool = True) -> None:
         """Fail receipts left by a restart and release their staging.
@@ -189,7 +202,9 @@ class ResumableUploads:
                         identity,
                     )
                 return False
-            item["state"] = "failed"
+            record = self._existing_job(identity)
+            saved = record is not None and str(record.status) == "completed"
+            item["state"] = "finished" if saved else "failed"
             await owned_worker(self._save, item)
             return True
 
@@ -273,18 +288,18 @@ class ResumableUploads:
             if item["state"] not in _ACTIVE:
                 continue
             record = self._existing_job(item["id"])
-            if record is not None and item["state"] == "receiving":
-                # A crash can occur after enqueue committed but before the
-                # receipt's queued state committed. The job owns its bytes now.
-                item["state"] = "queued"
-                self._save(item)
-            if record is not None and str(record.status) in {"completed", "cancelled"}:
+            if record is None:
+                continue
+            if str(record.status) in {"completed", "cancelled"}:
                 path = self.root / (item["id"] + ".part")
                 path.unlink(missing_ok=True)
                 item["state"] = (
                     "cancelled" if str(record.status) == "cancelled" else "finished"
                 )
                 self._save(item)
+            elif item["state"] == "receiving":
+                # The saved job proves that it owns the bytes; no save is needed.
+                self._items[item["id"]]["state"] = "queued"
 
     def get_unchecked(self, upload_id: str) -> dict[str, Any]:
         if not isinstance(upload_id, str) or not _ID.fullmatch(upload_id):
@@ -617,6 +632,8 @@ class ResumableUploads:
                         ) from None
                     raise
                 except asyncio.CancelledError:
+                    if work.cancelled():
+                        raise
                     # Repeated disconnect/shutdown cancellation still cannot
                     # release this lock while an OS write is in progress.
                     cancelled = True
@@ -648,13 +665,16 @@ class ResumableUploads:
             )
 
     @staticmethod
-    def _verify(item: dict[str, Any], path: Path) -> None:
+    def _verify(item: dict[str, Any], path: Path) -> str:
+        """Compare staged bytes with the received ones; return the file's checksum."""
         if not path.is_file() or path.stat().st_size != item["total_size"]:
             raise UploadError(
                 "Staged bytes are missing or incomplete. Select the file again."
             )
         expected_offset = 0
-        with path.open("rb") as handle:
+        whole = hashlib.sha256()
+        single = len(item["checksums"]) == 1
+        with path.open("r+b") as handle:
             for chunk in item["checksums"]:
                 if (
                     chunk["offset"] != expected_offset
@@ -670,8 +690,19 @@ class ResumableUploads:
                         "Staged file checksum failed. Select the file again."
                     )
                 expected_offset += len(content)
-        if expected_offset != item["total_size"]:
-            raise UploadError("Upload checksum journal is incomplete")
+                if not single:
+                    whole.update(content)
+            if expected_offset != item["total_size"]:
+                raise UploadError("Upload checksum journal is incomplete")
+            # The browser may leave now, so the bytes must survive a power loss.
+            os.fsync(handle.fileno())
+        return item["checksums"][0]["sha256"] if single else whole.hexdigest()
+
+    def check_staged(self, upload_id: str) -> None:
+        """Check a staged file against a receipt that lists all of its chunks."""
+        item = self._items.get(upload_id)
+        if item is not None and item["offset"] == item["total_size"]:
+            self._verify(item, self.root / (upload_id + ".part"))
 
     @journalled
     async def complete(self, upload_id: str) -> Any:
@@ -694,9 +725,11 @@ class ResumableUploads:
             cancelled = False
             while True:
                 try:
-                    await asyncio.shield(verification)
+                    checksum = await asyncio.shield(verification)
                     break
                 except asyncio.CancelledError:
+                    if verification.cancelled():
+                        raise  # The event loop is closing; waiting would never end.
                     # All bytes already belong to the server. A browser leaving
                     # during verification must not strand a complete receipt, or
                     # release its lock while its disk worker is still reading.
@@ -710,8 +743,8 @@ class ResumableUploads:
                     )
                     raise
             verification_seconds = time.monotonic() - verification_started
-            # From here the job owns the bytes. This is not saved: after a restart,
-            # the saved job proves that the receipt was handed over.
+            # From here the job owns the bytes, also after a restart. This is not
+            # saved: the saved job proves that the receipt was handed over.
             self._items[upload_id]["state"] = "queued"
             try:
                 record = await self.manager.enqueue_upload(
@@ -721,6 +754,7 @@ class ResumableUploads:
                     item["total_size"],
                     transfer_id=upload_id,
                     destination_id=item["parent_node_id"],
+                    sha256=checksum,
                     **(
                         {"folder_upload": copy.deepcopy(item["folder_upload"])}
                         if item.get("folder_upload") is not None
@@ -756,9 +790,9 @@ class ResumableUploads:
                 raise asyncio.CancelledError
             return record
 
-    async def _verify_staged(self, item: dict[str, Any]) -> None:
+    async def _verify_staged(self, item: dict[str, Any]) -> str:
         async with self._verifying:
-            await _worker(self._verify, item, self.path(item["id"]))
+            return await _worker(self._verify, item, self.path(item["id"]))
 
     def _cancel_receiving(self, item: dict[str, Any]) -> None:
         (self.root / (item["id"] + ".part")).unlink(missing_ok=True)
@@ -790,7 +824,7 @@ class ResumableUploads:
                         self._items[upload_id] = copy.deepcopy(item)
             return item
 
-    def release(self, upload_id: str) -> None:
+    def release(self, upload_id: str, *, failed: bool = False) -> None:
         """End a receipt whose job no longer needs its staged bytes."""
         try:
             item = self.get_unchecked(upload_id)
@@ -800,9 +834,12 @@ class ResumableUploads:
             raise
         if item["state"] == "failed":
             return
-        item["state"] = (
-            "cancelled" if item["state"] in {"cancelled", "cancelling"} else "finished"
-        )
+        if failed:
+            item["state"] = "failed"
+        elif item["state"] in {"cancelled", "cancelling"}:
+            item["state"] = "cancelled"
+        else:
+            item["state"] = "finished"
         self._items[upload_id] = copy.deepcopy(item)
         self._unsaved.add(upload_id)
         try:

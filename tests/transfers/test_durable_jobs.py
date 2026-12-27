@@ -140,7 +140,7 @@ async def test_failed_upload_cleanup_is_reclaimed_without_another_restart(
 
 @pytest.mark.parametrize("interruption", ["shutdown", "crash"])
 @pytest.mark.parametrize("in_flight", [False, True])
-async def test_restart_settles_unfinished_uploads(tmp_path, interruption, in_flight):
+async def test_restart_continues_accepted_uploads(tmp_path, interruption, in_flight):
     telegram = Telegram()
     pool = ClientPool([telegram])
     await pool.start()
@@ -186,26 +186,17 @@ async def test_restart_settles_unfinished_uploads(tmp_path, interruption, in_fli
         registry=durable or registry_for(tmp_path / "jobs"),
     )
     await recovered.recover()
-    failed = recovered.registry.get(job.id)
-    assert failed.status is TransferStatus.ERROR
-    assert failed.as_dict()["interrupted_upload_recovery"] == "start_again"
-    assert failed.task is None
+    resumed = recovered.registry.get(job.id)
+    assert resumed.task is not None
+    await resumed.task
+    assert resumed.status is TransferStatus.COMPLETED
     assert not source.exists()
     assert not sidecar.exists()
     assert recovered.registry.get(completed.id).as_dict() == completed_snapshot
-    with pytest.raises(ValueError, match="Start a new upload"):
-        await recovered.retry_job(job.id)
-    assert (await recovered.cancel_job(job.id)).status is TransferStatus.ERROR
-    assert telegram.calls == expected_calls
+    # A message that Telegram may have stored is asked for again by the same identity.
+    assert telegram.calls == [*expected_calls, resumed.context["random_id"]]
+    assert len(set(telegram.calls)) == len(telegram.messages) == 2
     assert telegram.delete_calls == 0
-
-    replacement = manager.cache_dir / "new.part"
-    replacement.write_bytes(b"bytes")
-    fresh = await recovered.enqueue_upload(replacement, "/", "one.bin", 5)
-    assert fresh.id != job.id
-    assert fresh.task is not None
-    await fresh.task
-    assert fresh.status is TransferStatus.COMPLETED
     assert len(recovered.store.list_directory("/")) == 2
     await pool.stop()
 
@@ -856,7 +847,7 @@ async def test_abandoned_registry_leaves_shared_mongo_connection_and_records_ava
     restored.close()
 
 
-async def test_restart_does_not_replay_an_unanswered_telegram_send(
+async def test_restart_repeats_an_unanswered_send_with_the_same_identity(
     tmp_path, monkeypatch
 ):
     monkeypatch.setattr(tasks_module, "UPLOAD_RETRY_DELAYS", (0.0, 0.0, 0.0))
@@ -886,16 +877,18 @@ async def test_restart_does_not_replay_an_unanswered_telegram_send(
     await manager.close()
     manager.registry.close()
     manager.store.close()
+    monkeypatch.setattr(telegram, "send_staged", original_send)
     recovered = manager_for(tmp_path, pool, store=reopen_store(tmp_path / "drive"))
     try:
         await recovered.recover()
-        failed = recovered.registry.get(job.id)
-        assert failed.task is None
-        assert failed.status == TransferStatus.ERROR
-        assert telegram.calls == [random_id] * 4
+        resumed = recovered.registry.get(job.id)
+        assert resumed.task is not None
+        await resumed.task
+        assert resumed.status == TransferStatus.COMPLETED
+        assert telegram.calls == [random_id] * 5
         assert len(telegram.messages) == 1
         assert telegram.deleted == []
-        assert recovered.store.list_directory("/") == {}
+        assert len(recovered.store.list_directory("/")) == 1
         assert not source.exists()
     finally:
         await recovered.close()

@@ -298,7 +298,7 @@ async def test_lost_response_replays_same_sender_random_id_and_completes(
         await dispose(manager)
 
 
-async def test_process_restart_closes_ambiguous_part_without_telegram_cleanup(tmp_path):
+async def test_process_restart_continues_the_same_parts(tmp_path):
     manager, ledger = await manager_for(tmp_path)
     ledger.hold = True
     cast(SimpleNamespace, manager.settings).bot_upload_limit = 4 * 1024**2
@@ -332,17 +332,20 @@ async def test_process_restart_closes_ambiguous_part_without_telegram_cleanup(tm
     try:
         await recovered.recover()
         row = recovered.registry.get(identity)
-        assert row.status == TransferStatus.ERROR
-        assert row.task is None
-        with pytest.raises(ValueError, match="Start a new upload"):
-            await recovered.retry_job(identity)
+        assert row.task is not None
+        await asyncio.wait_for(row.task, 2)
+        assert row.status == TransferStatus.COMPLETED
+        # The saved plan wins over a split size that changed meanwhile.
         assert [
             (part["random_id"], part["sha256"], part["size"])
             for part in row.context["multipart_plan"]["parts"]
         ] == plan
-        assert ledger.requests == requests
-        assert ledger.messages == messages
-        assert recovered.store.list_directory("/") == {}
+        assert {key[1] for key in ledger.requests} == {part[0] for part in plan}
+        assert len(ledger.requests) == len(plan)
+        assert requests.items() <= ledger.requests.items()
+        assert messages.items() <= ledger.messages.items()
+        assert len(ledger.messages) == len(plan)
+        assert len(recovered.store.list_directory("/")) == 1
         assert not source.exists()
 
         new_upload = await recovered.enqueue_upload(
@@ -351,11 +354,9 @@ async def test_process_restart_closes_ambiguous_part_without_telegram_cleanup(tm
         assert new_upload.task is not None
         await asyncio.wait_for(new_upload.task, 2)
         assert new_upload.status == TransferStatus.COMPLETED
-        assert [part["size"] for part in stored(recovered)["parts"]] == [
-            1024**2,
-            1024**2,
-            10,
-        ]
+        assert [
+            part["size"] for part in new_upload.context["multipart_plan"]["parts"]
+        ] == [1024**2, 1024**2, 10]
     finally:
         await dispose(recovered)
 
@@ -715,6 +716,7 @@ async def test_restart_restores_flood_cooldown_from_terminal_error_job(
             "destination": "/",
             "local_path": str(source),
             "size": 10,
+            "sha256": hashlib.sha256(b"abcdefghij").hexdigest(),
             "restart_retryable": True,
             "multipart_plan": {
                 "version": 1,
@@ -762,12 +764,12 @@ async def test_restart_restores_flood_cooldown_from_terminal_error_job(
     try:
         await recovered.recover()
         interrupted = recovered.registry.get(failed.id)
-        assert interrupted.status is TransferStatus.ERROR
-        assert interrupted.task is None
+        assert interrupted.status is TransferStatus.QUEUED
+        assert interrupted.task is not None
         assert (
             interrupted.context["multipart_plan"]["parts"][0]["retry_at"] > time.time()
         )
-        assert not source.exists()
+        assert source.exists()
         before = len(ledger.calls)
         fresh = manager.cache_dir / "new.upload"
         fresh.write_bytes(b"x")
@@ -778,7 +780,7 @@ async def test_restart_restores_flood_cooldown_from_terminal_error_job(
         assert ledger.calls[-1][0] == "bot-two"
         assert all(call[0] != "bot-one" for call in ledger.calls[before:])
         assert time.time() < failed.context["multipart_plan"]["parts"][0]["retry_at"]
-        assert interrupted.task is None
+        assert not interrupted.task.done()
     finally:
         await dispose(recovered)
 

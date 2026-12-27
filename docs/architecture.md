@@ -361,24 +361,32 @@ A lost response resumes at the acknowledged offset; reselected files must match
 saved checksums, not just names and sizes. Fully received files finish verification
 and enqueue after a completion-request disconnect; polling recovers their job ID.
 The job's first durable record includes its staged path, destination, name and
-upload identity. During the same server run a repeated completion request can
-return that job. After a server restart an unfinished browser upload keeps a
-**Failed** transfer row under its original identity and requires a fresh upload.
-Startup reclaims the upload's local staging once the old process has stopped.
-It leaves Telegram messages and any catalogued file alone.
+upload identity. A repeated completion request returns that job, also after a
+server restart.
 
-A restart ends every unfinished browser upload, so TGDrive saves only what a restart
-needs. A receipt is saved when it opens, about once a minute while bytes arrive, and
-when it ends. A job is saved when it is created, before each message can be
-published, after each part of a file with several parts, when it must wait for a
-provider, and when it ends. Stages and byte counts between those points are shown
-from memory. A database error while a job runs is temporary: the job tries again,
-and a job that ended without a saved result is saved once MongoDB answers.
+An upload is accepted once every byte is staged, checked, flushed to disk and owned
+by a saved job. The browser may be gone after that, so the staged file can be the
+only copy. Accepted uploads continue after a restart, one after another in their
+original order. They keep their operation ID, account and Telegram request
+identities, so a file or message that was stored already is found instead of stored
+again. The staged file must still have the accepted size and checksum. If it is
+missing or changed, that upload is **Failed** and needs a fresh upload; the others
+continue.
+
+TGDrive saves only what this needs. A receipt is saved when it opens, about once a
+minute while bytes arrive, and when it ends. A job is saved when it is created,
+before each message can be published, after each part of a file with several parts,
+when it must wait for a provider, and when it ends. Stages and byte counts between
+those points are shown from memory. A database error while a job runs is temporary:
+the job tries again, and a job that ended without a saved result is saved once
+MongoDB answers.
 
 | TGDrive stops | After the restart |
 | --- | --- |
-| Before the file is in the catalog | The upload is **Failed** and needs a fresh upload; a message that was already sent stays in Telegram |
+| While the browser is still sending bytes | The upload is **Failed**, its staging is reclaimed, and the file must be sent again |
+| After the upload was accepted | The upload continues and stores the file once |
 | After the file is in the catalog | The upload is **Completed** |
+| After the upload had failed | It keeps its error, its staged bytes and **Retry**; a lost connection is tried again |
 
 Receipt inspection takes the same per-upload lock as chunk writes, completion
 and cancellation. Resolving a moved destination updates only the inspected copy.
@@ -484,8 +492,8 @@ See [deviceUploadConcurrency.ts](../website/src/features/transfers/deviceUploadC
   a committed file whose job-journal update was interrupted.
 - Bounded 512 KiB upload RPCs share request/rate admission with downloads and
   metadata. Provider waits are respected, never bypassed by rotating identities.
-- Confirmed documents survive restart. In-process retries use the saved
-  acknowledgements. A server restart ends unfinished browser uploads.
+- Confirmed documents survive restart. Retries, and accepted uploads that continue
+  after a restart, use the saved acknowledgements.
 - File finalization does not wait for an encrypted snapshot. Completed catalog
   entries cannot be cancelled as unsent media.
 
@@ -499,7 +507,8 @@ See [deviceUploadConcurrency.ts](../website/src/features/transfers/deviceUploadC
 | Destination moved | Follow stable folder ID |
 | Receiving destination trashed | Keep receiving, but refuse to complete; restore or cancel |
 | Destination gone before commit | Cancel/reconcile unpublished remote work |
-| Ordinary upload ended by restart | Keep its failed history. Permanent deletion of its destination can proceed. |
+| Upload ended by restart before all bytes arrived | Keep its failed history. Permanent deletion of its destination can proceed. |
+| Cancel after adding to the catalog was tried | Keep the Telegram messages. A restore point may list them. |
 | Database persistence fails | Retain staged bytes and remote identities, then try again |
 | URL retrieval interrupted | May fetch again from byte zero; live byte progress is advisory, while reservations and lifecycle changes are journaled |
 | Bot-mode ingestion | Journaled source metadata, adaptive stage admission and independently tracked copy cleanup |

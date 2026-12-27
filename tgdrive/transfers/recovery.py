@@ -29,6 +29,22 @@ logger = logging.getLogger(__name__)
 _worker = owned_worker
 
 
+def _staged_sizes(paths: list[Path], cache_dir: Path) -> list[int | None]:
+    """Sizes of staged files; None for a file that cannot be used."""
+    root = cache_dir.resolve()
+    sizes: list[int | None] = []
+    for path in paths:
+        size = None
+        with suppress(OSError):
+            data = path.lstat()
+            if stat.S_ISREG(data.st_mode) and path.parent.resolve().is_relative_to(
+                root
+            ):
+                size = data.st_size
+        sizes.append(size)
+    return sizes
+
+
 class TransferRecovery:
     """Own interruption settlement, staging reclamation, and restart re-spawn."""
 
@@ -354,6 +370,82 @@ class TransferRecovery:
         await self.reclaim_interrupted_bot_staging(report_failures=True)
         self._require_manager()._settled_startup_uploads = True
 
+    async def _keep_accepted_uploads(self) -> None:
+        """Continue uploads whose bytes were complete when TGDrive stopped.
+
+        The browser may be gone, so these bytes can be the only copy. The saved job
+        keeps its identity, account and request IDs, so a file or message that was
+        stored already is found instead of stored again. Nothing is written here:
+        stopping again leaves the same jobs for the next start.
+        """
+        from tgdrive.transfers.tasks import TransferStatus
+
+        registry = self.registry
+        manager = self._require_manager()
+        uploads = getattr(manager, "uploads", None)
+        waiting = set(registry._uploads_on_open)
+        if uploads is not None:
+            waiting |= uploads.accepted_on_open
+        records = [
+            record
+            for identity in waiting
+            if (record := registry._records.get(identity)) is not None
+            and record.accepted_upload
+        ]
+        if not records:
+            return
+        sizes = await _worker(
+            _staged_sizes,
+            [Path(str(record.lifecycle.local_path)) for record in records],
+            manager.cache_dir,
+        )
+        resumed = 0
+        for record, size in zip(records, sizes, strict=True):
+            keep = size == record.lifecycle.size and not await self._file_was_saved(
+                record
+            )
+            if uploads is not None:
+                uploads.settle_accepted(record.id, keep=keep)
+            if not keep:
+                continue  # Settled with the other interrupted uploads.
+            record.resumed = True
+            # A failed upload continues only if its connection was lost. Any other
+            # keeps its error, its bytes and its Retry.
+            if (
+                record.status is not TransferStatus.ERROR
+                or record.id in registry._uploads_on_open
+            ):
+                record.context.pop("restart_retryable", None)
+                record.show(
+                    status=TransferStatus.QUEUED,
+                    phase="queued",
+                    error=None,
+                    finished_at=None,
+                )
+                resumed += 1
+            registry._interrupted_on_open.discard(record.id)
+            self.upload_staging_reclaimed(record.id)
+        if resumed:
+            logger.info("Continuing %s uploads accepted before the restart", resumed)
+
+    async def fail_damaged_upload(self, record: TransferRecord, path: Path) -> None:
+        """End an upload whose staged bytes did not survive the restart."""
+        from tgdrive.transfers.multipart_transfer import discard_upload_stage
+        from tgdrive.transfers.tasks import UPLOAD_RESTART_ERROR
+
+        manager = self._require_manager()
+        logger.warning(
+            "Staged bytes changed during the restart id=%s; upload the file again",
+            record.id,
+        )
+        self.mark_interrupted(record, UPLOAD_RESTART_ERROR, require_new_upload=True)
+        await self.registry.persist(record)
+        await _worker(discard_upload_stage, path, manager.cache_dir)
+        record.staging_released = True
+        uploads = getattr(manager, "uploads", None)
+        if uploads is not None:
+            await _worker(uploads.release, record.id, failed=True)
+
     async def reclaim_interrupted_upload_staging(
         self, *, report_failures: bool = False
     ) -> None:
@@ -361,6 +453,7 @@ class TransferRecovery:
 
         manager = self._require_manager()
         uploads = getattr(manager, "uploads", None)
+        await self._keep_accepted_uploads()
         for record in self.uploads_interrupted_on_open():
             if uploads is not None and uploads.owns_interrupted(record.id):
                 continue
@@ -592,7 +685,8 @@ class TransferRecovery:
                 if record.status in {TransferStatus.ERROR, TransferStatus.CANCELLED}:
                     await self.registry.retry(record.id)
         active_deletions = {intent["id"] for intent in intents}
-        for record in self.registry.list():
+        # Uploads wait for a free slot in the order in which they were accepted.
+        for record in sorted(self.registry.list(), key=lambda row: row.created_at):
             if (
                 record.status in {TransferStatus.ERROR, TransferStatus.CANCELLED}
                 and isinstance(record.lifecycle, DeletionIntent)

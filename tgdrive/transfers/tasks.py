@@ -324,6 +324,8 @@ class TransferRecord:
     context: dict[str, Any] = field(default_factory=dict)
     # The staged bytes are gone, so storage checks need not look for them.
     staging_released: bool = field(default=False, repr=False)
+    # Staged before a restart, and not yet compared with the saved checksum.
+    resumed: bool = field(default=False, repr=False)
     _lifecycle: TransferLifecycle | None = field(default=None, init=False, repr=False)
     _lifecycle_snapshot: dict[str, Any] | None = field(
         default=None, init=False, repr=False
@@ -398,6 +400,19 @@ class TransferRecord:
             isinstance(lc, DeviceUpload)
             and lc.kind in {"receiving", "upload"}
             and lc.source_kind in {None, "upload"}
+        )
+
+    @property
+    def accepted_upload(self) -> bool:
+        """An unfinished device upload that has received and checked every byte."""
+        lc = self.lifecycle
+        return (
+            self.ordinary_upload
+            and lc.kind == "upload"
+            and bool(lc.local_path and lc.size)
+            and not (lc.cancel_requested or lc.history_cleared)
+            and not self.requires_new_upload
+            and self.status not in {TransferStatus.COMPLETED, TransferStatus.CANCELLED}
         )
 
     @property

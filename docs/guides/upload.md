@@ -21,7 +21,7 @@ Keep it open until **Transfers** says **You can close this tab**. TGDrive needs 
 ## Recover an interrupted upload
 
 - **Browser closed or connection dropped.** Open the existing upload in **Transfers**. Choose **Retry** if offered, or use **Choose Files**, **Choose Folder**, or **Choose File** to select the same originals. TGDrive checks which bytes it already has.
-- **TGDrive restarted.** In v2.3, unfinished uploads show **Failed**. Check **My Files**, then start a new upload for anything missing. [Restart guidance for v2.2.0](https://github.com/TechShreyash/TGDrive/blob/v2.2.0/docs/operations.md#after-a-shutdown-crash-or-network-loss)
+- **TGDrive restarted.** Files that TGDrive had received completely continue by themselves. Files that were still being sent show **Failed**. Check **My Files**, then start a new upload for anything missing.
 
 ## Upload a large file
 
