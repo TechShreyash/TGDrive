@@ -511,7 +511,9 @@ offsets continue to require synchronized bytes and a MongoDB receipt commit.
 | Control | Startup default |
 | --- | --- |
 | Concurrent uploads per bot | 1 |
-| Outstanding 512 KiB upload RPCs per document | 4; also bounded by account request limit |
+| Outstanding 512 KiB upload RPCs per document | 4, growing to 6 while parts succeed; two of the account's requests stay free for reads |
+| Extra connections for documents over 10 MiB, per storage account | Up to 2; closed after a minute without uploads |
+| Gap between sent messages, channel-wide | Starts at 1 second and [adapts](architecture.md#account-identity-and-selection) |
 | Concurrent account media/metadata RPCs | 8 |
 | Account part/metadata pacing | 48 requests/s |
 | Combined upload/download operations per account | 3 |
