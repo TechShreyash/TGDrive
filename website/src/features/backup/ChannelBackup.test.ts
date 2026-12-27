@@ -4,6 +4,7 @@ import {
     retryTime,
     validateBackupToken,
     validateRecoveryFile,
+    validateRecoveryKey,
 } from "./ChannelBackup";
 
 describe("channel identifiers stay exact before a backup destination is sent", () => {
@@ -43,6 +44,19 @@ describe("saved recovery files", () => {
         "rejects unsupported or incomplete files before upload: $name/$size",
         (file) => {
             expect(() => validateRecoveryFile(file)).toThrow();
+        },
+    );
+});
+describe("recovery keys of older backups", () => {
+    it("accepts a complete key copied with surrounding whitespace", () => {
+        expect(validateRecoveryKey(" " + "aB".repeat(32) + "\n")).toBe(
+            "aB".repeat(32),
+        );
+    });
+    it.each(["", "ab".repeat(31), "ab".repeat(33), "zz".repeat(32)])(
+        "rejects a key that cannot open any backup: %s",
+        (value) => {
+            expect(() => validateRecoveryKey(value)).toThrow("64 hexadecimal");
         },
     );
 });
