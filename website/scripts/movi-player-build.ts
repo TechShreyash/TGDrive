@@ -6,6 +6,7 @@ import { normalizePath, type Plugin } from "vite";
 import { patchMoviSeeking } from "./movi-player-seeking.ts";
 import { patchDurationRescan } from "./movi-player-duration.ts";
 import { patchMoviPlayback } from "./movi-player-playback.ts";
+import { dropPreviewDecoding } from "./movi-player-storyboards.ts";
 
 const SLIM_MODULE = "movi-player/element/slim";
 const INSTALLED_VERSION = "0.4.1-tgdrive.3";
@@ -146,7 +147,11 @@ export function moviPlayerBuild() {
                     "The installed Movi slim source differs from the reviewed package. Run npm ci; review any viewer upgrade before building.",
                 );
             const patched = dropStreamLibraries(
-                patchMoviPlayback(patchMoviSeeking(patchDurationRescan(code))),
+                patchMoviPlayback(
+                    patchMoviSeeking(
+                        dropPreviewDecoding(patchDurationRescan(code)),
+                    ),
+                ),
             );
             // A sparse picture can be decoded ahead of the playback clock.
             const audioSchedule =

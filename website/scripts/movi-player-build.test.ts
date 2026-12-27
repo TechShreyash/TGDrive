@@ -1142,3 +1142,47 @@ describe("playback without decodable sound", () => {
         );
     });
 });
+
+describe("pictures on the seek bar and chapter cards", () => {
+    const method = (name: string) => {
+        const start = patched.indexOf(`  async ${name}(`);
+        expect(start).toBeGreaterThan(-1);
+        return patched.slice(start, patched.indexOf("\n  }\n", start) + 4);
+    };
+    const player = (tile: object | null) =>
+        Object.assign(
+            new (new Function(
+                `return class { ${method("getPreviewFrame")} };`,
+            )())(),
+            {
+                previewsAllowed: () => true,
+                previewKey: () => null,
+                storyboardSource: {},
+                ensureStoryboard: async () => ({ tileAt: () => tile }),
+                cropStoryboardTile: async () => "stored picture",
+            },
+        );
+
+    it("come from the stored sheet and never from the video", async () => {
+        await expect(player({}).getPreviewFrame(12)).resolves.toBe(
+            "stored picture",
+        );
+        await expect(player(null).getPreviewFrame(12)).resolves.toBeNull();
+        for (const removed of [
+            "_tgPreview",
+            "cachePreviewBytes",
+            "thumbnailBindings.readKeyframe(",
+            "new ThumbnailRenderer()",
+        ])
+            expect(patched.includes(removed), removed).toBe(false);
+    });
+
+    it("leave one request path for the video's ranges", () => {
+        const source = patched.slice(
+            patched.indexOf('const QA = "HttpSource"'),
+            patched.indexOf('const rA = "ThumbnailHttpSource"'),
+        );
+        expect(source.match(/this\.fetchRange\(/g)).toHaveLength(3);
+        expect(method("fetchRange")).toContain("observeRangeResponse");
+    });
+});

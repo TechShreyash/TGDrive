@@ -87,21 +87,6 @@ export function patchMoviSeeking(source: string): string {
       const M2 = R2;
       if (403 === c2.status`,
         ],
-        // Measure the deadline when the response arrives. A prefetched response
-        // may already have spent time waiting for the previous range to finish.
-        [
-            `    if (!bytes) return fetch(this.url, {
-      headers: await this.buildRequestHeaders({offset, length: end - offset + 1, openEnded}),
-      cache: "no-store", signal
-    });`,
-            `    if (!bytes) {
-      const response = await fetch(this.url, {
-        headers: await this.buildRequestHeaders({offset, length: end - offset + 1, openEnded}),
-        cache: "no-store", signal
-      });
-      return rangeDelivery.observeRangeResponse(response);
-    }`,
-        ],
         [
             "      if (Q2 = 0, (c2.ok || 206 === c2.status)",
             `      this.lastRangeHttpStatus = c2.ok || c2.status === 416 ? undefined : c2.status;
@@ -115,8 +100,7 @@ export function patchMoviSeeking(source: string): string {
         [
             "      this.reader = c2.body.getReader();",
             `      const requestedEnd = s2 ? (this.size > 0 ? this.size - 1 : Infinity) : y2;
-      const responseEnd = this._tgPreviewResponses.has(c2) ? y2
-        : rangeDelivery.receivedRangeEnd(c2, M2, requestedEnd, this.size);
+      const responseEnd = rangeDelivery.receivedRangeEnd(c2, M2, requestedEnd, this.size);
       this.invalidRangeResponse = responseEnd === undefined;
       if (responseEnd === undefined) {
         c2.body?.cancel().catch(() => {});
@@ -242,7 +226,7 @@ export function patchMoviSeeking(source: string): string {
     let timer = setTimeout(expire, rangeDelivery.FIRST_BYTE_TIMEOUT_MS);
     try {
       const end = offset + length - 1;
-      const response = await this.fetchRangeOrPreview(offset, end, signal, false);
+      const response = await this.fetchRange(offset, end, signal, false);
       if (response.status === 429 || response.status === 503) {
         this.lastRangeHttpStatus = response.status;
         clearTimeout(timer);
@@ -250,8 +234,7 @@ export function patchMoviSeeking(source: string): string {
         await rangeDelivery.waitBeforeRangeFallback(response, signal);
         return null;
       }
-      if (!this._tgPreviewResponses.has(response) &&
-          rangeDelivery.receivedRangeEnd(response, offset, end, this.size) !== end)
+      if (rangeDelivery.receivedRangeEnd(response, offset, end, this.size) !== end)
         return null;
       const reader = response.body.getReader();
       const bytes = new Uint8Array(length);

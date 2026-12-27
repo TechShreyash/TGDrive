@@ -52,6 +52,7 @@ export default function AdvancedVideo({
     src,
     downloadUrl,
     posterUrl,
+    storyboardUrl,
     size,
     name,
     playback,
@@ -64,6 +65,7 @@ export default function AdvancedVideo({
     src: string;
     downloadUrl: string;
     posterUrl: string;
+    storyboardUrl: string;
     size: number;
     name: string;
     playback: { current: { time: number; playing: boolean } | null };
@@ -860,6 +862,7 @@ export default function AdvancedVideo({
                     startAt: resume?.target,
                     posterBlob: storedPoster,
                     representativePoster,
+                    storyboardUrl,
                     openDiagnostics,
                     deviceMemoryGiB: (
                         navigator as Navigator & { deviceMemory?: number }
@@ -1181,6 +1184,7 @@ export default function AdvancedVideo({
         fileId,
         source,
         posterUrl,
+        storyboardUrl,
         size,
         name,
         playback,

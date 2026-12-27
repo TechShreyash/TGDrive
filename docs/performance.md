@@ -712,34 +712,22 @@ resources. Cached delivery still needs a device capable of decoding the file.
 
 ### Seek and chapter previews
 
-Seek hover uses keyframe previews, with the existing cache and pacing for remote
-reads. It does not walk every intermediate frame to produce an exact-time image.
-Chapter titles and seek targets appear immediately; image extraction is limited
-to visible cards and a small neighbouring margin, one at a time. Hover takes
-priority when its card can be shown; while Chapters is open, hidden hover work
-is suppressed. Chapter work waits during loading, buffering and seeking. Closing
-the chapter panel stops new chapter extraction. No synthetic twenty-image strip
-is generated for files without chapter metadata.
+The pictures on the seek bar and on chapter cards come from the video's stored
+**Storyboard**: one JPEG with up to 100 small pictures, made at upload. The
+player never reads or decodes video to make a picture, so hovering costs no
+bandwidth from Telegram and no decoding time.
 
-The preview decoder initializes on demand, without automatic background warm-up.
-It borrows playback's cached head, metadata and retained source bytes before
-requesting additional ranges. Newly downloaded preview bytes are also offered
-back to that same playback source through a separate, bounded 8 MiB cache, so
-playback can reuse complete retained ranges without moving its active window.
-This cache is additional browser memory, has no persistent storage, and clears
-when the source closes. Evicted ranges can require another download.
-An uncached frame can require several reads; typical windows are 2 MiB, with a
-5 MiB per-read ceiling. Opening the preview decoder has a separate 64 MiB
-requested-range allowance so embedded metadata, such as large MKV fonts, does
-not consume a frame's budget. Each new image then has a 16 MiB allowance for
-requested range payloads, including retries; cached bytes do not spend either
-allowance. If more
-reads are needed, that image is skipped and playback remains available. This is
-not an exact wire-traffic cap or a limit on the whole viewing session.
-Generated images are cached by the player for revisits during
-that opening; changing source or reopening can require new reads. The isolated
-preview WASM/decoder also needs memory and CPU, so previewing high-resolution
-software-decoded files can still be slow.
+The browser requests the sheet once per opening, after playback starts or when
+the viewer first points at the seek bar or opens the chapters. Opening a video
+never waits for it. Closing the viewer cancels the request. A sheet is at most
+1 MiB, and the browser keeps one decoded copy of about 14 MB until the viewer
+closes.
+
+A video without a usable sheet shows only the time and the chapter title. This
+covers videos under 15 seconds, sheets that could not be made or loaded, and
+files whose previews have not been [regenerated](thumbnails.md#rebuild-existing-thumbnails).
+Share links, embeds and the public demo use the same request with their own
+access checks.
 
 ### Browser playback buffer
 
@@ -807,9 +795,9 @@ Closing the preview cancels its source requests. This is browser memory, separat
 server cache and manual whole-file preloads. This is a byte-based target, not a
 strict 90-second limit measured from the displayed frame. Retained packets,
 variable bitrate, required reads and in-flight responses can extend coverage.
-The grey timeline shows approximate loaded coverage; hovering shows an image
-and time without adding a second filled range that could resemble a buffer.
-Neither the grey range nor a preview image guarantees decoded readiness.
+The grey timeline shows approximate loaded coverage; hovering shows a stored
+picture and the time without adding a second filled range that could resemble a
+buffer. Neither the grey range nor a picture guarantees decoded readiness.
 In TGDrive v2.3, reading an index at the end of a video leaves the timeline
 estimate based on the bytes retained in the browser's source window.
 

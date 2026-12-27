@@ -652,11 +652,10 @@ cancelled thumbnail waits, audio-only readiness, software EOF/backward seeks and
 decoded/paused-packet memory admission. EOF draining uses the existing WASM ABI;
 it does not establish an independent decoder rebuild.
 
-`check-movi-preview-cache.js` exercises the actual source readers: a real preview
-range can satisfy later playback, sequential requests skip retained intervals,
-holes and partial responses never become invented media, and identity checks,
-byte/entry limits, close cleanup and the per-image requested-range budget hold.
-Reused bytes must not increase network delivery counters or throughput samples.
+The build takes the player's preview decoder out again
+(`website/scripts/movi-player-storyboards.ts`), together with the byte cache of
+`movi-player-preview-cache.js`: TGDrive shows stored Storyboards instead. The
+recipe file stays because it describes the installed package.
 
 The duration-rescan correction is an additional single-pass in-memory Vite
 transform of the pinned ESM slim entry (`website/scripts/movi-player-build.ts`),
@@ -679,11 +678,10 @@ manifest identifies the input artifact, not a newly published patched package.
 
 `test_browser_player_hardening.py` covers real AAC-only MP4 playback/seeking,
 malicious MKV metadata and repeated playing-close cleanup. The preview tests in
-`test_browser_player_previews.py` check decoded image pixels, visible chapter
-work, cached-byte reuse, Object URL cleanup and stopping work when closed or
-playback is busy. Keep the existing keyboard/mobile/fullscreen chapter regression.
-These are synthetic local-origin checks; remote uncached preview latency and
-physical-device GPU/memory behaviour need separate measurements.
+`test_browser_player_previews.py` check the stored pictures on the seek bar and
+chapter cards, videos without a sheet, one request per opening, and that no video
+is read or decoded for a picture. Keep the existing keyboard/mobile/fullscreen
+chapter regression.
 
 </details>
 

@@ -307,3 +307,30 @@
         animation: none;
     }
 }
+
+/* Inside the player: chapter cards with a stored 16:10 picture, or text only. */
+:host {
+    /* Only the real buffer should look like loaded coverage on the seek bar. */
+    --movi-progress-hover-color: transparent !important;
+}
+.movi-timeline-item.movi-timeline-chapter {
+    width: 144px;
+    min-width: 0;
+    height: 90px;
+}
+.tgdrive-chapter-picture {
+    position: absolute;
+    inset: 0;
+    background-repeat: no-repeat;
+}
+.movi-timeline-chapter:not(:has(.tgdrive-chapter-picture))
+    .movi-timeline-chapter-label {
+    background: none;
+}
+.movi-timeline-chapter:not(:has(.tgdrive-chapter-picture))
+    .movi-timeline-chapter-title {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    white-space: normal;
+}

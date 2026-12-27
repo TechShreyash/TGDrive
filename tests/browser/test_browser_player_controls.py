@@ -419,16 +419,11 @@ def test_chapters_belong_to_autohiding_player_controls(
     expect(player.locator(".advanced-chapters")).to_have_count(0)
     player.evaluate("""element => {
       element.__previewFrameReads = 0;
-      const preview = element.player.getPreviewFrame.bind(element.player);
-      const released = new Promise(resolve => {
-        element.__releaseChapterPreviews = resolve;
-      });
-      element.player.getPreviewFrame = (...args) => {
+      element.player.getPreviewFrame = async () => {
         element.__previewFrameReads++;
-        return released.then(() => preview(...args));
+        return null;
       };
     }""")
-    assert player.evaluate("element => element.__previewFrameReads") == 0
     chapter.click()
     panel = player.get_by_role("region", name="Chapters", exact=True)
     expect(panel).to_be_visible()
@@ -442,7 +437,7 @@ def test_chapters_belong_to_autohiding_player_controls(
     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
     expect(panel).to_be_visible()
     page.screenshot(path=ARTIFACTS / "chapters-integrated-mobile.png", full_page=False)
-    player.evaluate("element => element.__releaseChapterPreviews()")
+    assert player.evaluate("element => element.__previewFrameReads") == 0
     panel.get_by_role("button", name="Second chapter 0:02", exact=True).click()
     expect(panel).to_be_visible()
     page.wait_for_function(

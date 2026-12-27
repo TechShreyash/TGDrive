@@ -11,7 +11,7 @@ const ANSWER_WAIT_MS = 5_000;
 export type PinnedHttpSource = {
     url: string;
     resolveSize: () => Promise<number>;
-    fetchRangeOrPreview: (
+    fetchRange: (
         offset: number,
         end: number,
         signal: AbortSignal,
@@ -87,16 +87,11 @@ export function installVideoOpening(constructor: { prototype: object }): void {
     const prototype = constructor.prototype as PinnedHttpSource;
     if (prepared.has(prototype)) return;
     prepared.add(prototype);
-    const { resolveSize, fetchRangeOrPreview } = prototype;
+    const { resolveSize, fetchRange } = prototype;
     prototype.resolveSize = async function () {
         return (await openedSize(this)) ?? resolveSize.call(this);
     };
-    prototype.fetchRangeOrPreview = async function (
-        offset,
-        end,
-        signal,
-        openEnded,
-    ) {
+    prototype.fetchRange = async function (offset, end, signal, openEnded) {
         const current = opening;
         if (current?.url === this.url) {
             opening = null; // Its bytes can be read once.
@@ -114,6 +109,6 @@ export function installVideoOpening(constructor: { prototype: object }): void {
             }
             current.cancel();
         }
-        return fetchRangeOrPreview.call(this, offset, end, signal, openEnded);
+        return fetchRange.call(this, offset, end, signal, openEnded);
     };
 }

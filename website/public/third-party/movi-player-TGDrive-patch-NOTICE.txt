@@ -85,3 +85,6 @@ The same build overlay leaves correcting a late picture to TGDrive, which uses t
 player's own video-only resync and buffering hold. An audio track without a decoder
 no longer holds the picture; choosing another track restores sound and seeks to the
 current position.
+
+It also takes out the preview decoder with its byte cache and read allowances.
+Seek and chapter pictures come from an image sheet that TGDrive stores.

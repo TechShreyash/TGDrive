@@ -188,10 +188,6 @@ describe("MoviPlayerAdapter buffering hold and codec/buffer inspection", () => {
             on: vi.fn(),
             off: vi.fn(),
             resetClockToStartForPoster: vi.fn(),
-            getPreviewFrame: vi.fn(async () => null),
-            stopPreviewFill: vi.fn(),
-            isPreviewGenerating: false,
-            initPreviewPipeline: vi.fn(async () => {}),
         };
     }
 

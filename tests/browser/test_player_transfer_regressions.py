@@ -100,8 +100,8 @@ def test_chapters_are_immediate_keyboard_accessible_and_mobile_bounded(
     expect(chapters).to_have_attribute("role", "region")
     expect(chapters).to_have_attribute("aria-label", "Chapters")
     expect(chapters.locator(".movi-timeline-item")).to_have_count(2)
-    # Titles and keyboard targets are ready before optional visible-card previews.
-    assert player.evaluate("element => element.__previewFrameReads") <= 2
+    # The cards never wait for a picture, and no video is decoded for one.
+    assert player.evaluate("element => element.__previewFrameReads") == 0
     page.screenshot(path=ARTIFACTS / "chapters-immediate-desktop.png")
     page.set_viewport_size({"width": 390, "height": 844})
     expect(chapters).to_be_visible()

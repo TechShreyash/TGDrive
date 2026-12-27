@@ -14,7 +14,7 @@ import {
     refreshVideoActions,
     videoFramePeriod,
 } from "./videoPlayerPresentation";
-import { attachVideoPreviews } from "./videoPlayerPreviews";
+import { attachVideoStoryboard } from "./videoStoryboard";
 import {
     pinnedMoviCore,
     pinnedMoviElement,
@@ -403,6 +403,7 @@ export type MountMoviPlayerOptions = {
     startAt?: number;
     posterBlob?: Blob | null;
     representativePoster?: boolean;
+    storyboardUrl: string;
     openDiagnostics: () => void;
     deviceMemoryGiB?: number;
 };
@@ -636,7 +637,7 @@ export class MoviPlayerAdapter {
         installMoviStyles(constructor);
         installVideoPresentation(constructor);
         const element = document.createElement("movi-player");
-        this.attachElement(element, options.openDiagnostics);
+        this.attachElement(element, options);
         element.setAttribute("wasmurl", wasmUrl);
         element.setAttribute("engine", "wasm");
         element.setAttribute("sw", "auto");
@@ -655,8 +656,6 @@ export class MoviPlayerAdapter {
         element.setAttribute("theme", "dark");
         element.setAttribute("themecolor", "#647dff");
         element.setAttribute("fastseek", "keys gestures");
-        // Keyframes reuse the player's caches without precise frame walks.
-        element.setAttribute("thumb", "");
         element.setAttribute("controlslist", "notimeline nospinner");
         element.setAttribute("role", "group");
         element.setAttribute(
@@ -674,14 +673,20 @@ export class MoviPlayerAdapter {
         return element;
     }
 
-    attachElement(element: MoviElement, openDiagnostics?: () => void): void {
+    attachElement(
+        element: MoviElement,
+        options?: Pick<
+            MountMoviPlayerOptions,
+            "openDiagnostics" | "storyboardUrl"
+        >,
+    ): void {
         this.#element = element;
-        if (openDiagnostics) {
+        if (options) {
             this.#cleanups.push(
-                attachVideoPresentation(element, openDiagnostics),
+                attachVideoPresentation(element, options.openDiagnostics),
                 installVideoPlayerPip(element),
                 attachVideoGestures(element),
-                attachVideoPreviews(element),
+                attachVideoStoryboard(element, options.storyboardUrl),
             );
         }
     }
@@ -769,7 +774,7 @@ export class MoviPlayerAdapter {
             element.player?.getChapters() || [],
             element.duration,
         );
-        // Only real chapters get a strip; their images are filled on demand.
+        // Only real chapters get a strip.
         const controls = hasChapters ? "nospinner" : "notimeline nospinner";
         if (element.getAttribute("controlslist") !== controls) {
             element.setAttribute("controlslist", controls);

@@ -7,6 +7,7 @@ import {
 import AdvancedVideo from "./video/AdvancedVideo";
 import type { ReaderProgressMode } from "./ReaderProgress";
 import { browserPlayerUrl, videoPosterUrl } from "./video/videoPoster";
+import { videoStoryboardUrl } from "./video/videoStoryboard";
 import "./Preview.css";
 import "./Reader.css";
 import {
@@ -1004,6 +1005,10 @@ export default function Preview({
                                         src={src}
                                         downloadUrl={fileUrl(path, auth, true)}
                                         posterUrl={videoPosterUrl(path, auth)}
+                                        storyboardUrl={videoStoryboardUrl(
+                                            path,
+                                            auth,
+                                        )}
                                         size={item.size ?? 0}
                                         name={item.name}
                                         playback={playback}

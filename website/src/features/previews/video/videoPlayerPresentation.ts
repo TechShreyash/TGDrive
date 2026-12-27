@@ -225,6 +225,18 @@ export function installVideoPresentation(constructor: typeof MoviElement) {
         };
     }
 
+    // Storyboard pictures have the 16:10 shape of Grid, whatever the video's own.
+    prototype.updatePreviewBox = function () {
+        const limit = this.previewCaps();
+        const width = Math.round(Math.min(limit.w, limit.h * 1.6));
+        const height = Math.round(width / 1.6);
+        const key = `${width}x${height}`;
+        if (key === this._previewBoxKey) return;
+        this._previewBoxKey = key;
+        this.style.setProperty("--movi-preview-w", `${width}px`);
+        this.style.setProperty("--movi-preview-h", `${height}px`);
+    };
+
     prototype.syncTinyLayout = function () {
         syncTiny.call(this);
         if (compactPlayer(this)) {

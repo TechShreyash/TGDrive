@@ -29,10 +29,6 @@ export type PinnedMoviTrack = {
     language?: string;
 };
 
-export type PinnedMoviPreviewBudget = {
-    remaining: number;
-};
-
 export type PinnedMoviCore = {
     getState: MoviPlayer["getState"];
     getBindAV: MoviPlayer["getBindAV"];
@@ -93,15 +89,6 @@ export type PinnedMoviCore = {
     /** Added by TGDrive's build when no decoder exists for the audio track. */
     unplayableAudioTrack?: PinnedMoviTrack | null;
     getSource?: () => PinnedMoviSource | null;
-    getPreviewFrame: (
-        time: number,
-        view?: null,
-        queue?: boolean,
-    ) => Promise<Blob | null>;
-    stopPreviewFill: () => void;
-    isPreviewGenerating: boolean;
-    initPreviewPipeline: () => Promise<void>;
-    _tgPreviewBudget?: PinnedMoviPreviewBudget;
 };
 
 export type PinnedMoviElement = HTMLElement &
@@ -141,8 +128,12 @@ export type PinnedMoviElement = HTMLElement &
         togglePiP?: () => Promise<void>;
         pickAudioTrack: (id: number) => boolean;
         _pipWindow: (Window & typeof globalThis) | null;
-        _currentManualRotation: number;
-        syncThumbnailRotation: (degrees: number) => void;
+        /** Loads a sheet once; the player paints tiles from this copy. */
+        warmSheet: (url: string) => HTMLImageElement | null;
+        storyboard: object | null;
+        previewCaps: () => { w: number; h: number };
+        updatePreviewBox: () => void;
+        _previewBoxKey: string;
     };
 
 export type PinnedMoviPrototype = PinnedMoviElement & {

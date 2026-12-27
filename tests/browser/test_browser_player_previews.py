@@ -1,308 +1,349 @@
-"""Demand-driven real preview decoding shares cached bytes with playback."""
+"""Stored Storyboard pictures on the seek bar and chapter cards."""
 
 from __future__ import annotations
 
+import subprocess
+from collections.abc import Callable
 from typing import Any
+from urllib.parse import urlencode
 
 import pytest
 
 from tests.browser.test_browser_player_settings import open_video
-from tests.support.browser_fixtures import ARTIFACTS, Server, expect
+from tests.support.browser_fixtures import ARTIFACTS, Server, expect, login
 from tests.support.browser_fixtures import browser as browser_fixture
 from tests.support.browser_fixtures import desktop as desktop_fixture
 from tests.support.browser_fixtures import server as server_fixture
+from tests.support.browser_helpers import fixture_nodes
 
 pytestmark = pytest.mark.e2e
 browser, desktop, server = browser_fixture, desktop_fixture, server_fixture
 
+COLORS = ("red", "lime", "blue", "yellow", "magenta")
+HEADERS = {
+    "Content-Type": "image/jpeg",
+    "X-Storyboard-Cols": "5",
+    "X-Storyboard-Rows": "1",
+    "X-Storyboard-Count": "5",
+    "X-Storyboard-Interval-Sec": "1.0",
+    "X-Storyboard-Tile-W": "240",
+    "X-Storyboard-Tile-H": "150",
+}
+ROUTE = "**/api/v1/storyboard?*"
+NOTHING_DECODED = """el => !el.player.thumbnailBindings &&
+    !el.player.thumbnailRenderer && !el.player.thumbnailSource"""
 
-def _chapters(player: Any) -> None:
-    player.evaluate("""el => {
-      el.__chapterCalls = [];
-      el.__chapterMisses = [];
-      el.__chapterActive = 0;
-      el.__chapterPeak = 0;
-      el.__chapterHoverCalls = 0;
-      const core = el.player;
-      const preview = core.getPreviewFrame.bind(core);
-      core.getPreviewFrame = async (...args) => {
-        el.__chapterCalls.push(args[0]);
-        if (args[2]!==false) el.__chapterHoverCalls++;
-        if (!core.hasPreviewFor(args[0])) el.__chapterMisses.push(args[0]);
-        el.__chapterActive++;
-        el.__chapterPeak = Math.max(el.__chapterPeak, el.__chapterActive);
-        try { return await preview(...args); }
-        finally { el.__chapterActive--; }
-      };
-      core.setChapters(Array.from({length:24}, (_,index) => ({
-        title:'Chapter '+(index+1), start:index * el.duration / 24
+
+def _ffmpeg(*arguments: str, data: bytes | None = None) -> bytes:
+    return subprocess.run(  # noqa: S603 - fixed test media commands
+        ["ffmpeg", "-v", "error", *arguments],  # noqa: S607
+        input=data,
+        capture_output=True,
+        check=True,
+        timeout=30,
+    ).stdout
+
+
+@pytest.fixture(scope="module")
+def sheet() -> bytes:
+    """One row of five plain pictures."""
+    inputs = [
+        value
+        for color in COLORS
+        for value in ("-f", "lavfi", "-i", f"color={color}:s=240x150:d=1")
+    ]
+    output = ["-frames:v", "1", "-q:v", "2", "-f", "image2pipe", "-c:v", "mjpeg", "-"]
+    return _ffmpeg(*inputs, "-filter_complex", "hstack=inputs=5", *output)
+
+
+def _shown_color(locator: Any) -> str:
+    raw = _ffmpeg(
+        *("-f", "image2pipe", "-c:v", "png", "-i", "-"),
+        *("-vf", "crop=2:2:in_w/2:in_h/3", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"),
+        data=locator.screenshot(animations="disabled"),
+    )
+    return "".join("1" if channel > 120 else "0" for channel in raw[:3])
+
+
+BITS = dict(zip(COLORS, ("100", "010", "001", "110", "101"), strict=True))
+
+
+def _storyboard(page: Any, answer: Callable[[Any], None]) -> list[str]:
+    requests: list[str] = []
+
+    def route(call: Any) -> None:
+        requests.append(call.request.url)
+        answer(call)
+
+    page.route(ROUTE, route)
+    return requests
+
+
+def _count_video_reads(page: Any) -> list[str]:
+    page.wait_for_function("""() => document.querySelector('movi-player')
+        ?.player.getSource().isFullyCached()""")
+    reads: list[str] = []
+    page.on(
+        "request",
+        lambda request: reads.append(request.url) if "/file?" in request.url else None,
+    )
+    return reads
+
+
+def _chapters(player: Any, count: int = 5) -> None:
+    player.evaluate(
+        """(el, count) => {
+      el.player.setChapters(Array.from({length: count}, (_, index) => ({
+        title: 'Chapter ' + (index + 1), start: index * el.duration / count
       })));
       el.dispatchEvent(new Event('loadedmetadata'));
-    }""")
+    }""",
+        count,
+    )
 
 
-def _has_pixels(image: Any) -> bool:
-    return image.evaluate("""img => {
-      if (!img.complete || !img.naturalWidth) return false;
-      const canvas = document.createElement('canvas');
-      canvas.width=16; canvas.height=9;
-      const ctx=canvas.getContext('2d'); ctx.drawImage(img,0,0,16,9);
-      const bytes=ctx.getImageData(0,0,16,9).data;
-      const rgb=[...bytes].filter((_,index)=>index%4!==3);
-      return Math.max(...rgb)-Math.min(...rgb)>30;
-    }""")
-
-
-def test_hover_and_visible_chapters_decode_pixels_without_refetching_cached_file(
-    server: Server, desktop: tuple[Any, Any]
-) -> None:
-    _, page = desktop
-    page.set_viewport_size({"width": 390, "height": 844})
-    dialog, player = open_video(page, server)
-    page.wait_for_function("""()=>document.querySelector('movi-player')
-      ?.player.getSource().isFullyCached()""")
-    file_reads: list[int] = []
-
-    def record(response: Any) -> None:
-        if "/file?" in response.url and response.request.method == "GET":
-            file_reads.append(int(response.headers.get("content-length", "0")))
-
-    page.on("response", record)
-    assert player.get_attribute("thumb") is not None
+def _seek_bar(page: Any, player: Any) -> tuple[Any, Any]:
     player.hover()
     page.wait_for_timeout(350)  # Let the native controls finish moving the seek bar.
     progress = player.locator(".movi-progress-bar")
     box = progress.bounding_box()
     assert box
-    progress.hover(position={"x": box["width"] * 0.3, "y": box["height"] / 2})
-    hover = player.locator(".movi-thumbnail-img")
-    expect(hover).to_be_visible(timeout=30000)
-    page.wait_for_function("""()=>{const img=document.querySelector('movi-player')
-      ?.shadowRoot.querySelector('.movi-thumbnail-img');
-      return img?.complete&&img.naturalWidth>0}""")
-    assert _has_pixels(hover)
-    page.screenshot(path=ARTIFACTS / "video-hover-preview-mobile.png")
-    assert player.evaluate("""async el=>{
-      const core=el.player, entry=[...core.previewCache][0];
-      if (!entry) return false;
-      const time=entry[0]*.2, cached=entry[1];
-      if (!core.hasPreviewFor(time)) return false;
-      return await core.getPreviewFrame(time)===cached;
-    }""")
-    page.mouse.move(5, 5)
-    progress.hover(position={"x": box["width"] * 0.3, "y": box["height"] / 2})
-    expect(hover).to_be_visible()
-    assert _has_pixels(hover)
-    assert sum(file_reads) == 0
+    return progress, box
+
+
+def _hover(page: Any, player: Any, seconds: float) -> None:
+    progress, box = _seek_bar(page, player)
+    part = seconds / player.evaluate("el => el.duration")
+    progress.hover(position={"x": box["width"] * part, "y": box["height"] / 2})
+
+
+@pytest.mark.parametrize("size", [(1536, 695), (390, 844)])
+def test_hover_and_chapters_show_the_stored_pictures(
+    server: Server, desktop: tuple[Any, Any], sheet: bytes, size: tuple[int, int]
+) -> None:
+    _, page = desktop
+    page.set_viewport_size({"width": size[0], "height": size[1]})
+    requests = _storyboard(
+        page, lambda route: route.fulfill(headers=HEADERS, body=sheet)
+    )
+    dialog, player = open_video(page, server)
+    video_reads = _count_video_reads(page)
+    assert requests == []  # Pictures never delay opening.
+
+    _hover(page, player, 2.4)
+    tile = player.locator(".movi-thumbnail-tile")
+    expect(tile).to_be_visible()
+    box = tile.bounding_box()
+    assert abs(box["width"] / box["height"] - 1.6) < 0.05, box
+    expect(player.locator(".movi-seek-thumbnail")).to_have_css("opacity", "1")
+    assert _shown_color(tile) == BITS["blue"]
+    expect(player.locator(".movi-seek-time")).to_have_text("0:02")
+    page.screenshot(path=ARTIFACTS / f"storyboard-hover-{size[0]}.png")
     page.mouse.move(5, 5)
 
-    page.evaluate("""()=>{
-      window.revokedChapterUrls=[];
-      const revoke=URL.revokeObjectURL.bind(URL);
-      URL.revokeObjectURL=url=>{window.revokedChapterUrls.push(url);revoke(url)};
-    }""")
     _chapters(player)
     player.focus()
     player.press("t")
     panel = player.locator(".movi-timeline-panel")
     cards = panel.locator(".movi-timeline-chapter")
-    expect(cards).to_have_count(24)
+    pictures = panel.locator(".tgdrive-chapter-picture")
+    expect(pictures).to_have_count(5)
     expect(cards.first).to_contain_text("Chapter 1")
-    page.wait_for_function("""()=>{const imgs=document.querySelector('movi-player')
-      ?.shadowRoot.querySelectorAll('.movi-timeline-chapter img');
-      return [...(imgs||[])].filter(img=>img.complete&&img.naturalWidth).length>=3}""")
-    assert _has_pixels(cards.first.locator("img"))
-    page.screenshot(path=ARTIFACTS / "video-chapter-previews-mobile.png")
-    assert player.evaluate("el=>el.__chapterPeak") == 1
-    assert player.evaluate("el=>el.__chapterCalls.length") < 8
-    expect(cards.last.locator("img")).to_have_count(0)
-    strip = panel.locator(".movi-timeline-strip")
-    strip.evaluate("el=>{el.scrollLeft=el.scrollWidth}")
-    expect(cards.last.locator("img")).to_be_visible(timeout=30000)
-    page.wait_for_function("""()=>{const img=document.querySelector('movi-player')
-      ?.shadowRoot.querySelector('.movi-timeline-chapter:last-child img');
-      return img?.complete&&img.naturalWidth>0}""")
-    assert _has_pixels(cards.last.locator("img"))
-    expect(cards.first.locator("img")).to_have_count(0)
-    page.wait_for_function(
-        "()=>document.querySelector('movi-player').__chapterActive===0"
-    )
-    misses = player.evaluate("el=>el.__chapterMisses.length")
+    for card, color in ((cards.first, "red"), (cards.last, "magenta")):
+        card.scroll_into_view_if_needed()
+        box = card.bounding_box()
+        assert abs(box["width"] / box["height"] - 1.6) < 0.05, box
+        assert _shown_color(card.locator(".tgdrive-chapter-picture")) == BITS[color]
+    page.screenshot(path=ARTIFACTS / f"storyboard-chapters-{size[0]}.png")
     panel.locator(".movi-timeline-close").click()
-    player.press("t")
-    expect(cards.first.locator("img")).to_be_visible(timeout=30000)
-    assert player.evaluate("el=>el.__chapterMisses.length") == misses
-    assert sum(file_reads) == 0
-    chapter_urls = panel.locator("img").evaluate_all("imgs=>imgs.map(img=>img.src)")
-    assert chapter_urls
+
+    assert len(requests) == 1
+    assert video_reads == []
+    assert player.evaluate(NOTHING_DECODED)
     dialog.get_by_role("button", name="Close Preview", exact=True).click()
-    assert page.evaluate(
-        "urls=>urls.every(url=>window.revokedChapterUrls.includes(url))", chapter_urls
-    )
 
 
-def test_chapter_work_waits_for_playback_and_stops_when_panel_closes(
-    server: Server, desktop: tuple[Any, Any]
+def _drop(route: Any) -> None:
+    route.abort("connectionfailed")
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        pytest.param(lambda route: route.fulfill(status=204), id="none"),
+        pytest.param(lambda route: route.fulfill(status=503), id="busy"),
+        pytest.param(_drop, id="dropped"),
+        pytest.param(
+            lambda route: route.fulfill(headers=HEADERS, body=b"\xff\xd8\xff"),
+            id="damaged",
+        ),
+    ],
+)
+def test_without_a_sheet_only_the_time_and_title_are_shown(
+    server: Server, desktop: tuple[Any, Any], answer: Callable[[Any], None]
 ) -> None:
     _, page = desktop
+    requests = _storyboard(page, answer)
     _, player = open_video(page, server)
+    video_reads = _count_video_reads(page)
     _chapters(player)
-    player.evaluate("""el=>{
-      const state=el.player.getState.bind(el.player);
-      el.player.getState=()=>el.__busyState||state();
-      el.__busyState='loading';
-    }""")
+    _hover(page, player, 2.4)
+    card = player.locator(".movi-seek-thumbnail")
+    expect(card.locator(".movi-seek-time")).to_have_text("0:02")
+    expect(card.locator(".movi-seek-chapter-title")).to_be_visible()
+    page.wait_for_timeout(500)
+    for picture in ("tile", "img", "placeholder"):
+        expect(card.locator(".movi-thumbnail-" + picture)).to_be_hidden()
+
     player.focus()
     player.press("t")
     panel = player.locator(".movi-timeline-panel")
-    expect(panel.locator(".movi-timeline-chapter")).to_have_count(24)
-    for phase in ("loading", "buffering", "seeking"):
-        player.evaluate("(el,phase)=>{el.__busyState=phase}", phase)
-        page.wait_for_timeout(300)
-        assert player.evaluate("el=>el.__chapterCalls.length") == 0
-    player.evaluate("""el=>{
-      el.__busyState=null;
-      Object.defineProperty(document,'hidden',{
-        configurable:true, get:()=>window.previewHidden
-      });
-      window.previewHidden=true;
-      document.dispatchEvent(new Event('visibilitychange'));
-    }""")
-    page.wait_for_timeout(300)
-    assert player.evaluate("el=>el.__chapterCalls.length") == 0
-    player.evaluate("""el=>{
-      const preview=el.player.getPreviewFrame.bind(el.player);
-      el.player.getPreviewFrame=async(...args)=>{
-        await new Promise(resolve=>{el.__releasePreview=resolve});
-        return preview(...args);
-      };
-      delete document.hidden;
-      document.dispatchEvent(new Event('visibilitychange'));
-    }""")
-    page.wait_for_function(
-        "()=>!!document.querySelector('movi-player').__releasePreview"
-    )
-    panel.locator(".movi-timeline-close").click()
-    player.evaluate("el=>el.__releasePreview()")
-    page.wait_for_function(
-        "()=>document.querySelector('movi-player').__chapterCalls.length===1"
-    )
-    page.wait_for_function(
-        "()=>document.querySelector('movi-player').__chapterActive===0"
-    )
-    page.wait_for_timeout(500)
-    assert player.evaluate("el=>el.__chapterCalls.length") == 1
-    expect(panel.locator("img")).to_have_count(0)
+    expect(panel.locator(".movi-timeline-chapter")).to_have_count(5)
+    expect(panel.get_by_role("button", name="Chapter 2", exact=False)).to_be_visible()
+    expect(panel.locator("img, .tgdrive-chapter-picture")).to_have_count(0)
+    page.screenshot(path=ARTIFACTS / "chapters-without-pictures.png")
+    assert len(requests) == 1
+    assert video_reads == []
+    assert player.evaluate(NOTHING_DECODED)
 
 
-def test_stationary_hover_retries_after_an_in_flight_chapter_preview(
-    server: Server, desktop: tuple[Any, Any]
+def test_the_sheet_follows_playback_and_is_requested_once(
+    server: Server, desktop: tuple[Any, Any], sheet: bytes
 ) -> None:
     _, page = desktop
+    requests = _storyboard(
+        page, lambda route: route.fulfill(headers=HEADERS, body=sheet)
+    )
     _, player = open_video(page, server)
-    _chapters(player)
-    player.evaluate("""el=>{
-      const core=el.player, preview=core.getPreviewFrame.bind(core);
-      let first=true;
-      core.getPreviewFrame=async(...args)=>{
-        if(first){
-          first=false;
-          core.isPreviewGenerating=true;
-          await new Promise(resolve=>{el.__releaseChapter=resolve});
-          core.isPreviewGenerating=false;
-        }
-        return preview(...args);
-      };
-    }""")
-    player.focus()
-    player.press("t")
-    page.wait_for_function(
-        "()=>!!document.querySelector('movi-player').__releaseChapter"
-    )
-    # Movi deliberately hides hover cards while its chapter panel is open.
-    player.locator(".movi-timeline-close").click()
-    player.hover()
-    page.wait_for_timeout(350)
-    progress = player.locator(".movi-progress-bar")
-    box = progress.bounding_box()
-    assert box
-    progress.hover(position={"x": box["width"] * 0.85, "y": box["height"] / 2})
-    page.wait_for_function(
-        "()=>document.querySelector('movi-player').__chapterCalls.length>=1"
-    )
-    player.evaluate("el=>el.__releaseChapter()")
-    # Keep the real pointer still: finishing the chapter hands the decoder to hover.
-    hover = player.locator(".movi-thumbnail-img")
-    expect(hover).to_be_visible(timeout=30000)
-    page.wait_for_function("""()=>{const img=document.querySelector('movi-player')
-      ?.shadowRoot.querySelector('.movi-thumbnail-img');
-      return img?.complete&&img.naturalWidth>0}""")
-    assert _has_pixels(hover)
+    assert requests == []
+    with page.expect_response(ROUTE):
+        player.locator("button.movi-play-pause").click()
+    player.locator("button.movi-play-pause").click()
+    _hover(page, player, 3.4)
+    expect(player.locator(".movi-thumbnail-tile")).to_be_visible()
+    assert _shown_color(player.locator(".movi-thumbnail-tile")) == BITS["yellow"]
+    assert len(requests) == 1
 
 
-def test_keyboard_chapters_ignore_hidden_hover_and_preserve_seek_dragging(
-    server: Server, desktop: tuple[Any, Any]
+def test_a_resting_pointer_gets_its_picture_and_closing_cancels_the_request(
+    server: Server, desktop: tuple[Any, Any], sheet: bytes
 ) -> None:
     _, page = desktop
+    held: list[Any] = []
+    _storyboard(page, held.append)
+    dialog, player = open_video(page, server)
+    _hover(page, player, 0.5)
+    expect(player.locator(".movi-seek-time")).to_be_visible()
+    page.wait_for_timeout(200)
+    expect(player.locator(".movi-thumbnail-tile")).to_be_hidden()
+    held.pop().fulfill(headers=HEADERS, body=sheet)
+    expect(player.locator(".movi-thumbnail-tile")).to_be_visible()
+
+    dialog.get_by_role("button", name="Close Preview", exact=True).click()
+    page.get_by_role("button", name="multitrack.mkv", exact=True).press("Enter")
+    page.wait_for_function("() => document.querySelector('movi-player')?.duration > 4")
+    _hover(page, player, 0.5)
+    page.wait_for_timeout(200)
+    assert len(held) == 1
+    with page.expect_event(
+        "requestfailed", lambda request: "/storyboard?" in request.url
+    ):
+        dialog.get_by_role("button", name="Close Preview", exact=True).click()
+
+
+def test_keyboard_touch_and_dragging_work_with_pictures(
+    server: Server, desktop: tuple[Any, Any], sheet: bytes
+) -> None:
+    _, page = desktop
+    _storyboard(page, lambda route: route.fulfill(headers=HEADERS, body=sheet))
     _, player = open_video(page, server)
     _chapters(player)
-    player.hover()
-    page.wait_for_timeout(350)
-    progress = player.locator(".movi-progress-bar")
-    box = progress.bounding_box()
-    assert box
-    progress.hover(position={"x": box["width"] * 0.3, "y": box["height"] / 2})
-    hover = player.locator(".movi-thumbnail-img")
-    expect(hover).to_be_visible(timeout=30000)
-    page.wait_for_function("""()=>{const el=document.querySelector('movi-player');
-      const img=el?.shadowRoot.querySelector('.movi-thumbnail-img');
-      return img?.complete&&img.naturalWidth>0&&!el.player.isPreviewGenerating;
-    }""")
-    assert _has_pixels(hover)
-    colors = player.evaluate("""el=>{
-      const root=el.shadowRoot;
-      return {
-        hover:getComputedStyle(root.querySelector('.movi-progress-hover')).backgroundColor,
-        buffer:getComputedStyle(root.querySelector('.movi-progress-buffer')).backgroundColor
-      };
+    colors = player.evaluate("""el => {
+      const color = part => getComputedStyle(
+        el.shadowRoot.querySelector('.movi-progress-' + part)).backgroundColor;
+      return {hover: color('hover'), buffer: color('buffer')};
     }""")
     assert colors["hover"] == "rgba(0, 0, 0, 0)"
     assert colors["buffer"] != "rgba(0, 0, 0, 0)"
 
-    # Focus/keyboard input leaves the real pointer over the seek bar.
     player.focus()
     player.press("t")
     panel = player.locator(".movi-timeline-panel")
-    expect(panel.locator(".movi-timeline-chapter")).to_have_count(24)
-    page.wait_for_function("""()=>{const imgs=document.querySelector('movi-player')
-      ?.shadowRoot.querySelectorAll('.movi-timeline-chapter img');
-      return [...(imgs||[])].filter(img=>img.complete&&img.naturalWidth).length>=2;
+    expect(panel.locator(".tgdrive-chapter-picture")).to_have_count(5)
+    first = panel.get_by_role("button", name="Chapter 1", exact=False)
+    second = panel.get_by_role("button", name="Chapter 2", exact=False)
+    first.focus()
+    first.press("ArrowRight")
+    expect(second).to_be_focused()
+    second.press("Enter")
+    page.wait_for_function("""() => {
+      const el = document.querySelector('movi-player');
+      return !el.seeking && Math.abs(el.currentTime - el.duration / 5) < .25;
     }""")
-    hover_calls = player.evaluate("el=>el.__chapterHoverCalls")
-    box = progress.bounding_box()
-    assert box
-    progress.hover(position={"x": box["width"] * 0.8, "y": box["height"] / 2})
-    page.wait_for_timeout(250)
-    assert player.evaluate("el=>el.__chapterHoverCalls") == hover_calls
-
-    # Idle movement is suppressed; a held mouse drag still reaches Movi's scrubber.
-    page.mouse.down()
-    page.mouse.move(box["x"] + box["width"] * 0.6, box["y"] + box["height"] / 2)
-    page.mouse.up()
-    page.wait_for_function("""()=>{const el=document.querySelector('movi-player');
-      return el&&!el.seeking&&Math.abs(el.currentTime-el.duration*.6)<.25;
-    }""")
-    assert player.evaluate("el=>el.paused")
     expect(panel).to_be_visible()
-    panel.locator(".movi-timeline-close").click()
-    player.hover()
-    page.wait_for_timeout(350)
-    box = progress.bounding_box()
-    assert box
-    progress.hover(position={"x": box["width"] * 0.8, "y": box["height"] / 2})
-    expect(hover).to_be_visible(timeout=30000)
-    page.wait_for_function("""()=>{const img=document.querySelector('movi-player')
-      ?.shadowRoot.querySelector('.movi-thumbnail-img');
-      return img?.complete&&img.naturalWidth>0;
+
+    # A drag on the seek bar still works, also while the chapters are open.
+    _, box = _seek_bar(page, player)
+    middle = box["y"] + box["height"] / 2
+    page.mouse.move(box["x"] + box["width"] * 0.8, middle)
+    page.mouse.down()
+    page.mouse.move(box["x"] + box["width"] * 0.6, middle)
+    page.mouse.up()
+    page.wait_for_function("""() => {
+      const el = document.querySelector('movi-player');
+      return !el.seeking && Math.abs(el.currentTime - el.duration * .6) < .25;
     }""")
-    assert _has_pixels(hover)
+    assert player.evaluate("el => el.paused")
+    panel.locator(".movi-timeline-close").click()
+    expect(panel).not_to_be_visible()
+
+
+@pytest.mark.parametrize("page_name", ["share", "embed"])
+def test_visitors_get_the_same_pictures_with_their_link(
+    server: Server,
+    desktop: tuple[Any, Any],
+    browser: Any,
+    sheet: bytes,
+    page_name: str,
+) -> None:
+    _, owner = desktop
+    login(owner, server.url)
+    folder = server.control()["seed"]["preview_folder"]
+    video = next(
+        node
+        for node in fixture_nodes(owner, server, folder)
+        if node["name"] == "multitrack.mkv"
+    )
+    shared = page_name == "share"
+    path = folder if shared else "/" + video["id"]
+    created = owner.request.post(server.url + "/api/v1/shares", data={"path": path})
+    assert created.ok, created.text()
+    auth = created.json()["auth"]
+    opened = "/share_" + folder.rsplit("/", 1)[-1] if shared else path
+    address = ("/?" if shared else "/embed?") + urlencode(
+        {"path": opened, "auth": auth}
+    )
+    context = browser.new_context(viewport={"width": 1440, "height": 960})
+    try:
+        page = context.new_page()
+        page.set_default_timeout(10000)
+        requests = _storyboard(
+            page, lambda route: route.fulfill(headers=HEADERS, body=sheet)
+        )
+        page.goto(server.url + address)
+        if shared:
+            page.get_by_role("button", name="multitrack.mkv", exact=True).dblclick()
+        player = page.locator("movi-player")
+        page.wait_for_function(
+            "() => document.querySelector('movi-player')?.duration > 4"
+        )
+        _hover(page, player, 2.4)
+        expect(player.locator(".movi-thumbnail-tile")).to_be_visible()
+        assert len(requests) == 1
+        assert urlencode({"auth": auth}) in requests[0]
+        # The real route applies the link's access checks.
+        page.unroute(ROUTE)
+        assert page.request.get(requests[0]).status == 204
+        assert page.request.get(requests[0].replace(auth, "x" * 32)).status == 403
+    finally:
+        context.close()
