@@ -179,7 +179,8 @@ class StorageCheck:
             )
 
     async def _save(self, values):
-        self._progress, self._unsaved_steps = None, 0
+        if "document_check" in values:
+            self._progress, self._unsaved_steps = None, 0
         await owned_worker(self._journal.set_many, values)
 
     def _test_due(self) -> bool:
