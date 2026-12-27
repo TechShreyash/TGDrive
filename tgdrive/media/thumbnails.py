@@ -93,18 +93,21 @@ async def load_thumbnail(*, pool: Any, channel_id: int, message_id: int):
 class _Flight:
     task: asyncio.Task[Thumbnail | None]
     waiters: int = 0
+    # Holds a load slot, so the image is on its way.
+    started: bool = False
     abandoned: bool = False
 
 
 class ThumbnailCache:
-    """Per-app LRU, two fills, bounded pending work, and concurrent coalescing."""
+    """Per-app LRU, bounded loads and pending work, and concurrent coalescing."""
 
     def __init__(
         self,
         *,
         max_bytes: int = 16 * 1024**2,
-        max_entries: int = 256,
-        max_pending: int = 16,
+        max_entries: int = 2048,
+        max_pending: int = 64,
+        max_loads: int = 4,
         max_image_bytes: int = THUMBNAIL_BYTES,
         timeout: float = 10,
         ttl: float = 3600,
@@ -122,7 +125,7 @@ class ThumbnailCache:
             tuple[Any, ...], tuple[float, Thumbnail | None, Any]
         ] = OrderedDict()
         self._flights: dict[tuple[tuple[Any, ...], Hashable], _Flight] = {}
-        self._slots = asyncio.Semaphore(2)
+        self._slots = asyncio.Semaphore(max_loads)
         self._closed = False
 
     async def get(
@@ -130,9 +133,14 @@ class ThumbnailCache:
         key: tuple[Any, ...],
         load: Callable[[], Awaitable[Thumbnail | None]],
         *,
+        read_local: Callable[[], Awaitable[Thumbnail | None]] | None = None,
         load_scope: Hashable = None,
         missing_revision: Any = None,
     ) -> Thumbnail | None:
+        """Return a cached image, or load it once for everyone waiting.
+
+        `read_local` looks on this server's disk first and needs no load slot.
+        """
         if self._closed:
             raise ThumbnailBusy
         self._expire()
@@ -148,35 +156,50 @@ class ThumbnailCache:
         flight = self._flights.get(flight_key)
         while flight is not None and flight.abandoned:
             await asyncio.gather(flight.task, return_exceptions=True)
-            if self._flights.get(flight_key) is flight:
-                self._flights.pop(flight_key, None)
             flight = self._flights.get(flight_key)
         if self._closed:
             raise ThumbnailBusy
         if flight is None:
             if len(self._flights) >= self.max_pending:
                 raise ThumbnailBusy
-            flight = _Flight(
-                asyncio.create_task(self._fill(key, load, missing_revision))
-            )
-            self._flights[flight_key] = flight
+            flight = self._start(flight_key, key, load, read_local, missing_revision)
         flight.waiters += 1
         try:
-            return await asyncio.shield(flight.task)
+            # Unlike shield(), wait() stays quiet if the load fails later.
+            await asyncio.wait({flight.task})
+            return flight.task.result()
         finally:
             flight.waiters -= 1
-            if not flight.waiters and not flight.task.done():
+            # Queued work ends with its last viewer. A load that has started
+            # finishes, so the image is ready when the viewer comes back.
+            if not flight.waiters and not flight.started and not flight.task.done():
                 flight.abandoned = True
                 flight.task.cancel()
                 await asyncio.gather(flight.task, return_exceptions=True)
-            if flight.task.done() and self._flights.get(flight_key) is flight:
-                self._flights.pop(flight_key, None)
 
-    async def _fill(self, key, load, missing_revision):
+    def _start(self, flight_key, key, load, read_local, missing_revision):
+        async def fill():
+            return await self._fill(flight, key, load, read_local, missing_revision)
+
+        def finished(task):
+            if self._flights.get(flight_key) is flight:
+                del self._flights[flight_key]
+            if not task.cancelled():
+                task.exception()  # Nobody may be left to receive it.
+
+        flight = _Flight(asyncio.create_task(fill()))
+        self._flights[flight_key] = flight
+        flight.task.add_done_callback(finished)
+        return flight
+
+    async def _fill(self, flight, key, load, read_local, missing_revision):
         try:
             async with asyncio.timeout(self.timeout):
-                async with self._slots:
-                    result = await load()
+                result = await read_local() if read_local is not None else None
+                if result is None:
+                    async with self._slots:
+                        flight.started = True
+                        result = await load()
         except TimeoutError as exc:
             raise ThumbnailBusy from exc
         # The transport and test/custom adapters both stay under the same cap.

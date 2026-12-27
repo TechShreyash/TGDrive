@@ -1,7 +1,7 @@
 import { itemPath, type DriveItem } from "../../shared/types";
 
 export const MAX_THUMBNAIL_BYTES = 128 * 1024;
-export const THUMBNAIL_CONCURRENCY = 4;
+export const THUMBNAIL_CONCURRENCY = 6;
 export const THUMBNAIL_MAX_RETRIES = 3;
 const BASE_BACKOFF_MS = 500;
 const MAX_BACKOFF_MS = 5000;
@@ -43,11 +43,13 @@ export function thumbnailCandidate(item: DriveItem): boolean {
         candidates.has(item.name.split(".").at(-1)?.toLowerCase() || "")
     );
 }
+/** An address with a version always returns the same image to the owner. */
 export function thumbnailUrl(item: DriveItem, auth: string): string {
-    return (
-        "/api/v1/thumbnail?" +
-        new URLSearchParams({ path: itemPath(item), ...(auth ? { auth } : {}) })
-    );
+    const params = new URLSearchParams({ path: itemPath(item) });
+    if (auth) params.set("auth", auth);
+    else if (item.thumbnail_version)
+        params.set("version", item.thumbnail_version);
+    return "/api/v1/thumbnail?" + params;
 }
 export function viewportPriority(
     rect: Pick<DOMRectReadOnly, "top" | "bottom" | "left">,
@@ -168,8 +170,8 @@ async function fetchThumbnailOnce(
             credentials: "same-origin",
             headers: { Accept: "image/jpeg, image/png, image/webp" },
             signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
-            // Each mount revalidates permission; HTTP ETags can reuse the small body.
-            cache: "no-cache",
+            // Only a versioned image is reused without asking the server again.
+            cache: url.includes("&version=") ? "default" : "no-cache",
         });
         if ([502, 503, 504].includes(response.status)) {
             await response.body?.cancel();

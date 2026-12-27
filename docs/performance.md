@@ -769,8 +769,9 @@ If the focused, visible browser delays animation callbacks, the player can use
 a timer to present frames until normal callbacks recover. This uses the same
 decoded frames and playback clock.
 
-The file grid can revalidate up to four visible thumbnails concurrently.
-The server still limits cold thumbnail generation to two concurrent fills.
+The file grid can request up to six visible thumbnails at once. The server loads
+up to four at a time from Telegram; images already on its disk or in RAM do not
+wait for one of those places.
 An authorized thumbnail or poster with a matching weak or strong ETag returns
 304, so reopening a folder can reuse the browser's copy.
 

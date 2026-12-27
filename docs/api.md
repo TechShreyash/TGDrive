@@ -228,7 +228,8 @@ filter chips. `folder` is the folder's own record with `breadcrumbs`, as from
 in a large folder, and `index` is its position under the current sort and filter.
 Pass `next_cursor` back as `cursor` to page large folders without a deep offset
 scan; counts and other database work still apply. Folders sort first. File rows
-include `part_count` but never message IDs or checksums.
+include `part_count` but never message IDs or checksums. A file with a stored
+thumbnail also has `thumbnail_version`, an opaque value that changes with it.
 
 Search selects matching candidates in stable item-ID order, excluding directly
 trashed items before applying the cap. Descendants of trashed folders can still
@@ -434,6 +435,10 @@ local history rather than owner summaries, even when owner cookies are present.
 Thumbnails and posters recheck access on every request, including cache hits
 and `304`, and use `Cache-Control: private, no-cache`. They never download an
 original video. Cover and poster rules: [Thumbnails](thumbnails.md).
+
+`GET /api/v1/thumbnail` accepts an optional `version`, the `thumbnail_version`
+of a file row. When it is current and the request uses the owner's session
+instead of `auth`, the response is `private, max-age=31536000, immutable`.
 
 ## Jobs
 

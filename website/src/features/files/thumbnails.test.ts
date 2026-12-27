@@ -58,6 +58,35 @@ describe("bounded provider thumbnails", () => {
         expect(url.searchParams.get("auth")).toBe("private-token");
         expect(url.searchParams.get("path")).toBe("/folder/id");
     });
+    it("reuses only the owner's versioned thumbnails without asking again", async () => {
+        const versioned = { ...item, thumbnail_version: "0123456789abcdef" };
+        const owner = thumbnailUrl(versioned, "");
+        expect(owner).toBe(
+            "/api/v1/thumbnail?path=%2Ffolder%2Fid&version=0123456789abcdef",
+        );
+        // A share can be revoked at any time, so its viewers always ask.
+        const shared = thumbnailUrl(versioned, "private-token");
+        expect(shared).not.toContain("version");
+        const misleading = thumbnailUrl(
+            { ...item, path: "/&version=0123456789abcdef" },
+            "",
+        );
+        const request = vi.fn(async (_url: string, _init: RequestInit) => {
+            return new Response(new Uint8Array([1]), {
+                headers: { "Content-Type": "image/png" },
+            });
+        });
+        vi.stubGlobal("fetch", request);
+        for (const url of [owner, shared, thumbnailUrl(item, ""), misleading]) {
+            await fetchThumbnail(url, new AbortController().signal);
+        }
+        expect(request.mock.calls.map(([, init]) => init.cache)).toEqual([
+            "default",
+            "no-cache",
+            "no-cache",
+            "no-cache",
+        ]);
+    });
     it("loads a small data image under the existing CSP with permission revalidation", async () => {
         const request = vi.fn(
             async () =>

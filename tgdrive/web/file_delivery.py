@@ -12,6 +12,7 @@ from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, FastAPI, HTTPException, Query, Request, Response
@@ -21,6 +22,9 @@ from tgdrive.core.errors import DriveError
 from tgdrive.core.runtime import drive_admission
 from tgdrive.core.security import SESSION_COOKIE, InvalidSession, SessionManager
 from tgdrive.media.archive_preview import ArchivePreviewCache
+from tgdrive.media.generated_thumbnails import preview_cache_dir
+from tgdrive.media.generated_thumbnails import read as read_preview_image
+from tgdrive.media.media_cache import disk_call
 from tgdrive.media.port import (
     MediaConflictError,
     MediaInvalidError,
@@ -33,6 +37,7 @@ from tgdrive.media.posters import (
     load_storyboard,
     load_thumbnail_document,
     poster_identity,
+    read_sidecar,
     thumbnail_identity,
 )
 from tgdrive.media.previews import describe_media, describe_preview
@@ -507,6 +512,7 @@ def build_file_delivery_router(
         request: Request,
         path: Annotated[str, Query(min_length=1)],
         auth: Annotated[str | None, Query(max_length=512)] = None,
+        version: Annotated[str | None, Query(pattern=r"^[0-9a-f]{16}$")] = None,
     ) -> Response:
         path, file_data = await service.open_file(request, path, auth)
         headers = {"Cache-Control": "private, no-cache", "Vary": "Cookie"}
@@ -532,15 +538,34 @@ def build_file_delivery_router(
         )
         request.scope[FILE_DELIVERY_CHECK] = recheck
 
+        cache_dir = preview_cache_dir(settings.resolved_cache_dir)
+        thumb_doc = file_data.get("thumbnail")
+
+        async def read_local() -> Thumbnail | None:
+            if thumb_doc is not None:
+                return await read_sidecar(
+                    directory=cache_dir,
+                    channel_id=settings.storage_channel,
+                    sidecar=thumb_doc,
+                    max_bytes=app.state.thumbnails.max_image_bytes,
+                )
+            # Pre-v2.3 images. Startup moves them into the shared cache; the
+            # old folder is read only when that move was not possible.
+            for directory in (cache_dir, settings.resolved_cache_dir / "thumbnails"):
+                for source in (poster_identity(file_data), None):
+                    content = await disk_call(
+                        read_preview_image,
+                        directory,
+                        settings.storage_channel,
+                        file_data["message_id"],
+                        version=source,
+                    )
+                    if content:
+                        return Thumbnail(content, "image/jpeg")
+            return None
+
         async def load_cover() -> Thumbnail | None:
-            from tgdrive.media.generated_thumbnails import preview_cache_dir, read
-
-            cache_dir = preview_cache_dir(settings.resolved_cache_dir)
-            legacy_dir = settings.resolved_cache_dir / "thumbnails"
-            thumb_doc = file_data.get("thumbnail")
-
-            # 1. Stored Telegram Thumbnail document (verifies size, JPEG EOI,
-            # and sha256 on the unified disk LRU cache before Telegram).
+            """Ask Telegram, or return None for the 204 that means an icon."""
             if thumb_doc is not None:
                 return await resolved_hooks.load_thumbnail_document(
                     pool=pool,
@@ -550,37 +575,25 @@ def build_file_delivery_router(
                     authorize=recheck,
                     name=file_data["name"],
                 )
-
-            # 2. Pre-v2.3 images. Startup moves them into the shared cache; the
-            # old folder is read only when that move was not possible.
-            for directory in (cache_dir, legacy_dir):
-                for version in (poster_identity(file_data), None):
-                    content = await asyncio.to_thread(
-                        read,
-                        directory,
-                        settings.storage_channel,
-                        file_data["message_id"],
-                        version=version,
-                    )
-                    if content:
-                        return Thumbnail(content, "image/jpeg")
-
-            # 3. Native Telegram thumbnail.
-            provider = await resolved_hooks.load_thumbnail(
+            # Telegram makes no image from encrypted bytes, and TGDrive has
+            # already found no artwork in this file.
+            if (
+                any("nonce" in part for part in file_data.get("parts") or [])
+                or (file_data.get("preview_failures") or {}).get("thumbnail")
+                == "no_artwork"
+            ):
+                return None
+            return await resolved_hooks.load_thumbnail(
                 pool=pool,
                 channel_id=settings.storage_channel,
                 message_id=file_data["message_id"],
             )
-            if provider is not None:
-                return provider
-
-            # 4. 204 (icon fallback).
-            return None
 
         try:
             thumbnail = await app.state.thumbnails.get(
                 key,
                 load_cover,
+                read_local=read_local,
                 load_scope=service.image_load_scope(request, file_data["id"], auth),
             )
         except ThumbnailBusy:
@@ -600,6 +613,15 @@ def build_file_delivery_router(
             # Optional derivative absence is a successful icon fallback, not a
             # missing original. Keep real authorization/file failures distinct.
             return Response(status_code=204, headers=headers)
+        if (
+            auth is None
+            and version is not None
+            and thumb_doc is not None
+            and thumb_doc["sha256"].startswith(version)
+        ):
+            # The address names these exact bytes, so the owner's browser can
+            # keep them. Shares keep asking: their access can end at any time.
+            headers["Cache-Control"] = "private, max-age=31536000, immutable"
         headers["ETag"] = thumbnail.etag
         if _not_modified(request, thumbnail.etag):
             return Response(status_code=304, headers=headers)
@@ -643,14 +665,14 @@ def build_file_delivery_router(
             sidecar.get("document_id"),
         )
 
-        async def load() -> Thumbnail | None:
-            from tgdrive.media.generated_thumbnails import preview_cache_dir
+        directory = preview_cache_dir(settings.resolved_cache_dir)
 
+        async def load() -> Thumbnail | None:
             return await loader(
                 pool=context.runtime(request).pool,
                 channel_id=settings.storage_channel,
                 **{field_name: sidecar},
-                directory=preview_cache_dir(settings.resolved_cache_dir),
+                directory=directory,
                 authorize=authorize,
                 name=file_data["name"],
             )
@@ -659,6 +681,13 @@ def build_file_delivery_router(
             image = await cache.get(
                 key,
                 load,
+                read_local=partial(
+                    read_sidecar,
+                    directory=directory,
+                    channel_id=settings.storage_channel,
+                    sidecar=sidecar,
+                    max_bytes=cache.max_image_bytes,
+                ),
                 load_scope=service.image_load_scope(request, file_data["id"], auth),
             )
         except ThumbnailBusy:

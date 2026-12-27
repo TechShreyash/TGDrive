@@ -80,9 +80,14 @@ stored Telegram document again — never re-decoding the original file.
 - **Viewport-ordered loading:** List and Grid views queue nearby **Thumbnails**
   in viewport order and retry transient failures with bounded backoff.
   Unfinished requests cancel offscreen and retry when visible.
-- **Revalidation and access control:** Browsers revalidate cached images (`304`
-  reuses image bytes). Access is checked on every request, including cache hits
-  and `304`s. Data-saving browsers show icons.
+- **Reuse and access control:** The owner's browser keeps a stored
+  **Thumbnail** and shows it again without a request. Regenerating it changes
+  its address, so the new image appears. Share visitors always ask again (`304`
+  reuses image bytes), so a revoked share stops showing images. Every request
+  checks access, including cache hits and `304`s. Data-saving browsers show
+  icons.
+- **Leaving early:** If you close a video or folder while a preview image is
+  arriving from Telegram, the server finishes loading it for your next visit.
 - **Paused during playback:** While a file preview is open, the file list pauses
   pending **Thumbnail** requests and resumes them when you close the preview.
 - **Missing assets return `204 No Content`**, leaving the format icon or
@@ -129,6 +134,8 @@ during upload.
 
 Encrypted uploads no longer fall back to Telegram's built-in message thumbnail,
 because encrypted bytes do not have a usable plaintext preview on Telegram.
+Files checked and found to have no artwork also show an icon without asking
+Telegram again.
 Bot-mode uploads with encryption off skip local staging and never download just
 for previews; they use Telegram's own thumbnail until you run manual
 regeneration.
