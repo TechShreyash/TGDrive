@@ -46,6 +46,7 @@ from tgdrive.transfers.task_history import (
     CursorHistoryPage,
     HistoryCursor,
     NumberedHistoryPage,
+    can_be_replaced,
     folder_identity,
 )
 from tgdrive.transfers.task_history_index import TaskHistoryIndex
@@ -788,6 +789,8 @@ class TransferRecord:
             if isinstance(lc, WorkspaceJob)
             else ("remote" if isinstance(lc, UrlImport) else None)
         )
+        if self.phase == "replaced":
+            result["replaced_by"] = lc.extra.get("replaced_by")
         if (
             self.status is TransferStatus.ERROR
             and recovery
@@ -1344,6 +1347,8 @@ class TransferRegistry:
         current = self._log_snapshot(record)
         previous = self._logged.get(record.id)
         self._logged[record.id] = current
+        if record.phase == "replaced":
+            return  # Its new upload reports the result.
         outcome = _LOG_OUTCOMES.get(record.status)
         newly_interrupted_workspace = (
             previous is not None and current[4] and not previous[4]
@@ -1706,6 +1711,39 @@ class TransferRegistry:
             await self._persist(record)
             logger.info("Transfer retry requested id=%s", record.id)
             return record
+
+    @_journalled
+    async def mark_replaced(self, identity: str, by: TransferRecord) -> bool:
+        """Show an upload that a restart ended as sent again by a new job.
+
+        Only an upload of the same file to the same folder counts as sent again.
+        """
+        from tgdrive.storage.demo_files import restricted_writes
+
+        replacement = self.history_snapshot(by)
+        record = self._records.get(identity)
+        if record is not None:
+            with suppress(TransferNotFound):  # It moved to history meanwhile.
+                async with self._locked(record):
+                    if not can_be_replaced(
+                        self.history_snapshot(record), replacement
+                    ) or bool(record.context.get("demo_read_only")) != bool(
+                        by.context.get("demo_read_only")
+                    ):
+                        return False
+                    record.status = TransferStatus.CANCELLED
+                    record.phase = "replaced"
+                    record.error = None
+                    record.updated_at = time.time()
+                    record.context["replaced_by"] = by.id
+                    if record.history_folder is not None:
+                        # The folder shows the new upload of this file instead.
+                        record.context["history_cleared"] = True
+                    await self._persist(record)
+                    return True
+        if restricted_writes.get():
+            return False
+        return await self._history_store.mark_replaced(identity, replacement)
 
     @_journalled
     async def create(

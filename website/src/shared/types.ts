@@ -113,6 +113,8 @@ export interface Job {
         | "original_required"
         | "restore_staging"
         | "start_again";
+    /** The upload that sent this interrupted file again. */
+    replaced_by?: string;
     archive_password_required?: boolean;
     pdf_password_operation?: PdfPasswordOperation;
     folder_upload?: FolderUploadMetadata;

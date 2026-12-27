@@ -18,7 +18,7 @@ import os
 import re
 import secrets
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
@@ -57,6 +57,8 @@ _ACTIVE = {"receiving", "queued", "cancelling"}
 _SETTLED = {"finished", "cancelled", "failed"}
 _ID = re.compile(r"[0-9a-f]{32}")
 _SAVE_SECONDS = 60.0
+# An upload that restarts interrupt again and again replaces all earlier tries.
+_MAX_REPLACED = 20
 # Checking a large file reads all of it. This limit is separate from the one for
 # receiving bytes, so a check never holds up another upload's chunks.
 _VERIFY_LIMIT = 2
@@ -572,17 +574,27 @@ class ResumableUploads:
         *,
         folder_upload: dict[str, Any] | None = None,
         request_key: str | None = None,
+        replaces: str | None = None,
     ) -> dict[str, Any]:
-        """Open a receipt. Repeating a request with its key returns the same one."""
+        """Open a receipt. Repeating a request with its key returns the same one.
+
+        ``replaces`` names the receipt of the same file that a restart ended.
+        """
+        ended = [replaces] if replaces else []
+        if earlier := self._items.get(replaces or ""):
+            ended += earlier.get("replaces", ())
+        ended = ended[:_MAX_REPLACED]
         if request_key is None:
-            return await self._create(name, parent_id, total_size, folder_upload)
+            return await self._create(
+                name, parent_id, total_size, folder_upload, replaces=ended
+            )
         request = {
             "key": request_key,
             "content": _request_content(name, parent_id, total_size, folder_upload),
         }
         async with self.locks.setdefault(request_key, asyncio.Lock()):
             return await self._requested(request) or await self._create(
-                name, parent_id, total_size, folder_upload, request
+                name, parent_id, total_size, folder_upload, request, ended
             )
 
     async def _requested(self, request: dict[str, str]) -> dict[str, Any] | None:
@@ -619,6 +631,7 @@ class ResumableUploads:
         total_size: int,
         folder_upload: dict[str, Any] | None,
         request: dict[str, str] | None = None,
+        replaces: Sequence[str] = (),
     ) -> dict[str, Any]:
         # Refuse before the browser sends any bytes, not after all of them.
         self.manager.registry.require_room(
@@ -635,6 +648,8 @@ class ResumableUploads:
         )
         if request is not None:
             item["request"] = request
+        if replaces:
+            item["replaces"] = list(replaces)
         with self._reserve(item) as remaining:
             await owned_worker(
                 lambda: self._open_receipt(item, outstanding_bytes=remaining)
@@ -859,9 +874,24 @@ class ResumableUploads:
                 verification_seconds,
                 time.monotonic() - started,
             )
+            await self._mark_replaced(item.get("replaces", ()), record)
             if cancelled:
                 raise asyncio.CancelledError
             return record
+
+    async def _mark_replaced(self, ended: Sequence[str], record: Any) -> None:
+        """The failed tries of an accepted file need no attention any more."""
+        for identity in ended:
+            try:
+                await self.manager.registry.mark_replaced(identity, record)
+            except _DATABASE_ERRORS as exc:
+                # The file itself is safe; its old row only keeps showing Failed.
+                logger.warning(
+                    "Could not mark an interrupted upload as sent again id=%s "
+                    "reason=%s",
+                    identity,
+                    type(exc).__name__,
+                )
 
     async def _verify_staged(self, item: dict[str, Any]) -> str:
         async with self._verifying:

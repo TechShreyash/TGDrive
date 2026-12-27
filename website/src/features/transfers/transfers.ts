@@ -93,6 +93,8 @@ export interface Transfer {
     reportedPercentage?: number;
     total: number;
     uploadId?: string;
+    /** The receipt of this file that a server restart ended. */
+    replacesUploadId?: string;
     jobId?: string;
     remoteRequestId?: string;
     kind?: string;
@@ -910,7 +912,8 @@ export class TransferManager {
     /** This browser already sent the file again with another receipt. */
     isSuperseded(job: Job): boolean {
         return (
-            job.interrupted_upload_recovery === "start_again" &&
+            (job.interrupted_upload_recovery === "start_again" ||
+                Boolean(job.replaced_by)) &&
             this.recovery.isDismissed(job.id)
         );
     }

@@ -80,6 +80,8 @@ class UploadCreate(BaseModel):
     client_request_id: str | None = Field(
         default=None, min_length=16, max_length=128, pattern=r"^[A-Za-z0-9_-]+$"
     )
+    # An upload of the same file that a server restart ended.
+    replaces_upload_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
 
 
 def _request_key(request: Request, client_request_id: str | None) -> str | None:
@@ -91,7 +93,8 @@ def _request_key(request: Request, client_request_id: str | None) -> str | None:
 
 
 def _receipt(item: dict[str, object]) -> dict[str, object]:
-    return {key: value for key, value in item.items() if key != "request"}
+    private = {"request", "replaces"}
+    return {key: value for key, value in item.items() if key not in private}
 
 
 class CancelTransfersRequest(BaseModel):
@@ -239,6 +242,7 @@ def build_transfers_router(
                 payload.folder_upload.model_dump() if payload.folder_upload else None
             ),
             request_key=_request_key(request, payload.client_request_id),
+            replaces=payload.replaces_upload_id,
         )
         return _receipt(item)
 

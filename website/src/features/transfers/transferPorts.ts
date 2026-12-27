@@ -26,6 +26,7 @@ export interface TransferApiPort {
         total_size: number,
         folderUpload?: FolderUploadMetadata,
         client_request_id?: string,
+        replaces_upload_id?: string,
     ): Promise<UploadSnapshot>;
     uploadHead(
         id: string,

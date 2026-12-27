@@ -107,6 +107,24 @@ def task_identity(row: HistoryJob) -> str:
     return "folder:" + folder_id if folder_id else "job:" + row["id"]
 
 
+def _same_file(row: HistoryJob) -> tuple[object, ...]:
+    destination = str(row.get("destination") or "/").rstrip("/").rsplit("/", 1)[-1]
+    folder = folder_identity(row.get("kind"), row.get("folder_upload"))
+    # The last part of a path is the folder's own ID, so it survives a move.
+    return row.get("name"), row.get("total"), destination, folder
+
+
+def can_be_replaced(row: HistoryJob, by: HistoryJob) -> bool:
+    """Whether ``by`` sends the same file again that a restart cut off in ``row``."""
+    return (
+        row["status"] == "error"
+        and row.get("interrupted_upload_recovery") == "start_again"
+        and row.get("kind") == by.get("kind") == "upload"
+        and row["id"] != by["id"]
+        and _same_file(row) == _same_file(by)
+    )
+
+
 def fold_name(name: object) -> str:
     return unicodedata.normalize("NFC", str(name)).casefold()
 

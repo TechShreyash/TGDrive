@@ -362,7 +362,7 @@ and reconciliation are in [the transfer pipeline](architecture.md#from-a-browser
 
 | Method and route | Purpose | Notes and errors |
 | --- | --- | --- |
-| `POST /api/v1/uploads` | `name`, `parent_id`, `total_size`, optional `folder_upload` and `client_request_id`: create a receipt | `201`; `409 UPLOAD_REQUEST_CONFLICT`; `413` too large; `429 TRANSFER_LIMIT_REACHED` too many unfinished transfers; `507` no staging space |
+| `POST /api/v1/uploads` | `name`, `parent_id`, `total_size`, optional `folder_upload`, `client_request_id` and `replaces_upload_id`: create a receipt | `201`; `409 UPLOAD_REQUEST_CONFLICT`; `413` too large; `429 TRANSFER_LIMIT_REACHED` too many unfinished transfers; `507` no staging space |
 | `GET /api/v1/uploads/{upload_id}` | Current receipt with chunk checksums | `410` for an expired or interrupted receipt |
 | `HEAD /api/v1/uploads/{upload_id}` | `Upload-Offset`, `Upload-Length` headers | An interrupted receipt returns `410` with `Upload-Error: UPLOAD_INTERRUPTED` |
 | `PATCH /api/v1/uploads/{upload_id}` | Raw `application/octet-stream` chunk with `Upload-Offset` | `204`; `409 UPLOAD_OFFSET_CHANGED`; `413` chunk above 8 MiB; `415` wrong content type; `422` invalid offset/chunk; empty `499` on a disconnected chunk body |
@@ -375,6 +375,11 @@ first request opened, with its current offset. This works for the same sign-in, 
 long as TGDrive remembers the receipt. A cancelled, expired or interrupted receipt is
 replaced by a new one. The same ID with another name, size or destination returns
 `409 UPLOAD_REQUEST_CONFLICT`.
+
+`replaces_upload_id` names the upload of the same file that a restart ended. Once the
+new upload has all its bytes and is a job, the failed job becomes `cancelled` with
+the phase `replaced` and the new ID in `replaced_by`. In a folder upload the old job
+is hidden instead. A failed job with another name, size or destination does not change.
 
 For a prepared folder upload, use the preparation's `client_request_id` as
 `folder_upload.id` and its root and child paths for `folder_upload.root_path`

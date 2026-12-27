@@ -599,7 +599,7 @@ See [deviceUploadConcurrency.ts](../website/src/features/transfers/deviceUploadC
 | Destination moved | Follow stable folder ID |
 | Receiving destination trashed | Keep receiving, but refuse to complete; restore or cancel |
 | Destination gone before commit | Cancel/reconcile unpublished remote work |
-| Upload ended by restart before all bytes arrived | Keep its failed history. Permanent deletion of its destination can proceed. |
+| Upload ended by restart before all bytes arrived | Keep its failed history, until the browser has sent the file again as a new upload. Permanent deletion of its destination can proceed. |
 | Cancel after adding to the catalog was tried | Keep the Telegram messages. A restore point may list them. |
 | Database persistence fails | Retain staged bytes and remote identities, then try again |
 | URL retrieval interrupted | Continues with the missing bytes while the source proves the same file version, otherwise from byte zero; live byte progress is advisory, while reservations and lifecycle changes are journaled |
