@@ -112,6 +112,14 @@ class TransferHistoryStore:
                 "replace_one", {"_id": document["_id"]}, document, upsert=True
             )
 
+    async def save_new_group(self, documents: list[dict[str, Any]]) -> None:
+        if self._index is not None and await owned_worker(
+            self._index.save_new_group, documents
+        ):
+            return
+        for document in documents:
+            await self.save_new_live(document)
+
     async def remove_records(self, records: list[TransferRecord]) -> None:
         """Replace finished live rows with their history rows, all or none."""
         archives = [

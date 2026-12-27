@@ -211,8 +211,30 @@ class TaskHistoryIndex:
 
         self.backend.transaction(commit)
 
+    def save_new_group(self, documents):
+        """Insert related new jobs together. False means an ID is already stored."""
+
+        def commit(session):
+            self.backend.fence(session)
+            identities = [document["_id"] for document in documents]
+            if self.jobs.find_one(
+                {"_id": {"$in": identities}}, {"_id": 1}, session=session
+            ):
+                return False
+            self.jobs.insert_many(documents, session=session)
+            return True
+
+        return self.backend.transaction(commit)
+
     def save_new_live(self, document):
         """Reusing a caller-supplied ID can retire an already archived member."""
+        query = {"_id": document["_id"]}
+        archived = self.jobs.find_one(query, {"archive_task": 1})
+        if not (archived and archived.get("archive_task")):
+            # A new ID changes one row. Jobs are created one at a time, so no
+            # history row can take this ID between the read and the write.
+            self.backend.write(self.jobs, "replace_one", query, document, upsert=True)
+            return
 
         def commit(session):
             self.backend.fence(session)

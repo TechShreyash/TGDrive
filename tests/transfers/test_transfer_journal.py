@@ -412,3 +412,23 @@ async def test_forced_cancellation_resumes_its_telegram_cleanup(monkeypatch):
     assert record.phase == "cleanup_pending"
     await asyncio.wait_for(resumed.wait(), 5)
     await registry.shutdown()
+
+
+async def test_group_of_child_jobs_fits_the_room_that_is_left():
+    backend = FakeMongoBackend()
+    registry = registry_for(backend, max_entries=4)
+    done = await registry.create("queued", transfer_id="done")
+    await registry.update(done.id, status=TransferStatus.COMPLETED)
+    kept = await registry.create("queued", transfer_id="job-0")
+    jobs = [
+        (f"job-{index}", 1, {"kind": "upload", "name": f"{index}.bin"})
+        for index in range(6)
+    ]
+    await registry.create_group("queued", jobs)
+    assert registry.get("job-0") is kept
+    assert {row.id for row in registry.list()} == {f"job-{i}" for i in range(4)}
+    assert saved(backend, registry.get("job-3"))["lifecycle"]["name"] == "3.bin"
+    with pytest.raises(TransferCapacityError):
+        await registry.create_group("queued", jobs[4:])
+    await registry.shutdown()
+    assert len(registry_for(backend).list()) == 4
