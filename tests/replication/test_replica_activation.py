@@ -499,6 +499,7 @@ class Backend:
                     "receipts",
                     "bot_folders",
                     "backups",
+                    "replica_copies",
                 )
             }
         )
