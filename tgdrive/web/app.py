@@ -24,7 +24,7 @@ from pydantic import ValidationError as SettingsValidationError
 
 from tgdrive import __version__
 from tgdrive.core.concurrency import journalled, owned_worker
-from tgdrive.core.config import Settings, get_settings
+from tgdrive.core.config import Settings, get_settings, setting_problems
 from tgdrive.core.errors import (
     DriveError,
     DuplicateNameError,
@@ -199,10 +199,9 @@ def create_app(
     try:
         settings = settings or get_settings()
     except SettingsValidationError as error:
-        fields = sorted({str(item["loc"][0]) for item in error.errors() if item["loc"]})
-        detail = "Invalid TGDrive configuration: " + ", ".join(fields)
+        detail = "Invalid TGDrive configuration. " + " ".join(setting_problems(error))
         logging.getLogger(__name__).error(
-            "%s. Correct the private environment settings and redeploy.", detail
+            "%s Correct the environment settings and start TGDrive again.", detail
         )
         raise RuntimeError(detail) from None
     except DatabaseUnavailable as error:
