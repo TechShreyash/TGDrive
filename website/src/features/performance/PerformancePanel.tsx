@@ -198,6 +198,7 @@ export default function PerformancePanel({
                 snapshotCurrent={snapshotCurrent}
             />
             <PerformanceOverviewTab
+                active={view === "server"}
                 snapshot={snapshot}
                 current={current}
                 snapshotCurrent={snapshotCurrent}
