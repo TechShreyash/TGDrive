@@ -183,7 +183,6 @@ class TransferManager:
         self._ensure_backup = ensure_backup
         self._ensure_lineage = ensure_lineage
         self._ensure_channel = ensure_channel
-        self._ensure_replica: Callable[[], Awaitable[None]] | None = None
         self._check_upload_allowed = check_upload_allowed
         self.cache_dir = settings.resolved_cache_dir
         self.cache_dir.mkdir(parents=True, exist_ok=True)
@@ -1313,27 +1312,6 @@ class TransferManager:
                 await self.registry.update(record.id, phase="deletion_retry_pending")
             raise
         await self.registry.acknowledge_deletion(record.id)
-
-    async def delete_telegram_messages(self, message_ids: list[int]) -> None:
-        if not message_ids:
-            return
-        if self._ensure_replica is not None:
-            # A restore point cannot bring deleted messages back, so the newest one
-            # must already stop listing them.
-            await self._ensure_replica()
-        async with self.pool.lease() as client:
-            for start in range(0, len(message_ids), 100):
-                await self._verify_lineage()
-                delete = getattr(client, "delete_messages", None)
-                if not callable(delete):
-                    raise RuntimeError("Telegram client cannot delete messages")
-                pending = delete(
-                    self.settings.storage_channel,
-                    message_ids[start : start + 100],
-                )
-                if not inspect.isawaitable(pending):
-                    raise TypeError("Message deletion must be asynchronous")
-                await pending
 
     async def close(self) -> None:
         await self.registry.shutdown()

@@ -1787,7 +1787,6 @@ async def test_deletion_resumes_after_committed_catalog_cleanup(
         assert not telegram.deleted
 
         manager._verify_lineage = AsyncMock()
-        manager._ensure_replica = backup = AsyncMock()
         remove_nodes = deletion_store._deletions.remove_nodes
         finish_deletion = deletion_store.finish_deletion
 
@@ -1817,7 +1816,6 @@ async def test_deletion_resumes_after_committed_catalog_cleanup(
             await retry.task
         assert retry.status is TransferStatus.ERROR
         assert retry.phase == "deletion_retry_pending"
-        backup.assert_not_awaited()
         assert store.list_trash() == {}
         assert store.statistics()["trashed_files"] == (3 if larger_subtree else 0)
         if larger_subtree:
@@ -1843,7 +1841,6 @@ async def test_deletion_resumes_after_committed_catalog_cleanup(
 
     reopened = MongoStore(backend)
     recovered = open_manager(reopened)
-    recovered._ensure_replica = backup_after_restart = AsyncMock()
     try:
         assert (await recovered.registry.history())["jobs"] == []
         await recovered.recover()
@@ -1855,7 +1852,6 @@ async def test_deletion_resumes_after_committed_catalog_cleanup(
             assert completed.task is None
         assert completed.status is TransferStatus.COMPLETED
         assert completed.current == completed.total == len(message_ids)
-        backup_after_restart.assert_not_awaited()
         assert reopened.pending_deletions() == []
         assert reopened.statistics()["trashed_files"] == 0
         assert reopened.message_ids(untouched) == [999]

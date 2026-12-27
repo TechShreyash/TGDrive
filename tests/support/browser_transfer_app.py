@@ -354,10 +354,6 @@ class FixtureTransfers:
             )
         )
 
-    async def delete_telegram_messages(self, message_ids: list[int]) -> None:
-        for message_id in message_ids:
-            self.payloads.pop(message_id, None)
-
 
 def _preview_pdf(page_count: int = 3) -> bytes:
     """Real portrait pages for continuous scrolling and bounded PDF rendering."""

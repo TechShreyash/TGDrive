@@ -278,7 +278,6 @@ def test_folder_lifecycle_search_trash_and_permanent_delete(
         client.get("/api/v1/jobs/" + deleted.json()["id"]).headers["cache-control"]
         == "no-store"
     )
-    assert runtime.transfers.deleted_messages == []
     assert store.list_directory("/") == {}
 
 
