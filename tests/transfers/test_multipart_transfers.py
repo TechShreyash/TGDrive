@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from telethon.errors import FloodWaitError
+from telethon.tl import types
 
 import tgdrive.transfers.tasks as tasks_module
 from tests.support.mongo_fixtures import new_store, register_test_backend, reopen_store
@@ -127,7 +128,18 @@ class Account:
                     content=content,
                 )
                 message.native = SimpleNamespace(
-                    document=SimpleNamespace(id=10_000 + message.id),
+                    id=message.id,
+                    chat_id=channel,
+                    document=types.Document(
+                        id=10_000 + message.id,
+                        access_hash=1,
+                        file_reference=b"",
+                        date=None,
+                        mime_type="application/octet-stream",
+                        size=size,
+                        dc_id=1,
+                        attributes=[],
+                    ),
                 )
                 state.messages[message.id] = message
                 state.requests[key] = message.id

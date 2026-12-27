@@ -90,7 +90,10 @@ async def test_thumbnail_authorization_does_not_block_the_event_loop(monkeypatch
         return data
 
     store = SimpleNamespace(
-        drive_id="drive", get_file=get_file, resolve_id=lambda identity: "/" + identity
+        drive_id="drive",
+        change_token=(0, 0),
+        get_file=get_file,
+        resolve_id=lambda identity: "/" + identity,
     )
     owner = SimpleNamespace(
         drive_id="drive", runtime=lambda: SimpleNamespace(store=store)
