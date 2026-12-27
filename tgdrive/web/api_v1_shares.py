@@ -169,7 +169,7 @@ def build_shares_router(context: WebContext) -> APIRouter:
             raise HTTPException(403, "Invalid share link") from None
         return describe(page)
 
-    @router.get("/api/v1/shared/search")
+    @router.get("/api/v1/shared/search", response_model=None)
     async def search_shared_folder(
         request: Request,
         response: Response,
@@ -179,7 +179,7 @@ def build_shares_router(context: WebContext) -> APIRouter:
         limit: int = 50,
         sort: Literal["name", "date", "size"] = "name",
         order: Literal["asc", "desc"] | None = None,
-    ) -> dict[str, object]:
+    ) -> dict[str, object] | JSONResponse:
         """Search a whole shared folder, authorized by its token."""
         response.headers["Cache-Control"] = "private, no-store"
         require_shared_access(request)
@@ -221,9 +221,14 @@ def build_shares_router(context: WebContext) -> APIRouter:
         except PyMongoError as error:
             if not error.timeout:
                 raise
-            raise HTTPException(
-                503, "This search took too long. Try a longer name."
-            ) from None
+            return JSONResponse(
+                {
+                    "code": "SEARCH_TOO_SLOW",
+                    "detail": "This search took too long. Try a longer name.",
+                },
+                status_code=503,
+                headers={"Cache-Control": "private, no-store"},
+            )
         finally:
             searching[visitor] -= 1
             if not searching[visitor]:

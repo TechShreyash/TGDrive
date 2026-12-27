@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from itertools import count
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
@@ -29,10 +30,9 @@ def shared(app_client):
         return "/" + store.create_folder(parent, name)["id"]
 
     def file(parent, name):
-        file.message += 1
-        return "/" + store.add_file(parent, name, file.message, 4)["id"]
+        return "/" + store.add_file(parent, name, next(messages), 4)["id"]
 
-    file.message = 100
+    messages = count(100)
     above = folder("/", "Secret above")
     home = folder(above, "Shared")
     inner = folder(home, "Inner")
@@ -505,15 +505,15 @@ def test_the_warning_counts_exactly_the_links_that_trash_revokes(
     } | {f"photo {name}": path for name, path in shared.items.items()}
     body = {"paths": [paths[name] for name in names]}
 
-    def count():
+    def active():
         response = client.post("/api/v1/nodes/active-links", json=body)
         assert response.status_code == 200, response.text
         return response.json()["active_links"]
 
     before = len(store.list_shares())
-    assert count() == expected
+    assert active() == expected
     trash = body | {"action": "trash"}
     assert client.post("/api/v1/nodes/bulk", json=trash).status_code == 200
     assert before - len(store.list_shares()) == expected
-    assert count() == 0
+    assert active() == 0
     assert store.authorize_directory("/", drive) == "/"

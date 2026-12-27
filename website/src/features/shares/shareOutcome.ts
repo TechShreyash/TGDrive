@@ -19,6 +19,8 @@ export function publicShareFailure(error: unknown) {
             kind: "retry",
             message: "This page is busy right now. Try again in a moment.",
         } as const;
+    if (error instanceof ApiError && error.code === "SEARCH_TOO_SLOW")
+        return { kind: "retry", message: error.message } as const;
     return {
         kind: "retry",
         message:

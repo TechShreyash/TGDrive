@@ -195,6 +195,31 @@ describe("DriveListing controller", () => {
         }
     });
 
+    it.each([
+        // This visitor has searched too often; a second later is too soon.
+        [new ApiError("Search is busy.", 429, "", 40), "busy"],
+        [
+            new ApiError("Try a longer name.", 503, "SEARCH_TOO_SLOW"),
+            "longer name",
+        ],
+    ])("shows why a shared search failed: %s", async (error, reason) => {
+        const sharedSearch = vi
+            .fn<DriveListingTransport["sharedSearch"]>()
+            .mockRejectedValue(error);
+        const listing = createDriveListing(fakeTransport({ sharedSearch }));
+        listing.syncQuery(
+            baseQuery({ path: "/search_photo", auth: "share-token" }),
+        );
+        await vi.waitFor(() =>
+            expect(listing.getSnapshot().loadFailure).toMatchObject({
+                message: expect.stringContaining(reason),
+                unavailable: false,
+            }),
+        );
+        expect(sharedSearch).toHaveBeenCalledTimes(1);
+        listing.dispose();
+    });
+
     it("reports a locked or dead link from a shared search like the folder does", async () => {
         for (const [code, kind] of [
             ["SHARE_PASSWORD_REQUIRED", "password"],

@@ -975,6 +975,8 @@ def test_a_search_that_takes_too_long_is_given_up(shared_search, monkeypatch):
     monkeypatch.setattr(shared_search.store, "search_page", slow)
     response = shared_search.search()
     assert response.status_code == 503
-    assert response.json()["detail"] == (
-        "This search took too long. Try a longer name."
-    )
+    assert response.headers["cache-control"] == "private, no-store"
+    assert response.json() == {
+        "code": "SEARCH_TOO_SLOW",
+        "detail": "This search took too long. Try a longer name.",
+    }
