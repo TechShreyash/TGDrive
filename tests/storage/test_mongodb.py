@@ -1189,6 +1189,52 @@ def test_shared_search_stays_inside_the_share_across_folder_batches(store, monke
     }
 
 
+def test_shared_search_reads_only_the_shared_folder_or_the_few_matches(store):
+    """The size of the rest of the drive must not decide what a visitor costs."""
+    from tgdrive.storage.portable_catalog import PortableCatalog
+
+    db = store.backend.db
+    shared, private = (store.create_folder("/", name) for name in ("Shared", "Private"))
+
+    def add(parent, word, count):
+        db.nodes.insert_many(
+            PortableCatalog.node_document(
+                f"{word}-{parent['id']}-{index}",
+                parent["id"],
+                f"{word} {index}.jpg",
+                "file",
+                message_id=index + 1,
+                size=1,
+                upload_date=datetime(2020, 1, 1, tzinfo=UTC).isoformat(),
+            )
+            for index in range(count)
+        )
+
+    add(private, "scan", 20_000)
+    add(shared, "scan", 200)
+    add(shared, "other", 1_800)
+    add(shared, "unique", 1)
+    token = store.create_share(path(shared))
+
+    def documents_read(query):
+        """How many documents one search loads, and how many it finds."""
+        db.system.profile.drop()
+        db.command("profile", 2)
+        try:
+            found = store.search_page(query, limit=50, share_token=token)["total"]
+        finally:
+            db.command("profile", 0)
+        reads = db.system.profile.find({"ns": f"{db.name}.nodes"})
+        return sum(row.get("docsExamined", 0) for row in reads), found
+
+    read, found = documents_read("scan")
+    assert found == 200 and 200 <= read <= 2_500
+    read, found = documents_read("unique")
+    assert found == 1 and 1 <= read <= 50
+    read, found = documents_read("absent")
+    assert found == 0 and read <= 50
+
+
 def test_share_opens_concurrently_deduplicate_and_restore_legacy_counts(store, backend):
     from concurrent.futures import ThreadPoolExecutor
 

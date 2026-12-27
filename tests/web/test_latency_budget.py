@@ -180,6 +180,32 @@ def test_changes_stay_within_their_database_budget(drive: Drive) -> None:
     drive.assert_within(7, post("nodes/bulk", {"paths": [moved], "action": "restore"}))
 
 
+def test_links_stay_within_their_database_budget(drive: Drive) -> None:
+    folder, item = drive.folder("Shared"), drive.file("notes.txt")
+    inner = "/" + drive.store.create_folder(folder, "Inner")["id"]
+    drive.store.add_file(inner, "notes in here.txt", 900, 3)
+    params = {"auth": drive.store.create_share(folder), "q": "notes"}
+
+    def search() -> None:
+        found = expect(drive.client.get("/api/v1/shared/search", params=params))
+        assert found.json()["total"] == 1
+
+    def link() -> None:
+        expect(drive.client.get("/api/v1/download-links", params={"path": item}))
+
+    def count() -> None:
+        body = {"paths": [folder]}
+        found = expect(drive.client.post("/api/v1/nodes/active-links", json=body))
+        assert found.json() == {"active_links": 1}
+
+    for action in (search, link, count):
+        action()  # Fill the caches.
+    # The link, one request for each level of folders, and the matches.
+    drive.assert_within(4, search)
+    drive.assert_within(1, link)
+    drive.assert_within(1, count)
+
+
 def test_small_upload_stays_within_its_database_budget(drive: Drive) -> None:
     def upload(name: str) -> None:
         content = name.encode().ljust(20 * 1024, b".")
