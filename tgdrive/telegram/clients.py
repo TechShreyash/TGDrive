@@ -1068,6 +1068,13 @@ class Client:
             spare = self._media_scheduler.effective_limit - 2
             return max(self._upload_pipeline, min(self._upload_pipeline + extra, spare))
 
+        def read_part(index: int) -> bytes:
+            """Prepare one part in the reading thread, not on the event loop."""
+            part = encryption.crypt(nonce, index * part_size, source.read(part_size))
+            if digest is not None:
+                digest.update(part)
+            return part
+
         async def wait_for_pipeline_slot() -> None:
             while len(pending) >= window():
                 await collect()
@@ -1076,15 +1083,12 @@ class Client:
             for index in range(part_count):
                 await wait_for_pipeline_slot()
                 # FileWindow must outlive reads through repeated cancellation.
-                payload = await _worker(source.read, part_size)
+                payload = await _worker(read_part, index)
                 expected = min(part_size, length - index * part_size)
                 if len(payload) != expected:
                     raise OSError("Staged file ended before the declared upload length")
                 # The limit can change while the file read is in progress.
                 await wait_for_pipeline_slot()
-                payload = encryption.crypt(nonce, index * part_size, payload)
-                if digest is not None:
-                    digest.update(payload)
                 request = (
                     functions.upload.SaveBigFilePartRequest(
                         file_id=file_id,
