@@ -361,28 +361,43 @@ URL imports download to the server before uploading to Telegram. **Downloading
 from URL** shows the source-to-server rate; Telegram capacity affects the next
 stage. The browser can close after submission while the server keeps working.
 
-Large, known-length sources with a strong ETag (the source's content-version
-identifier) use parallel HTTP ranges. TGDrive starts with two streams and probes
-four, then eight when aggregate
-throughput improves. Every range must match the original representation and exact
-requested interval. Unsuitable range responses abandon the partial attempt and
-restart as a single stream within the retry budget; rate-limit responses respect
-`Retry-After`.
-Small files, unknown lengths, sources without a strong ETag, and **Compatibility
-Mode** use one stream.
-Temporary source connection failures, timeouts, incomplete bodies and HTTP
-408/429/500/502/503/504 are retried automatically, with at most **four source
-attempts per running cycle**, including a parallel-to-single-stream fallback.
-Ordinary backoff is **2, 4, then 8 seconds**; a valid `Retry-After` can make it
-longer. Unsupported ranges can fall back immediately. After a transport failure,
-remaining attempts use one stream. Invalid/unsafe URLs, TLS verification failures,
-permanent HTTP errors, size limits and local storage errors do not enter this loop.
+Large sources use parallel HTTP ranges when they state their size and identify the
+file version. A strong ETag does that. So does a `Last-Modified` date that is at least
+a minute older than the response, if the source sends `Accept-Ranges: bytes`.
+TGDrive starts with two connections and probes four, then eight, while the total
+speed improves. Each decision uses several seconds of measurements, and a settled
+number is probed again about every 45 seconds. Small files, unknown lengths, sources
+without such a version, and **Compatibility Mode** use one connection.
 
-**Source interrupted · retrying automatically** shows the next attempt and wait.
-Before waiting, TGDrive drains writers, deletes the unpublished partial, and
-releases source slots and staging claims. The retry rejoins normal admission and
-checks storage again, then restarts at byte zero. It never combines bytes across
-attempts or sends a partial original to Telegram. Cancellation interrupts the wait.
+Every range must match the original version, size and exact requested interval. Bytes
+of two versions are never combined.
+
+- **A connection breaks:** only its unfinished range is requested again. The other
+  connections keep running.
+- **The source refuses a connection** (for example HTTP 429 or 503): the import
+  continues with fewer. It tries one more connection every two minutes.
+- **A resolved download link expires:** the link you entered is followed again. The
+  import continues only if it leads to the same address and file version.
+- **The source changed or does not support ranges:** the import starts again once with
+  one full response.
+
+When no connection is left, the import waits and retries. This covers connection
+failures, timeouts, incomplete bodies and HTTP 408/429/500/502/503/504. There are at
+most **four attempts**, and every **1 MiB** of new data starts a new count. The wait is
+**2, 4, then 8 seconds**; a valid `Retry-After` can make it longer. Unsafe URLs, TLS
+verification failures, permanent HTTP errors, size limits and local storage errors
+are not retried.
+
+**Source interrupted · retrying automatically** shows the next attempt and wait. The
+source slot is released while waiting. Received bytes and their storage are kept if
+the source identifies its version and the wait is at most **10 minutes**. Otherwise
+both are released and the next attempt starts from the beginning. A partial file is
+never sent to Telegram. Cancellation interrupts the wait.
+Imports identify themselves as TGDrive with its version and never share cookies. A
+file is named after the entered link when a redirect ends in a name without an
+extension. If a source compresses a file with gzip anyway, TGDrive decodes it within
+the size limit; a file that is itself gzip is saved as received.
+
 There is no overall time limit: a source that sends no new bytes for
 `REMOTE_READ_TIMEOUT` (120 seconds) counts as stalled and is retried. Source
 retries continue while the server runs. A server restart ends unfinished imports.
@@ -403,8 +418,11 @@ plus **8**; further jobs show **Waiting for a source connection**. Waiting sourc
 open immediately even when background admission is at 1 or a preview is active, and
 reserve **32 MiB** staging windows as needed, capped by the file size; full-speed
 jobs acquire a background slot (released on retry backoff) and reserve their entire
-known size, or the admitted maximum for unknown lengths.
-**Waiting for temporary storage** pauses reads until space becomes available.
+known size. A source that does not state its size reserves **256 MiB** at a time, or
+32 MiB when that does not fit, and keeps only its real size once the download ends.
+**Waiting for temporary storage** pauses reads until space becomes available. If every
+job that holds storage waits for more, a download of unknown size fails after 10
+minutes so that the others can continue.
 Promotion preserves received bytes and can switch the remaining body to ranges.
 Slow reception can help with idle timeouts, but does **not** extend signed-token
 expiry, guarantee a server will keep a request open, or protect links beyond the
@@ -413,16 +431,17 @@ The total operation timeout includes queuing and slow reception.
 
 Full-speed intake has no intentional bandwidth cap or per-chunk database
 transaction. Reads and receive buffers are up to **1 MiB**; waiting reads are up to
-**16 KiB**. Blocking writes and free-space checks run in workers. Parallel range
+**16 KiB**. Blocking writes and free-space checks run in four worker threads of their
+own, so a slow disk does not delay other work. Parallel range
 responses have a shared **16-response** bound in addition to the source-job bound.
 Live written-byte counters reduce unwritten reservations without scanning receipts
 for every chunk; storage is checked when claims grow and before disk writes.
 
 Download progress stays in memory. Initial/window admissions, phase/status changes
 and recovery identities commit with their updates; a promotion claims space in
-memory immediately and journals it with the next progress/lifecycle update. File and directory synchronization
-remain at final publication. These counters do not promise byte-range resume:
-an interrupted URL retrieval may restart from zero. See
+memory immediately and journals it with the next progress/lifecycle update. Received
+bytes are not forced to disk, because a server restart ends the import and deletes
+them. See
 [transfer durability](architecture.md#transfer-pipeline).
 
 Comparisons with a server-local downloader should use the same URL and comparable
@@ -577,7 +596,8 @@ Never rotate identities around provider waits.
 ZIP creation stores entries without recompression to keep CPU use low. Extraction
 stages the source and decoded files on the server before uploading outputs, so it
 uses server disk and Telegram bandwidth. Native decoding runs outside the main
-application process and shares the existing transfer slots and staging admission.
+application process. Two archive or PDF jobs can run at once, on their own limit,
+so they never hold back uploads. They share staging admission with other transfers.
 Single compressed files have no trusted expanded size; their disk reservation
 grows in 8 MiB steps as bytes arrive, with a free-space check before each write.
 

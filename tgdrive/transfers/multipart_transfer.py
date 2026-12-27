@@ -908,6 +908,9 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
         }
         if failures_map:
             sidecar_fields["preview_failures"] = failures_map
+        from tgdrive.transfers.archives import check_exposure
+
+        await check_exposure(manager, record, destination)
         # No await between catalog commit and its durable recovery marker.
         await asyncio.to_thread(
             manager.store.add_file,

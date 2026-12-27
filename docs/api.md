@@ -332,6 +332,8 @@ smaller of the upload limit and the original size plus 4 MiB.
 | Entries | At most 1,000 files/folders, including implicit parent folders; applies to ZIP creation and extraction |
 | Paths | At most 64 components and 4,096 characters |
 | Metadata | 4 MiB manifest/job-plan bound; ZIP central directory at most 8 MiB, checked before allocating entry objects |
+| Concurrency | Two archive or PDF jobs at once, or one when **Concurrent transfers** is 1; separate from upload limits |
+| Failed files | Other extracted files continue. The job then reports how many were saved; **Retry** uploads the rest. Five failures in a row stop the job |
 | Worker | Separate process; 512 MiB virtual address-space and 600-second CPU-time limits where supported. Expensive valid archives may be rejected; originals remain downloadable |
 
 While TGDrive keeps running, failed jobs keep their staged bytes for **Retry**.

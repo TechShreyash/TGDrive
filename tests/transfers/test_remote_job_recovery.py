@@ -113,6 +113,27 @@ async def test_url_retry_replaces_only_own_unpublished_stage_after_publication_c
         await dispose(manager)
 
 
+async def test_upload_error_after_a_url_download_repeats_only_the_upload(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr("tgdrive.transfers.tasks.UPLOAD_RETRY_DELAYS", (0.0,))
+    manager, ledger = await manager_for(tmp_path)
+    # The fake session has one response, so a second download would fail.
+    manager.remote = remote(b"data")
+    ledger.lose_once = True
+    try:
+        record = await manager.start_remote(
+            url="https://files.example/source.bin", destination="/", filename=None
+        )
+        assert record.task is not None
+        await record.task
+        assert record.status is TransferStatus.COMPLETED, record.error
+        assert len(ledger.calls) == 2 and len(ledger.messages) == 1
+        assert not (manager.cache_dir / "remote" / record.id).exists()
+    finally:
+        await dispose(manager)
+
+
 async def test_remote_default_still_refuses_existing_arbitrary_destination(tmp_path):
     source = tmp_path / "source.bin"
     source.write_bytes(b"existing caller data")

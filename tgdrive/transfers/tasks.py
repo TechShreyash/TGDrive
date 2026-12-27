@@ -275,6 +275,18 @@ class TransferRecord:
         )
 
     @property
+    def staged_upload(self) -> bool:
+        """An upload whose bytes are complete on this server, so it can repeat."""
+        if self.ordinary_upload:
+            return True
+        lc = self.lifecycle
+        if isinstance(lc, UrlImport):
+            return bool(lc.local_path and lc.size)
+        return isinstance(lc, WorkspaceJob) and (
+            lc.parent_id is not None or lc.archive_ready
+        )
+
+    @property
     def remote_import_kind(self) -> str | None:
         lc = self.lifecycle
         if isinstance(lc, UrlImport):
@@ -942,25 +954,9 @@ class TransferRegistry:
         async with self._journal_lock:
             await self._prune(now=now)
 
-    async def _persist(
-        self, record: TransferRecord, *, diagnostic: tuple[str, str] | None = None
-    ) -> None:
-        # Lifecycle/context commits are immediate; byte counters are advisory.
-        if record.status is TransferStatus.RUNNING and record.started_at is None:
-            record.started_at = time.time()
-        if record.terminal:
-            if record.finished_at is None:
-                record.finished_at = time.time()
-            record._progress_samples.clear()
-        else:
-            record.finished_at = None
-            record.context.pop("history_cleared", None)
-        self._last_progress_commit[record.id] = time.monotonic()
-        if self._mongo is None:
-            record._accepted = True
-            self._log_record(record, diagnostic)
-            return
-        item = {
+    @staticmethod
+    def _journal_item(record: TransferRecord) -> dict[str, Any]:
+        return {
             key: getattr(record, key)
             for key in (
                 "id",
@@ -976,6 +972,31 @@ class TransferRegistry:
                 "progress_updated_at",
             )
         } | {"lifecycle": lifecycle_to_dict(record.lifecycle)}
+
+    async def _persist(
+        self,
+        record: TransferRecord,
+        *,
+        diagnostic: tuple[str, str] | None = None,
+        saved: bool = False,
+    ) -> None:
+        """Commit one job. ``saved`` means a group insert already stored it."""
+        # Lifecycle/context commits are immediate; byte counters are advisory.
+        if record.status is TransferStatus.RUNNING and record.started_at is None:
+            record.started_at = time.time()
+        if record.terminal:
+            if record.finished_at is None:
+                record.finished_at = time.time()
+            record._progress_samples.clear()
+        else:
+            record.finished_at = None
+            record.context.pop("history_cleared", None)
+        self._last_progress_commit[record.id] = time.monotonic()
+        if self._mongo is None:
+            record._accepted = True
+            self._log_record(record, diagnostic)
+            return
+        item = self._journal_item(record)
         previous = self._durable.get(record.id)
         if previous is not None:
             previous_copy = copy.deepcopy(previous)
@@ -993,7 +1014,9 @@ class TransferRegistry:
             )
         try:
             document = {"_id": record.id, "data": item}
-            if previous is None:
+            if saved:
+                pass
+            elif previous is None:
                 await self._history_store.save_new_live(document)
             else:
                 await self._write(
@@ -1420,37 +1443,94 @@ class TransferRegistry:
                 return self._records[transfer_id]
             if self._shutting_down:
                 raise RuntimeError("Transfer registry is shutting down")
-            expired_slots = len(self._records) - self._max_entries + 1
-            if expired_slots > 0 and not restoring_deletion:
-                terminal = sorted(
-                    (
-                        r
-                        for r in self._records.values()
-                        if r.terminal
-                        and not self._retained(r)
-                        and (r.task is None or r.task.done())
-                    ),
-                    key=lambda record: record.updated_at,
-                )
-                if len(terminal) < expired_slots:
-                    raise RuntimeError("too many active transfers")
-                for record in terminal[:expired_slots]:
-                    await self._remove(record.id)
+            if not restoring_deletion:
+                await self._make_room(1)
             transfer_id = transfer_id or secrets.token_urlsafe(18)
             if transfer_id in self._records:
                 return self._records[transfer_id]
-            record = TransferRecord(
-                id=transfer_id,
-                phase=phase,
-                total=max(0, total),
-                context=copy.deepcopy(context) if context is not None else {},
-            )
-            from tgdrive.storage.demo_files import restricted_writes
-
-            if self.demo_mode and restricted_writes.get():
-                record.context["demo_read_only"] = True
+            record = self._new_record(transfer_id, phase, total, context)
             await self._insert(record)
             return record
+
+    @_journalled
+    async def create_group(
+        self, phase: str, jobs: list[tuple[str, int, dict[str, Any]]]
+    ) -> None:
+        """Create a workspace's next child jobs in one database transaction.
+
+        Each job is ``(id, total, context)``. Known IDs are kept as they are. Jobs
+        at the end of the list are left out while the registry has no room.
+        """
+        async with self._journal_lock:
+            await self._prune()
+            if self._shutting_down:
+                raise RuntimeError("Transfer registry is shutting down")
+            jobs = [job for job in jobs if job[0] not in self._records]
+            if not jobs:
+                return
+            room = await self._make_room(len(jobs))
+            records = [
+                self._new_record(identity, phase, total, context)
+                for identity, total, context in jobs[:room]
+            ]
+            for record in records:
+                record._accepted = False
+                self._records[record.id] = record
+            try:
+                if self._mongo is not None:
+                    await self._history_store.save_new_group(
+                        [
+                            {"_id": record.id, "data": self._journal_item(record)}
+                            for record in records
+                        ]
+                    )
+                for record in records:
+                    await self._persist(record, saved=True)
+            except BaseException as error:
+                for record in records:
+                    self._records.pop(record.id, None)
+                if isinstance(error, PyMongoError):
+                    raise DatabaseUnavailable(
+                        "Transfer state could not be saved to MongoDB"
+                    ) from None
+                raise
+
+    async def _make_room(self, wanted: int) -> int:
+        """Archive the oldest finished jobs and return how many new ones fit."""
+        missing = len(self._records) - self._max_entries + wanted
+        if missing <= 0:
+            return wanted
+        finished = sorted(
+            (
+                record
+                for record in self._records.values()
+                if record.terminal
+                and not self._retained(record)
+                and (record.task is None or record.task.done())
+            ),
+            key=lambda record: record.updated_at,
+        )
+        room = wanted - max(0, missing - len(finished))
+        if room < 1:
+            raise RuntimeError("too many active transfers")
+        for record in finished[:missing]:
+            await self._remove(record.id)
+        return room
+
+    def _new_record(
+        self, identity: str, phase: str, total: int, context: dict[str, Any] | None
+    ) -> TransferRecord:
+        record = TransferRecord(
+            id=identity,
+            phase=phase,
+            total=max(0, total),
+            context=copy.deepcopy(context) if context is not None else {},
+        )
+        from tgdrive.storage.demo_files import restricted_writes
+
+        if self.demo_mode and restricted_writes.get():
+            record.context["demo_read_only"] = True
+        return record
 
     async def _insert(self, record: TransferRecord) -> None:
         record._accepted = False
@@ -1693,7 +1773,7 @@ class TransferRegistry:
                 nonlocal retries
                 if not (
                     retryable
-                    and record.ordinary_upload
+                    and record.staged_upload
                     and not record.terminal
                     and retries < len(UPLOAD_RETRY_DELAYS)
                     and not record.cancel_event.is_set()

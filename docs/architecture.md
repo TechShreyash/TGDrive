@@ -479,12 +479,13 @@ See [deviceUploadConcurrency.ts](../website/src/features/transfers/deviceUploadC
   Confirmed byte progress or a manual retry resets the retry budget. Other
   conflicts, authentication failures and checksum mismatches need owner action.
   Creation without a returned receipt ID is not replayed automatically.
-- Ordinary upload Durable Jobs automatically retry transient transport failures
-  up to three times with 5, 15 and 45 second backoff (`retry_wait`). The job
-  persists `retry_at` and attempt count while waiting; cancellation interrupts
-  backoff immediately, and exhausted or non-retryable failures use normal
-  `ERROR` diagnostics. Remote URL imports, torrent imports, Workspace Jobs and
-  deletions keep their own retry state machines.
+- Uploads to Telegram automatically retry transient transport failures up to
+  three times with 5, 15 and 45 second backoff (`retry_wait`). This covers device
+  uploads and every import whose bytes are already staged: URL imports, torrent
+  and extracted files, and finished ZIP or PDF outputs. The job persists
+  `retry_at` and attempt count while waiting; cancellation interrupts backoff
+  immediately, and exhausted or non-retryable failures use normal `ERROR`
+  diagnostics. Source downloads and deletions keep their own retry state machines.
 - Chunk requests time out after 60 seconds without increasing sent bytes or a
   server response. Progress renews that interval, allowing slow transfers to
   continue beyond 60 seconds in total. Resume HEAD and receipt JSON requests
@@ -521,7 +522,7 @@ See [deviceUploadConcurrency.ts](../website/src/features/transfers/deviceUploadC
 | Destination gone before commit | Cancel/reconcile unpublished remote work |
 | Ordinary upload ended by restart | Keep its failed history. Permanent deletion of its destination can proceed. |
 | Database persistence fails | Retain staged bytes and remote identities for retry |
-| URL retrieval interrupted | May fetch again from byte zero; live byte progress is advisory, while reservations and lifecycle changes are journaled |
+| URL retrieval interrupted | Continues with the missing bytes while the source proves the same file version, otherwise from byte zero; live byte progress is advisory, while reservations and lifecycle changes are journaled |
 | Bot-mode ingestion | Journaled source metadata, adaptive stage admission and independently tracked copy cleanup |
 
 Bot intake persists source account/chat/message identity, destination ID and
@@ -643,9 +644,23 @@ files enter the existing upload pipeline, keeping multipart transport, catalog
 identities and backup handling in one place. The browser queues work and displays
 progress; it does not hold the source bytes or need to remain open after acceptance.
 
-Extraction uses one visible parent job with internal upload children. Completed
-children stay retained until their parent records progress or is closed after
-restart. A retry during the same run reconciles existing uploads.
+Reads confirm that the source is unchanged and not in Trash at the start, after
+each stored file part, and before an output is used. Between those checks only the
+cancel request is checked. A destination that becomes publicly shared after the
+owner's confirmation is caught when files start and again before each output is
+saved to the catalog. All catalog lookups run in workers.
+
+Extraction uses one visible parent job with internal upload children, created in
+groups of 16. Each destination folder is looked up once per run. The parent row
+holds the whole file list, so finished files are recorded together, at most every
+5 seconds or 25 files. Completed children stay retained until their parent records
+them or is closed after restart. A retry during the same run reconciles existing
+uploads. One failed file does not stop the others. Five failures in a row stop new
+files, and a retry uploads files that failed before last. Torrent imports use the
+same runner.
+
+Archive and PDF jobs have their own limit of two at a time, or one when
+**Concurrent transfers** is 1. They never use upload slots.
 
 The existing libarchive dependency handles extraction inside a separate process
 with memory/CPU limits and a minimal environment. The worker streams archive

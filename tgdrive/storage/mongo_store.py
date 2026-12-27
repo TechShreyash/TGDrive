@@ -563,6 +563,9 @@ class MongoStore:
             after=after,
         )
 
+    def is_public(self, path):
+        return self._shares.is_public(path)
+
     def update_share(
         self,
         share_id,

@@ -201,6 +201,21 @@ class TaskHistoryIndex:
 
         self.backend.transaction(commit)
 
+    def save_new_group(self, documents):
+        """Insert related new jobs together. False means an ID is already stored."""
+
+        def commit(session):
+            self.backend.fence(session)
+            identities = [document["_id"] for document in documents]
+            if self.jobs.find_one(
+                {"_id": {"$in": identities}}, {"_id": 1}, session=session
+            ):
+                return False
+            self.jobs.insert_many(documents, session=session)
+            return True
+
+        return self.backend.transaction(commit)
+
     def save_new_live(self, document):
         """Reusing a caller-supplied ID can retire an already archived member."""
 

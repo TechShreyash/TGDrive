@@ -838,6 +838,31 @@ async def test_transfer_journal_cannot_write_after_owner_takeover(backend):
 
 
 @pytest.mark.asyncio
+async def test_grouped_child_jobs_survive_reopen(backend):
+    registry = TransferRegistry(mongo=backend.db.jobs, mongo_backend=backend)
+    await registry.create("queued", transfer_id="child-1", context={"kind": "upload"})
+    children = [
+        (
+            f"child-{index}",
+            index + 1,
+            {
+                "kind": "upload",
+                "archive_parent_id": "parent",
+                "archive_file_index": index,
+            },
+        )
+        for index in range(20)
+    ]
+    await registry.create_group("queued", children[2:])
+    await registry.create_group("queued", children)
+    reopened = TransferRegistry(mongo=backend.db.jobs, mongo_backend=backend)
+    assert {job.id for job in reopened.list()} == {row[0] for row in children}
+    assert reopened.get("child-19").total == 20
+    assert reopened.get("child-19").workspace_parent_id == "parent"
+    # The first job already existed, so the group leaves it as it was.
+    assert reopened.get("child-1").workspace_parent_id is None
+
+
 async def test_transfer_history_archive_survives_pruning_and_reopen(backend):
     import json
     import time

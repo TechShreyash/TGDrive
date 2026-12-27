@@ -124,12 +124,7 @@ async def folder_page(
 
 
 def _public_destination(store: MongoStore, path: str) -> bool:
-    destination = store.upload_destination(path)["path"]
-    return any(
-        destination == share["path"].rstrip("/")
-        or destination.startswith(share["path"].rstrip("/") + "/")
-        for share in store.list_shares()
-    )
+    return store.is_public(store.upload_destination(path)["path"])
 
 
 def _selection(paths: list[str]) -> list[str]:

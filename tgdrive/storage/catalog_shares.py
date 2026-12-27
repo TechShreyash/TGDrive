@@ -17,6 +17,7 @@ from tgdrive.core.errors import (
 )
 from tgdrive.storage import store as _store_mod
 from tgdrive.storage.catalog_common import (
+    ROOT_ID,
     CatalogGraph,
     chain_path,
     decode_cursor,
@@ -235,6 +236,21 @@ class CatalogShareDomain:
             finally:
                 cursor.close()
             return {"shares": result, "next_cursor": None}
+
+    def is_public(self, path: str) -> bool:
+        """Whether an active link covers this stored folder path or a parent.
+
+        ``path`` must come from the catalog, so every parent is known to be visible.
+        """
+        covering = [ROOT_ID, *path.strip("/").split("/")]
+        now = _store_mod._utc_now()
+        with self._session.transaction():
+            rows = self._session.find(
+                "shares", {"node_id": {"$in": covering}}, {"expires_at": 1}
+            )
+            return any(
+                row["expires_at"] is None or row["expires_at"] > now for row in rows
+            )
 
     @staticmethod
     def _share_details(

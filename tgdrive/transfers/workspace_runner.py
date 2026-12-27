@@ -3,18 +3,28 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections import deque
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
+from tgdrive.core.concurrency import owned_worker
 from tgdrive.transfers.manager import TransferCancelled, TransferError
 from tgdrive.transfers.staging import check_staging
 from tgdrive.transfers.tasks import TransferRecord, TransferRegistry, TransferStatus
 
 _PROGRESS_PHASES = frozenset({"uploading", "finalizing", "backup_pending"})
 _WAIT_SECONDS = 0.5
+# Finished files are saved together. The parent row holds the whole file list,
+# so saving it after each of thousands of files would be slow.
+_SAVE_SECONDS = 5.0
+_SAVE_FILES = 25
+# One failed file must not hold back the rest, but a row of failures means the
+# problem is not the file.
+_FAILURES_IN_A_ROW = 5
+_CHILD_GROUP = 16
 
 
 class WorkspaceRunnerHost(Protocol):
@@ -37,6 +47,87 @@ class WorkspaceChildSpec:
     missing_error: str = "A workspace file could not be uploaded"
 
 
+@dataclass(frozen=True, slots=True)
+class WorkspaceFile:
+    index: int
+    folder: str
+    name: str
+    size: int
+    local_path: Path
+    context: dict[str, Any] = field(default_factory=dict)
+
+
+class WorkspaceChildren:
+    """Find a workspace's child uploads, creating them a group at a time.
+
+    Each destination folder is looked up once per run. Every upload checks its own
+    folder again by identity before it sends anything.
+    """
+
+    def __init__(
+        self,
+        manager: Any,
+        parent: TransferRecord,
+        kind: str,
+        files: Iterable[WorkspaceFile],
+        *,
+        before_group: Callable[[], Awaitable[Any]] | None = None,
+    ) -> None:
+        self._manager = manager
+        self._parent = parent
+        self._kind = kind
+        self._files = list(files)
+        self._positions = {file.index: at for at, file in enumerate(self._files)}
+        self._folders: dict[str, dict[str, str]] = {}
+        self._before_group = before_group
+
+    async def get(self, index: int) -> TransferRecord:
+        registry = self._manager.registry
+        identity = f"{self._parent.id}_{index}"
+        try:
+            return registry.get(identity)
+        except KeyError:
+            pass
+        start = self._positions[index]
+        group = self._files[start : start + _CHILD_GROUP]
+        if self._before_group is not None:
+            await self._before_group()
+        missing = {file.folder for file in group} - self._folders.keys()
+        if missing:
+            self._folders |= await owned_worker(self._resolve, missing)
+        await registry.create_group(
+            "queued",
+            [
+                (
+                    f"{self._parent.id}_{file.index}",
+                    file.size,
+                    {
+                        "kind": "upload",
+                        f"{self._kind}_parent_id": self._parent.id,
+                        f"{self._kind}_file_index": file.index,
+                        "local_path": str(file.local_path),
+                        "destination": self._folders[file.folder]["path"],
+                        "destination_id": self._folders[file.folder]["id"],
+                        "name": file.name,
+                        "size": file.size,
+                        **file.context,
+                    },
+                )
+                for file in group
+            ],
+        )
+        return registry.get(identity)
+
+    def _resolve(self, folders: set[str]) -> dict[str, dict[str, str]]:
+        # The stored ID still finds a folder that moved after it was prepared.
+        return {
+            folder: self._manager.store.upload_destination(
+                folder, directory_id=folder.rsplit("/", 1)[-1] or "root"
+            )
+            for folder in folders
+        }
+
+
 class WorkspaceChildRunner:
     """Execute workspace child uploads concurrently under the parent's reservation."""
 
@@ -57,6 +148,8 @@ class WorkspaceChildRunner:
         self._completed = completed
         self._completed_indexes = set(completed)
         self._completed_bytes = initial_completed_bytes
+        self._unsaved: list[tuple[WorkspaceChildSpec, TransferRecord]] = []
+        self._saved_at = time.monotonic()
         self._resume_child = resume_child
         self._directory = directory
 
@@ -112,65 +205,118 @@ class WorkspaceChildRunner:
     async def _record_completion(
         self, spec: WorkspaceChildSpec, child: TransferRecord
     ) -> None:
+        registry = self._manager.registry
         if spec.index not in self._completed_indexes:
-            self._completed.append(spec.index)
             self._completed_indexes.add(spec.index)
             self._completed_bytes += spec.size
-        if spec.on_complete is not None:
-            await spec.on_complete(spec, child)
-        else:
-            await self._manager.registry.update(
-                self._parent.id, current=self._completed_bytes
+            self._unsaved.append((spec, child))
+        if (
+            len(self._unsaved) >= _SAVE_FILES
+            or time.monotonic() - self._saved_at >= _SAVE_SECONDS
+        ):
+            await self._settle_completed()
+            await registry.persist(self._parent)
+        await registry.update(
+            self._parent.id, current=self._completed_bytes, checkpoint_progress=False
+        )
+
+    async def _settle_completed(self) -> None:
+        """Move finished files into the parent job. The next save stores them."""
+        finished, self._unsaved = self._unsaved, []
+        self._saved_at = time.monotonic()
+        self._completed.extend(spec.index for spec, _ in finished)
+        for spec, child in finished:
+            if spec.on_complete is not None:
+                await spec.on_complete(spec, child)
+
+    def _pending(self) -> deque[WorkspaceChildSpec]:
+        """Files still to upload, with those that failed before at the end."""
+        failed = {
+            getattr(child.lifecycle, "file_index", None)
+            for child in self._manager.registry.list()
+            if child.status is TransferStatus.ERROR
+            and child.workspace_parent_id == self._parent.id
+        }
+        return deque(
+            sorted(
+                (
+                    spec
+                    for spec in self._specs
+                    if spec.index not in self._completed_indexes
+                ),
+                key=lambda spec: spec.index in failed,
             )
+        )
+
+    async def _start(
+        self, spec: WorkspaceChildSpec
+    ) -> tuple[TransferRecord, str | None]:
+        """Start one child upload. Returns why this file alone could not start."""
+        self._check_headroom()
+        child = await spec.resolve_child()
+        if spec.before_start is not None:
+            await spec.before_start(child)
+        if child.status is TransferStatus.ERROR:
+            try:
+                await self._manager.retry_job(child.id)
+            except ValueError as error:
+                return child, str(error)
+        elif not child.terminal and (child.task is None or child.task.done()):
+            await self._resume_child(child)
+        if child.status is TransferStatus.COMPLETED or (
+            child.task is not None and not child.task.done()
+        ):
+            return child, None
+        return child, child.error or spec.missing_error
 
     async def run(self) -> int:
-        pending = deque(
-            spec for spec in self._specs if spec.index not in self._completed_indexes
-        )
+        try:
+            return await self._run()
+        finally:
+            # The parent's next status change saves these with it.
+            await self._settle_completed()
+
+    async def _run(self) -> int:
+        pending = self._pending()
         active: dict[
             int, tuple[WorkspaceChildSpec, TransferRecord, asyncio.Task[None]]
         ] = {}
-        first_error: Exception | None = None
+        # Stops new files whatever happens to the running ones.
+        stop_error: Exception | None = None
+        file_error: str | None = None
+        failures = 0
         last_reported: int | None = None
 
-        while pending or active:
+        def may_start() -> bool:
+            return (
+                bool(pending) and stop_error is None and failures < _FAILURES_IN_A_ROW
+            )
+
+        while may_start() or active:
             if self._parent.cancel_event.is_set():
                 raise TransferCancelled("Transfer cancelled")
 
-            if first_error is None and pending:
-                target = await self._target_concurrency()
-                while pending and len(active) < target:
-                    if self._parent.cancel_event.is_set():
-                        raise TransferCancelled("Transfer cancelled")
-                    spec = pending.popleft()
-                    try:
-                        self._check_headroom()
-                        child = await spec.resolve_child()
-                        if spec.before_start is not None:
-                            await spec.before_start(child)
-                        if child.status is TransferStatus.ERROR:
-                            await self._manager.retry_job(child.id)
-                        elif not child.terminal and (
-                            child.task is None or child.task.done()
-                        ):
-                            await self._resume_child(child)
-                        if child.status is TransferStatus.COMPLETED:
-                            await self._record_completion(spec, child)
-                            continue
-                        if child.task is not None and not child.task.done():
-                            active[spec.index] = (spec, child, child.task)
-                            continue
-                        raise TransferError(child.error or spec.missing_error)
-                    except TransferCancelled:
-                        raise
-                    except Exception as exc:
-                        first_error = exc
-                        break
+            target = await self._target_concurrency() if may_start() else 0
+            while may_start() and len(active) < target:
+                if self._parent.cancel_event.is_set():
+                    raise TransferCancelled("Transfer cancelled")
+                spec = pending.popleft()
+                try:
+                    child, problem = await self._start(spec)
+                    if problem is not None:
+                        file_error, failures = problem, failures + 1
+                    elif child.status is TransferStatus.COMPLETED:
+                        await self._record_completion(spec, child)
+                    else:
+                        assert child.task is not None
+                        active[spec.index] = (spec, child, child.task)
+                except TransferCancelled:
+                    raise
+                except Exception as exc:
+                    stop_error = exc
 
             if not active:
-                if first_error is not None:
-                    raise first_error
-                break
+                continue
 
             current = self._completed_bytes + self._in_flight_bytes(active)
             if current != last_reported:
@@ -189,12 +335,21 @@ class WorkspaceChildRunner:
                 raise TransferCancelled("Transfer cancelled")
             for index in [idx for idx, (_, _, task) in active.items() if task in done]:
                 spec, child, _ = active.pop(index)
-                if child.status is not TransferStatus.COMPLETED:
-                    if first_error is None:
-                        first_error = TransferError(child.error or spec.missing_error)
-                    continue
-                await self._record_completion(spec, child)
+                if child.status is TransferStatus.COMPLETED:
+                    failures = 0
+                    await self._record_completion(spec, child)
+                else:
+                    file_error = child.error or spec.missing_error
+                    failures += 1
 
-        if first_error is not None:
-            raise first_error
+        if stop_error is not None:
+            raise stop_error
+        if file_error is not None:
+            total, saved = len(self._specs), len(self._completed_indexes)
+            raise TransferError(
+                file_error
+                if total == 1
+                else f"{saved} of {total} files were saved. Retry to save the rest. "
+                f"Last problem: {file_error}"
+            )
         return self._completed_bytes

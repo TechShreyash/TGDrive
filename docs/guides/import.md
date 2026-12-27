@@ -44,14 +44,14 @@ You can close the tab once the job starts. Keep TGDrive running.
 | What happened? | Try this |
 | --- | --- |
 | A web page opens, access is denied, or the link expired | Get a fresh direct link that works from the server. If the source requires signing in, save the file to your device and [upload it from there](upload.md). |
-| The source rejects parallel downloads | TGDrive can fall back to one connection. If the import still fails, start it again with **Compatibility Mode** on. |
+| The source rejects parallel downloads | TGDrive uses fewer connections, down to one. If the import still fails, start it again with **Compatibility Mode** on. |
 | The connection dropped or TGDrive restarted | Let any countdown finish. Use **Retry** for a failed job if the link still works. After a restart, check **My Files** before importing again. |
 | The job is waiting for temporary storage | [Check staging space](../performance-tuning.md#diagnose-an-upload-space-wait) on the server. |
 
 <details>
 <summary>What the source needs for multiple connections</summary>
 
-A source can advertise byte ranges with `Accept-Ranges: bytes`. TGDrive also needs a known file size, a strong `ETag`, and valid partial responses. **Compatibility Mode** uses one connection from the start.
+A source can advertise byte ranges with `Accept-Ranges: bytes`. TGDrive also needs a known file size, a strong `ETag` or an older `Last-Modified` date, and valid partial responses. The same information lets an interrupted import continue instead of starting again. **Compatibility Mode** uses one connection from the start.
 
 Up to 8 extra waiting URL imports open immediately as warm connections paced at 64 KiB/s (with 32 MiB staging windows), even when background admission is at 1 or a preview is active. Only full-speed promotion waits for a background slot.
 

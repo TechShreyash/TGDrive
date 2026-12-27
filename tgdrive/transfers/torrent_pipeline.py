@@ -270,50 +270,44 @@ async def run_torrent_pipeline(
             total=selected_size,
         )
         from tgdrive.transfers.workspace_runner import (
+            WorkspaceChildren,
             WorkspaceChildRunner,
             WorkspaceChildSpec,
+            WorkspaceFile,
         )
 
         completed = context.setdefault("torrent_completed", [])
         uploaded_total = sum(manifest["files"][i]["size"] for i in completed)
 
-        async def make_resolve_child(
-            index: int, file: dict[str, Any]
-        ) -> TransferRecord:
+        def workspace_file(index: int, file: dict[str, Any]) -> WorkspaceFile:
             path = PurePosixPath(file["path"])
-            target = (
-                tree["folders"]["/".join(path.parts[1:-1])] if tree else destination
+            return WorkspaceFile(
+                index=index,
+                folder=tree["folders"]["/".join(path.parts[1:-1])]
+                if tree
+                else destination,
+                name=path.name,
+                size=file["size"],
+                local_path=directory / path,
             )
-            if tree:
-                target = await _worker(
-                    manager.store.resolve_id, target.rsplit("/", 1)[-1]
-                )
-            identity = f"{record.id}_{index}"
-            try:
-                return manager.registry.get(identity)
-            except KeyError:
-                binding = await _worker(manager.store.upload_destination, target)
-                return await manager.registry.create(
-                    "queued",
-                    total=file["size"],
-                    transfer_id=identity,
-                    context=dict(
-                        kind="upload",
-                        torrent_parent_id=record.id,
-                        torrent_file_index=index,
-                        local_path=str(directory / path),
-                        destination=binding["path"],
-                        destination_id=binding["id"],
-                        name=path.name,
-                        size=file["size"],
-                    ),
-                )
+
+        done = set(completed)
+        children = WorkspaceChildren(
+            manager,
+            record,
+            "torrent",
+            (
+                workspace_file(index, file)
+                for index, file in files.items()
+                if index not in done
+            ),
+        )
 
         specs = [
             WorkspaceChildSpec(
                 index=index,
                 size=file["size"],
-                resolve_child=partial(make_resolve_child, index, file),
+                resolve_child=partial(children.get, index),
                 missing_error="A torrent file could not be uploaded",
             )
             for index, file in files.items()
