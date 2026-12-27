@@ -209,35 +209,90 @@ class CatalogListingsDomain:
 
         return self._read(read, shared=share_token is not None)
 
-    def _read[T](self, read: Callable[[], T], *, shared: bool) -> T:
+    def _read[T](
+        self, read: Callable[[], T], *, shared: bool, snapshot: bool = False
+    ) -> T:
         if shared:
             return self._session.consistent(read)
-        with self._session.transaction():
+        with self._session.transaction(snapshot=snapshot):
             return read()
+
+    @staticmethod
+    def _count_stages(query: dict[str, Any]) -> list[dict[str, Any]]:
+        """Number of folders and files; an index alone can answer both forms."""
+        # Each type is of one kind, and only folders have the type "folder".
+        kind = "$group" if "group" in query else "$kind"
+        return [{"$match": query}, {"$group": {"_id": kind, "n": {"$sum": 1}}}]
+
+    @staticmethod
+    def _indexed(query: dict[str, Any], kind: str, field: str) -> dict[str, Any]:
+        """The folders or files of a listing, by fields that share one index."""
+        implied = "folder" if query.get("group") == "folder" else "file"
+        if "group" in query and kind == implied and field in {"name_key", "_id"}:
+            # The index for a type filter has no kind, but the type implies it.
+            return query.copy()
+        return query | {"kind": kind}
+
+    def _rows_at(
+        self,
+        query: dict[str, Any],
+        ordering: list[tuple[str, int]],
+        offset: int,
+        limit: int,
+        folders: int,
+        total: int,
+    ) -> list[dict[str, Any]]:
+        """The rows from ``offset`` on; the items before them are never read.
+
+        MongoDB skips over index entries, starting from the nearer end.
+        """
+        indexed = {"_id": 1} | {field: 1 for field, _ in ordering}
+        identities: list[str] = []
+        for kind, count in (("folder", folders), ("file", total - folders)):
+            skip, offset = offset, max(0, offset - count)
+            size = min(limit - len(identities), count - skip)
+            if size <= 0:
+                continue
+            wanted = self._indexed(query, kind, ordering[0][0])
+            behind = count - skip - size
+            order = ordering
+            if behind < skip:
+                order = [(field, -direction) for field, direction in ordering]
+            found = [
+                row["_id"]
+                for row in self._session.find("nodes", wanted, indexed)
+                .sort(order)
+                .skip(min(skip, behind))
+                .limit(size)
+            ]
+            identities += found if order is ordering else reversed(found)
+        rows = {
+            row["_id"]: row
+            for row in self._session.find(
+                "nodes", {"_id": {"$in": identities}}, LIGHT_NODE_PROJECTION
+            )
+        }
+        return [rows[identity] for identity in identities if identity in rows]
 
     def _page_rows(
         self,
-        selections: list[tuple[dict[str, Any], int]],
+        selections: list[dict[str, Any]],
         ordering: list[tuple[str, int]],
         limit: int,
         count: dict[str, Any] | None,
     ) -> tuple[list[dict[str, Any]], dict[str, int]]:
-        """Rows of each ``(query, skip)`` in page order, and counts, in one trip."""
-
-        def rows(query: dict[str, Any], skip: int) -> list[dict[str, Any]]:
-            return [
+        """Rows of each query in page order, and counts, in one trip."""
+        parts = [
+            [
                 {"$match": query},
                 {"$sort": dict(ordering)},
-                *([{"$skip": skip}] if skip else []),
                 {"$limit": limit},
                 {"$project": LIGHT_NODE_PROJECTION},
             ]
-
-        parts = [rows(query, skip) for query, skip in selections]
+            for query in selections
+        ]
         if count is not None:
-            parts.append(
-                [{"$match": count}, {"$group": {"_id": "$kind", "n": {"$sum": 1}}}]
-            )
+            parts.append(self._count_stages(count))
         first, *others = parts
         found, counts = [], {}
         for row in self._session.db.nodes.aggregate(
@@ -309,6 +364,8 @@ class CatalogListingsDomain:
                 around=around,
             ),
             shared=share_token is not None,
+            # A jump counts first, and the page must fit that count.
+            snapshot=offset > 0,
         )
 
     def _list_page(
@@ -343,7 +400,7 @@ class CatalogListingsDomain:
             """Rows after (or ``earlier``: before) a position in page order."""
             operator = "$gt" if (direction == ASCENDING) != earlier else "$lt"
             id_operator = operator + "e" if inclusive else operator
-            rest = dict(query, kind=kind)
+            rest = self._indexed(query, kind, field)
             if field == "_id":
                 rest["_id"] = {id_operator: identity}
             else:
@@ -366,28 +423,29 @@ class CatalogListingsDomain:
                 beyond(*start, earlier=True), session=self._session.session
             )
 
-        files = dict(query, kind="file")
-        if start is not None:
-            # ``around`` starts at the target itself, a cursor after it.
-            selections = [(beyond(*start, inclusive=around is not None), 0)]
-            if start[0] == "folder":
-                selections.append((files, 0))
-        elif offset == 0:
-            selections = [(dict(query, kind="folder"), 0), (files, 0)]
+        if offset:
+            counts = {
+                row["_id"]: row["n"]
+                for row in self._session.db.nodes.aggregate(
+                    self._count_stages(query), session=self._session.session
+                )
+            }
+            folders, total = counts.get("folder", 0), sum(counts.values())
+            rows = self._rows_at(query, ordering, offset, limit + 1, folders, total)
         else:
-            # Folders come first, so their number decides where the files start.
-            folders = self._session.db.nodes.count_documents(
-                dict(query, kind="folder"), session=self._session.session
+            files = dict(query, kind="file")
+            if start is None:
+                selections = [dict(query, kind="folder"), files]
+            else:
+                # ``around`` starts at the target itself, a cursor after it.
+                selections = [beyond(*start, inclusive=around is not None)]
+                if start[0] == "folder":
+                    selections.append(files)
+            # The first page counts the folder and its cursor carries the result.
+            rows, counts = self._page_rows(
+                selections, ordering, limit + 1, query if totals is None else None
             )
-            selections = [(files, max(0, offset - folders))]
-            if offset < folders:
-                selections.insert(0, (dict(query, kind="folder"), offset))
-
-        # The first page counts the folder and its cursor carries the result.
-        rows, counts = self._page_rows(
-            selections, ordering, limit + 1, query if totals is None else None
-        )
-        folders, total = totals or (counts.get("folder", 0), sum(counts.values()))
+            folders, total = totals or (counts.get("folder", 0), sum(counts.values()))
         more = len(rows) > limit
         del rows[limit:]
         following = None

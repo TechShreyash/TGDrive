@@ -131,7 +131,7 @@ files-per-tier estimate ([MongoDB setup](setup.md#1-prepare-mongodb)).
 
 | Query | How MongoDB answers it |
 | --- | --- |
-| Folder page | Index on parent, trash state and the sort field |
+| Folder page | Index on parent, trash state and the sort field. A jump skips over index entries from the nearer end and reads only the items of its page; with a type filter sorted by size or date it also reads the items it skips |
 | Sorted Starred or Trash page | Partial index on the listing flag, item kind and selected sort. The first page and continuation use the same order. |
 | Duplicate name | Unique index on parent and case-folded name |
 | Location, breadcrumbs, share scope, Trash state | One `$graphLookup` up the parent chain |

@@ -58,6 +58,60 @@ def test_every_page_size_lists_each_item_once_folders_first(store, sort, order):
             assert page["total"] == 12
 
 
+@pytest.mark.parametrize("order", ["asc", "desc"])
+@pytest.mark.parametrize("sort", ["name", "size", "date", "type"])
+def test_a_jump_reads_only_its_own_page(store, monkeypatch, sort, order):
+    """The last page of a large folder once read every item before it."""
+    for index in range(5):
+        store.create_folder("/", f"folder {index}")
+    for index in range(30):
+        name = f"file {index}." + ("mp4" if index % 3 else "txt")
+        store.add_file("/", name, 10 + index, index % 7)
+    options = {"sort": sort, "order": order}
+    nodes, skipped = store.db.nodes, []
+    find = nodes.find
+
+    def observed(query, projection=None, **kwargs):
+        cursor = find(query, projection, **kwargs)
+        if "parent_id" in query:
+            # Only fields of one index, so MongoDB does not read the items.
+            assert projection.keys() <= {"_id", "name_key", "size", "upload_date"}
+            assert ("kind" in query) != ("group" in query and sort in {"name", "type"})
+            skip = cursor.skip
+
+            def skipping(count):
+                skipped.append(count)
+                return skip(count)
+
+            cursor.skip = skipping
+        return cursor
+
+    for group, count in ((None, 35), ("media", 20), ("folder", 5)):
+        whole = store.list_page("/", limit=50, group=group, **options)
+        expected = [row["id"] for row in whole["items"]]
+        assert whole["total"] == len(expected) == count
+        with monkeypatch.context() as patched:
+            patched.setattr(nodes, "find", observed)
+            for offset in range(1, count + 2):
+                page = store.list_page(
+                    "/", limit=4, offset=offset, group=group, **options
+                )
+                found = [row["id"] for row in page["items"]]
+                assert found == expected[offset : offset + 4]
+                assert (page["total"], page["offset"]) == (count, offset)
+                following = page["next_cursor"]
+                assert (following is not None) == (offset + 4 < count)
+                if following:
+                    rest = store.list_page(
+                        "/", limit=50, after=following, group=group, **options
+                    )
+                    assert [row["id"] for row in rest["items"]] == expected[
+                        offset + 4 :
+                    ]
+    # From the nearer end, so never over more than half of the 30 files.
+    assert skipped and max(skipped) <= 15
+
+
 def test_only_the_first_page_counts_the_folder(store, monkeypatch):
     folders = [store.create_folder("/", f"{index}")["id"] for index in range(4)]
     store.list_page("/")
