@@ -784,7 +784,7 @@ def create_app(
         UploadGuardMiddleware,
         sessions=sessions,
         upload_limit=settings.upload_limit,
-        max_concurrent=settings.max_concurrent_transfers,
+        max_concurrent=lambda: settings.max_concurrent_transfers,
         bandwidth=getattr(app_runtime, "bandwidth", None),
     )
     from tgdrive.web.file_bandwidth import FileBandwidthMiddleware

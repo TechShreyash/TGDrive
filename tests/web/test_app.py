@@ -83,7 +83,7 @@ def test_login_cookie_and_directory_access_control(app_client: tuple[Any, ...]) 
         ("/", "get_directory"),
         ("/trash", "list_trash"),
         ("/search_report", "search_page"),
-        ("shared", "get_shared_directory"),
+        ("shared", "list_page"),
     ],
 )
 def test_directory_reads_and_serialization_run_off_the_event_loop(
@@ -124,6 +124,49 @@ def test_directory_reads_and_serialization_run_off_the_event_loop(
     assert response.status_code == 200
     assert response.json()["data"]["contents"] == {}
     assert calls == ["read", "response"]
+
+
+def test_legacy_shared_listing_is_paged(app_client, monkeypatch):
+    from tgdrive.web import legacy_api
+
+    client, store, _, _ = app_client
+    folder = store.create_folder("/", "Shared")
+    inner = store.create_folder("/" + folder["id"], "Inner")
+    names = [f"File {index}.txt" for index in range(5)]
+    for index, name in enumerate(names):
+        store.add_file("/" + folder["id"], name, 200 + index, 4)
+    token = store.create_share("/" + folder["id"])
+    request = {"path": "/share_" + folder["id"], "auth": token}
+
+    whole = client.post("/api/getDirectory", json=request).json()
+    assert whole["data"]["next_cursor"] is None and whole["data"]["total"] == 6
+    assert whole["data"]["name"] == "Shared"
+    assert whole["auth_home_path"] is not None
+
+    monkeypatch.setattr(legacy_api, "SHARED_PAGE_SIZE", 4)
+    pages, cursor = [], None
+    while not pages or cursor:
+        response = client.post("/api/getDirectory", json=request | {"cursor": cursor})
+        assert response.status_code == 200
+        assert response.json()["auth_home_path"] == whole["auth_home_path"]
+        data = response.json()["data"]
+        assert len(data["contents"]) <= 4
+        pages.append(data["contents"])
+        cursor = data["next_cursor"]
+    assert len(pages) == 2
+    assert pages[0] | pages[1] == whole["data"]["contents"]
+    assert inner["id"] in pages[0]
+
+    # A cursor is only a position; the link is checked for every page.
+    first = client.post("/api/getDirectory", json=request).json()["data"]["next_cursor"]
+    for changed, status in (({"auth": "wrong"}, 403), ({"cursor": "broken"}, 422)):
+        denied = client.post(
+            "/api/getDirectory", json=request | {"cursor": first} | changed
+        )
+        assert denied.status_code == status
+    store.revoke_share(store.list_shares()[0]["id"])
+    denied = client.post("/api/getDirectory", json=request | {"cursor": first})
+    assert denied.status_code == 403
 
 
 def test_wrong_password_and_known_folder_ids_cannot_browse_private_directories(

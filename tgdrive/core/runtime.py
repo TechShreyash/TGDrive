@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 from pymongo.errors import PyMongoError
 
+from tgdrive.core import encryption
 from tgdrive.core.concurrency import (
     ResizableSemaphore,
     drain_task,
@@ -165,6 +166,8 @@ class Runtime:
         self.settings = settings
         from tgdrive.storage.mongo import for_settings
 
+        # The one place that sets the key for this process.
+        encryption.configure(settings.encryption_key)
         self.mongo = for_settings(settings)
         self.pool = pool or build_client_pool(settings)
         self.bandwidth = FileBandwidth()
@@ -431,9 +434,9 @@ class Runtime:
                 self.store = await self.backup.restore()
 
             await restore_store()
-            from tgdrive.core.encryption import check_drive_key
-
-            await _worker(check_drive_key, self.mongo, self.settings.encryption_key)
+            await _worker(
+                encryption.check_drive_key, self.mongo, self.settings.encryption_key
+            )
         except (
             ActivationError,
             BackupError,

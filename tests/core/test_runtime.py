@@ -1216,6 +1216,27 @@ async def test_rejected_directory_owner_does_not_start_log_maintenance(
     start_logs.assert_not_called()
 
 
+def test_only_the_running_drive_sets_the_encryption_key(tmp_path):
+    from tgdrive.core import encryption
+
+    configured = settings(tmp_path)
+    other = Settings(
+        **configured.model_dump(by_alias=True) | {"ENCRYPTION_KEY": "a" * 64},
+        _env_file=None,
+    )
+    nonce, plain = encryption.new_nonce(), b"stored file bytes"
+    Runtime(configured, pool=cast(ClientPool, FakePool()))
+    stored = encryption.crypt(nonce, 0, plain)
+    # Another settings object, as a tool or a check may build, changes nothing.
+    Settings(
+        **configured.model_dump(by_alias=True) | {"ENCRYPTION_KEY": "a" * 64},
+        _env_file=None,
+    )
+    assert encryption.crypt(nonce, 0, stored) == plain
+    Runtime(other, pool=cast(ClientPool, FakePool()))
+    assert encryption.crypt(nonce, 0, stored) != plain
+
+
 async def test_startup_waits_for_the_previous_directory_owner(
     tmp_path, monkeypatch, caplog
 ):

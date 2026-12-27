@@ -142,9 +142,6 @@ class Settings(BaseSettings):
                 "ENCRYPTION_KEY must contain 64 hexadecimal characters. "
                 "Generate one with: openssl rand -hex 32"
             )
-        from tgdrive.core import encryption
-
-        encryption.configure(raw)
         return SecretStr(raw)
 
     @field_validator("mongodb_uri")

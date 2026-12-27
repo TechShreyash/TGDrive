@@ -58,6 +58,10 @@ def _json_error(detail: str, status_code: int) -> JSONResponse:
     )
 
 
+# Anyone with a link can ask for this listing, so one answer stays bounded.
+SHARED_PAGE_SIZE = 1000
+
+
 def build_legacy_router(
     context: WebContext,
     *,
@@ -100,11 +104,19 @@ def build_legacy_router(
                     requested.removeprefix("/share_").rstrip("/").rsplit("/", 1)[-1]
                 )
                 try:
-                    data, auth_home_path = store.get_shared_directory(
+                    page = store.list_page(
                         "/" if not identity or identity == ROOT_ID else "/" + identity,
-                        payload.auth or "",
+                        limit=SHARED_PAGE_SIZE,
+                        after=payload.cursor,
+                        share_token=payload.auth or "",
                         share_unlock=share_unlock(request, settings, payload.auth),
                     )
+                    auth_home_path = page["share_home"]
+                    data = page.get("folder", {}) | {
+                        "contents": {row["id"]: row for row in page["items"]},
+                        "total": page["total"],
+                        "next_cursor": page["next_cursor"],
+                    }
                 except ShareDenied, NotFoundError, NotDirectoryError, TrashedItemError:
                     raise HTTPException(403, "Invalid share link") from None
                 except DriveValidationError as error:
