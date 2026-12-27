@@ -35,7 +35,7 @@ _DEPLOYMENT_ONLY_SETTINGS = frozenset(
 )
 # Chosen for the server that TGDrive runs on, so a copy saved with the drive on
 # another server, or before an upgrade of this one, must not bring them back.
-_SERVER_SIZED_SETTINGS = frozenset(
+SERVER_SIZED_SETTINGS = frozenset(
     {
         "CACHE_DISK_BYTES",
         "CACHE_MEMORY_BYTES",
@@ -106,7 +106,7 @@ def _should_restore_setting(name: str, configured: Mapping[str, object]) -> bool
     A configured plaintext owner password also takes precedence over a saved
     password hash, so credential rotation cannot revive the previous password.
     """
-    if name in _DEPLOYMENT_ONLY_SETTINGS or name in _SERVER_SIZED_SETTINGS:
+    if name in _DEPLOYMENT_ONLY_SETTINGS or name in SERVER_SIZED_SETTINGS:
         return False
     if configured.get(name) not in (None, ""):
         return False

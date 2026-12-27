@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import inspect
 import json
+from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -78,6 +79,19 @@ class PerformancePreferences(BaseModel):
         )
 
 
+def readable_by_older_versions(policy: dict[str, Any]) -> dict[str, Any]:
+    """Return a policy to save that TGDrive 2.3 can open after a downgrade.
+
+    It accepts one to eight transfers or no value, and otherwise refuses to start.
+    The real number is a field of the saved row, beside this document.
+    """
+    transfers = policy.get("max_concurrent_transfers")
+    readable = {k: v for k, v in policy.items() if k != "max_concurrent_transfers"}
+    if transfers is not None:
+        readable["max_concurrent_transfers"] = min(8, transfers)
+    return readable
+
+
 class PerformanceSettings:
     def __init__(self, settings, runtime):
         self.settings, self.runtime = settings, runtime
@@ -114,8 +128,10 @@ class PerformanceSettings:
 
             # Resource values are the governor's; ignore any saved copies.
             raw = {k: v for k, v in raw.items() if k not in MANAGED}
-            if raw.get("max_concurrent_transfers") == 2 and not (
-                row.get("sized") or self._transfers_from_environment
+            if "max_concurrent_transfers" in row:
+                raw["max_concurrent_transfers"] = row["max_concurrent_transfers"]
+            elif raw.get("max_concurrent_transfers") == 2 and (
+                not self._transfers_from_environment
             ):
                 # Up to v2.3 every save stored the default of 2, chosen or not.
                 del raw["max_concurrent_transfers"]
@@ -129,17 +145,20 @@ class PerformanceSettings:
         from tgdrive.core.governor import MANAGED
 
         document = {k: v for k, v in value.model_dump().items() if k not in MANAGED}
-        if document["max_concurrent_transfers"] is None and (
-            not self._transfers_from_environment
-        ):
-            # Older versions cannot read an empty value; keep a downgrade possible.
-            del document["max_concurrent_transfers"]
+        row = {
+            "_id": "performance-preferences",
+            "document": readable_by_older_versions(document),
+        }
+        transfers = value.max_concurrent_transfers
+        # Automatic is saved only when it replaces a number from the environment.
+        if transfers is not None or self._transfers_from_environment:
+            row["max_concurrent_transfers"] = transfers
         backend = self.runtime.mongo
         backend.write(
             backend.db.settings,
             "replace_one",
             {"_id": "performance-preferences"},
-            {"_id": "performance-preferences", "document": document, "sized": True},
+            row,
             upsert=True,
         )
 

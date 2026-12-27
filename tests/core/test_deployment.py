@@ -239,6 +239,22 @@ def test_mongodb_address_can_come_from_a_file(tmp_path, monkeypatch, caplog):
         assert "file-password" not in text and str(path) not in text
 
 
+def test_a_new_drive_does_not_save_the_sizes_of_its_server(tmp_path, monkeypatch):
+    """The drive may move to a smaller server or back to an older version."""
+    from tests.support.recovery_fixtures import settings as drive_settings
+    from tgdrive.core import sizing
+    from tgdrive.storage.mongo import bootstrap_values
+
+    saved = []
+    for server in (sizing.Server(1, 512 * 1024**2), sizing.Server(64, 256 * 1024**3)):
+        monkeypatch.setattr(sizing, "_sizes", sizing.choose(server))
+        values = bootstrap_values(drive_settings(tmp_path))
+        values.pop("ADMIN_PASSWORD_HASH")  # Salted again each time.
+        saved.append(values)
+    assert saved[0] == saved[1]
+    assert "PRELOAD_MAX_JOBS" not in saved[0]
+
+
 def test_mongodb_uri_wins_over_the_file(tmp_path, monkeypatch):
     addresses = uri_file_configuration(
         tmp_path,

@@ -804,7 +804,7 @@ async def test_automatic_transfers_follow_the_server_until_the_owner_chooses(
 
     # Versions up to 2.3 stored their default of 2 with every save.
     row = mongo_backend.db.settings.find_one({"_id": "performance-preferences"})
-    row.pop("sized")
+    row.pop("max_concurrent_transfers")
     mongo_backend.write(
         mongo_backend.db.settings, "replace_one", {"_id": row["_id"]}, row, upsert=True
     )
@@ -813,6 +813,23 @@ async def test_automatic_transfers_follow_the_server_until_the_owner_chooses(
     assert last.transfers._semaphore.limit == 16
     for item in (state, other, last):
         await item.preloads.close()
+
+
+@pytest.mark.parametrize(("saved", "read"), [(1, 1), (2, None), (3, 3), (5, 5), (8, 8)])
+def test_a_number_of_transfers_saved_by_version_2_3_is_kept(
+    tmp_path, mongo_backend, saved, read
+):
+    """Only its default of 2 becomes automatic, because every save stored that."""
+    mongo_backend.db.settings.replace_one(
+        {"_id": "performance-preferences"},
+        {
+            "_id": "performance-preferences",
+            "document": {"max_concurrent_transfers": saved},
+        },
+        upsert=True,
+    )
+    service = PerformanceSettings(make_settings(tmp_path), runtime(mongo_backend))
+    assert service._read().max_concurrent_transfers == read
 
 
 def test_max_concurrent_transfers_api_validation(tmp_path, mongo_backend):

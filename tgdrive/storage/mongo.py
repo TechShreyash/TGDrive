@@ -726,9 +726,12 @@ def bootstrap_values(settings: Any) -> dict[str, Any]:
     from argon2 import PasswordHasher
     from pydantic import SecretStr
 
+    from tgdrive.core.config import SERVER_SIZED_SETTINGS
+
     values = {}
     for key, value in settings.model_dump(by_alias=True).items():
-        if key in {
+        # Sizes belong to the server, and older versions refuse those of a large one.
+        if key in SERVER_SIZED_SETTINGS or key in {
             "MONGODB_URI",
             "MONGODB_DATABASE",
             "ENCRYPTION_KEY",
@@ -738,8 +741,6 @@ def bootstrap_values(settings: Any) -> dict[str, Any]:
             "DEMO_ADMIN_PASSWORD",
             "DEMO_ADMIN_PASSWORD_HASH",
             "ADMIN_PASSWORD",
-            # Belongs to the server, and older versions refuse an empty value.
-            "MAX_CONCURRENT_TRANSFERS",
             "managed_revision",
             "managed_client_ids",
             "managed_client_labels",

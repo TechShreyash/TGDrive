@@ -16,6 +16,7 @@ from tgdrive.settings.managed_settings import (
 from tgdrive.settings.performance_preferences import (
     PerformancePreferences,
     PerformanceSettings,
+    readable_by_older_versions,
 )
 
 POLICIES = {
@@ -36,6 +37,8 @@ def _performance_defaults(settings):
             if key in MANAGED
         }
     )
+    # Only a number that the owner saved belongs to the drive.
+    defaults["max_concurrent_transfers"] = None
     # Older unsaved TTL was normalized to this default in recovery identities.
     defaults["cache_ttl_seconds"] = PerformancePreferences.model_fields[
         "cache_ttl_seconds"
@@ -43,11 +46,11 @@ def _performance_defaults(settings):
     return defaults
 
 
-def _portable(model, value):
-    policy = model.model_validate(value).model_dump()
-    if policy.get("max_concurrent_transfers", 1) is None:
-        # Automatic. TGDrive 2.3 and older can only read a number or no value.
-        del policy["max_concurrent_transfers"]
+def portable_policy(filename, value):
+    """Validate one saved policy and return it as older versions can read it."""
+    policy = POLICIES[filename].model_validate(value).model_dump()
+    if filename == "performance-preferences.json":
+        return readable_by_older_versions(policy)
     return policy
 
 
@@ -90,7 +93,7 @@ def collect_credentials(settings, runtime):
                 raw = BotUploadPreferences().model_dump()
         if model is PerformancePreferences:
             raw = _performance_defaults(settings) | raw
-        preferences[filename] = _portable(model, raw)
+        preferences[filename] = portable_policy(filename, raw)
     credentials["preferences"] = preferences
     return credentials
 
@@ -132,9 +135,9 @@ def credentials_from_snapshot(settings, records):
         "performance-preferences.json": _performance_defaults(settings),
         "bot-preferences.json": BotUploadPreferences().model_dump(),
     }
-    for filename, model in POLICIES.items():
+    for filename in POLICIES:
         value = defaults[filename] | rows.get(filename.removesuffix(".json"), {})
-        credentials["preferences"][filename] = _portable(model, value)
+        credentials["preferences"][filename] = portable_policy(filename, value)
     validate_recovery_settings(credentials)
     return credentials
 
