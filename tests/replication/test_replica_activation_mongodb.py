@@ -15,6 +15,7 @@ from pydantic import SecretStr
 
 from tgdrive.core.config import Settings
 from tgdrive.core.encryption import key_record
+from tgdrive.replication import replica_activation
 from tgdrive.replication.replica_activation import (
     MANIFEST,
     ActivationError,
@@ -378,6 +379,124 @@ def test_live_mongo_switch_finishes_without_the_data_directory(
     assert "active_sibling_names" in row.backend.db.nodes.index_information()
     store.create_folder("/", "Usable")
     store.close()
+
+
+def empty_target(backend):
+    """A new server: MongoDB holds only the ownership record."""
+    for name in ("catalog", *COLLECTIONS):
+        backend.db[name].delete_many({})
+    backend._settings_cached, backend._settings_document = False, None
+
+
+def restored_rows(backend):
+    return {
+        name: sorted(backend.db[name].find({}), key=lambda row: str(row["_id"]))
+        for name in ("nodes", "shares", "jobs", "bot_folders", "operations")
+    }
+
+
+class PowerLoss(BaseException):
+    """The process is gone; nothing in it can retry."""
+
+
+@pytest.mark.parametrize("target", ["empty", "live"])
+@pytest.mark.parametrize("renamed", [0, 1, 6, len(COLLECTIONS)])
+@pytest.mark.parametrize("again", [0, 1])
+def test_live_mongo_retried_switch_never_loses_rows(
+    deployment, monkeypatch, target, renamed, again
+):
+    """The connection drops during the switch, and the retry is killed too."""
+    from pymongo.errors import AutoReconnect
+    from pymongo.synchronous.collection import Collection
+
+    row = deployment
+    if target == "empty":
+        empty_target(row.backend)
+    prepare_activation(row.settings, row.candidate)
+    monkeypatch.setattr(
+        replica_activation, "time", SimpleNamespace(sleep=lambda _seconds: None)
+    )
+    rename, transaction = Collection.rename, row.backend.transaction
+    allowed, failures = [renamed, again], [AutoReconnect("blip"), PowerLoss()]
+
+    def fail_or_count():
+        if failures:
+            if not allowed[0]:
+                allowed.pop(0)
+                raise failures.pop(0)
+            allowed[0] -= 1
+
+    def interrupted_rename(collection, *args, **kwargs):
+        fail_or_count()
+        return rename(collection, *args, **kwargs)
+
+    def interrupted_transaction(operation):
+        if operation.__name__ == "commit":
+            fail_or_count()
+        return transaction(operation)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(Collection, "rename", interrupted_rename)
+        scoped.setattr(row.backend, "transaction", interrupted_transaction)
+        try:
+            apply_activation(row.settings, row.backend)
+        except PowerLoss:
+            assert row.backend.db.catalog.find_one({"_id": "catalog"}) is None
+    apply_activation(row.settings, row.backend)
+    assert not leftovers(row.backend)
+    rows = restored_rows(row.backend)
+    metadata = row.backend.db.catalog.find_one({"_id": "catalog"})
+    assert metadata["storage_channel_id"] == NEW
+    names = {node["name"] for node in rows["nodes"]}
+    assert names == {"/", "Projects", "split.bin"}
+    assert len(rows["shares"]) == 2 and not rows["jobs"]
+    store = MongoStore(row.backend)
+    file = store.get_file(node_path(row.item))
+    assert [part["message_id"] for part in file["parts"]] == [1101, 1102]
+    store.close()
+
+
+@pytest.mark.parametrize("target", ["empty", "live"])
+@pytest.mark.parametrize("manifest", ["applied", "lost"])
+def test_live_mongo_use_of_an_earlier_version_is_kept(
+    deployment, monkeypatch, target, manifest
+):
+    """It restored the drive its own way after a switch had stopped half way."""
+    from pymongo.synchronous.collection import Collection
+
+    row = deployment
+    if target == "empty":
+        empty_target(row.backend)
+    prepare_activation(row.settings, row.candidate)
+    rename, done = Collection.rename, []
+
+    def interrupted_rename(collection, *args, **kwargs):
+        if len(done) == 3:
+            raise PowerLoss
+        done.append(collection.name)
+        return rename(collection, *args, **kwargs)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(Collection, "rename", interrupted_rename)
+        with pytest.raises(PowerLoss):
+            apply_activation(row.settings, row.backend)
+    step = row.backend.db.runtime.find_one({"_id": MARKER})
+    assert step["phase"] == "switching"
+    # It writes every row and the catalog in one transaction, and no marker.
+    row.backend.db.catalog.insert_one(step["catalog"])
+    row.backend.db.jobs.insert_one({"_id": "made-by-the-earlier-version"})
+    path = row.settings.resolved_data_dir / MANIFEST
+    if manifest == "lost":
+        path.unlink()
+    else:
+        path.write_text(
+            json.dumps(json.loads(path.read_bytes()) | {"phase": "applied"})
+        )
+    before = restored_rows(row.backend)
+    assert not apply_activation(row.settings, row.backend)
+    assert not leftovers(row.backend)
+    assert restored_rows(row.backend) == before
+    assert row.backend.db.catalog.find_one({"_id": "catalog"}) == step["catalog"]
 
 
 def test_live_mongo_unfinished_load_without_its_files_is_removed(deployment):

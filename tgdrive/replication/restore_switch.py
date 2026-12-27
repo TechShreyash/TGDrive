@@ -5,10 +5,18 @@ a minute. The restored rows are therefore loaded into separate collections in
 fenced batches while the live drive stays untouched. One small transaction then
 saves everything the switch still needs, and from there each step can be
 repeated, so a crash at any point continues from MongoDB alone.
+
+The marker in ``runtime`` has two phases. While it says ``loading``, the live
+drive is complete and the separate collections may be thrown away. Once it says
+``switching``, they may hold the only copy: they are never filled or dropped
+again, only renamed. The same transaction that writes ``switching`` removes the
+catalog document, and the one that ends the switch writes the new one, so a
+catalog beside a ``switching`` marker means that another version took over.
 """
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
@@ -19,6 +27,8 @@ from bson import BSON
 from pymongo.errors import PyMongoError
 
 from tgdrive.storage.mongo import DatabaseUnavailable
+
+logger = logging.getLogger(__name__)
 
 MARKER = "restore"
 # Everything a restore replaces. Collections without restored rows become empty.
@@ -70,10 +80,20 @@ def _batches(rows: Iterator[dict[str, Any]]) -> Iterator[list[dict[str, Any]]]:
         yield batch
 
 
+def _switching(marker) -> bool:
+    return marker is not None and marker["phase"] == "switching"
+
+
+def _refuse_switching(marker) -> None:
+    if _switching(marker):
+        raise DatabaseUnavailable("A restore that has begun must be finished first.")
+
+
 def begin_loading(backend, identity: str) -> None:
     """Create the separate collections, or keep those this restore began."""
     with _confirmed():
         marker = backend.db.runtime.find_one({"_id": MARKER})
+        _refuse_switching(marker)
         if marker is None or marker["id"] != identity:
             discard_loading(backend)
             backend.write(
@@ -90,11 +110,11 @@ def begin_loading(backend, identity: str) -> None:
                 backend.db.create_collection(side)
 
 
-def load_rows(backend, identity: str, name: str, rows: Iterable) -> None:
+def load_rows(backend, identity: str, name: str, rows: Iterable) -> int:
     """Append rows in fenced batches, continuing after those already saved.
 
     ``rows`` must always come in the same order. The final count proves that
-    nothing else touched the collection meanwhile.
+    nothing else touched the collection meanwhile, and is returned.
     """
     target = backend.db[side_name(identity, name)]
     iterator = iter(rows)
@@ -106,6 +126,10 @@ def load_rows(backend, identity: str, name: str, rows: Iterable) -> None:
 
             def insert(session, batch=batch):
                 backend.fence(session)
+                marker = backend.db.runtime.find_one({"_id": MARKER}, session=session)
+                if marker is None or marker["id"] != identity:
+                    raise DatabaseUnavailable("This restore is no longer prepared.")
+                _refuse_switching(marker)
                 target.insert_many(batch, session=session)
 
             backend.transaction(insert)
@@ -116,6 +140,7 @@ def load_rows(backend, identity: str, name: str, rows: Iterable) -> None:
                 raise DatabaseUnavailable(
                     "The loaded rows do not match the backup and were removed."
                 )
+        return expected
     finally:
         close = getattr(iterator, "close", None)
         if close is not None:
@@ -125,17 +150,26 @@ def load_rows(backend, identity: str, name: str, rows: Iterable) -> None:
 def discard_loading(backend) -> None:
     """Remove rows of a restore that never switched; the live drive is intact."""
     with _confirmed():
-        backend.check_owner()
-        for name in backend.db.list_collection_names():
-            if _SIDE_NAME.fullmatch(name):
-                backend.db[name].drop()
-        backend.write(
-            backend.db.runtime, "delete_one", {"_id": MARKER, "phase": "loading"}
-        )
+        _refuse_switching(backend.db.runtime.find_one({"_id": MARKER}))
+        _discard(backend, "loading")
 
 
-def begin_switch(backend, identity: str, settings_rows, metadata, session) -> None:
-    """Hide the old catalog and save the new one's record, in one transaction."""
+def _discard(backend, phase: str) -> None:
+    """Drop the separate collections first, so a stop in between repeats this."""
+    for name in backend.db.list_collection_names():
+        if _SIDE_NAME.fullmatch(name):
+            backend.check_owner()
+            backend.db[name].drop()
+    backend.write(backend.db.runtime, "delete_one", {"_id": MARKER, "phase": phase})
+
+
+def begin_switch(
+    backend, identity: str, settings_rows, metadata, rows: dict[str, int], session
+) -> None:
+    """Hide the old catalog and save the new one's record, in one transaction.
+
+    ``rows`` has the number of rows that were loaded into each collection.
+    """
     side = backend.db[side_name(identity, "settings")]
     side.delete_many({}, session=session)
     side.insert_many(settings_rows, session=session)
@@ -147,6 +181,9 @@ def begin_switch(backend, identity: str, settings_rows, metadata, session) -> No
             "id": identity,
             "phase": "switching",
             "collections": list(COLLECTIONS),
+            "rows": dict.fromkeys(COLLECTIONS, 0)
+            | rows
+            | {"settings": len(settings_rows)},
             "catalog": metadata,
         },
         upsert=True,
@@ -160,21 +197,59 @@ def pending_restore(backend) -> dict[str, Any] | None:
         return backend.db.runtime.find_one({"_id": MARKER})
 
 
-def finish_switch(backend) -> bool:
-    """Complete a switch that has begun. Needs MongoDB only, and can repeat."""
+def _check_rows(backend, collection: str, expected: int | None) -> None:
+    """Never let a collection that lacks rows become part of the drive."""
+    if expected is None or backend.db[collection].count_documents({}) == expected:
+        return
+    from tgdrive.replication.replica_activation import ActivationError
+
+    raise ActivationError(
+        "The restored rows in MongoDB are not complete, so the restore was stopped. "
+        "The backup in Telegram is not changed. Restore it again into a new, empty "
+        "database."
+    )
+
+
+def finish_switch(backend) -> str | None:
+    """Complete a switch that has begun, and return the ID of its restore.
+
+    Needs MongoDB only, and every step can repeat.
+    """
     from tgdrive.transfers.task_history_index import HISTORY_INDEX
 
     marker = pending_restore(backend)
-    if marker is None or marker["phase"] != "switching":
-        return False
+    if marker is None or not _switching(marker):
+        return None
+    rows = marker.get("rows", {})
+
+    def replaced() -> bool:
+        return backend.db.catalog.find_one({"_id": "catalog"}) is not None
+
     with _confirmed():
-        for name in marker["collections"]:
-            side = side_name(marker["id"], name)
+        if replaced():
+            logger.warning(
+                "An unfinished restore was removed, because this database was used "
+                "with another version of TGDrive since then"
+            )
+            _discard(backend, "switching")
+            return None
+        present = set(backend.db.list_collection_names())
+        # A finished rename leaves nothing to rename.
+        waiting = {
+            name: side
+            for name in marker["collections"]
+            if (side := side_name(marker["id"], name)) in present
+        }
+        for name, side in waiting.items():
+            _check_rows(backend, side, rows.get(name))
+        for name, side in waiting.items():
+            # A rename cannot be fenced. Look once more right before each one.
             backend.check_owner()
-            # A finished rename leaves nothing to rename, also for an instance
-            # that lost ownership meanwhile. It can never replace newer rows.
-            if side in backend.db.list_collection_names():
-                backend.db[side].rename(name, dropTarget=True)
+            if replaced():
+                raise DatabaseUnavailable("Another TGDrive uses this database now.")
+            backend.db[side].rename(name, dropTarget=True)
+        # Nothing writes files while the catalog is hidden.
+        _check_rows(backend, "nodes", rows.get("nodes"))
 
     def commit(session):
         backend.fence(session)
@@ -192,4 +267,4 @@ def finish_switch(backend) -> bool:
     with backend._settings_lock:
         backend._settings_cached = False
         backend._settings_document = None
-    return True
+    return marker["id"]
