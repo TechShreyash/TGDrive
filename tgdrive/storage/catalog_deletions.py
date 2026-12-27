@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import secrets
+from collections.abc import Sequence
 from contextlib import ExitStack, closing
 from datetime import UTC, datetime
+from functools import partial
 from itertools import batched, chain, islice
 from typing import Any
 
-from pymongo import UpdateOne
+from pymongo import InsertOne, UpdateOne
 
 from tgdrive.core.errors import (
     CorruptStoreError,
@@ -22,11 +24,12 @@ from tgdrive.storage import store as _store_mod
 from tgdrive.storage.catalog_common import (
     RECORD_RETENTION,
     CatalogGraph,
+    Resolved,
     ensure_visible,
     is_hidden,
     node_record,
 )
-from tgdrive.storage.catalog_session import CatalogSession
+from tgdrive.storage.catalog_session import CatalogSession, Statement
 from tgdrive.storage.catalog_tree import CatalogTreeDomain
 from tgdrive.storage.deletion_batches import (
     batch_id,
@@ -36,6 +39,9 @@ from tgdrive.storage.deletion_batches import (
 )
 from tgdrive.storage.portable_catalog import PortableCatalog
 from tgdrive.storage.store import ROOT_ID, _strict_int, _validate_channel_id
+
+# Companion rows sent together; each holds up to 512 Telegram message IDs.
+_MANIFEST_ROWS = 500
 
 
 class CatalogDeletionDomain:
@@ -94,127 +100,212 @@ class CatalogDeletionDomain:
 
     def remove_nodes(self, identities: list[str], deadline: datetime) -> int:
         query = {"$in": identities}
-        removed = self._session.db.nodes.delete_many(
-            {"_id": query}, session=self._session.session
+        removed = self._session.change(
+            "nodes", "delete_many", {"_id": query}, nodes=identities
         )
-        self._session.db.shares.delete_many(
-            {"node_id": query}, session=self._session.session
-        )
+        self._session.change("shares", "delete_many", {"node_id": query})
         # Keep upload receipts as tombstones so replay cannot recreate media.
-        self._session.db.operations.update_many(
+        self._session.change(
+            "operations",
+            "update_many",
             {"node_id": query},
             {"$set": {"expire_at": deadline}},
-            session=self._session.session,
         )
         return removed.deleted_count
 
     def delete(self, path: str) -> list[Any]:
-        with self._session.transaction(write=True):
-            node, _, chain_nodes = self._graph.resolve(path)
+        def change() -> list[Any]:
+            node, _, chain_nodes = self._graph.resolve(path, fresh=True)
             if node["_id"] == ROOT_ID:
                 raise RootMutationError("The root folder cannot be deleted")
             self._graph.ensure_mutable(chain_nodes, descendants=True)
             if self.messages(node["_id"]):
                 raise ValidationError("Files require a permanent deletion intent")
-            folders = self._tree.subtree_totals(node["_id"])[1]
+            folders = 0
+            if not is_hidden(chain_nodes):
+                _, folders, _ = self._tree.totals(
+                    [node], skip=lambda row: row["trashed"]
+                )
             self.remove_subtree(node["_id"])
-            self._session.bump(folders=0 if is_hidden(chain_nodes) else -folders)
+            self._session.bump(folders=-folders)
             return []
 
-    def _pending_for(self, identity: str) -> dict[str, Any] | None:
-        return self._session.find_one(
-            "deletions", {"root_id": identity, "state": {"$ne": "completed"}}
-        )
+        return self._session.run(change)
 
-    def _validate_target(
-        self, path: str
-    ) -> tuple[dict[str, Any], str, list[dict[str, Any]], dict[str, Any] | None]:
-        node, resolved_path, chain_nodes = self._graph.resolve(path)
-        if node["_id"] == ROOT_ID:
+    def _validate_targets(
+        self, paths: Sequence[str]
+    ) -> tuple[list[Resolved], dict[str, dict[str, Any]]]:
+        """The selected items, and the unfinished deletions some already have."""
+        selection = self._graph.resolve_all(paths)
+        if any(node["_id"] == ROOT_ID for node, _, _ in selection):
             raise RootMutationError("The root folder cannot be deleted")
-        self._graph.ensure_demo_mutable(chain_nodes, descendants=True)
-        prior = self._pending_for(node["_id"])
-        if not prior:
-            self._graph.ensure_mutable(chain_nodes, descendants=True)
-            if not node["trashed"] or is_hidden(chain_nodes[:-1]):
+        self._graph.ensure_demo_mutable(
+            *(row[2] for row in selection), descendants=True
+        )
+        prior = {
+            row["root_id"]: row
+            for row in self._session.find(
+                "deletions",
+                {
+                    "root_id": {"$in": [node["_id"] for node, _, _ in selection]},
+                    "state": {"$ne": "completed"},
+                },
+            )
+        }
+        new = [row[2] for row in selection if row[0]["_id"] not in prior]
+        if new:
+            self._graph.ensure_mutable(*new, descendants=True)
+        for chain_nodes in new:
+            if not chain_nodes[-1]["trashed"] or is_hidden(chain_nodes[:-1]):
                 raise TrashedItemError(
                     "Permanent deletion requires a top-level trash item"
                 )
-        return node, resolved_path, chain_nodes, prior
+        return selection, prior
 
     def validate_deletion(self, path: str) -> dict[str, Any]:
+        return self.validate_deletions([path])[0]
+
+    def validate_deletions(self, paths: Sequence[str]) -> list[dict[str, Any]]:
+        """Check that every item can be deleted permanently, changing nothing."""
         with self._session.transaction():
-            node, resolved_path, _, _ = self._validate_target(path)
-            return node_record(node, resolved_path)
+            selection, _ = self._validate_targets(paths)
+            return [node_record(node, path) for node, path, _ in selection]
 
     def begin_deletion(
-        self,
-        path: str,
-        *,
-        channel_id: int | None = None,
+        self, path: str, *, channel_id: int | None = None
     ) -> dict[str, Any]:
+        intent = self.begin_deletions([path], channel_id=channel_id)[0]
+        intent.pop("new", None)
+        return intent
+
+    def begin_deletions(
+        self, paths: Sequence[str], *, channel_id: int | None = None
+    ) -> list[dict[str, Any]]:
+        """Record the permanent deletion of a selection, all of it or nothing.
+
+        ``new`` marks the intents that this call created.
+        """
         if channel_id is not None:
             _validate_channel_id(channel_id)
-        limit = deletion_batches.BUCKET_SIZE
-        with self._session.transaction(write=True):
-            node, resolved_path, _, prior = self._validate_target(path)
-            if prior:
-                if channel_id is not None and prior["channel_id"] != channel_id:
-                    raise ValidationError("Deletion channel does not match")
-                return PortableCatalog.strip_deletion(prior)
-            identity = secrets.token_urlsafe(16)
-            messages = self.iter_messages(node["_id"])
-            initial = list(islice(messages, limit + 1))
-            inline = sorted(set(initial)) if len(initial) <= limit else []
-            row: dict[str, Any] = {
-                "_id": identity,
-                "id": identity,
-                "root_id": node["_id"],
-                "path": resolved_path,
-                "channel_id": channel_id,
-                "state": "pending",
-                "created_at": _store_mod._utc_now(),
-                "error": None,
-                "message_ids": inline,
-                "pending_message_ids": inline.copy(),
-            }
-            if len(initial) > limit:
-                row["message_count"] = self._write_deletion_batches(
-                    identity, initial, messages, bucket_size=limit
-                )
-            self._session.db.deletions.insert_one(row, session=self._session.session)
-            self._tree.revoke_under(node["_id"])
-            self._session.bump()
-            return PortableCatalog.strip_deletion(row)
+        return self._session.run(lambda: self._begin(paths, channel_id))
 
-    def _write_deletion_batches(
-        self, identity: str, initial: list[int], messages, *, bucket_size: int
-    ) -> int:
-        # Count distinct message IDs per bucket in memory as we write batches,
-        # instead of re-reading every batch document right after bulk_write.
-        seen_by_bucket: dict[int, set[int]] = {}
-        for values in batched(chain(initial, messages), bucket_size, strict=False):
-            operations = []
-            for bucket, members in bucket_messages(values).items():
-                seen_by_bucket.setdefault(bucket, set()).update(members)
-                items = {"$each": sorted(members)}
-                operations.append(
-                    UpdateOne(
-                        {"_id": batch_id(identity, bucket)},
-                        {
-                            "$setOnInsert": {"intent_id": identity, "bucket": bucket},
-                            "$addToSet": {
-                                "message_ids": items,
-                                "pending_message_ids": items,
-                            },
-                        },
-                        upsert=True,
-                    )
+    def _begin(
+        self, paths: Sequence[str], channel_id: int | None
+    ) -> list[dict[str, Any]]:
+        selection, intents = self._validate_targets(paths)
+        if channel_id is not None and any(
+            row["channel_id"] != channel_id for row in intents.values()
+        ):
+            raise ValidationError("Deletion channel does not match")
+        new = {
+            node["_id"]: (node, path)
+            for node, path, _ in selection
+            if node["_id"] not in intents
+        }
+        if new:
+            messages = self._messages([node for node, _ in new.values()])
+            created = _store_mod._utc_now()
+            headers = []
+            for identity, (_, path) in new.items():
+                header, manifest = self._intent(messages[identity])
+                header |= {
+                    "root_id": identity,
+                    "path": path,
+                    "channel_id": channel_id,
+                    "state": "pending",
+                    "created_at": created,
+                    "error": None,
+                }
+                # A folder can hold hundreds of thousands of messages.
+                for rows in batched(manifest, _MANIFEST_ROWS, strict=False):
+                    self._session.change("deletions", "insert_many", list(rows))
+                headers.append(header)
+                intents[identity] = header
+            namespace = self._session.namespace("deletions")
+            statements: list[tuple[str, Statement]] = [
+                ("deletions", InsertOne(row, namespace=namespace)) for row in headers
+            ]
+            revoked = self._tree.revoke_under([node for node, _ in new.values()])
+            self._session.apply([*statements, *revoked], revisions=len(new))
+        return [
+            PortableCatalog.strip_deletion(intents[node["_id"]])
+            | ({"new": True} if node["_id"] in new else {})
+            for node, _, _ in selection
+        ]
+
+    def withdraw_deletions(self, intent_ids: Sequence[str]) -> None:
+        """Take back new intents that nothing works on; their items stay in Trash."""
+
+        def change() -> None:
+            pending = [
+                row["_id"]
+                for row in self._session.find(
+                    "deletions",
+                    {"_id": {"$in": list(intent_ids)}, "state": "pending"},
+                    {"_id": 1},
                 )
-            self._session.db.deletions.bulk_write(
-                operations, ordered=False, session=self._session.session
-            )
-        return sum(len(members) for members in seen_by_bucket.values())
+            ]
+            for field in ("_id", "intent_id"):
+                self._session.change(
+                    "deletions", "delete_many", {field: {"$in": pending}}
+                )
+            self._session.bump()
+
+        self._session.run(change)
+
+    def _messages(self, nodes: Sequence[dict[str, Any]]) -> dict[str, set[int]]:
+        """Every Telegram message of each selected item and its contents."""
+        fields = {
+            "_id": 1,
+            "parent_id": 1,
+            "kind": 1,
+            "message_id": 1,
+            "parts": 1,
+            "poster": 1,
+            "thumbnail": 1,
+            "storyboard": 1,
+        }
+        messages: dict[str, set[int]] = {node["_id"]: set() for node in nodes}
+        # The selected item that each folder belongs to.
+        owner = {node["_id"]: node["_id"] for node in nodes if node["kind"] == "folder"}
+        files = [node["_id"] for node in nodes if node["kind"] == "file"]
+        for start in range(0, len(files), self._graph.batch_size):
+            batch = files[start : start + self._graph.batch_size]
+            for row in self._session.find("nodes", {"_id": {"$in": batch}}, fields):
+                messages[row["_id"]] = node_messages(row)
+        for row in self._graph.walk(list(owner), fields):
+            root = owner[row["parent_id"]]
+            if row["kind"] == "folder":
+                owner[row["_id"]] = root
+            else:
+                messages[root] |= node_messages(row)
+        return messages
+
+    @staticmethod
+    def _intent(messages: set[int]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """A new intent with its messages, or companion rows when they are many."""
+        identity = secrets.token_urlsafe(16)
+        header: dict[str, Any] = {
+            "_id": identity,
+            "id": identity,
+            "message_ids": [],
+            "pending_message_ids": [],
+        }
+        if len(messages) <= deletion_batches.BUCKET_SIZE:
+            header["message_ids"] = sorted(messages)
+            header["pending_message_ids"] = sorted(messages)
+            return header, []
+        header["message_count"] = len(messages)
+        return header, [
+            {
+                "_id": batch_id(identity, bucket),
+                "intent_id": identity,
+                "bucket": bucket,
+                "message_ids": sorted(members),
+                "pending_message_ids": sorted(members),
+            }
+            for bucket, members in bucket_messages(messages).items()
+        ]
 
     def _deletion_batches(self, identity: str):
         cursor = self._session.find("deletions", {"intent_id": identity}).sort(
@@ -248,7 +339,8 @@ class CatalogDeletionDomain:
         self, intent_id: str, message_ids: list[int] | set[int]
     ) -> None:
         validated = {_strict_int(value, "message_id", 1) for value in message_ids}
-        with self._session.transaction(write=True):
+
+        def change() -> None:
             row = self._session.find_one("deletions", {"_id": intent_id})
             if row is None:
                 raise NotFoundError("Deletion intent not found")
@@ -263,10 +355,11 @@ class CatalogDeletionDomain:
                         raise ValidationError(
                             "Confirmation contains unrelated messages"
                         )
-                    self._session.db.deletions.update_one(
+                    self._session.change(
+                        "deletions",
+                        "update_one",
                         {"_id": identity},
                         {"$pull": {"pending_message_ids": {"$in": sorted(messages)}}},
-                        session=self._session.session,
                     )
             else:
                 if not validated <= set(row["message_ids"]):
@@ -274,22 +367,27 @@ class CatalogDeletionDomain:
                 changes["pending_message_ids"] = sorted(
                     set(row["pending_message_ids"]) - validated
                 )
-            self._session.db.deletions.update_one(
-                {"_id": intent_id}, {"$set": changes}, session=self._session.session
+            self._session.change(
+                "deletions", "update_one", {"_id": intent_id}, {"$set": changes}
             )
             self._session.bump()
 
+        self._session.run(change)
+
     def fail_deletion(self, intent_id: str, error: object) -> None:
-        with self._session.transaction(write=True):
+        def change() -> None:
             row = self._session.find_one("deletions", {"_id": intent_id})
             if row is None or row["state"] == "completed":
                 raise NotFoundError("Active deletion intent not found")
-            self._session.db.deletions.update_one(
+            self._session.change(
+                "deletions",
+                "update_one",
                 {"_id": intent_id},
                 {"$set": {"state": "failed", "error": str(error)[:500]}},
-                session=self._session.session,
             )
             self._session.bump()
+
+        self._session.run(change)
 
     def finish_deletion(
         self, intent_id: str, *, return_messages: bool = True
@@ -333,22 +431,27 @@ class CatalogDeletionDomain:
                 return self._finish_deletion_atomic(
                     intent_id, return_messages=return_messages
                 )
-            deadline = datetime.now(UTC) + RECORD_RETENTION
-            for identities, files, size, removed in plan:
-                with self._session.transaction(write=True):
-                    row = self._session.find_one("deletions", {"_id": intent_id})
-                    if row is None or row["state"] == "completed":
-                        raise CorruptStoreError(
-                            "Deletion intent changed during cleanup"
-                        )
-                    if self.remove_nodes(identities, deadline) != len(identities):
-                        raise CorruptStoreError(
-                            "Deletion subtree changed during cleanup"
-                        )
-                    self._forget_deletion_messages(row, removed)
-                    self._session.bump(trashed_files=-files, trashed_bytes=-size)
+            for batch in plan:
+                self._session.run(partial(self._remove_batch, intent_id, *batch))
             self._finish_deletion_atomic(intent_id, return_messages=False)
             return messages
+
+    def _remove_batch(
+        self,
+        intent_id: str,
+        identities: list[str],
+        files: int,
+        size: int,
+        removed: list[int],
+    ) -> None:
+        row = self._session.find_one("deletions", {"_id": intent_id})
+        if row is None or row["state"] == "completed":
+            raise CorruptStoreError("Deletion intent changed during cleanup")
+        deadline = datetime.now(UTC) + RECORD_RETENTION
+        if self.remove_nodes(identities, deadline) != len(identities):
+            raise CorruptStoreError("Deletion subtree changed during cleanup")
+        self._forget_deletion_messages(row, removed)
+        self._session.bump(trashed_files=-files, trashed_bytes=-size)
 
     def _forget_deletion_messages(
         self, row: dict[str, Any], removed: list[int]
@@ -365,8 +468,8 @@ class CatalogDeletionDomain:
             fields = {
                 key: {"$in": removed} for key in ("message_ids", "pending_message_ids")
             }
-            self._session.db.deletions.update_one(
-                {"_id": identity}, {"$pull": fields}, session=self._session.session
+            self._session.change(
+                "deletions", "update_one", {"_id": identity}, {"$pull": fields}
             )
             return
         for batches in batched(
@@ -396,13 +499,11 @@ class CatalogDeletionDomain:
                     }
                     updates.append(UpdateOne({"_id": batch}, {"$pull": fields}))
             if empty:
-                self._session.db.deletions.delete_many(
-                    {"_id": {"$in": empty}}, session=self._session.session
+                self._session.change(
+                    "deletions", "delete_many", {"_id": {"$in": empty}}
                 )
             if updates:
-                self._session.db.deletions.bulk_write(
-                    updates, ordered=False, session=self._session.session
-                )
+                self._session.change("deletions", "bulk_write", updates, ordered=False)
         remaining = row["message_count"] - len(removed)
         if remaining < 0:
             raise CorruptStoreError("Invalid deletion message count")
@@ -411,12 +512,11 @@ class CatalogDeletionDomain:
             if remaining
             else {"$unset": {"message_count": ""}}
         )
-        self._session.db.deletions.update_one(
-            {"_id": identity}, update, session=self._session.session
-        )
+        self._session.change("deletions", "update_one", {"_id": identity}, update)
 
     def _deletion_chain(self, row: dict[str, Any]) -> list[dict[str, Any]]:
-        chain_nodes = self._graph.ancestors(row["root_id"])
+        # Nothing is removed on the word of a remembered answer.
+        chain_nodes = self._graph.ancestors(row["root_id"], fresh=True)
         self._graph.ensure_demo_mutable(chain_nodes, descendants=True)
         if not chain_nodes[-1]["trashed"] or is_hidden(chain_nodes[:-1]):
             raise TrashedItemError("Permanent deletion requires a top-level trash item")
@@ -434,7 +534,7 @@ class CatalogDeletionDomain:
     def _finish_deletion_atomic(
         self, intent_id: str, *, return_messages: bool
     ) -> list[int]:
-        with self._session.transaction(write=True):
+        def change() -> list[int]:
             row = self._session.find_one("deletions", {"_id": intent_id})
             if row is None:
                 raise NotFoundError("Deletion intent not found")
@@ -444,10 +544,12 @@ class CatalogDeletionDomain:
                 files, _folders, size = self._tree.subtree_totals(row["root_id"])
                 self.remove_subtree(row["root_id"])
                 if "message_count" in row:
-                    self._session.db.deletions.delete_many(
-                        {"intent_id": intent_id}, session=self._session.session
+                    self._session.change(
+                        "deletions", "delete_many", {"intent_id": intent_id}
                     )
-                self._session.db.deletions.update_one(
+                self._session.change(
+                    "deletions",
+                    "update_one",
                     {"_id": intent_id},
                     {
                         "$set": {
@@ -459,7 +561,8 @@ class CatalogDeletionDomain:
                         },
                         "$unset": {"message_count": ""},
                     },
-                    session=self._session.session,
                 )
                 self._session.bump(trashed_files=-files, trashed_bytes=-size)
             return messages
+
+        return self._session.run(change)

@@ -133,13 +133,29 @@ files-per-tier estimate ([MongoDB setup](setup.md#1-prepare-mongodb)).
 | Duplicate name | Unique index on parent and case-folded name |
 | Location, breadcrumbs, share scope, Trash state | One `$graphLookup` up the parent chain |
 | Search | Indexed word-start tokens; ancestry resolved in one batched `$graphLookup`; at most 1,000 deterministic candidates ranked |
-| Drive totals | Counters updated inside each write transaction |
+| Drive totals | Counters updated inside each write transaction. The first start of a version that counts differently counts them once again |
 | Old deletions, folder preparations, expired links | TTL indexes remove them after 7 or 30 days |
 
 Trashing or restoring a folder updates that one document; items inside are
 hidden through it. Trashing also revokes links in the subtree. MongoDB uses
 the linked-node index in batches when the drive has many share links.
-Permanent deletion walks the subtree in batches.
+Permanent deletion walks the subtree in batches. A selection is checked, named and
+saved as one set, so its size does not change the number of database requests.
+
+The process remembers folders, recently used file records and the list of pending
+deletions between changes (`storage/catalog_cache.py`). Only the owner of the
+database changes the catalog, so these stay correct under four rules:
+
+- A commit first marks its state as changing and then drops what it changed. An
+  older read that finishes later is never remembered.
+- After a commit with no answer, nothing is remembered and changes wait until
+  MongoDB shows what was saved.
+- Nothing remembered is used while ownership is uncertain, or in a transaction that
+  already changed an item.
+- A shared-folder answer counts only if nothing changed while it was read.
+  Otherwise the request starts over on one MongoDB snapshot.
+
+Revoking, trashing and moving therefore apply to the next access check, as before.
 
 Search hydration and shared-folder pages read one MongoDB snapshot per request,
 so their scope checks and returned records use consistent state. Separate page
@@ -161,13 +177,22 @@ copy still requires schema 5.
 
 ### How a write becomes visible
 
-1. Open a MongoDB transaction and make the change with targeted updates.
-2. Check ownership, bump the generation and commit with majority
-   acknowledgement. Unique indexes enforce active sibling names.
+1. Open a MongoDB transaction and prove ownership. This locks the ownership record,
+   so no other instance can take over before the transaction ends.
+2. Make the change with targeted updates, bump the generation and commit with
+   majority acknowledgement. Unique indexes enforce active sibling names. MongoDB 8
+   receives the updates, the revision and the totals as one command.
 3. Readers see the change once MongoDB commits it.
 
-A failure aborts the whole transaction, including every step of a batch. After
-an uncertain acknowledgement, retrying with the same operation ID is safe.
+A failure aborts the whole transaction, including every step of a batch. A brief
+conflict or a database failover repeats the change for up to 20 seconds. After an
+uncertain acknowledgement TGDrive first looks up whether the change was saved, so it
+neither repeats nor loses it. Retrying with the same operation ID stays safe.
+
+Jobs, receipts, sessions, settings and backup records change one document at a time.
+On MongoDB 8 this takes one command with two ordered statements: the first fails unless
+this instance owns at least 15 more seconds of its lease, and then the second does not
+run. Startup checks that the server really refuses. Older servers use a transaction.
 
 ## Lifecycle
 
@@ -176,15 +201,17 @@ an uncertain acknowledgement, retrying with the same operation ID is safe.
 | Startup | Open the web port with a starting page, validate required MongoDB configuration and connectivity, acquire ownership, initialize a pristine database or load the existing catalog, start clients/jobs |
 | Invalid/unreachable MongoDB | Reject startup; saved local recovery settings do not bypass database access |
 | Missing catalog with prior state | Preserve it for explicit owner recovery; never replace it with an empty drive |
-| Lost ownership | Refuse writes, then stop so the restart policy starts a new process |
+| Database outage | Refuse changes; renew ownership and continue when MongoDB answers |
+| Another instance took over | Refuse changes, then stop so the restart policy starts a new process |
 | Shutdown | End media streams, persist interrupted work, stop writers, release database ownership, then close Telegram and local files |
 | Reinstall | Reuse the same MongoDB database and deployment identity |
 
 The ownership lease is a renewable lock that permits one installation to write. It
-renews in the background and is checked inside writes. A new process waits up to
-65 seconds for the previous one, both for this lease and for the lock on
-`DATA_DIR`. Until the drive is open, the container answers `/healthz` with
-`starting`, shows a page that reloads itself, and answers every other request
+renews in the background, without waiting for running changes, and is checked inside
+writes. An expired lease can be renewed while the record still names this instance,
+because a takeover always replaces that name. A new process waits up to 65 seconds
+for the previous one, both for this lease and for the lock on `DATA_DIR`. Until the
+drive is open, the container answers `/healthz` with `starting`, shows a page that reloads itself, and answers every other request
 with `503` and code `STARTING`: nobody can sign in or reach a share before
 ownership and recovery state are known. Saved sign-ins are read again after
 ownership is acquired.

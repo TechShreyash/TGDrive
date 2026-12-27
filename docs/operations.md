@@ -95,7 +95,8 @@ Start the **same deployment**, then check **Transfers**, **Connections** and **B
 | URL import | An unfinished import appears as **Failed** in Transfers after a restart. Start a new URL import if the file is missing from My Files. |
 | Torrent import | An unfinished import appears as **Failed** in Transfers after a restart, including imports waiting for file selection. Start a new torrent import for the files you still need. Files already saved remain in My Files. |
 | Telegram outage | Restore connectivity and observe the displayed retry/cooldown time; restarting does not bypass it. |
-| Database/ownership failure | Restore MongoDB access and stop competing instances before restarting. |
+| Database outage | Writes pause and resume by themselves once MongoDB answers again. |
+| Another instance took over the database | Stop the competing instance, then restart this one. |
 | Backup/channel copy | Check its status. Only the last confirmed restore point is protected. |
 | Full disk | Free unrelated space or disposable cache; keep staged uploads and journals. |
 
@@ -115,6 +116,10 @@ login. A reachable database with a missing/corrupt catalog can permit the owner
 recovery screen.
 
 </details>
+
+A running instance renews its ownership every 15 seconds. After an outage or a
+paused server of any length, it continues by itself as long as no other instance
+took over in the meantime. Until then it refuses changes.
 
 When another instance takes over the database, the older one refuses every
 change, logs the reason and stops. Its restart policy starts it again, and it

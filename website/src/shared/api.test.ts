@@ -298,3 +298,31 @@ describe("folder mutation API", () => {
         });
     });
 });
+
+describe("selection API", () => {
+    it("sends a selection above the server limit in parts", async () => {
+        const fetcher = vi.fn(async (_url: string, options: RequestInit) => {
+            const body = JSON.parse(String(options.body)) as {
+                paths: string[];
+                action: string;
+            };
+            expect(body.action).toBe("trash");
+            return Response.json({
+                results: body.paths.map((path) => ({
+                    path,
+                    status: "trashed",
+                })),
+            });
+        });
+        vi.stubGlobal("fetch", fetcher);
+        const paths = Array.from({ length: 2300 }, (_, index) => `/${index}`);
+
+        const { results } = await api.bulk(paths, "trash");
+
+        expect(results.map(({ path }) => path)).toEqual(paths);
+        const sizes = fetcher.mock.calls.map(
+            ([, options]) => JSON.parse(String(options.body)).paths.length,
+        );
+        expect(sizes).toEqual([1000, 1000, 300]);
+    });
+});

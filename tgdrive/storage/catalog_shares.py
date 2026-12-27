@@ -4,10 +4,15 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import secrets
+import threading
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from itertools import batched
 from typing import Any
+
+from pymongo import DeleteMany, InsertOne, UpdateMany, UpdateOne
 
 from tgdrive.core.errors import (
     NotDirectoryError,
@@ -25,12 +30,18 @@ from tgdrive.storage.catalog_common import (
     expiry_date,
     is_hidden,
 )
-from tgdrive.storage.catalog_session import CatalogSession
+from tgdrive.storage.catalog_session import CatalogSession, Statement
 from tgdrive.storage.portable_catalog import validate_share_password_hash
 from tgdrive.storage.store import _SHARE_UNSET, _share_label, _validate_timestamp
 
+logger = logging.getLogger(__name__)
+
 EXPIRED_SHARE_RETENTION = timedelta(days=30)
 SHARE_OPEN_RETRY_WINDOW = timedelta(days=1)
+# Visitor counts are collected in memory and saved together this often.
+SHARE_OPEN_SAVE_SECONDS = 10
+# Opens beyond this between two saves are not counted.
+MAX_UNSAVED_OPENS = 1000
 
 
 class ShareDenied(PermissionError):
@@ -49,6 +60,10 @@ class CatalogShareDomain:
     def __init__(self, session: CatalogSession, graph: CatalogGraph):
         self._session = session
         self._graph = graph
+        self._opens_lock = threading.Lock()
+        self._opens: dict[str, str] = {}  # Hashed event ID to share ID.
+        self._open_counts: Counter[str] = Counter()
+        self._opens_timer: threading.Timer | None = None
 
     @staticmethod
     def share_hash(token: object) -> str | None:
@@ -126,7 +141,8 @@ class CatalogShareDomain:
         label: str = "",
         replace_existing: bool = False,
         password_hash: str | None = None,
-    ) -> str:
+    ) -> tuple[str, dict[str, Any]]:
+        """Create a link; returns its token and the listed record."""
         expiry = (
             self.default_share_expiry()
             if expires_at is self._DEFAULT_EXPIRY
@@ -140,14 +156,20 @@ class CatalogShareDomain:
         created = _store_mod._utc_now()
         if expiry is not None and expiry <= created:
             raise ValidationError("Share expiry must be in the future")
-        with self._session.transaction(write=True):
+
+        def change() -> tuple[str, dict[str, Any]]:
             node, _, chain = self._graph.resolve(path)
             ensure_visible(chain)
             self._graph.ensure_demo_mutable(chain, descendants=True)
             self._graph.ensure_mutable(chain)
+            namespace = self._session.namespace("shares")
+            statements: list[tuple[str, Statement]] = []
             if replace_existing:
-                self._session.db.shares.delete_many(
-                    {"node_id": node["_id"]}, session=self._session.session
+                statements.append(
+                    (
+                        "shares",
+                        DeleteMany({"node_id": node["_id"]}, namespace=namespace),
+                    )
                 )
             identity = secrets.token_urlsafe(16)
             token = (
@@ -167,9 +189,56 @@ class CatalogShareDomain:
             }
             if expiry is not None:
                 row["expire_at"] = expiry_date(expiry) + EXPIRED_SHARE_RETENTION
-            self._session.db.shares.insert_one(row, session=self._session.session)
-            self._session.bump()
-            return token
+            self._session.apply(
+                [*statements, ("shares", InsertOne(row, namespace=namespace))]
+            )
+            return token, self._listed(row, chain, token_factory)
+
+        return self._session.run(change)
+
+    def _listed(
+        self, row: dict[str, Any], chain: list[dict[str, Any]], token_factory
+    ) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "label": row.get("label", ""),
+            "node_id": row["node_id"],
+            "path": chain_path(chain),
+            **self._share_details(row, chain, token_factory),
+            "created_at": row["created_at"],
+            "expires_at": row["expires_at"],
+        }
+
+    def share(self, share_id: str, *, token_factory=None) -> dict[str, Any] | None:
+        """The listed record of one active, visible link."""
+        with self._session.transaction():
+            row = self.unexpired_share(
+                self._session.find_one("shares", {"_id": share_id})
+            )
+            if row is None:
+                return None
+            chain = self._graph.chains([row["node_id"]]).get(row["node_id"])
+            if chain is None or is_hidden(chain):
+                return None
+            return self._listed(row, chain, token_factory)
+
+    def is_public(self, *paths: str) -> bool:
+        """Whether an active link covers any of these visible folders."""
+        with self._session.transaction():
+            identities: set[str] = set()
+            for node, _, chain in self._graph.resolve_all(paths):
+                if node["kind"] != "folder":
+                    raise NotDirectoryError("Upload destination must be a folder")
+                ensure_visible(chain)
+                identities.update(row["_id"] for row in chain)
+            return any(
+                self.unexpired_share(row) is not None
+                for row in self._session.find(
+                    "shares",
+                    {"node_id": {"$in": sorted(identities)}},
+                    {"expires_at": 1},
+                )
+            )
 
     def list_shares_page(
         self,
@@ -195,13 +264,14 @@ class CatalogShareDomain:
             now = _store_mod._utc_now()
             result: list[dict[str, Any]] = []
             last = None
+            size = 1000 if limit is None else limit + 1
             cursor = (
                 self._session.find("shares", query)
                 .sort([("created_at", 1), ("_id", 1)])
-                .batch_size(100)
+                .batch_size(size)
             )
             try:
-                for batch in batched(cursor, 100, strict=False):
+                for batch in batched(cursor, size, strict=False):
                     active = [
                         row
                         for row in batch
@@ -218,17 +288,7 @@ class CatalogShareDomain:
                             continue
                         if limit is not None and len(result) == limit:
                             return {"shares": result, "next_cursor": last}
-                        result.append(
-                            {
-                                "id": row["id"],
-                                "label": row.get("label", ""),
-                                "node_id": row["node_id"],
-                                "path": chain_path(chain),
-                                **self._share_details(row, chain, token_factory),
-                                "created_at": row["created_at"],
-                                "expires_at": row["expires_at"],
-                            }
-                        )
+                        result.append(self._listed(row, chain, token_factory))
                         last = encode_cursor(
                             "shares", ("file", row["created_at"], row["_id"])
                         )
@@ -236,21 +296,8 @@ class CatalogShareDomain:
                 cursor.close()
             return {"shares": result, "next_cursor": None}
 
-    def is_public(self, path: str) -> bool:
-        """Whether an active link covers this item or one of its parents."""
-        now = _store_mod._utc_now()
-        with self._session.transaction():
-            covering = [row["_id"] for row in self._graph.resolve(path)[2]]
-            rows = self._session.find(
-                "shares", {"node_id": {"$in": covering}}, {"expires_at": 1}
-            )
-            return any(
-                row["expires_at"] is None or row["expires_at"] > now for row in rows
-            )
-
-    @staticmethod
     def _share_details(
-        row: dict[str, Any], chain: list[dict[str, Any]], factory
+        self, row: dict[str, Any], chain: list[dict[str, Any]], factory
     ) -> dict[str, Any]:
         node, path = chain[-1], chain_path(chain)
         return {
@@ -260,7 +307,7 @@ class CatalogShareDomain:
             "folder_path": path.rsplit("/", 1)[0] or "/",
             "folder_label": " / ".join(["My Files", *(n["name"] for n in chain[1:-1])]),
             "password_required": bool(row.get("password_hash")),
-            "open_count": row.get("open_count", 0),
+            "open_count": row.get("open_count", 0) + self._open_counts[row["_id"]],
             "opens_since": row.get("opens_since"),
             "copyable": bool(
                 factory
@@ -288,7 +335,8 @@ class CatalogShareDomain:
             expiry = _validate_timestamp(expires_at)
             if expiry <= _store_mod._utc_now():
                 raise ValidationError("Link expiry must be in the future")
-        with self._session.transaction(write=True):
+
+        def change_link() -> None:
             row = self._session.find_one("shares", {"_id": share_id})
             if row is None:
                 raise NotFoundError("Link not found")
@@ -319,13 +367,20 @@ class CatalogShareDomain:
             update: dict[str, Any] = {"$set": change} if change else {}
             if unset:
                 update["$unset"] = unset
-            self._session.db.shares.update_one(
-                {"_id": share_id}, update, session=self._session.session
+            namespace = self._session.namespace("shares")
+            self._session.apply(
+                [
+                    (
+                        "shares",
+                        UpdateOne({"_id": share_id}, update, namespace=namespace),
+                    )
+                ]
             )
-            self._session.bump()
+
+        self._session.run(change_link)
 
     def revoke_share(self, share_id: str) -> bool:
-        with self._session.transaction(write=True):
+        def change() -> bool:
             if share_id.startswith("/"):
                 node, _, chain = self._graph.resolve(share_id)
                 self._graph.ensure_demo_mutable(chain, descendants=True)
@@ -338,15 +393,15 @@ class CatalogShareDomain:
                     self._graph.ancestors(row["node_id"]), descendants=True
                 )
                 query = {"_id": share_id}
-            removed = self._session.db.shares.delete_many(
-                query, session=self._session.session
-            ).deleted_count
+            removed = self._session.change("shares", "delete_many", query).deleted_count
             if removed:
                 self._session.bump()
             return bool(removed)
 
+        return self._session.run(change)
+
     def share_password_hash(self, token: object) -> str | None:
-        with self._session.transaction():
+        def read() -> str | None:
             row = self.active_share(token)
             if row is None or is_hidden(self._graph.ancestors(row["node_id"])):
                 raise ShareDenied("Invalid share link")
@@ -355,44 +410,109 @@ class CatalogShareDomain:
                 validate_share_password_hash(value)
             return value
 
+        return self._session.consistent(read)
+
     def record_share_open(
         self, path: str, token: object, event_id: str, *, share_unlock=None
     ) -> None:
-        # Unknown tokens do not enter the write transaction.
-        if self.active_share(token) is None:
-            raise ShareDenied("Invalid share link")
-        with self._session.transaction(write=True):
-            _, _, chain = self._graph.resolve(path)
-            row = self.authorized_share(chain, token, share_unlock)
+        """Count one visit. Counts are saved together a few seconds later."""
+
+        def read() -> dict[str, Any] | None:
+            row = self.active_share(token)
             if row is None:
-                raise ShareDenied("Invalid share link")
-            key = hashlib.sha256(f"{row['id']}:{event_id}".encode()).hexdigest()
-            if self._session.find_one("share_open_events", {"_id": key}):
+                return None
+            _, _, chain = self._graph.resolve(path)
+            if is_hidden(chain):
+                return None
+            return self.check_share_scope(chain, row, share_unlock)
+
+        row = self._session.consistent(read)
+        if row is None:
+            raise ShareDenied("Invalid share link")
+        key = hashlib.sha256(f"{row['id']}:{event_id}".encode()).hexdigest()
+        with self._opens_lock:
+            if len(self._opens) < MAX_UNSAVED_OPENS and key not in self._opens:
+                self._opens[key] = row["id"]
+                self._open_counts[row["id"]] += 1
+            if self._opens_timer is None:
+                self._opens_timer = threading.Timer(
+                    SHARE_OPEN_SAVE_SECONDS, self._save_opens_later
+                )
+                self._opens_timer.daemon = True
+                self._opens_timer.start()
+
+    def _save_opens_later(self) -> None:
+        try:
+            self.save_opens()
+        except Exception:
+            logger.warning("Could not save shared link opens; trying again later")
+
+    def save_opens(self) -> None:
+        """Save collected visits in one transaction, each event only once."""
+        with self._opens_lock:
+            opens, self._opens = self._opens, {}
+            counted, self._open_counts = self._open_counts, Counter()
+            if self._opens_timer is not None:
+                self._opens_timer.cancel()
+                self._opens_timer = None
+        if not opens:
+            return
+
+        def change() -> None:
+            known = {
+                row["_id"]
+                for row in self._session.find(
+                    "share_open_events", {"_id": {"$in": sorted(opens)}}, {"_id": 1}
+                )
+            }
+            new = {key: share for key, share in opens.items() if key not in known}
+            if not new:
                 return
-            self._session.db.share_open_events.insert_one(
-                {
-                    "_id": key,
-                    "expire_at": datetime.now(UTC) + SHARE_OPEN_RETRY_WINDOW,
-                },
-                session=self._session.session,
+            deadline = datetime.now(UTC) + SHARE_OPEN_RETRY_WINDOW
+            self._session.change(
+                "share_open_events",
+                "insert_many",
+                [{"_id": key, "expire_at": deadline} for key in new],
             )
-            update: dict[str, Any] = {"$inc": {"open_count": 1}}
-            if "opens_since" not in row:
-                update["$set"] = {"opens_since": _store_mod._utc_now()}
-            self._session.db.shares.update_one(
-                {"_id": row["id"]}, update, session=self._session.session
+            counts = Counter(new.values())
+            shares = {"_id": {"$in": sorted(counts)}, "opens_since": {"$exists": False}}
+            self._session.change(
+                "shares",
+                "bulk_write",
+                [
+                    UpdateMany(
+                        shares, {"$set": {"opens_since": _store_mod._utc_now()}}
+                    ),
+                    *(
+                        UpdateOne({"_id": share}, {"$inc": {"open_count": count}})
+                        for share, count in counts.items()
+                    ),
+                ],
             )
 
+        try:
+            self._session.run(change)
+        except Exception:
+            # The next visit starts another attempt.
+            with self._opens_lock:
+                self._opens = opens | self._opens
+                self._open_counts += counted
+            raise
+
     def authorize_directory(self, path: str, token: object, *, share_unlock=None):
-        with self._session.transaction():
+        def read() -> str | None:
             node, _, chain = self._graph.resolve(path)
             if node["kind"] != "folder":
                 raise NotDirectoryError("Not a directory")
             return self.authorized_home(chain, token, share_unlock)
 
+        return self._session.consistent(read)
+
     def authorize_file(self, path: str, token: object, *, share_unlock=None) -> bool:
-        with self._session.transaction():
+        def read() -> bool:
             node, _, chain = self._graph.resolve(path)
             if node["kind"] != "file":
                 raise NotFileError("Not a file")
             return self.authorized_home(chain, token, share_unlock) is not None
+
+        return self._session.consistent(read)

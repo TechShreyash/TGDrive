@@ -18,7 +18,6 @@ import logging
 import os
 import secrets
 from datetime import UTC, datetime
-from typing import Any
 
 from bson import json_util
 from pymongo import UpdateOne
@@ -100,44 +99,17 @@ def _bulk(backend, collection, updates) -> None:
     for update in updates:
         batch.append(update)
         if len(batch) == _BATCH:
-            backend.check_owner()
-            collection.bulk_write(batch, ordered=False)
+            backend.write(collection, "bulk_write", batch, ordered=False)
             batch = []
     if batch:
-        backend.check_owner()
-        collection.bulk_write(batch, ordered=False)
-
-
-def _totals(backend) -> dict[str, int]:
-    from tgdrive.storage.store import ROOT_ID
-
-    children: dict[Any, list[dict]] = {}
-    for row in backend.db.nodes.find(
-        {}, {"_id": 1, "parent_id": 1, "kind": 1, "size": 1, "trashed": 1}
-    ):
-        children.setdefault(row["parent_id"], []).append(row)
-    totals: dict[str, int] = dict.fromkeys(
-        ("files", "folders", "total_bytes", "trashed_files", "trashed_bytes"), 0
-    )
-    stack = [(ROOT_ID, False)]
-    while stack:
-        parent, hidden = stack.pop()
-        for row in children.get(parent, []):
-            inside = hidden or bool(row.get("trashed"))
-            if row["kind"] == "file":
-                totals["trashed_files" if inside else "files"] += 1
-                totals["trashed_bytes" if inside else "total_bytes"] += row["size"]
-            else:
-                if not inside:
-                    totals["folders"] += 1
-                stack.append((row["_id"], inside))
-    return totals
+        backend.write(collection, "bulk_write", batch, ordered=False)
 
 
 def upgrade(backend, settings) -> str | None:
     """Upgrade a schema-4 drive in place; returns the safety copy's path."""
     from tgdrive.core import encryption
     from tgdrive.storage.catalog_common import RECORD_RETENTION, expiry_date
+    from tgdrive.storage.catalog_schema import TOTALS_VERSION, recount_totals
     from tgdrive.storage.catalog_shares import EXPIRED_SHARE_RETENTION
     from tgdrive.storage.portable_catalog import PortableCatalog
     from tgdrive.storage.store import SCHEMA_VERSION
@@ -229,7 +201,8 @@ def upgrade(backend, settings) -> str | None:
         {"_id": "catalog", "schema_version": OLD_SCHEMA},
         {
             "$set": {
-                **_totals(backend),
+                **recount_totals(backend),
+                "totals_version": TOTALS_VERSION,
                 "schema_version": SCHEMA_VERSION,
                 "upgraded_from": OLD_SCHEMA,
                 "upgraded_at": datetime.now(UTC).isoformat(timespec="seconds"),

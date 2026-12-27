@@ -62,6 +62,22 @@ def check_path(store, path, *, descendants=False, identity=None):
             raise DemoFilesReadOnly()
 
 
+def check_paths(store, paths, *, descendants=False):
+    """``check_path`` for a whole selection, in one round trip."""
+    if not restricted_writes.get():
+        return
+    identities = [path.rstrip("/").rsplit("/", 1)[-1] or "root" for path in paths]
+    current = store.resolve_ids([*identities, DEMO_FILES_ID])
+    if any(identity not in current for identity in identities):
+        raise NotFoundError("Item not found")
+    for identity in identities:
+        check_ids(current[identity].strip("/").split("/"))
+    if descendants and (demo := current.get(DEMO_FILES_ID)):
+        around = {"root", *demo.strip("/").split("/")}
+        if not around.isdisjoint(identities):
+            raise DemoFilesReadOnly()
+
+
 def check_receipt(store, item):
     check_path(store, item["parent_id"], identity=item.get("parent_node_id"))
 

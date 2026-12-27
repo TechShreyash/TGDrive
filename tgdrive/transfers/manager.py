@@ -1057,12 +1057,20 @@ class TransferManager:
                 )
 
     async def _register_deletion(
-        self, intent: dict[str, Any], *, recovering: bool = False
+        self,
+        intent: dict[str, Any],
+        *,
+        name: str | None = None,
+        recovering: bool = False,
     ) -> TransferRecord:
         try:
             return self.registry.get(intent["id"])
         except KeyError:
-            item = await asyncio.to_thread(self.store.validate_deletion, intent["path"])
+            if name is None:
+                item = await asyncio.to_thread(
+                    self.store.validate_deletion, intent["path"]
+                )
+                name = str(item["name"])
         return await self.registry.create(
             "deleting",
             total=intent.get("message_count", len(intent["message_ids"])),
@@ -1071,9 +1079,16 @@ class TransferManager:
             context={
                 "kind": "delete",
                 "deletion_id": intent["id"],
-                "name": item["name"],
+                "name": name,
             },
         )
+
+    def _has_transfer(self, intent: dict[str, Any]) -> bool:
+        try:
+            self.registry.get(intent["id"])
+        except KeyError:
+            return False
+        return True
 
     async def start_deletion(self, path: str) -> TransferRecord:
         return (await self.start_deletions([path], report_partial=False))[0]
@@ -1095,21 +1110,32 @@ class TransferManager:
             await protection
 
         try:
-            for path in paths:
-                intent = await asyncio.to_thread(
-                    self.store.begin_deletion,
-                    path,
-                    channel_id=self.settings.storage_channel,
-                )
+            items = await asyncio.to_thread(self.store.validate_deletions, paths)
+            # One transaction records the whole selection, or none of it.
+            intents = await asyncio.to_thread(
+                self.store.begin_deletions,
+                paths,
+                channel_id=self.settings.storage_channel,
+            )
+            for index, intent in enumerate(intents):
                 try:
-                    record = await self._register_deletion(intent)
+                    record = await self._register_deletion(
+                        intent, name=items[index]["name"]
+                    )
                 except Exception as exc:
-                    try:
-                        self.registry.get(intent["id"])
-                    except KeyError:
+                    # This one can be retried. The others were not started, so they
+                    # go back to being ordinary items in Trash.
+                    if not self._has_transfer(intent):
                         await asyncio.to_thread(
                             self.store.fail_deletion, intent["id"], type(exc).__name__
                         )
+                    unused = [
+                        row["id"]
+                        for row in intents[index + 1 :]
+                        if row.get("new") and not self._has_transfer(row)
+                    ]
+                    if unused:
+                        await asyncio.to_thread(self.store.withdraw_deletions, unused)
                     raise
                 if intent["state"] == "failed":
                     if record.task is not None and not record.task.done():
