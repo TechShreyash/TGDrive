@@ -134,7 +134,7 @@ def test_single_tap_and_selection_keep_file_positions_stable(
                 card = grid.locator(".file-row").filter(has=target)
                 thumbnail = card.locator(".file-tile-preview")
                 preview = thumbnail.bounding_box()
-                assert abs(preview["width"] / preview["height"] - 16 / 9) < 0.03
+                assert abs(preview["width"] / preview["height"] - 16 / 10) < 0.03
                 assert preview["height"] <= height * 0.4
             target.tap()
             preview = page.locator("dialog.file-preview")
