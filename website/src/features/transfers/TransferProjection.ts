@@ -50,6 +50,7 @@ export interface NormalizedStage {
 const WAIT_REASON_BY_PHASE: Record<string, WaitReason> = {
     waiting_for_telegram: "telegram_reconnect",
     waiting_for_staging: "staging_space",
+    waiting_for_memory: "server_memory",
     retry_wait: "retry_backoff",
     source_retry_wait: "retry_backoff",
     backup_pending: "retry_backoff",
@@ -63,6 +64,7 @@ const PHASE_LABELS: Record<string, string> = {
     backup_pending: "Securing your drive backup in Telegram",
     finalizing: "Publishing to the channel",
     checking_source: "Checking source…",
+    waiting_for_memory: "Waiting for free server memory",
     torrent_metadata: "Reading torrent metadata…",
     torrent_select: "Choose files to import",
     torrent_uploading: "Importing files to Telegram",

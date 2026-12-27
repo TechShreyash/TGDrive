@@ -75,6 +75,8 @@ VIDEO_IMAGES_HEADER = struct.Struct("!8sII")
 STORYBOARD_MAGIC = b"TGDRVSTB"
 STORYBOARD_HEADER = struct.Struct("!8sII")
 ADDRESS_SPACE_BYTES = 768 * 1024**2
+# A small server gives a renderer less memory than the limit above.
+MEMORY_VARIABLE = "TGDRIVE_RENDERER_MEMORY"
 LOCAL_SECONDS = 60
 STALL_SECONDS = 30
 # shortcut: fixed hang guard per remote attempt, replace if real renders need longer.
@@ -788,6 +790,8 @@ def main():
         resource.setrlimit(
             resource.RLIMIT_AS, (ADDRESS_SPACE_BYTES, ADDRESS_SPACE_BYTES)
         )
+        if memory := os.environ.get(MEMORY_VARIABLE):
+            resource.setrlimit(resource.RLIMIT_DATA, (int(memory), int(memory)))
         cpu_limit = 60 if storyboard else 30
         resource.setrlimit(resource.RLIMIT_CPU, (cpu_limit, cpu_limit))
         resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))

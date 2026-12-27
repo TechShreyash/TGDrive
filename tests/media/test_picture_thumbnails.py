@@ -13,6 +13,8 @@ from pathlib import Path
 import pytest
 
 from tests.support.heic_samples import RGB, write_tiled_heic
+from tgdrive.core import sizing
+from tgdrive.core.helper_memory import helpers
 from tgdrive.media import thumbnail_worker
 from tgdrive.media.generated_thumbnails import NoArtwork, _log_failure, generate
 from tgdrive.media.thumbnail_worker import render
@@ -259,3 +261,31 @@ def test_only_readable_audio_is_reported_as_having_no_artwork(tmp_path: Path) ->
     # Damaged audio stays an ordinary failure, so a later run tries it again.
     song.write_bytes(b"not audio")
     assert asyncio.run(generate(song, song.name, raise_no_artwork=True)) is None
+
+
+async def test_the_smallest_server_renders_photos_one_at_a_time(tmp_path, monkeypatch):
+    """A 512 MB container still previews a phone photo and skips an extreme one."""
+    small = sizing.Server(cores=1, memory_bytes=512 * 1024**2)
+    monkeypatch.setattr(sizing, "_sizes", sizing.choose(small))
+    usual, extreme = tmp_path / "photo.png", tmp_path / "scan.png"
+    _large_png(usual, 4032, 3024, (*BLUE, 255))
+    _large_png(extreme, 8064, 6048, (*BLUE, 255))
+    most = 0
+
+    async def watch():
+        nonlocal most
+        while True:
+            most = max(most, helpers.running)
+            await asyncio.sleep(0.005)
+
+    watcher = asyncio.create_task(watch())
+    photo, scan, background = await asyncio.gather(
+        generate(usual, usual.name),
+        generate(extreme, extreme.name),
+        generate(usual, usual.name, background=True),
+    )
+    watcher.cancel()
+    assert photo is not None and photo == background
+    assert scan is None
+    assert most == 1
+    assert helpers.running == helpers.reserved == 0

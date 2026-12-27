@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -32,18 +33,23 @@ def _jpeg(payload: bytes) -> bytes:
     return b"\xff\xd8\xff\xe0" + payload + b"\xff\xd9"
 
 
-def test_unified_disk_cache_is_512_mib_and_lru_evicts_least_recently_read(
+def test_unified_disk_cache_follows_the_disk_and_evicts_least_recently_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert covers.DISK_BYTES == 512 * 1024**2
     cache_dir = covers.preview_cache_dir(tmp_path)
     assert cache_dir == tmp_path / "previews"
+    for disk_total, limit in ((20 << 30, 512 << 20), (200 << 30, 2 << 30)):
+        usage = SimpleNamespace(total=disk_total)
+        with monkeypatch.context() as patch:
+            patch.setattr(covers.shutil, "disk_usage", lambda _path, u=usage: u)
+            assert covers.disk_limit(tmp_path) == limit
+    assert covers.disk_limit(tmp_path / "missing") == 512 * 1024**2
 
     first = _jpeg(b"1" * 400)
     second = _jpeg(b"2" * 400)
     third = _jpeg(b"3" * 400)
     # Room for two entries plus headroom, so the third forces exactly one eviction.
-    monkeypatch.setattr(covers, "DISK_BYTES", len(first) * 5 // 2)
+    monkeypatch.setattr(covers, "disk_limit", lambda _path: len(first) * 5 // 2)
 
     covers.save(cache_dir, -100, 1, first)
     covers.save(cache_dir, -100, 2, second)
@@ -62,7 +68,7 @@ def test_cache_folder_is_not_listed_on_every_save(
 ) -> None:
     cache_dir = covers.preview_cache_dir(tmp_path)
     image = _jpeg(b"1" * 400)
-    monkeypatch.setattr(covers, "DISK_BYTES", len(image) * 100)
+    monkeypatch.setattr(covers, "disk_limit", lambda _path: len(image) * 100)
     listings = []
     glob = Path.glob
 
