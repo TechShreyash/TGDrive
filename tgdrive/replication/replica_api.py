@@ -18,7 +18,7 @@ from pydantic import Field, SecretStr, StrictBool
 from tgdrive.core.concurrency import owned_worker
 from tgdrive.observability.log_descriptions import SystemOperation
 from tgdrive.observability.owner_logs_api import log_operation
-from tgdrive.recovery.recovery_file import MAX_STAGED_RECOVERY_BYTES, LegacyRecoveryFile
+from tgdrive.recovery.recovery_file import MAX_STAGED_RECOVERY_BYTES
 from tgdrive.replication.replica_activation import (
     is_legacy_inline_candidate,
     legacy_recovery_record_error,
@@ -73,10 +73,6 @@ def register_replica_routes(app, settings, require_admin, get_runtime):
         except Exception as error:
             from tgdrive.replication.replica_transport import ReplicaTransportError
 
-            if isinstance(error, LegacyRecoveryFile):
-                raise SettingsProblem(
-                    str(error), code="LEGACY_BACKUP_REQUIRES_UPGRADE", status=409
-                ) from None
             detail = (
                 str(error)
                 if isinstance(error, (ReplicaTransportError, ValueError))
@@ -184,8 +180,11 @@ def register_replica_routes(app, settings, require_admin, get_runtime):
             )
         source_values = request.headers.getlist("x-tgdrive-source-channel")
         token_values = request.headers.getlist("x-tgdrive-bot-token")
-        if len(source_values) > 1 or len(token_values) > 1:
-            raise HTTPException(422, "Supply only one channel and bot token")
+        key_values = request.headers.getlist("x-tgdrive-recovery-key")
+        if max(len(source_values), len(token_values), len(key_values)) > 1:
+            raise HTTPException(
+                422, "Supply only one channel, bot token and recovery key"
+            )
         source = None
         if source_values:
             if re.fullmatch(r"-[1-9][0-9]{0,18}", source_values[0]) is None:
@@ -201,6 +200,12 @@ def register_replica_routes(app, settings, require_admin, get_runtime):
             and re.fullmatch(r"[1-9][0-9]{4,14}:[A-Za-z0-9_-]{20,}", token) is None
         ):
             raise HTTPException(422, "Enter a valid replacement bot token")
+        # Only a backup from TGDrive 2.0-2.2 has a key of its own.
+        key = key_values[0] if key_values else None
+        if key is not None and re.fullmatch(r"[0-9a-fA-F]{64}", key) is None:
+            raise HTTPException(
+                422, "A recovery key has exactly 64 hexadecimal characters"
+            )
         current = service(request)
         async with current.control:
             if current._operation.locked() or await asyncio.to_thread(
@@ -260,7 +265,7 @@ def register_replica_routes(app, settings, require_admin, get_runtime):
                             await owned_worker(write_part)
                     await require_admin(request)
                     return await invoke(
-                        current.inspect_file(path, current.key(), source, token)
+                        current.inspect_file(path, key or current.key(), source, token)
                     )
                 except OSError as error:
                     raise HTTPException(

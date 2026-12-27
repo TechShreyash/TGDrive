@@ -21,7 +21,6 @@ from tests.support.recovery_fixtures import settings as recovery_settings
 from tgdrive.recovery import staged_snapshot
 from tgdrive.recovery.mongo_backup import COLLECTIONS
 from tgdrive.recovery.recovery_file import (
-    LegacyRecoveryFile,
     NewerRecoveryFile,
     snapshot_catalog,
 )
@@ -512,12 +511,50 @@ def test_disk_reserve_is_checked_before_and_during_staging(
     assert calls == (4 if late else 1)
 
 
-def test_legacy_schema_retains_the_version_matched_recovery_guidance(
-    tmp_path, snapshot
-):
-    snapshot["database"]["catalog"][0]["schema_version"] = 4
-    with pytest.raises(LegacyRecoveryFile, match=r"tagged v2\.2"):
-        stage(tmp_path, snapshot)
+def test_catalog_from_2_2_is_upgraded_while_it_is_staged(tmp_path, snapshot):
+    from tgdrive.core.encryption import key_record
+
+    database = snapshot["database"]
+    current = file_node(snapshot).copy()
+    database["catalog"][0]["schema_version"] = 4
+    for row in database["nodes"]:
+        for name in ("tokens", "group", "natural_name"):
+            row.pop(name)
+    database["settings"] = [
+        {"_id": "bootstrap", "document": {"MONGODB_BACKUP_KEY": "a" * 64}}
+    ]
+    credentials = snapshot["credentials"]
+    credentials["mongodb_backup_key"] = "a" * 64
+    credentials["preferences"]["transfer-preferences.json"] = {"uploads_per_bot": 1}
+    path = tmp_path / "snapshot.json"
+    path.write_text(json_util.dumps(snapshot), encoding="utf-8")
+    staged = staged_snapshot.stage_snapshot(
+        path, tmp_path / "snapshot.sqlite", encryption_record=key_record("e" * 64)
+    )
+    assert staged.catalog["schema_version"] == 5
+    [node] = [row for row in staged.records("nodes") if row["kind"] == "file"]
+    assert node == current
+    assert "mongodb_backup_key" not in staged.header["credentials"]
+    assert set(staged.header["credentials"]["preferences"]) == {
+        "performance-preferences.json",
+        "bot-preferences.json",
+    }
+    assert {row["_id"]: row["document"] for row in staged.records("settings")} == {
+        "bootstrap": {},
+        "encryption": key_record("e" * 64)["document"],
+    }
+
+
+def test_current_backup_never_receives_this_servers_key_record(tmp_path, snapshot):
+    """A missing record must still stop the restore of a newer drive."""
+    from tgdrive.core.encryption import key_record
+
+    path = tmp_path / "snapshot.json"
+    path.write_text(json_util.dumps(snapshot), encoding="utf-8")
+    staged = staged_snapshot.stage_snapshot(
+        path, tmp_path / "snapshot.sqlite", encryption_record=key_record("e" * 64)
+    )
+    assert "encryption" not in {row["_id"] for row in staged.records("settings")}
 
 
 def test_preparation_receipts_validate_their_own_historical_ancestry(

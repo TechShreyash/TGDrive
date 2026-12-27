@@ -418,11 +418,13 @@ def _record(db, collection, row, budget):
         db.execute("INSERT INTO preparations VALUES(?)", (preparation["request_id"],))
 
 
-def _database(parser, db, budget):
+def _database(parser, db, budget, encryption_record):
+    """Store every record; return whether a 2.0-2.2 drive was upgraded."""
+    from tgdrive.recovery.legacy_backup import is_old_catalog, upgraded_row
     from tgdrive.recovery.mongo_backup import COLLECTIONS
 
     parser.expect("start_map")
-    seen = set()
+    seen, old = set(), False
     while True:
         event, name = parser.next()
         if event == "end_map":
@@ -437,9 +439,18 @@ def _database(parser, db, budget):
             first = parser.next()
             if first[0] == "end_array":
                 break
-            _record(db, name, parser.value(first), budget)
+            row = parser.value(first)
+            if name == "catalog" and is_old_catalog(row):
+                if len(seen) > 1:
+                    raise ValueError("The recovery catalog must come first")
+                old = True
+            _record(db, name, upgraded_row(name, row) if old else row, budget)
     if not seen >= _FIRST_COLLECTIONS:
         raise ValueError("Missing recovery collection")
+    if old and encryption_record is not None:
+        # Those releases stored no encrypted parts. The key protects new uploads.
+        _record(db, "settings", encryption_record, budget)
+    return old
 
 
 def _missing(parser, db, budget):
@@ -843,8 +854,15 @@ def stage_snapshot(
     min_free_bytes=0,
     probe_directory=None,
     outstanding_bytes=0,
+    encryption_record=None,
 ):
-    """Stage completely authenticated plaintext; delete partial indexes on failure."""
+    """Stage completely authenticated plaintext; delete partial indexes on failure.
+
+    ``encryption_record`` ties a drive from 2.0-2.2 to this server's key. Newer
+    drives bring their own record.
+    """
+    from tgdrive.recovery.legacy_backup import upgraded_credentials
+
     destination = Path(destination)
     budget = _DiskBudget(
         destination.parent,
@@ -863,7 +881,7 @@ def stage_snapshot(
             with Path(json_path).open("rb") as source:
                 parser = _Parser(source)
                 parser.expect("start_map")
-                header, seen = {}, set()
+                header, seen, old = {}, set(), False
                 while True:
                     event, name = parser.next()
                     if event == "end_map":
@@ -874,7 +892,7 @@ def stage_snapshot(
                         raise NewerRecoveryFile
                     seen.add(name)
                     if name == "database":
-                        _database(parser, db, budget)
+                        old = _database(parser, db, budget, encryption_record)
                     elif name == "replica":
                         header[name] = _replica(parser, db, budget)
                     else:
@@ -883,6 +901,8 @@ def stage_snapshot(
                     raise ValueError("Missing recovery envelope field")
                 if next(parser.events, None) is not None:
                     raise ValueError("Trailing recovery JSON data")
+            if old:
+                header["credentials"] = upgraded_credentials(header["credentials"])
             _validate(db, header, budget)
             budget.check(force=True)
             db.commit()

@@ -19,7 +19,6 @@ from itertools import batched
 from pydantic import SecretStr
 
 from tgdrive.recovery.missing_files import MissingFiles, lost_documents
-from tgdrive.recovery.recovery_file import LegacyRecoveryFile
 from tgdrive.replication.replica_activation import (
     apply_activation,
     has_manifest,
@@ -357,7 +356,8 @@ class ReplicaRecovery:
                     "catalog": catalog,
                     "credentials": bundle["credentials"],
                     "token": token,
-                    "key": key.strip(),
+                    # An older file has its own key; new backups use this drive's.
+                    "key": replica.key(),
                     "complete": False,
                     **replica._staged_fields(bundle),
                     "source_is_backup": source
@@ -422,17 +422,12 @@ class ReplicaRecovery:
                     path,
                     outstanding_bytes=replica._remaining_staging_bytes(),
                 )
-                try:
-                    bundle = await replica._staged_worker(
-                        replica._read_bundle,
-                        path,
-                        key,
-                        outstanding_bytes=replica._remaining_staging_bytes(),
-                    )
-                except LegacyRecoveryFile as error:
-                    raise SettingsProblem(
-                        str(error), code="LEGACY_BACKUP_REQUIRES_UPGRADE", status=409
-                    ) from None
+                bundle = await replica._staged_worker(
+                    replica._read_bundle,
+                    path,
+                    key,
+                    outstanding_bytes=replica._remaining_staging_bytes(),
+                )
                 return await self.save_discovery(bundle, channel, token, key)
             except ReplicaTransportError as error:
                 if error.retry_after:
@@ -589,7 +584,7 @@ class ReplicaRecovery:
             "catalog": catalog,
             "credentials": bundle["credentials"],
             "token": access,
-            "key": key.strip(),
+            "key": replica.key(),
             "complete": False,
             "source_is_backup": catalog["storage_channel_id"]
             != bundle["catalog"]["storage_channel_id"],

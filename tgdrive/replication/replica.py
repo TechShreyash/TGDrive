@@ -119,8 +119,9 @@ def _failure_action(code, *, needs_owner) -> str:
         )
     if code == "LEGACY_BACKUP_REQUIRES_UPGRADE":
         return (
-            "Preserve the original archive and key. Restore with tagged v2.2 "
-            "into isolated MongoDB, then upgrade that restored database."
+            "Preserve the original backup and its key. Open the .tgdb file below "
+            "and enter its recovery key: the exported key, or the former "
+            "MONGODB_BACKUP_KEY."
         )
     if code == LEGACY_RECOVERY_RECORD_CODE:
         return LEGACY_RECOVERY_RECORD_ACTION

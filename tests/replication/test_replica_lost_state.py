@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
-import shutil
-from types import SimpleNamespace
 from typing import cast
 
 import pytest
@@ -13,46 +10,18 @@ from tests.replication._replica_helpers import (
     BACKUP,
     REPLACEMENT,
     TOKEN,
-    DiscoveryTransport,
     dispose,
+    new_server,
+    open_store,
     setup,
+    wait_for_phase,
 )
 from tests.replication._replica_helpers import replica_backend as replica_backend
-from tgdrive.recovery.mongo_backup import COLLECTIONS
 from tgdrive.replication import replica_activation, restore_switch
-from tgdrive.replication.replica import ChannelReplica
 from tgdrive.replication.replica_state import files_in
 from tgdrive.storage.mongo import MongoBackend, database_is_empty
-from tgdrive.storage.mongo_store import MongoStore
 
 pytestmark = pytest.mark.usefixtures("replica_backend")
-
-
-def new_server(replica, remote, *, keep_database=True):
-    """Start again with an empty DATA_DIR, and optionally an empty database."""
-    shutil.rmtree(replica.directory)
-    if not keep_database:
-        for name in (*COLLECTIONS, "replica_state", "replica_chunks", "replica_copies"):
-            replica.runtime.mongo.db[name].delete_many({})
-    return ChannelReplica(
-        replica.settings,
-        SimpleNamespace(store=None, mongo=replica.runtime.mongo, recovery_only=True),
-        transport_factory=lambda settings, token: DiscoveryTransport(
-            remote, settings, token
-        ),
-    )
-
-
-async def wait_for_phase(replica, phase):
-    for _ in range(500):
-        if replica.status()["phase"] == phase:
-            return
-        await asyncio.sleep(0.01)
-    raise AssertionError(replica.status())
-
-
-def open_store(replica):
-    return MongoStore(cast(MongoBackend, replica.runtime.mongo))
 
 
 @pytest.mark.asyncio

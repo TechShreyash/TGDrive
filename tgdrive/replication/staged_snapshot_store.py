@@ -19,7 +19,6 @@ from typing import Any
 from tgdrive.core.concurrency import owned_worker
 from tgdrive.recovery.recovery_file import (
     MAX_STAGED_RECOVERY_BYTES,
-    LegacyRecoveryFile,
     NewerRecoveryFile,
 )
 from tgdrive.recovery.staged_snapshot import (
@@ -338,6 +337,7 @@ class StagedSnapshotStore:
         return directory / (identity + ".json"), directory / (identity + ".sqlite")
 
     def _stage(self, plaintext, index, outstanding_bytes):
+        from tgdrive.core.encryption import key_record
         from tgdrive.recovery.staged_snapshot import stage_snapshot
 
         return stage_snapshot(
@@ -346,6 +346,7 @@ class StagedSnapshotStore:
             min_free_bytes=self.settings.min_free_bytes,
             probe_directory=probe_for_directory(self.settings, index.parent),
             outstanding_bytes=outstanding_bytes,
+            encryption_record=key_record(self.settings.encryption_key),
         )
 
     def _describe(self, staged):
@@ -397,6 +398,11 @@ class StagedSnapshotStore:
     def read_bundle(self, path, key: str, *, outstanding_bytes: int = 0):
         from cryptography.exceptions import InvalidTag
 
+        from tgdrive.recovery.legacy_backup import (
+            CHANNEL_MAGIC,
+            MAX_CHANNEL_BACKUP_BYTES,
+            rewrap,
+        )
         from tgdrive.recovery.recovery_file import LEGACY_MAGICS, MAGIC
         from tgdrive.recovery.snapshot_stream import decrypt_snapshot
         from tgdrive.recovery.staged_snapshot import RecoveryResourceLimit
@@ -404,9 +410,11 @@ class StagedSnapshotStore:
 
         with Path(path).open("rb") as source:
             prefix = source.read(max(map(len, (MAGIC, *LEGACY_MAGICS))))
-        if prefix.startswith(LEGACY_MAGICS):
-            raise LegacyRecoveryFile
-        if not prefix.startswith(MAGIC):
+        magic = next(
+            (known for known in (MAGIC, *LEGACY_MAGICS) if prefix.startswith(known)),
+            None,
+        )
+        if magic is None:
             raise SettingsProblem(
                 "The recovery file format is invalid or obsolete. "
                 "Re-import a V2 recovery snapshot.",
@@ -421,20 +429,40 @@ class StagedSnapshotStore:
                 plaintext,
                 key,
                 self.settings,
-                max_recovery_bytes=MAX_STAGED_RECOVERY_BYTES,
+                max_recovery_bytes=MAX_CHANNEL_BACKUP_BYTES
+                if magic == CHANNEL_MAGIC
+                else MAX_STAGED_RECOVERY_BYTES,
                 max_expanded_bytes=None,
                 outstanding_bytes=outstanding_bytes,
+                magic=magic,
+                compressed_content=magic != CHANNEL_MAGIC,
             )
             authenticated = True
+            if magic != MAGIC:
+                rewrap(
+                    magic,
+                    plaintext,
+                    self.settings,
+                    outstanding_bytes=outstanding_bytes,
+                )
             staged = self._stage(plaintext, index, outstanding_bytes)
             with closing(staged.records("settings")) as rows:
                 check_recovery_key(self.settings, {"settings": rows})
             return self._describe(staged)
         except InvalidTag:
             index.unlink(missing_ok=True)
+            if magic != MAGIC:
+                raise SettingsProblem(
+                    "This backup was made by TGDrive 2.0, 2.1 or 2.2. Open it in "
+                    "Backups with its original recovery key: the exported key, or "
+                    "the former MONGODB_BACKUP_KEY. Nothing was changed.",
+                    code="LEGACY_BACKUP_REQUIRES_UPGRADE",
+                    status=409,
+                ) from None
             raise SettingsProblem(
                 "ENCRYPTION_KEY cannot authenticate this recovery file. Use the "
-                "original deployment key; nothing was changed.",
+                "original deployment key. A file from TGDrive 2.2 opens with its "
+                "own recovery key instead. Nothing was changed.",
                 code="BACKUP_KEY_MISMATCH",
                 status=409,
             ) from None
@@ -448,7 +476,7 @@ class StagedSnapshotStore:
             raise resource_error(
                 "Recovery metadata exceeds provisional resource admission limits"
             ) from None
-        except LegacyRecoveryFile, SettingsProblem, OSError:
+        except SettingsProblem, OSError:
             index.unlink(missing_ok=True)
             raise
         except Exception:

@@ -502,6 +502,8 @@ def decrypt_snapshot(
     max_recovery_bytes=MAX_RECOVERY_BYTES,
     max_expanded_bytes: int | None = MAX_EXPANDED_BYTES,
     outstanding_bytes=0,
+    magic=MAGIC,
+    compressed_content=True,
 ):
     """Authenticate all ciphertext before decompressing into private staged JSON.
 
@@ -524,19 +526,19 @@ def decrypt_snapshot(
             info = os.fstat(source.fileno())
             if (
                 not stat.S_ISREG(info.st_mode)
-                or info.st_size < len(MAGIC) + 28
+                or info.st_size < len(magic) + 28
                 or (
                     max_recovery_bytes is not None and info.st_size > max_recovery_bytes
                 )
-                or source.read(len(MAGIC)) != MAGIC
+                or source.read(len(magic)) != magic
             ):
                 raise ValueError("Invalid recovery file")
             nonce = source.read(12)
             source.seek(-16, os.SEEK_END)
             tag = source.read(16)
-            source.seek(len(MAGIC) + 12)
+            source.seek(len(magic) + 12)
             cipher = Cipher(algorithms.AES(key), modes.GCM(nonce, tag)).decryptor()
-            cipher.authenticate_additional_data(MAGIC)
+            cipher.authenticate_additional_data(magic)
             descriptor, filename = tempfile.mkstemp(
                 prefix=".recovery-compressed-", dir=destination.parent
             )
@@ -551,7 +553,7 @@ def decrypt_snapshot(
                     probe_directory=probe_for_directory(settings, destination.parent),
                     outstanding_bytes=outstanding_bytes,
                 )
-                remaining = info.st_size - len(MAGIC) - 28
+                remaining = info.st_size - len(magic) - 28
                 while remaining:
                     block = source.read(min(IO_CHUNK_BYTES, remaining))
                     if not block:
@@ -564,6 +566,10 @@ def decrypt_snapshot(
                     raise ValueError("Recovery file changed during authentication")
                 writer.flush()
                 os.fsync(target.fileno())
+        if not compressed_content:
+            os.replace(compressed, destination)
+            _sync_directory(destination.parent)
+            return writer.size
         descriptor, filename = tempfile.mkstemp(
             prefix=".recovery-json-", dir=destination.parent
         )

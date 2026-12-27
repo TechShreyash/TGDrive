@@ -893,23 +893,25 @@ class ReplicaTransport:
                 )
 
     @staticmethod
-    def _capsule(document, filename: str = "tgdrive-backup.tgdb") -> int:
+    def _capsule(
+        document, filename: str = "tgdrive-backup.tgdb", *, older_names: bool = False
+    ) -> int:
         size = getattr(document, "size", None)
         names = [
             row.file_name
             for row in getattr(document, "attributes", ())
             if isinstance(row, types.DocumentAttributeFilename)
         ]
-        allowed = (filename,) if isinstance(filename, str) else filename
-        if names not in ([name] for name in allowed):
-            if len(names) == 1 and (
-                names[0] == "drive.json"
-                or re.fullmatch(r"tgdrive-[A-Za-z0-9_-]+\.tgdb", names[0])
-            ):
+        name = names[0] if len(names) == 1 else ""
+        # 2.0 and 2.1 named each backup after its own ID.
+        older = older_names and re.fullmatch(r"tgdrive-[A-Za-z0-9_-]+\.tgdb", name)
+        if name != filename and not older:
+            if name == "drive.json":
                 raise ReplicaTransportError(
-                    "An older TGDrive backup is pinned. Preserve the channel and "
-                    "original key; restore using tagged v2.2 into isolated MongoDB, "
-                    "then upgrade. This channel must not initialize a new drive.",
+                    "The pinned drive.json is only a file list from an older TGDrive. "
+                    "Preserve the channel and open a .tgdb backup in Backups with "
+                    "its original recovery key. This channel must not initialize a "
+                    "new drive.",
                     "LEGACY_BACKUP_REQUIRES_UPGRADE",
                 )
             raise ReplicaTransportError(
@@ -1127,7 +1129,7 @@ class ReplicaTransport:
                 else:
                     await self.inspect(channel, writable=False)
                 _, document = await self._get(channel, message_id)
-                size = self._capsule(document, filename)
+                size = self._capsule(document, filename, older_names=True)
             if destination.exists():
                 raise ReplicaTransportError(
                     "The recovery destination file already exists. Preserve it "

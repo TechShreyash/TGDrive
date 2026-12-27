@@ -241,8 +241,8 @@ async def refusal_checks(settings, database, legacy_v2):
             assert error.code == "BACKUP_KEY_MISMATCH" and error.status == 409
         else:
             raise AssertionError("Current-key import must refuse the historical file")
-        # The original key authenticates the fixture for this schema check;
-        # public import still uses the derived current key, not an old-key input.
+        # The original key authenticates the fixture for this schema check. An
+        # owner enters that key to restore it; see test_released_backups.py.
         try:
             decode_recovery_file(legacy_v2.read_bytes(), OLD_KEY)
         except LegacyRecoveryFile:
