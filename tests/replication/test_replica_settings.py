@@ -193,7 +193,8 @@ def test_version_2_3_can_read_settings_and_backups_of_this_version(
         {"_id": row["_id"]}, restored[row["_id"]], upsert=True
     )
     read = PerformanceSettings(configured, runtime)._read()
-    assert read.model_dump(exclude=MANAGED) == saved.model_dump(exclude=MANAGED)
+    managed: set[str] = set(MANAGED)
+    assert read.model_dump(exclude=managed) == saved.model_dump(exclude=managed)
 
 
 def test_a_number_of_transfers_from_the_environment_stays_out_of_backups(
