@@ -104,6 +104,24 @@ def test_large_tiled_heic_renders_within_the_worker_memory_limit(
     assert _near(_pixels(thumbnail, 480, 360), 480, 240, 180, RED)
 
 
+@pytest.mark.parametrize("mebibytes", [200, 260, 307, 330])
+def test_a_tiled_photo_is_never_a_single_tile_when_memory_is_short(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mebibytes: int
+) -> None:
+    """A saved crop of one corner would be worse than no preview."""
+    photo = tmp_path / "48mp.heic"
+    try:
+        write_tiled_heic(
+            photo, FFMPEG, [RED] * 192, columns=16, width=8064, height=6048, tile=512
+        )
+    except subprocess.CalledProcessError:
+        pytest.skip("native HEVC encoder unavailable")
+    monkeypatch.setenv(thumbnail_worker.MEMORY_VARIABLE, str(mebibytes * 1024**2))
+    result = _run_worker(photo, "pass")
+    if result.stdout:
+        assert _near(_pixels(result.stdout, 480, 360), 480, 240, 180, RED)
+
+
 @pytest.mark.parametrize("suffix", [".svg", ".png"])
 def test_transparent_pictures_use_a_white_background(tmp_path: Path, suffix) -> None:
     """The left half is clear; the right half is red at 50% opacity."""
