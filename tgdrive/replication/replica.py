@@ -50,6 +50,8 @@ HEALTH_CHECK_INTERVAL_SECONDS = 60 * 60
 COPIES_PER_CHECK = 2000
 COPY_CHECK_ROUND_SECONDS = 7 * 24 * 60 * 60
 MISSING_FILES_SHOWN = 20
+# How long Back Up Now waits for this channel before it uses the main one alone.
+REPLY_SECONDS = 60
 _WAITING_PHASES = frozenset(
     {"paused", "disabled", "error", "ready_to_activate", "restart_required"}
 )
@@ -204,8 +206,11 @@ class ChannelReplica:
         self._schedule = ChangeSchedule()
         # Nothing starts on its own before this moment of the monotonic clock.
         self._quiet_until = 0.0
-        # The owner asked for a new restore point that is not confirmed yet.
-        self._requested = False
+        # Restore points that the owner asked for, and which of these requests the
+        # last snapshot and the last confirmed restore point came after.
+        self._requests = self._captured = self._answered = 0
+        # Set when a restore point is confirmed and after each pass of the loop.
+        self._passed = asyncio.Event()
         # A saved problem may have been fixed while TGDrive was stopped.
         self._retry_saved_error = True
         # Set while MongoDB cannot even store why a backup failed.
@@ -537,6 +542,39 @@ class ChannelReplica:
                 self._loop(), name="independent-channel-backup"
             )
 
+    async def back_up_now(self) -> bool:
+        """Ask the loop for a new restore point, and wait for it for a while.
+
+        ``False`` means that the backup channel cannot confirm one soon. The loop
+        still makes it as soon as it can.
+        """
+        saved = await _worker(self.journal.get_many, {"config": {}, "status": {}})
+        if not saved["config"].get("enabled"):
+            return False
+        self._requests += 1
+        request, status = self._requests, saved["status"]
+        if (
+            status.get("phase") in _WAITING_PHASES - {"error"}
+            or (status.get("error") or {}).get("retry_at", 0) > time.time()
+        ):
+            return False
+        self._quiet_until, self._retry_saved_error = 0.0, True
+        self._passed.clear()
+        self.start()
+        patience = max(REPLY_SECONDS, 2 * (status.get("work_seconds") or 0))
+        with suppress(TimeoutError):
+            async with asyncio.timeout(patience):
+                while not self._closed:
+                    await self._passed.wait()
+                    self._passed.clear()
+                    if self._answered >= request:
+                        return True
+                    # A pass that began before the request may end first.
+                    status = await _worker(self.journal.get, "status", {})
+                    if status.get("error") or status.get("phase") in _WAITING_PHASES:
+                        return False
+        return self._answered >= request
+
     def request_stop(self):
         """End long work within about a second; ``close`` then waits for it."""
         self._closed = True
@@ -647,6 +685,8 @@ class ChannelReplica:
                     type(error).__name__,
                     delay,
                 )
+            finally:
+                self._passed.set()
             with suppress(TimeoutError):
                 await asyncio.wait_for(self._wake.wait(), timeout=delay)
 
@@ -716,7 +756,7 @@ class ChannelReplica:
         )
         state = saved["status"]
         if (
-            self._requested
+            self._requests > self._answered
             or saved["job"]
             or not saved["restore_point"]
             or state.get("recopy")
@@ -1173,12 +1213,9 @@ class ChannelReplica:
         with stop_when(self._stop_requested), suppress(WorkStopped):
             await self._make_restore_point(config, **options)
 
-    async def _make_restore_point(
-        self, config, *, force_check=False, force_snapshot=False, check_only=False
-    ):
+    async def _make_restore_point(self, config, *, check_only=False):
         from tgdrive.replication.replica_transport import ReplicaTransportError
 
-        self._requested |= force_snapshot
         self._work_seconds, earlier_work = 0.0, 0.0
         self._check_resources()
         store = self.runtime.store
@@ -1204,7 +1241,7 @@ class ChannelReplica:
             return
         unchanged = (
             state.get("protected_revision") == store.revision
-            and not self._requested
+            and self._requests == self._answered
             and not state.get("recopy")
             and not self._refresh_due(state)
         )
@@ -1217,7 +1254,6 @@ class ChannelReplica:
             check_only
             and unchanged
             and not error
-            and not force_check
             and state.get("checked_at", 0) > time.time() - HEALTH_CHECK_INTERVAL_SECONDS
         ):
             confirmed = {"protected_connections": connections}
@@ -1245,7 +1281,7 @@ class ChannelReplica:
                     job = None
         if job is None:
             connections = self.settings.managed_revision
-            earlier_work = 0.0
+            earlier_work, self._captured = 0.0, self._requests
             job = await self._staged_worker(
                 self._capture, outstanding_bytes=self._remaining_staging_bytes()
             )
@@ -1296,7 +1332,6 @@ class ChannelReplica:
             )
             if published is None:
                 return
-            self._requested = False
             await _worker(
                 self._finish_sync,
                 catalog["revision"],
@@ -1304,6 +1339,10 @@ class ChannelReplica:
                 missing["count"],
                 earlier_work + self._work_seconds,
             )
+            self._answered = self._captured
+            self._passed.set()
+            if self._requests > self._answered:
+                self._wake.set()
             self._request_pacer.reset()
             await _worker(self._discard_staged, job)
             try:

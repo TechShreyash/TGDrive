@@ -79,7 +79,9 @@ class ChangeSchedule:
         if not self._unsaved:
             self._unsaved, self._unsaved_since = True, tick
         if current != self._seen:
-            self._seen, self._changed_at = current, tick
+            # Changes that the first look finds are from before it.
+            settled = SETTLE_SECONDS if self._seen is None else 0
+            self._seen, self._changed_at = current, tick - settled
         # A clock set back must not postpone backups until it catches up.
         if 0 <= now - last_backup_at < interval:
             return False

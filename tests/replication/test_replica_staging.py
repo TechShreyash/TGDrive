@@ -197,7 +197,8 @@ async def test_missing_normal_job_index_recaptures_without_losing_confirmed_stat
             return capture(**kwargs)
 
         monkeypatch.setattr(replica, "_capture", recapture)
-        await replica._sync(config, force_snapshot=True)
+        replica._requests += 1
+        await replica._sync(config)
         assert captured == [True]
         assert replica.journal.get("job") is None
         assert replica.status()["phase"] == "protected"

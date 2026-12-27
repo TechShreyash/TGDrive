@@ -115,7 +115,7 @@ additional response fields. See [Architecture](architecture.md) and
 | `POST /api/logout` | Cookie | Revokes the session and clears the cookie | |
 | `GET /api/v1/session` | Public | `{"authenticated": bool}` plus demo permission fields | `no-store` |
 | `GET /api/v1/status` | Owner | Connections, capacity, catalog revision, latest backup, client health, `telegram_issues`, `temporary_data` | `temporary_data` is `true` when the data directory is not on a mounted volume, so an update of the container deletes it. Does not query Telegram backup history |
-| `POST /api/v1/backup` | Owner | Requests an immediate backup or retries pending publication | `200` when confirmed; `202` when it still runs after 25 seconds, and `recovery` in the status shows the result; another request follows the same backup. `409` during recovery or while independent protection is paused; `503` if it can't be confirmed |
+| `POST /api/v1/backup` | Owner | Requests an immediate backup or retries pending publication | `200` with `saved`: `main_channel` is `true`; `backup_channel` is `true`, `false` when it is paused, waits or fails and gets the backup later, or `null` when it is not enabled. `202` with `saved: null` when it still runs after 25 seconds, and `recovery` in the status shows the result; another request follows the same backup. `409` during recovery; `503` with the reasons if no channel could confirm it |
 | `GET /health/live` | Public | `200` when HTTP answers | Used by the Docker health check, so an outage of Telegram or MongoDB does not hide the app |
 | `GET /health/ready` | Public | `200` when MongoDB, drive admission and Telegram are ready | `503` when unavailable or recovery is required. Use this one for monitoring |
 | `GET /healthz` | Public | `200` when the server can show its pages. It does not check MongoDB or Telegram, so an outage never hides the pages that explain it | `status` is `starting` while the drive opens and `recovery` while it needs recovery. While it is `starting`, API routes and `/file` answer `503` with code `STARTING` and `Retry-After` |
@@ -135,7 +135,7 @@ verification are in [architecture](architecture.md#independent-backup-pacing-and
 
 | Method and route | Purpose | Notes and errors |
 | --- | --- | --- |
-| `GET /api/v1/replica` | Configuration, phase, revisions, progress, retry guidance and any recovery candidate | In recovery mode, the backup_discovery_unconfirmed flag means the startup channel check could establish neither a clean setup nor a recovery candidate. See error.detail for the reason. `missing_files` lists files whose Telegram messages are gone, `uncopied_files` those the newest restore point has no copy of: `count` is exact, `files` has the first 20 (`id`, `name`, `reason`). `restore_test` is the weekly test of the pinned backup. `data_directory_warning` is set when an update would delete `DATA_DIR`. Never returns tokens or the key |
+| `GET /api/v1/replica` | Configuration, phase, revisions, progress, retry guidance and any recovery candidate | In recovery mode, the backup_discovery_unconfirmed flag means the startup channel check could establish neither a clean setup nor a recovery candidate. See error.detail for the reason. `missing_files` lists files whose Telegram messages are gone, `uncopied_files` those the newest restore point has no copy of: `count` is exact, `files` has the first 20 (`id`, `name`, `reason`). `restore_test` is the weekly test of the pinned backup. `work_seconds` is the processor time of the last backup, which sets the time until the next. `data_directory_warning` is set when an update would delete `DATA_DIR`. Never returns tokens or the key |
 | `POST /api/v1/replica/configure` | `channel_id`, `bot_token`, `independent_accounts: true`: set up a backup channel | Needs a separate private channel and bot |
 | `POST /api/v1/replica/action` | `action`: `sync`, `pause`, `resume`, `retry` or `disable` | |
 | `GET /api/v1/replica/file` | Download a locally retained confirmed or unverified `tgdrive-backup.tgdb` | `404` if no local archive is eligible or it disappears before opening; `409` for symlinks, unsafe permissions/file types, other unsafe opens or selected-file hash mismatch; denied in demo mode |
@@ -161,7 +161,11 @@ covers both kinds of backup:
 | `unprotected_changes` | Catalog changes since then |
 | `late` | Changes have waited for more than twice the backup interval |
 | `restore_test` | The last weekly test: `checked_at`, `ok`, `revision`, `files`, `error` |
-| `error`, `needs_attention` | The current problem, and whether the owner should look |
+| `error`, `needs_attention` | The current problem, and whether the owner should look. A backup channel that only waits is no problem while the main channel has every change, unless it stays behind for twice the backup interval |
+
+`recovery.last_success_at` is the time of the newest confirmed backup in either
+channel. `recovery.independent_backup.last_success_at` covers the backup channel
+alone, and `error.retry_at` there says until when it waits.
 
 The status endpoint's `backup` list is latest-first and may be empty.
 With independent protection enabled, retained main-channel history is separate

@@ -835,9 +835,10 @@ class FixtureReplica:
         )
         return self.status()
 
-    async def _sync(self, config, *, force_snapshot=False):
-        self.events.append({"action": "checkpoint", "forced": force_snapshot})
+    async def back_up_now(self):
+        self.events.append({"action": "checkpoint"})
         self.scenario("protected")
+        return True
 
     async def before_mutation(self):
         if self.blocked:

@@ -177,7 +177,7 @@ async def test_busy_drive_is_saved_at_most_about_once_an_hour(drive, clock):
     service, store = drive.service, drive.store
     use_clock(service, clock)
     assert await service.snapshot_now(store)
-    started = clock.value
+    started = clock.value = time.time()
     saved = []
     for minute in range(180):
         clock.value = started + minute * 60
@@ -204,7 +204,7 @@ async def test_backups_of_a_large_drive_use_a_small_part_of_the_processor(
 
     monkeypatch.setattr(mongo_backup, "timed", timed)
     assert await service.snapshot_now(store)
-    started = clock.value
+    started = clock.value = time.time()
     for restarted in (False, True):
         clock.value = started
         if restarted:
@@ -288,6 +288,57 @@ async def test_main_channel_is_saved_while_the_backup_channel_cannot(
     service._due(store)
     clock.value += MINIMUM_INTERVAL_SECONDS + SETTLE_SECONDS
     assert service._due(store)
+
+
+@pytest.mark.parametrize("wait", [60, 60 * 60])
+async def test_long_wait_of_the_backup_channel_does_not_delay_the_main_channel(
+    drive, channel, clock, monkeypatch, wait
+):
+    """After a start, with an old restore point and changes from before it."""
+    service, store = drive.service, drive.store
+    use_clock(service, clock)
+    for index in range(3):
+        store.create_folder("/", f"Folder {index}")
+    set_channel_backup(
+        drive.replica,
+        age=4 * 60 * 60,
+        now=clock.value,
+        phase="waiting",
+        protected_revision=store.revision - 3,
+        error={
+            "code": "REPLICA_FLOOD_WAIT",
+            "detail": "Telegram asked to wait.",
+            "retry_at": clock.value + wait,
+        },
+    )
+    summary = service.protection_status(store)["summary"]
+    assert summary["unprotected_changes"] == 3 and summary["needs_attention"]
+    # The first look comes a few minutes after the start.
+    monkeypatch.setattr(mongo_backup, "FIRST_LOOK_SECONDS", 0)
+    if wait == 60:
+        assert not service._due(store), "It can soon do it itself"
+        clock.value += mongo_backup.CHANNEL_BACKUP_GRACE_SECONDS
+        assert service._due(store)
+        return
+    task = asyncio.create_task(service._loop(store))
+    for _ in range(500):
+        if channel.pin:
+            break
+        await asyncio.sleep(0.01)
+    await service.stop(store)
+    await asyncio.wait_for(task, 5)
+    status = service.protection_status(store)
+    summary = status["summary"]
+    assert summary["restore_point_revision"] == store.revision
+    assert summary["restore_point_at"] == status["last_success_at"][:19] + "+00:00"
+    assert not summary["unprotected_changes"] and not summary["late"]
+    # The channel tries again on its own, so there is nothing to do.
+    assert not summary["needs_attention"] and status["backup_error"] is None
+    assert status["independent_backup"]["error"]["retry_at"] > clock.value
+    assert not service._due(store)
+    # It must not stay behind for days without a word.
+    clock.value += 3 * DAY
+    assert service.protection_status(store)["summary"]["needs_attention"]
 
 
 async def test_backup_channel_that_works_leaves_nothing_to_do(drive, clock):
@@ -563,6 +614,19 @@ async def test_failed_backup_shows_its_real_reason(drive, monkeypatch, error, sh
     await asyncio.wait_for(task, 5)
     detail = service.protection_status(store)["backup_error"]
     assert shown in detail and "private" not in detail
+
+
+async def test_requested_backup_also_saves_what_an_older_one_lacks(drive, channel):
+    """A snapshot that still waits to be sent is finished first."""
+    service, store = drive.service, drive.store
+    channel.failing = True
+    with pytest.raises(OSError):
+        await service.snapshot_now(store)
+    channel.failing = False
+    store.create_folder("/", "Later")
+    assert await service.snapshot_now(store)
+    assert service.confirmed_revision() == store.revision
+    assert [row["status"] for row in service.history()] == ["confirmed"] * 2
 
 
 async def test_shutdown_ends_a_backup_that_outlived_its_request(drive):

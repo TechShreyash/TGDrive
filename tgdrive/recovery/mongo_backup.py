@@ -80,6 +80,8 @@ FIRST_LOOK_SECONDS = QUIET_START_SECONDS
 # The backup channel's cycle also pins a restore point in the main channel. If it
 # is this late, for example during its first long copy, make one without it.
 CHANNEL_BACKUP_GRACE_SECONDS = 60 * 60
+# Do not wait for a backup channel that cannot do anything for longer than this.
+CHANNEL_WAIT_SECONDS = 5 * 60
 # Sending the same file fails this often before a new backup replaces it.
 MAX_SEND_FAILURES = 5
 # Each backup of a busy drive adds one row. Old rows only fill the history.
@@ -89,7 +91,7 @@ _FINISHED = frozenset({"confirmed", "interrupted", "superseded"})
 _worker = owned_worker
 
 
-def _reason(error: BaseException) -> str:
+def failure_reason(error: BaseException) -> str:
     """Say why a backup failed, without repeating unknown provider text."""
     if isinstance(error, (BackupError, SettingsProblem, TelegramConnectionError)):
         return str(error)
@@ -209,6 +211,8 @@ class MongoProtection:
         self._task = None
         self._lock = asyncio.Lock()
         self._last_error = None
+        # The newest attempt failed, so ``_last_error`` is not an old one.
+        self._failing = False
         self._last_success_at = None
         self._last_success_trigger = None
         self._last_success_revision = 0
@@ -225,7 +229,7 @@ class MongoProtection:
         self._requested = False
         self._check: asyncio.Task | None = None
         # A backup that the owner asked for and that may outlast the request.
-        self.running: asyncio.Task[None] | None = None
+        self.running: asyncio.Task | None = None
         self.recovery_required = False
         self.recovery_error = None
 
@@ -431,10 +435,12 @@ class MongoProtection:
             "error": independent.get("error"),
         }
         if enabled:
-            result["last_success_at"] = (
-                independent.get("last_success_at") or self._last_success_at
+            result["last_success_at"] = max(
+                independent.get("last_success_at"),
+                self._last_success_at,
+                key=timestamp,
             )
-            result["backup_error"] = (independent.get("error") or {}).get("detail")
+            result["backup_error"] = self._both_errors(revision, independent)
         else:
             latest = self._latest_backup or {}
             retry_pending = latest.get("status") == "pending"
@@ -476,15 +482,32 @@ class MongoProtection:
             ),
         )
 
+    def _both_errors(self, revision, channel_status) -> str | None:
+        """Name what keeps changes unprotected, or needs the owner.
+
+        A backup channel that waits is no problem once the main channel has it all.
+        """
+        pending = revision > self._last_point(channel_status)[0]
+        problems = []
+        if pending and self._failing and self._last_error:
+            problems.append(self._last_error)
+        if pending or channel_status.get("phase") == "error":
+            problems.append((channel_status.get("error") or {}).get("detail"))
+        return " ".join(filter(None, problems)) or None
+
     def _summary(self, revision, channel_status, error, enabled, test):
         """Answer one question: what could be restored if MongoDB were lost now?"""
         saved_revision, saved_at = self._last_point(channel_status)
         pending = max(0, revision - saved_revision)
-        age = time.time() - (saved_at or self._started_at)
-        late = pending > 0 and age > 2 * max(
-            self.settings.mongodb_backup_seconds, MINIMUM_INTERVAL_SECONDS
+        limit = 2 * max(self.settings.mongodb_backup_seconds, MINIMUM_INTERVAL_SECONDS)
+        late = pending > 0 and time.time() - (saved_at or self._started_at) > limit
+        phase = channel_status.get("phase")
+        stopped = phase == "error" or (phase == "paused" and pending > 0)
+        # The main channel has everything, but the second copy is days behind.
+        channel_at = timestamp(channel_status.get("last_success_at"))
+        behind = revision > (channel_status.get("protected_revision") or 0) and (
+            time.time() - (channel_at or self._started_at) > limit
         )
-        stopped = enabled and channel_status.get("phase") in {"paused", "error"}
         return {
             "restore_point_at": datetime.fromtimestamp(saved_at, UTC).isoformat(
                 timespec="seconds"
@@ -499,7 +522,7 @@ class MongoProtection:
             "restore_test": test,
             "needs_attention": bool(error)
             or late
-            or stopped
+            or (enabled and (stopped or behind))
             or bool(test and not test["ok"]),
         }
 
@@ -561,7 +584,12 @@ class MongoProtection:
         if not changed and now - saved_at < self.settings.mongodb_backup_seconds:
             self._late_since = None
             return False
-        if not config.get("enabled") or status.get("phase") in {"paused", "error"}:
+        retry_at = (status.get("error") or {}).get("retry_at") or 0
+        if (
+            not config.get("enabled")
+            or status.get("phase") in {"paused", "error"}
+            or retry_at - now > CHANNEL_WAIT_SECONDS
+        ):
             return True
         if self._late_since is None:
             self._late_since = now
@@ -606,12 +634,22 @@ class MongoProtection:
     async def snapshot_now(self, store, *, scheduled=False):
         """Make a new restore point in the main channel and confirm it."""
         async with self._lock:
+            required = store.revision
             try:
-                return await self._snapshot(store, scheduled)
+                made = await self._snapshot(store, scheduled)
+                saved, _ = self._last_point(self._channel_state()[1])
+                if not scheduled and saved < required:
+                    # That was an older snapshot which still had to be sent.
+                    made = await self._snapshot(store, scheduled)
             except WorkStopped:
                 raise BackupError(
                     "TGDrive is stopping. It makes the backup after the next start."
                 ) from None
+            except Exception as error:
+                self._failing, self._last_error = True, failure_reason(error)
+                raise
+            self._failing = False
+            return made
 
     async def _snapshot(self, store, scheduled):
         await self.verify_lineage(store)
@@ -1097,7 +1135,7 @@ class MongoProtection:
                 raise
             except Exception as error:
                 self._failures += 1
-                self._last_error = _reason(error)
+                self._last_error = failure_reason(error)
                 pause = max(
                     retry_seconds(self._failures), getattr(error, "retry_after", 0) or 0
                 )
