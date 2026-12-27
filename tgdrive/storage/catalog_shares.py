@@ -61,9 +61,11 @@ DOWNLOAD_LINK_IS_OPEN = (
 def share_kind(row: dict[str, Any], node: dict[str, Any]) -> ShareKind:
     """Whether a link is a Share Link or a Download Link.
 
-    Links saved before the kind was recorded are told apart by the label, item
-    and password they had then. ``update_share`` records the answer before any
-    of those can change.
+    A record without a kind is told apart by its label, item and password, like
+    every link saved before v2.3. The kind is recorded only where those would
+    give the wrong answer, when a link is created and whenever it is edited.
+    Earlier 2.3 builds refuse to back up a link that has one, so ordinary Share
+    Links stay free of it and survive going back to such a build.
     """
     if row.get("password_hash"):
         # Download Links never ask for a password. An older version that opened
@@ -221,7 +223,6 @@ class CatalogShareDomain:
             row: dict[str, Any] = {
                 "_id": identity,
                 "id": identity,
-                "kind": kind,
                 "node_id": node["_id"],
                 "token_hash": hashlib.sha256(token.encode()).hexdigest(),
                 "created_at": created,
@@ -231,6 +232,8 @@ class CatalogShareDomain:
                 **({"label": label} if label else {}),
                 **({"password_hash": password_hash} if password_hash else {}),
             }
+            if share_kind(row, node) != kind:
+                row["kind"] = kind
             if expiry is not None:
                 row["expire_at"] = expiry_date(expiry) + EXPIRED_SHARE_RETENTION
             self._session.apply(
@@ -517,7 +520,7 @@ class CatalogShareDomain:
             kind = share_kind(row, chain[-1])
             if kind == "download" and password_hash not in (_SHARE_UNSET, None):
                 raise ValidationError(DOWNLOAD_LINK_IS_OPEN)
-            change: dict[str, Any] = {"kind": kind}
+            change: dict[str, Any] = {}
             unset: dict[str, Any] = {}
             if expiry is not _SHARE_UNSET:
                 change["expires_at"] = expiry
@@ -535,9 +538,18 @@ class CatalogShareDomain:
                     unset["password_hash"] = ""  # nosec B105 - MongoDB unset placeholder
                 else:
                     change["password_hash"] = password_hash
-            update: dict[str, Any] = {"$set": change}
-            if unset:
-                update["$unset"] = unset
+            edited = {
+                field: value
+                for field, value in (row | change).items()
+                if field not in unset
+            }
+            if share_kind(edited, chain[-1]) != kind:
+                change["kind"] = kind
+            update = {
+                operator: fields
+                for operator, fields in (("$set", change), ("$unset", unset))
+                if fields
+            }
             namespace = self._session.namespace("shares")
             self._session.apply(
                 [

@@ -82,7 +82,7 @@ def older_drive(store):
     """The same drive as saved before links recorded their kind."""
     payload = store.export()
     for row in payload["shares"]:
-        del row["kind"]
+        row.pop("kind", None)
     return store_from_payload(payload)
 
 
@@ -119,6 +119,42 @@ def test_older_links_are_sorted_by_label_item_and_password(app_client):
             restored.close()
     finally:
         older.close()
+
+
+def test_a_kind_is_recorded_only_where_an_older_version_would_get_it_wrong(drive):
+    """Earlier 2.3 builds refuse to back up a drive with a link that has one."""
+    client, store, path = drive
+    recorded = store.db.shares.find_one
+
+    def create(**options):
+        body = {"path": path, **options}
+        return client.post("/api/v1/shares", json=body).json()["id"]
+
+    def edit(identity, **changes):
+        body = {"share_id": identity, **changes}
+        assert client.patch("/api/v1/shares", json=body).status_code == 200
+        return recorded({"_id": identity}).get("kind")
+
+    plain = create()
+    protected = create(label="Download link", password="secret")
+    for identity in (plain, protected):
+        assert "kind" not in recorded({"_id": identity})
+        assert edit(identity, expires_at=None) is None
+    # The label or password would now say Download Link.
+    assert edit(plain, label="Download link") == "share"
+    assert edit(protected, password=None) == "share"
+    assert recorded({"_id": create(label="Download link")})["kind"] == "share"
+
+    made = download_link(client, path)["id"]
+    assert recorded({"_id": made})["kind"] == "download"
+    older = create(label="Pat")
+    store.db.shares.update_one({"_id": older}, {"$set": {"label": "Download link"}})
+    assert edit(older, expires_at=None) is None
+    assert edit(older, label="Pat") == "download"
+    assert {row["id"] for row in store.list_shares() if row["kind"] == "download"} == {
+        made,
+        older,
+    }
 
 
 def test_both_addresses_of_a_download_link_keep_working(drive):

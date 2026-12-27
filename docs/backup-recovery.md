@@ -429,6 +429,11 @@ a backup that lists files without a copy, with `RECOVERY_FILE_INVALID` and
 "Authenticated recovery metadata is invalid; nothing changed." It never restores
 such a drive as if it were complete. Use this version to restore that file.
 
+An earlier 2.3 version can't back up a drive that has **Download Links** made by
+this one, or read a backup of it. Before you go back, open **Shared Links →
+Download Links**, choose **All**, and revoke them. Do the same for a **Share Link**
+named exactly `Download link`. Your other links keep working.
+
 Let a restore finish before you change the version. If an earlier version opened
 the drive after a restore was interrupted, its files are kept, and this version
 removes the unfinished restore at its next start.

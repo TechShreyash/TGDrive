@@ -1254,12 +1254,17 @@ credential replacement and key custody.
 
 ### Link kinds, identity and re-copying
 
-A link record stores whether it is a **Share Link** or a **Download Link**.
-Records from before v2.3 have no kind, so TGDrive works it out when it reads
-them: a link to a file, labelled exactly `Download link` and without a password,
-is a Download Link. Every other link is a Share Link. Editing a link stores its
-kind, so a later rename doesn't change it. No migration runs, and both kinds
-open at both addresses, so links already sent keep working.
+Every link is a **Share Link** or a **Download Link**. Records from before v2.3
+have no kind, so TGDrive sorts them when it reads them: a link to a file, labelled
+exactly `Download link` and without a password, is a Download Link. Every other
+link is a Share Link. A link that this rule would sort wrongly stores its `kind`,
+when it is created or when an edit changes its label or password. Renaming a link
+therefore never changes its kind. No migration runs, and both kinds open at both
+addresses, so links already sent keep working.
+
+A link with a password is always a Share Link. The kind only decides where the
+owner finds a link and which address TGDrive copies. Access checks don't look at
+it: scope, expiry, password and revocation work the same for both.
 
 Shares resolve stable item IDs and current scope, so explicit links survive
 moves/renames. Owner listings include expired links; access and exposure warnings
