@@ -255,11 +255,34 @@ def test_a_deletion_batch_records_every_message_of_every_item(store):
     single = files(store, "/", 1, "single.txt")
     store.set_trashed_many([folder, *single], True)
     intents = store.begin_deletions([folder, *single], channel_id=-1001234567890)
-    assert store.begin_deletions([folder, *single]) == intents
+    repeated = store.begin_deletions([folder, *single])
+    assert [row | {"new": True} for row in repeated] == intents
+    assert not any("new" in row for row in repeated)
     messages = store.finish_deletion(intents[0]["id"])
     assert len(messages) == len(many) == 700
     assert len(store.finish_deletion(intents[1]["id"])) == 1
     assert store.statistics() == counted(store) == dict.fromkeys(counted(store), 0)
+
+
+def test_withdrawn_deletions_leave_ordinary_items_in_trash(store):
+    folders = ["/" + store.create_folder("/", name)["id"] for name in ("A", "B")]
+    for folder in folders:
+        files(store, folder, 600)
+    single = files(store, "/", 1, "single.txt")
+    store.set_trashed_many([*folders, *single], True)
+    before = store.statistics()
+    first, failed, last = store.begin_deletions([*folders, *single])
+    store.fail_deletion(failed["id"], "stopped")
+    token = store.change_token
+    store.withdraw_deletions([first["id"], failed["id"], last["id"]])
+    assert store.change_token != token
+    # A failed deletion may have been worked on, so it stays with its messages.
+    assert [row["id"] for row in store.pending_deletions()] == [failed["id"]]
+    assert store.statistics() == before and len(store.list_trash()) == 3
+    store.set_trashed_many([folders[0], *single], False)
+    assert store.list_page(folders[0])["total"] == 600
+    assert len(store.finish_deletion(failed["id"])) == 600
+    assert store.db.deletions.count_documents({}) == 1
 
 
 def test_totals_match_a_recount_after_every_step(store):

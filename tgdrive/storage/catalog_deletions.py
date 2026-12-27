@@ -237,11 +237,18 @@ class CatalogDeletionDomain:
         """Take back new intents that nothing works on; their items stay in Trash."""
 
         def change() -> None:
-            query = {"$in": list(intent_ids)}
-            self._session.change(
-                "deletions", "delete_many", {"_id": query, "state": "pending"}
-            )
-            self._session.change("deletions", "delete_many", {"intent_id": query})
+            pending = [
+                row["_id"]
+                for row in self._session.find(
+                    "deletions",
+                    {"_id": {"$in": list(intent_ids)}, "state": "pending"},
+                    {"_id": 1},
+                )
+            ]
+            for field in ("_id", "intent_id"):
+                self._session.change(
+                    "deletions", "delete_many", {field: {"$in": pending}}
+                )
             self._session.bump()
 
         self._session.run(change)

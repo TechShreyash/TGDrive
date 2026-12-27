@@ -195,7 +195,7 @@ def test_reading_positions_are_never_remembered(store, shared):
         values = (sequence * 10.0, 100.0)
         store.save_reader_progress(identity, writer, 1, values, kind="video")
         summary = store.reader_progress_summaries([identity], kind="video")[identity]
-        assert summary["position"] == sequence * 10.0
+        assert summary["position_seconds"] == sequence * 10.0
     # They change nothing that access depends on, so delivery is not disturbed.
     assert store.change_token == token
     assert store.get_file(file)
