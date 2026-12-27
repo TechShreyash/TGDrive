@@ -89,10 +89,9 @@ async def test_retry_after_metadata_commit_does_not_duplicate_visible_file(
     if interrupted:
         await recovered.recover()
         row = recovered.registry.get(job.id)
-        assert row.status == TransferStatus.ERROR
-        assert row.as_dict()["interrupted_upload_recovery"] == "start_again"
-        with pytest.raises(ValueError, match="Start a new upload"):
-            await recovered.retry_job(job.id)
+        assert row.status == TransferStatus.COMPLETED
+        assert row.current == row.total == 5
+        assert "interrupted_upload_recovery" not in row.as_dict()
         assert telegram.delete_calls == 0
     else:
         retry = await recovered.retry_job(job.id)

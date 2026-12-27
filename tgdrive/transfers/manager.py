@@ -190,6 +190,9 @@ class TransferManager:
         self._settled_startup_uploads = False
         self._workspace_cleanup_lock = asyncio.Lock()
         self._recovery = TransferRecovery(self.registry, self)
+        # Startup settlement can now also ask the catalog what was saved.
+        self.registry._recovery = self._recovery
+        self.registry.resume_cleanup = self._resume
 
     def background_slot(self):
         background = getattr(self.pool, "background", None)
@@ -890,7 +893,7 @@ class TransferManager:
         if context.get("kind") == "torrent":
             task = self.registry.spawn(record.id, self._torrent_pipeline)
             task.add_done_callback(lambda _: self._discard_torrent_stage(record))
-        elif self._metadata_committed(record):
+        elif await self._is_catalogued(record):
             self.registry.spawn(
                 record.id,
                 lambda item: self._upload_path(
@@ -948,7 +951,18 @@ class TransferManager:
                 else "Interrupted browser receipt. Reselect the file to resume.",
             )
 
+    async def _is_catalogued(self, record: TransferRecord) -> bool:
+        """Whether this job's file is already in the catalog."""
+        context = record.context
+        if context.get("metadata_committed"):
+            return True
+        if record.ordinary_upload and not context.get("send_started"):
+            # Only a dispatched message is ever added to the catalog.
+            return False
+        return await asyncio.to_thread(self._metadata_committed, record)
+
     def _metadata_committed(self, record: TransferRecord) -> bool:
+        """Read the catalog. Call this from a worker, not from the event loop."""
         operation_id = (
             record.context.get("bot_operation_id", record.id)
             if record.context.get("bot_encrypt") is False

@@ -95,24 +95,48 @@ class TransferRecovery:
             record = existing or receipt_record
             if record is None:
                 raise TransferNotFound(identity)
-            if (
-                record.status
-                not in {
-                    TransferStatus.COMPLETED,
-                    TransferStatus.CANCELLED,
-                }
-                and not record.requires_new_upload
-            ):
-                self.mark_interrupted(
-                    record, UPLOAD_RESTART_ERROR, require_new_upload=True
-                )
-                if existing is None:
-                    # An existing receipt needs a history row even at the limit
-                    # for admitting new jobs. Persist its failed result once.
-                    await registry._insert(record)
-                else:
-                    await registry._persist(record)
+            async with record._lock:
+                if (
+                    record.status
+                    not in {
+                        TransferStatus.COMPLETED,
+                        TransferStatus.CANCELLED,
+                    }
+                    and not record.requires_new_upload
+                ):
+                    if existing is not None and await self._file_was_saved(record):
+                        self.mark_saved(record)
+                    else:
+                        self.mark_interrupted(
+                            record, UPLOAD_RESTART_ERROR, require_new_upload=True
+                        )
+                    if existing is None:
+                        # An existing receipt needs a history row even at the limit
+                        # for admitting new jobs. Persist its failed result once.
+                        await registry._insert(record)
+                    else:
+                        await registry._persist(record)
             registry._interrupted_on_open.discard(identity)
+
+    async def _file_was_saved(self, record: TransferRecord) -> bool:
+        """TGDrive can stop after adding a file and before finishing its job."""
+        if self.manager is None or not record.context.get("send_started"):
+            return False
+        return await asyncio.to_thread(self.manager._metadata_committed, record)
+
+    @staticmethod
+    def mark_saved(record: TransferRecord) -> None:
+        from tgdrive.transfers.tasks import TransferStatus
+
+        record.status = TransferStatus.COMPLETED
+        record.phase = "completed"
+        record.current = record.total
+        record.error = None
+        record.updated_at = time.time()
+        record.context["metadata_committed"] = True
+        for key in ("restart_retryable", "cancel_requested"):
+            record.context.pop(key, None)
+        record.cancel_event.clear()
 
     @journalled
     async def fail_interrupted_workspace_jobs(self) -> None:
@@ -164,13 +188,16 @@ class TransferRecovery:
                         or kind not in ARCHIVE_KINDS
                         or (lifecycle.restart_retryable and lifecycle.send_started)
                     ):
-                        guidance = _WORKSPACE_RESTART_GUIDANCE[kind]
-                        self.mark_interrupted(
-                            record,
-                            "TGDrive stopped before this transfer finished. "
-                            f"{guidance}",
-                            require_new_upload=True,
-                        )
+                        if kind == "remote" and await self._file_was_saved(record):
+                            self.mark_saved(record)
+                        else:
+                            guidance = _WORKSPACE_RESTART_GUIDANCE[kind]
+                            self.mark_interrupted(
+                                record,
+                                "TGDrive stopped before this transfer finished. "
+                                f"{guidance}",
+                                require_new_upload=True,
+                            )
                     else:
                         # Closed archive failures still own local staging. Remove the
                         # stale retry action while keeping the recorded failure.
@@ -215,6 +242,18 @@ class TransferRecovery:
                     isinstance(lifecycle, BotIntake)
                     and lifecycle.interrupted_bot_cleanup_pending
                 )
+                if interrupted:
+                    if await self._file_was_saved(record):
+                        self.mark_saved(record)
+                    else:
+                        self.mark_interrupted(
+                            record,
+                            "TGDrive stopped before this bot import finished. "
+                            + record.bot_restart_guidance,
+                            require_new_upload=True,
+                        )
+                    if lifecycle.local_path:
+                        context["interrupted_bot_cleanup_pending"] = True
                 plan = context.get("bot_intake")
                 review_copy = (
                     record.status is not TransferStatus.COMPLETED
@@ -224,15 +263,6 @@ class TransferRecovery:
                     and not plan.get("deleted")
                     and not plan.get("review_required")
                 )
-                if interrupted:
-                    self.mark_interrupted(
-                        record,
-                        "TGDrive stopped before this bot import finished. "
-                        + record.bot_restart_guidance,
-                        require_new_upload=True,
-                    )
-                    if lifecycle.local_path:
-                        context["interrupted_bot_cleanup_pending"] = True
                 if cache_pending:
                     context["interrupted_bot_cleanup_pending"] = True
                 if review_copy:
@@ -336,7 +366,7 @@ class TransferRecovery:
                 continue
             await self.fail_interrupted_upload(record.id)
             path = record.lifecycle.local_path
-            if record.requires_new_upload and path:
+            if path:
                 try:
                     await _worker(discard_upload_stage, Path(path), manager.cache_dir)
                 except OSError:
