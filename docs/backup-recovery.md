@@ -101,7 +101,8 @@ backup stays available until a new one is confirmed, also after an update.
 Before TGDrive pins a new backup, it looks at the pinned one. It stops with a
 message if that backup is newer or belongs to another drive, because a second
 installation may be using the channel. Stop the second one. If this is the right
-installation, unpin that message in Telegram; backups then continue.
+installation, unpin that message in Telegram and choose **Back Up Now**, or
+**Retry** with a backup channel.
 
 TGDrive also checks what a restore would need. Once a week it opens the pinned
 backup like a restore does, without changing anything, and it looks for files

@@ -574,6 +574,81 @@ def forget_backup_channel(replica):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("where", ["main", "backup"])
+@pytest.mark.parametrize("pinned", ["newer", "other drive", "older", "picture"])
+async def test_backup_cycle_never_hides_a_backup_it_did_not_make(
+    tmp_path, where, pinned
+):
+    """A second installation, or an old copy of the database, uses the channels."""
+    configured, store, remote, replica, config = setup(tmp_path)
+    channel = configured.storage_channel if where == "main" else BACKUP
+    db = replica.runtime.mongo.db
+    try:
+        await replica._sync(config)
+        content = remote.messages[BACKUP, remote.pins[BACKUP]]
+        other = b"{picture" if pinned == "picture" else content
+        remote.pins[channel] = foreign = remote.new_message(channel, other)
+        change = {"newer": -5, "older": 5, "other drive": 5}.get(pinned, 1)
+        db.catalog.update_one({}, {"$inc": {"revision": change}})
+        if pinned == "other drive":
+            db.catalog.update_one({}, {"$set": {"drive_id": "another-drive"}})
+        store.close()
+        replica.runtime.store = store = MongoStore(replica.runtime.mongo)
+        if pinned in {"older", "picture"}:
+            await replica._sync(config)
+            assert remote.pins[channel] != foreign
+            assert replica.status()["protected_revision"] == store.revision
+            return
+        point = replica.status()["restore_point"]
+        with pytest.raises(SettingsProblem, match="second installation") as error:
+            await replica._sync(config)
+        replica._record_failure(error.value)
+        assert replica.status()["phase"] == "error", "Only the owner can decide"
+        assert remote.pins[channel] == foreign
+        assert replica.status()["restore_point"] == point
+        assert not list(replica.directory.glob(".replica-own-*"))
+        del remote.pins[channel]
+        replica.update(phase="idle", error=None)
+        await replica._sync(config)
+        assert remote.pins[channel]
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "code",
+    [
+        "LEGACY_BACKUP_REQUIRES_UPGRADE",
+        "REPLICA_DOCUMENT_MISSING",
+        "REPLICA_MESSAGE_MISSING",
+        "REPLICA_UNAVAILABLE",
+    ],
+)
+async def test_pin_that_is_no_backup_does_not_block_the_cycle(
+    tmp_path, monkeypatch, code
+):
+    _, store, remote, replica, config = setup(tmp_path)
+    foreign = remote.new_message(BACKUP, b"text")
+    remote.pins[BACKUP] = foreign
+
+    async def download(*_args, **_kwargs):
+        raise ReplicaTransportError("Synthetic", code, retryable=code[-4:] == "ABLE")
+
+    monkeypatch.setattr(Transport, "download", download)
+    try:
+        if code == "REPLICA_UNAVAILABLE":
+            with pytest.raises(ReplicaTransportError):
+                await replica._sync(config)
+            assert remote.pins[BACKUP] == foreign
+        else:
+            await replica._sync(config)
+            assert remote.pins[BACKUP] != foreign
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
 async def test_copy_that_disappeared_later_is_found_and_copied_again(
     tmp_path, monkeypatch
 ):
