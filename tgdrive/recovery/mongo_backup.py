@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import errno
 import hashlib
 import logging
 import math
@@ -12,19 +13,29 @@ import re
 import secrets
 import stat
 import time
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from pymongo.errors import PyMongoError
+
 from tgdrive.core.concurrency import await_owned, owned_worker
 from tgdrive.recovery.backup import BackupError, RecoveryConflict
 from tgdrive.recovery.recovery_file import write_recovery_snapshot
+from tgdrive.recovery.schedule import (
+    LOOK_INTERVAL_SECONDS,
+    MINIMUM_INTERVAL_SECONDS,
+    ChangeSchedule,
+    retry_seconds,
+    timestamp,
+)
 from tgdrive.settings.managed_settings import SettingsProblem
 from tgdrive.storage.mongo import DatabaseUnavailable
 from tgdrive.storage.mongo_store import MongoStore
 from tgdrive.storage.store import ROOT_ID, SCHEMA_VERSION
 from tgdrive.telegram.client_pool import ClientPoolNotRunning
+from tgdrive.telegram.connection_errors import TelegramConnectionError
 
 if TYPE_CHECKING:
     from tgdrive.replication.replica import ChannelReplica
@@ -51,7 +62,33 @@ _PIN_UNVERIFIED = (
     "The previous Telegram backup pin could not be verified. Its recovery file "
     "is retained; a new backup will be scheduled."
 )
+_PIN_CONFLICT = (
+    "Another TGDrive backup is pinned in the storage channel, and it is not an "
+    "older one of this drive. A second installation may be using this channel. "
+    "Stop it. If this is the right installation, unpin that message in Telegram; "
+    "backups then continue by themselves."
+)
+FIRST_LOOK_SECONDS = 30
+# The backup channel's cycle also pins a restore point in the main channel. If it
+# is this late, for example during its first long copy, make one without it.
+CHANNEL_BACKUP_GRACE_SECONDS = 60 * 60
+# Sending the same file fails this often before a new backup replaces it.
+MAX_SEND_FAILURES = 5
+# Each backup of a busy drive adds one row. Old rows only fill the history.
+HISTORY_ROWS_KEPT = 500
+_SENDER_GONE = frozenset({"TELEGRAM_ACCOUNT_REMOVED", "TELEGRAM_CREDENTIALS_REVOKED"})
 _worker = owned_worker
+
+
+def _reason(error: BaseException) -> str:
+    """Say why a backup failed, without repeating unknown provider text."""
+    if isinstance(error, (BackupError, SettingsProblem, TelegramConnectionError)):
+        return str(error)
+    if isinstance(error, (DatabaseUnavailable, PyMongoError)):
+        return "MongoDB could not confirm a step of the backup; it will retry."
+    if isinstance(error, OSError) and error.errno in {errno.ENOSPC, errno.EDQUOT}:
+        return "Not enough free disk space for the backup; it will retry."
+    return "The encrypted Telegram backup will retry automatically."
 
 
 def file_checksum(path):
@@ -139,6 +176,10 @@ def check_restore_destination(backend, *, allow_pristine=False, session=None):
         raise FileExistsError("The destination contains saved settings changes")
 
 
+class PinConflict(BackupError):
+    """Another installation's backup is pinned where this one belongs."""
+
+
 class MongoProtection:
     """Cloud commits protect normal work; Telegram copies run independently."""
 
@@ -161,13 +202,23 @@ class MongoProtection:
         self._last_error = None
         self._last_success_at = None
         self._last_success_trigger = None
+        self._last_success_revision = 0
         self._latest_backup = None
+        self._archives: list[dict] | None = None
+        self._schedule = ChangeSchedule()
+        self._started_at = time.time()
+        self._late_since: float | None = None
+        self._retry_at = 0.0
+        self._failures = 0
+        self._send_failures: dict[str, int] = {}
         self.recovery_required = False
         self.recovery_error = None
 
     async def restore(self):
         store = await asyncio.to_thread(MongoStore, self.backend)
         self._latest_backup = None
+        self._archives = None
+        self._last_success_revision = 0
         self._last_success_at = None
         self._last_success_trigger = None
         self._last_error = None
@@ -235,16 +286,26 @@ class MongoProtection:
             values = {"status": "unverified"}
         else:
             values = {"pin_verified_at": datetime.now(UTC).isoformat()}
+        await self._update_row(row["id"], values)
+        row.update(values)
+
+    async def _update_row(self, identity, values):
         await _worker(
             self.backend.write,
             self.backend.db.backups,
             "update_one",
-            {"_id": row["id"]},
+            {"_id": identity},
             {"$set": values},
         )
-        row.update(values)
+        self._archives = None
 
-    def _observe_backup(self, row):
+    async def _save(self, row, **values):
+        """Save progress of a backup before anything relies on it."""
+        await self._update_row(row["_id"], values)
+        row.update(values)
+        self._observe_backup(row, newest=True)
+
+    def _observe_backup(self, row, *, newest=False):
         if self._latest_backup is None or row.get(
             "created_at", ""
         ) >= self._latest_backup.get("created_at", ""):
@@ -256,12 +317,15 @@ class MongoProtection:
         if row.get("status") == "confirmed" and (
             row.get("format") != "tgdrive-backup-v2" or row.get("pin_verified_at")
         ):
-            confirmed_at = row.get("confirmed_at")
+            confirmed_at, revision = row.get("confirmed_at"), row.get("revision") or 0
+            # A backup confirmed by this run is the newest one, even if the server's
+            # clock was set back meanwhile.
             if confirmed_at and (
-                self._last_success_at is None or confirmed_at > self._last_success_at
+                newest or confirmed_at > (self._last_success_at or "")
             ):
                 self._last_success_at = confirmed_at
                 self._last_success_trigger = row.get("trigger")
+                self._last_success_revision = revision
 
     def latest_history(self):
         """Read the latest observed publication without querying MongoDB."""
@@ -273,11 +337,24 @@ class MongoProtection:
         return [row]
 
     def local_archives(self):
-        """Iterate retained download candidates without hiding an older local file."""
-        return self.backend.db.backups.find(
-            {"status": {"$in": ["confirmed", "unverified"]}},
-            projection={"_id": 0, "id": 1, "created_at": 1, "sha256": 1, "status": 1},
-        ).sort("created_at", -1)
+        """Return retained download candidates without hiding an older local file.
+
+        The Backups page asks for this again and again. Only this object writes
+        these rows, so they are read once and again after each change.
+        """
+        if self._archives is None:
+            rows = self.backend.db.backups.find(
+                {"status": {"$in": ["confirmed", "unverified"]}},
+                projection={
+                    "_id": 0,
+                    "id": 1,
+                    "created_at": 1,
+                    "sha256": 1,
+                    "status": 1,
+                },
+            ).sort("created_at", -1)
+            self._archives = list(rows)
+        return self._archives
 
     def check_local_binding(self, store):
         if store.storage_channel_id not in (None, self.settings.storage_channel):
@@ -361,9 +438,44 @@ class MongoProtection:
                 and retry_at > time.time()
                 else None,
             }
+        result["summary"] = self._summary(
+            revision, saved.get("status", {}), result["backup_error"], enabled
+        )
         if error:
             result["error"] = error
         return result
+
+    def _last_point(self, channel_status):
+        """Return the revision and time of the newest confirmed restore point."""
+        return max(
+            (self._last_success_revision, timestamp(self._last_success_at)),
+            (
+                channel_status.get("protected_revision") or 0,
+                timestamp(channel_status.get("last_success_at")),
+            ),
+        )
+
+    def _summary(self, revision, channel_status, error, enabled):
+        """Answer one question: what could be restored if MongoDB were lost now?"""
+        saved_revision, saved_at = self._last_point(channel_status)
+        pending = max(0, revision - saved_revision)
+        age = time.time() - (saved_at or self._started_at)
+        late = pending > 0 and age > 2 * max(
+            self.settings.mongodb_backup_seconds, MINIMUM_INTERVAL_SECONDS
+        )
+        stopped = enabled and channel_status.get("phase") in {"paused", "error"}
+        return {
+            "restore_point_at": datetime.fromtimestamp(saved_at, UTC).isoformat(
+                timespec="seconds"
+            )
+            if saved_at
+            else None,
+            "restore_point_revision": saved_revision,
+            "unprotected_changes": pending,
+            "error": error,
+            "late": late,
+            "needs_attention": bool(error) or late or stopped,
+        }
 
     def history(self, *, limit=None):
         rows = self.backend.db.backups.find(
@@ -394,6 +506,55 @@ class MongoProtection:
         confirmed = datetime.fromisoformat(confirmed_at).timestamp()
         return interval - max(0, time.time() - confirmed)
 
+    def _channel_state(self):
+        """Return the backup channel's settings and status from memory."""
+        journal = getattr(self.replica, "journal", None)
+        if journal is None:
+            return {}, {}
+        saved = journal.get_many({"config": {}, "status": {}})
+        return saved["config"], saved["status"]
+
+    def _due(self, store) -> bool:
+        """Decide from memory whether this drive needs a new restore point now."""
+        if self.replica is not None and self.replica.blocked:
+            return False
+        if (self._latest_backup or {}).get("status") in {"pending", "interrupted"}:
+            return True
+        config, status = self._channel_state()
+        now = time.time()
+        revision, saved_at = self._last_point(status)
+        changed = self._schedule.due(store.revision, revision, saved_at, now)
+        # Settings and reading positions change without a new revision, so a
+        # backup is also made after the interval.
+        if not changed and now - saved_at < self.settings.mongodb_backup_seconds:
+            self._late_since = None
+            return False
+        if not config.get("enabled") or status.get("phase") in {"paused", "error"}:
+            return True
+        if self._late_since is None:
+            self._late_since = now
+        return now - self._late_since >= CHANNEL_BACKUP_GRACE_SECONDS
+
+    def _replaced_by_channel_backup(self, row) -> bool:
+        """The backup channel's cycle may have pinned newer content meanwhile."""
+        _, status = self._channel_state()
+        return (status.get("protected_revision") or 0) >= row.get("revision", 0) and (
+            timestamp(status.get("last_success_at")) > timestamp(row["created_at"])
+        )
+
+    def confirmed_revision(self) -> int:
+        return self._last_success_revision
+
+    def _restore_identity(self):
+        """Return the ID of the restore that made this drive, if there was one."""
+        catalog = self.backend.db.catalog.find_one({"_id": "catalog"}) or {}
+        return catalog.get("replica_activation_id")
+
+    async def _give_up(self, row, reason):
+        """Stop a backup that can never finish. Its file and message are kept."""
+        await self._save(row, status="interrupted")
+        raise BackupError(reason + "; a new snapshot will be scheduled")
+
     async def snapshot_now(self, store, *, scheduled=False):
         async with self._lock:
             await self.verify_lineage(store)
@@ -403,13 +564,16 @@ class MongoProtection:
                 {"status": "pending"},
                 sort=[("created_at", 1)],
             )
-            # An explicit backup may have confirmed while the timer or lock was waiting.
-            if (
-                scheduled
-                and pending is None
-                and self._last_success_at is not None
-                and self._scheduled_delay(self._last_success_at) > 0
+            restored = await asyncio.to_thread(self._restore_identity)
+            if pending is not None and (
+                self._replaced_by_channel_backup(pending)
+                # A restore brings back a row that describes the drive before it.
+                or pending.get("restore") != restored
             ):
+                await self._save(pending, status="superseded")
+                pending = None
+            # An explicit backup may have confirmed while the timer or lock was waiting.
+            if scheduled and pending is None and not self._due(store):
                 return False
             try:
                 previous_files = await asyncio.to_thread(
@@ -435,13 +599,7 @@ class MongoProtection:
                 and pending.get("key_sha256") != hashlib.sha256(key).hexdigest()
             ):
                 # A pending file from a different key is abandoned, never resent.
-                await _worker(
-                    backend.write,
-                    backend.db.backups,
-                    "update_one",
-                    {"_id": pending["_id"]},
-                    {"$set": {"status": "superseded"}},
-                )
+                await self._save(pending, status="superseded")
                 pending = None
             if pending is None:
                 identity = secrets.token_urlsafe(16)
@@ -485,12 +643,15 @@ class MongoProtection:
                     "counts": counts,
                     "format": "tgdrive-backup-v2",
                     "key_sha256": hashlib.sha256(key).hexdigest(),
+                    "restore": restored,
                 }
                 await _worker(backend.write, backend.db.backups, "insert_one", row)
                 pending = row
             self._observe_backup(pending)
             if pending["channel_id"] != self.settings.storage_channel:
-                raise BackupError("Pending backup belongs to another channel")
+                await self._give_up(
+                    pending, "The previous backup belongs to another channel"
+                )
             remaining = pending.get("retry_at", 0) - time.time()
             if remaining > 0:
                 raise BackupError(
@@ -503,22 +664,12 @@ class MongoProtection:
                 # A fresh host may lack the old temporary file. Never resend
                 # changed bytes under an existing random_id.
                 if not upload_path.is_file():
-                    await _worker(
-                        backend.write,
-                        backend.db.backups,
-                        "update_one",
-                        {"_id": pending["_id"]},
-                        {"$set": {"status": "interrupted"}},
-                    )
-                    pending["status"] = "interrupted"
-                    self._observe_backup(pending)
-                    raise BackupError(
-                        "The previous backup file is unavailable; "
-                        "a new snapshot will be scheduled"
+                    await self._give_up(
+                        pending, "The previous backup file is unavailable"
                     )
                 upload_digest = await asyncio.to_thread(file_checksum, upload_path)
                 if upload_digest != pending["sha256"]:
-                    raise BackupError("The staged backup checksum failed")
+                    await self._give_up(pending, "The staged backup checksum failed")
             try:
                 if pending.get("message_id") is not None:
                     await self._publish(pending, previous_files)
@@ -526,15 +677,7 @@ class MongoProtection:
                 assert upload_path is not None and upload_digest is not None
                 async with self.pool.lease(client_name=pending["sender"]) as client:
                     if pending["sender"] is None:
-                        pending["sender"] = client.name
-                        await _worker(
-                            backend.write,
-                            backend.db.backups,
-                            "update_one",
-                            {"_id": pending["_id"]},
-                            {"$set": {"sender": client.name}},
-                        )
-                        self._observe_backup(pending)
+                        await self._save(pending, sender=client.name)
                     message = await client.send_document(
                         self.settings.storage_channel,
                         str(upload_path),
@@ -558,28 +701,12 @@ class MongoProtection:
                         or remote_size != upload_path.stat().st_size
                     ):
                         raise BackupError("Telegram backup size verification failed")
-                    remote_hash = hashlib.sha256()
-                    iterator = client.stream_media(
-                        fetched, limit=(remote_size + 1024**2 - 1) // 1024**2, offset=0
-                    )
-                    try:
-                        async for block in iterator:
-                            remote_hash.update(block)
-                    finally:
-                        await iterator.aclose()
-                    if remote_hash.hexdigest() != upload_digest:
+                    remote_hash = await self._read_remote(client, fetched, remote_size)
+                    if remote_hash != upload_digest:
                         raise BackupError("Telegram backup verification failed")
                 # Persist verified-send evidence before pinning. A retry on a new
                 # host needs neither another upload nor the old temporary file.
-                await _worker(
-                    backend.write,
-                    backend.db.backups,
-                    "update_one",
-                    {"_id": pending["_id"]},
-                    {"$set": {"message_id": identity}},
-                )
-                pending["message_id"] = identity
-                self._observe_backup(pending)
+                await self._save(pending, message_id=identity)
                 await self._publish(pending, previous_files)
                 return True
             except Exception as exc:
@@ -592,16 +719,10 @@ class MongoProtection:
                     and seconds > 0
                 ):
                     deadline = time.time() + seconds + 0.25
-                    await _worker(
-                        backend.write,
-                        backend.db.backups,
-                        "update_one",
-                        {"_id": pending["_id"]},
-                        {"$set": {"retry_at": deadline}},
-                    )
-                    pending["retry_at"] = deadline
-                    self._observe_backup(pending)
+                    await self._save(pending, retry_at=deadline)
                     await self.pool.defer_channel(deadline)
+                elif pending.get("message_id") is None:
+                    await self._count_send_failure(pending, exc)
                 self._last_error = (
                     str(exc)
                     if isinstance(exc, BackupError)
@@ -609,26 +730,52 @@ class MongoProtection:
                 )
                 raise
 
+    async def _count_send_failure(self, row, error):
+        """Only its sender may repeat a send, so a lost sender ends the attempt."""
+        failures = self._send_failures.get(row["_id"], 0) + 1
+        self._send_failures[row["_id"]] = failures
+        if failures >= MAX_SEND_FAILURES or (
+            isinstance(error, TelegramConnectionError) and error.code in _SENDER_GONE
+        ):
+            await self._save(row, status="interrupted")
+
+    @staticmethod
+    async def _read_remote(client, message, size, target=None):
+        """Download a stored backup and return its checksum."""
+        digest = hashlib.sha256()
+        iterator = client.stream_media(
+            message, limit=(size + 1024**2 - 1) // 1024**2, offset=0
+        )
+        try:
+            async for block in iterator:
+                digest.update(block)
+                if target is not None:
+                    await asyncio.to_thread(target.write, block)
+        finally:
+            await iterator.aclose()
+        return digest.hexdigest()
+
     async def _publish(self, row, previous_files):
         """Confirm recovery only after the verified ciphertext is discoverable."""
         self.backend.check_owner()
-        await self._pin(row, row["message_id"])
-        verified_at = datetime.now(UTC).isoformat()
-        confirmed = {
-            "status": "confirmed",
-            "confirmed_at": verified_at,
-            "pin_verified_at": verified_at,
-        }
-        await _worker(
-            self.backend.write,
-            self.backend.db.backups,
-            "update_one",
-            {"_id": row["_id"]},
-            {"$set": confirmed},
-        )
-        row.update(confirmed)
-        self._observe_backup(row)
+        # The backup channel's cycle pins its own file here. One at a time, and
+        # never an older one over a newer one.
+        main_pin = getattr(self.replica, "main_pin", None) or nullcontext()
+        async with main_pin:
+            if self._replaced_by_channel_backup(row):
+                await self._save(row, status="superseded")
+                self._last_error = None
+                return
+            await self._pin(row, row["message_id"])
+            verified_at = datetime.now(UTC).isoformat()
+            await self._save(
+                row,
+                status="confirmed",
+                confirmed_at=verified_at,
+                pin_verified_at=verified_at,
+            )
         await asyncio.to_thread(self._prune_confirmed_files, previous_files, row["id"])
+        await self._prune_history(row["_id"])
         self._last_error = None
         logger.info(
             "Drive backup saved and pinned: revision %s, trigger %s",
@@ -638,13 +785,24 @@ class MongoProtection:
 
     async def _pin(self, row, message_id):
         """Pin and verify discovery; leave failed publication pending for retry."""
-        try:
-            async with self.pool.lease(client_name=row["sender"]) as client:
+
+        async def pin(sender):
+            async with self.pool.lease(client_name=sender) as client:
                 self.backend.check_owner()
+                await self._check_current_pin(client, row)
                 await client.pin_message(self.settings.storage_channel, message_id)
                 if await client.get_pinned_message_id(row["channel_id"]) != message_id:
                     raise BackupError("The backup pin could not be verified")
-        except DatabaseUnavailable:
+
+        try:
+            try:
+                await pin(row["sender"])
+            except TelegramConnectionError as error:
+                if error.code not in _SENDER_GONE:
+                    raise
+                # The file is already stored, so any storage bot can pin it.
+                await pin(None)
+        except DatabaseUnavailable, PinConflict, TelegramConnectionError:
             raise
         except Exception as error:
             self._last_error = (
@@ -656,6 +814,107 @@ class MongoProtection:
                 retry_after=getattr(error, "retry_after", None)
                 or getattr(error, "seconds", None),
             ) from error
+
+    async def _check_current_pin(self, client, row):
+        """Never hide a backup that this installation did not make."""
+        channel, message_id = row["channel_id"], row["message_id"]
+        current = await client.get_pinned_message_id(channel)
+        if current in (None, message_id) or self.replica is None:
+            return
+        backups = self.backend.db.backups
+
+        def known():
+            assert self.replica is not None
+            return bool(
+                backups.find_one({"message_id": current})
+                or self.replica.journal.owns_publication(channel, current)
+            )
+
+        if await asyncio.to_thread(known):
+            return
+        # The first backup after a restore or an upgrade follows the file that
+        # the drive came from. That file can be newer, or have an older key.
+        first = (
+            await asyncio.to_thread(
+                backups.find_one,
+                {
+                    "status": "confirmed",
+                    "key_sha256": row["key_sha256"],
+                    "restore": row.get("restore"),
+                },
+            )
+            is None
+        )
+        pinned = await self._read_pin(client, channel, current)
+        if pinned is None:
+            return
+        drive_id, revision = pinned
+        catalog = await asyncio.to_thread(
+            self.backend.db.catalog.find_one, {"_id": "catalog"}
+        )
+        if drive_id is None and first:
+            return
+        if drive_id == catalog["drive_id"] and (first or revision <= row["revision"]):
+            return
+        logger.warning("The storage channel has a pinned backup of another drive")
+        raise PinConflict(_PIN_CONFLICT)
+
+    async def _read_pin(self, client, channel, message_id):
+        """Return the pinned backup's drive and revision.
+
+        ``None`` means that it is not a TGDrive backup, and an empty drive that
+        this installation's key cannot open it.
+        """
+        message = await client.get_messages(channel, message_ids=message_id)
+        document = getattr(message, "document", None)
+        name = getattr(document, "file_name", None) or ""
+        size = getattr(document, "file_size", None)
+        if type(size) is not int or re.fullmatch(r"tgdrive-.*\.tgdb", name) is None:
+            return None
+        assert self.replica is not None
+        replica = self.replica
+        path = replica.directory / (".pinned-" + secrets.token_hex(12))
+        bundle = None
+        try:
+            with path.open("xb") as target:
+                path.chmod(0o600)
+                await self._read_remote(client, message, size, target)
+            try:
+                bundle = await replica._staged_worker(
+                    replica._read_bundle,
+                    path,
+                    replica.key(),
+                    outstanding_bytes=self._remaining_staging_bytes(),
+                )
+            except SettingsProblem:
+                return None, 0
+            return bundle["catalog"]["drive_id"], bundle["catalog"]["revision"]
+        finally:
+            path.unlink(missing_ok=True)
+            await _worker(replica._discard_staged, bundle)
+
+    async def _prune_history(self, current):
+        """Drop the oldest finished rows; the files in Telegram stay."""
+        backups = self.backend.db.backups
+
+        def prune():
+            old = list(
+                backups.find(
+                    {"status": {"$ne": "pending"}, "_id": {"$ne": current}},
+                    projection={"_id": 1, "created_at": 1},
+                )
+                .sort("created_at", -1)
+                .skip(HISTORY_ROWS_KEPT - 1)
+            )
+            if old:
+                oldest = {"_id": {"$in": [row["_id"] for row in old]}}
+                self.backend.write(backups, "delete_many", oldest)
+
+        try:
+            await _worker(prune)
+            self._archives = None
+        except DatabaseUnavailable, PyMongoError:
+            logger.warning("Could not remove old rows of the backup history")
 
     def _prune_confirmed_files(self, rows, current_id):
         """Remote copies and pending ciphertext outlive local download retention."""
@@ -704,67 +963,57 @@ class MongoProtection:
             self._task = asyncio.create_task(self._loop(store), name="mongodb-backup")
         return self._task
 
-    async def _loop(self, store):
-        delay = 30
+    async def _load_progress(self):
+        """Continue from what the previous run saved."""
         observed = self._latest_backup
-        try:
-            pending = await asyncio.to_thread(
-                self.backend.db.backups.find_one, {"status": "pending"}
-            )
-            latest = await asyncio.to_thread(
-                self.backend.db.backups.find_one,
-                {"status": "confirmed"},
-                sort=[("created_at", -1)],
-            )
-            if self._last_error == _HISTORY_UNAVAILABLE:
-                self._last_error = None
-            # Startup reads must not overwrite publication progress made meanwhile.
-            if self._latest_backup is observed:
-                if latest:
-                    self._observe_backup(latest)
-                if pending:
-                    self._observe_backup(pending)
-            if pending:
-                delay = max(1, pending.get("retry_at", 0) - time.time())
-            elif latest and latest.get("confirmed_at"):
-                delay = max(1, self._scheduled_delay(latest["confirmed_at"]))
-        except Exception:
-            delay = 60
+        pending = await asyncio.to_thread(
+            self.backend.db.backups.find_one, {"status": "pending"}
+        )
+        latest = await asyncio.to_thread(
+            self.backend.db.backups.find_one,
+            {"status": "confirmed"},
+            sort=[("created_at", -1)],
+        )
+        if self._last_error == _HISTORY_UNAVAILABLE:
+            self._last_error = None
+        # Startup reads must not overwrite publication progress made meanwhile.
+        if self._latest_backup is observed:
+            for row in (latest, pending):
+                if row:
+                    self._observe_backup(row)
+
+    async def _loop(self, store):
+        """Look for changes in memory; an idle drive sends nothing."""
+        with suppress(DatabaseUnavailable, PyMongoError):
+            await self._load_progress()
+        delay = FIRST_LOOK_SECONDS
         while not self._stop.is_set():
             try:
                 await asyncio.wait_for(self._stop.wait(), timeout=delay)
                 return
             except TimeoutError:
                 pass
+            delay = LOOK_INTERVAL_SECONDS
+            if time.time() < self._retry_at:
+                continue
             try:
-                replica = getattr(self, "replica", None)
-                if replica is not None and (
-                    await asyncio.to_thread(replica.status)
-                ).get("enabled"):
-                    delay = self.settings.mongodb_backup_seconds
+                if not await asyncio.to_thread(self._due, store):
                     continue
                 await self.snapshot_now(store, scheduled=True)
-                delay = max(1, self._scheduled_delay(self._last_success_at))
+                self._failures, self._retry_at = 0, 0.0
             except asyncio.CancelledError:
                 raise
             except Exception as error:
-                self._last_error = (
-                    str(error)
-                    if isinstance(error, BackupError)
-                    else ("The encrypted Telegram backup will retry automatically.")
+                self._failures += 1
+                self._last_error = _reason(error)
+                pause = max(
+                    retry_seconds(self._failures), getattr(error, "retry_after", 0) or 0
                 )
-                delay = 60
-                latest = self._latest_backup or {}
-                if latest.get("status") == "pending":
-                    deadline = latest.get("retry_at")
-                    if (
-                        type(deadline) is int or type(deadline) is float
-                    ) and math.isfinite(deadline):
-                        delay = max(delay, deadline - time.time())
+                self._retry_at = time.time() + pause
                 logger.warning(
                     "Drive backup failed (%s); retrying in %s seconds",
                     type(error).__name__,
-                    math.ceil(delay),
+                    math.ceil(pause),
                 )
 
     async def stop(self, store):

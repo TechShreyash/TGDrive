@@ -9,6 +9,7 @@ import json
 import logging
 import math
 import time
+from collections.abc import Callable
 from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -18,7 +19,12 @@ from tgdrive.core.concurrency import journalled, owned_worker
 from tgdrive.recovery.backup import BackupError
 from tgdrive.recovery.data_volume import data_directory_warning
 from tgdrive.recovery.missing_files import FILES_KEPT
-from tgdrive.recovery.schedule import ChangeSchedule, timestamp
+from tgdrive.recovery.schedule import (
+    LOOK_INTERVAL_SECONDS,
+    ChangeSchedule,
+    retry_seconds,
+    timestamp,
+)
 from tgdrive.replication.replica_activation import (
     LEGACY_RECOVERY_RECORD_ACTION,
     LEGACY_RECOVERY_RECORD_CODE,
@@ -36,20 +42,11 @@ _worker = owned_worker
 _CopyMapping = CopyMapping
 
 HEALTH_CHECK_INTERVAL_SECONDS = 60 * 60
-# How often the loop looks for changes in memory. It sends no database command.
-LOOK_INTERVAL_SECONDS = 15
-FIRST_RETRY_SECONDS = 30
-MAXIMUM_RETRY_SECONDS = 60 * 60
 MISSING_FILES_SHOWN = 20
 _WAITING_PHASES = frozenset(
     {"paused", "disabled", "error", "ready_to_activate", "restart_required"}
 )
 logger = logging.getLogger(__name__)
-
-
-def retry_seconds(attempts: int) -> int:
-    """Wait longer after each failure in a row, up to an hour."""
-    return min(MAXIMUM_RETRY_SECONDS, FIRST_RETRY_SECONDS * 2 ** min(attempts - 1, 10))
 
 
 def now():
@@ -661,6 +658,8 @@ class ChannelReplica:
         checked_at = state.get("checked_at", 0)
         if not 0 <= moment - checked_at < HEALTH_CHECK_INTERVAL_SECONDS:
             return True
+        if self._refresh_due(state):
+            return True
         connections = self.settings.managed_revision
         return self._schedule.due(
             (store.revision, connections),
@@ -672,6 +671,11 @@ class ChannelReplica:
             timestamp(state.get("last_success_at")),
             moment,
         )
+
+    def _refresh_due(self, state) -> bool:
+        """Settings and reading positions change without a new catalog revision."""
+        age = time.time() - timestamp(state.get("last_success_at"))
+        return not 0 <= age < self.settings.mongodb_backup_seconds
 
     def _record_failure(self, error, *, startup_discovery: bool = False):
         if (
@@ -929,6 +933,12 @@ class ChannelReplica:
                 status=409,
             )
 
+    def _main_channel_revision(self) -> int:
+        """Return the revision of the newest backup made without this channel."""
+        backup = getattr(self.runtime, "backup", None)
+        read: Callable[[], int] | None = getattr(backup, "confirmed_revision", None)
+        return read() if callable(read) else 0
+
     def _publication_active(self, expected_recovery, *, allow_paused=False):
         state = self.journal.get_many({"status": {}, "recovery": None})
         phase = state["status"].get("phase")
@@ -997,6 +1007,9 @@ class ChannelReplica:
                     # Held until the restore point is saved, so a daily backup of
                     # the main channel cannot replace this pin in between.
                     await held.enter_async_context(self.main_pin)
+                    # A long copy can finish after a newer main-channel backup.
+                    if self._main_channel_revision() > catalog["revision"]:
+                        pin = False
                 if not await _worker(self._publication_active, expected_recovery):
                     return None
                 identity = f"bundle:{channel}:{ciphertext_digest}"
@@ -1109,6 +1122,7 @@ class ChannelReplica:
             and state.get("protected_revision") == store.revision
             and bool(point.get("backup_message_id"))
             and not force_snapshot
+            and not self._refresh_due(state)
         )
         if (
             check_only

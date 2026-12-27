@@ -41,7 +41,16 @@ class OwnedLock(Protocol):
 async def test_recent_snapshot_survives_restart_without_immediate_duplicate(
     monkeypatch,
 ):
-    latest = {"confirmed_at": datetime.now(UTC).isoformat()}
+    moment = datetime.now(UTC).isoformat()
+    latest = {
+        "id": "latest",
+        "status": "confirmed",
+        "format": "tgdrive-backup-v2",
+        "revision": 7,
+        "created_at": moment,
+        "confirmed_at": moment,
+        "pin_verified_at": moment,
+    }
     backend = SimpleNamespace(
         db=SimpleNamespace(
             backups=SimpleNamespace(
@@ -55,16 +64,20 @@ async def test_recent_snapshot_survives_restart_without_immediate_duplicate(
         SimpleNamespace(mongodb_backup_seconds=3600), object(), backend
     )
     service.snapshot_now = AsyncMock()
-    intervals = []
+    looks = 0
 
-    async def stop_wait(awaitable, timeout):
-        intervals.append(timeout)
+    async def look_five_times(awaitable, timeout):
+        nonlocal looks
         awaitable.close()
-        return True
+        looks += 1
+        if looks <= 5:
+            raise TimeoutError
 
-    monkeypatch.setattr("tgdrive.recovery.mongo_backup.asyncio.wait_for", stop_wait)
-    await service._loop(object())
-    assert len(intervals) == 1 and 3590 < intervals[0] <= 3600
+    monkeypatch.setattr(
+        "tgdrive.recovery.mongo_backup.asyncio.wait_for", look_five_times
+    )
+    await service._loop(SimpleNamespace(revision=7))
+    assert looks == 6
     service.snapshot_now.assert_not_called()
 
 
@@ -797,6 +810,7 @@ async def test_manual_confirmation_postpones_the_next_scheduled_backup(
     service, store, backend = snapshot_source
     clock = [1000.0]
     interval = service.settings.mongodb_backup_seconds
+    service.snapshot_now = AsyncMock()
     waits = []
 
     def confirmed(identity, timestamp):
@@ -805,6 +819,7 @@ async def test_manual_confirmation_postpones_the_next_scheduled_backup(
             "_id": identity,
             "status": "confirmed",
             "format": "tgdrive-backup-v2",
+            "revision": store.revision,
             "created_at": value,
             "confirmed_at": value,
             "pin_verified_at": value,
@@ -820,12 +835,19 @@ async def test_manual_confirmation_postpones_the_next_scheduled_backup(
         if len(waits) == 1:
             clock[0] += interval
             confirmed("manual", clock[0] - 20)
-            raise TimeoutError
+        elif len(waits) == 2:
+            clock[0] += interval - 21
+        elif len(waits) == 3:
+            service.snapshot_now.assert_not_called()
+            clock[0] += 1
+        else:
+            return
+        raise TimeoutError
 
     monkeypatch.setattr("tgdrive.recovery.mongo_backup.time.time", lambda: clock[0])
     monkeypatch.setattr("tgdrive.recovery.mongo_backup.asyncio.wait_for", next_wait)
     await service._loop(store)
-    assert waits == [interval, interval - 20]
+    service.snapshot_now.assert_awaited_once_with(store, scheduled=True)
     assert backend.db.backups.count_documents({}) == 2
 
 
@@ -871,13 +893,14 @@ async def test_scheduled_backup_waits_through_provider_cooldown(
     )
 
     clock = [1000.0]
-    waits = []
+    attempts = []
 
     async def next_wait(awaitable, timeout):
         awaitable.close()
-        waits.append(timeout)
-        if len(waits) <= 2:
-            clock[0] += timeout
+        clock[0] += timeout
+        if service._pin.await_count > len(attempts):
+            attempts.append(clock[0])
+        if len(attempts) < 2:
             raise TimeoutError
 
     monkeypatch.setattr(
@@ -886,8 +909,8 @@ async def test_scheduled_backup_waits_through_provider_cooldown(
     monkeypatch.setattr("tgdrive.recovery.mongo_backup.asyncio.wait_for", next_wait)
     await service._loop(store)
 
-    assert waits == [1, 600.25, service.settings.mongodb_backup_seconds]
     assert service._pin.await_count == 2
+    assert 600 <= attempts[1] - attempts[0] <= 660
     assert backend.db.backups.find_one({"_id": row["_id"]})["status"] == "confirmed"
     service.pool.lease.assert_called_once()
 
