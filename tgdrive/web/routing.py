@@ -40,7 +40,7 @@ class FixedPaths(BaseRoute):
             (method, route.path): route
             for route in routes
             if isinstance(route, APIRoute) and not route.param_convertors
-            for method in route.methods
+            for method in route.methods or ()
             # An earlier route may answer the same path; the first one wins.
             if _first_match(routes, method, route.path) is route
         }

@@ -6,6 +6,7 @@ import asyncio
 import random
 import threading
 from collections import Counter
+from typing import Any, cast
 
 import pytest
 
@@ -300,7 +301,7 @@ async def test_direct_streams_decrypt_like_pooled_ones(cpus):
     client = account("direct", encryption.crypt(nonce, 0, plain))
     message = await client.get_messages(CHANNEL, message_ids=77)
     stream = stream_pooled_media(
-        object(),  # No pooled reads, as in callers that bring one client.
+        cast(Any, object()),  # No pooled reads, as in callers that bring one client.
         client,
         message,
         channel=CHANNEL,

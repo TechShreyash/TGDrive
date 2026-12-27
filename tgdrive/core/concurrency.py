@@ -40,7 +40,7 @@ async def drain_task(task: asyncio.Task[Any] | asyncio.Future[Any]) -> None:
 async def await_owned[T](
     work: asyncio.Task[T] | asyncio.Future[T],
     *,
-    on_cancel: Callable[[], None] | None = None,
+    on_cancel: Callable[[], object] | None = None,
     cancel_on_exception: bool = False,
 ) -> T:
     """Wait for an owned background task, draining through repeated cancellations."""

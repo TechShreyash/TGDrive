@@ -153,12 +153,12 @@ class ProbeApp:
         status = delivered = 0
         asked = False
 
-        async def receive():
+        async def receive() -> dict[str, object]:
             nonlocal asked
-            if not asked:
-                asked = True
-                return {"type": "http.request", "body": b"", "more_body": False}
-            await asyncio.Event().wait()
+            if asked:
+                await asyncio.Event().wait()
+            asked = True
+            return {"type": "http.request", "body": b"", "more_body": False}
 
         async def send(event) -> None:
             nonlocal status, delivered
