@@ -998,9 +998,12 @@ public thumbnail views use scoped local progress, even with owner cookies.
 PDF.js retains a source buffer up to the [PDF file limit](formats.md#file-previews).
 A file up to **4 MiB** arrives in one request. For a larger file, the first and
 the last **256 KiB** are requested together on opening, because the end holds the
-index. Later reads use **256 KiB** pieces, at most **4 MiB** per request, with
-**four** requests active. The newest waiting read runs first: it belongs to the
-page on the screen. Combined active response buffers normally stay within
+index. Later reads use **64 KiB** pieces, because PDF.js looks up every page on
+opening and larger pieces would also fetch the pictures beside those entries.
+Waiting pieces that lie side by side share one request of up to **1 MiB**. A
+single read may ask for **4 MiB** per request, and **four** requests are active.
+The newest waiting read runs first: it belongs to the page on the screen.
+Combined active response buffers normally stay within
 **64 MiB**; a larger metadata request runs alone, bounded by source size. Queued
 requests hold descriptors, not response buffers. Reading more than 64 MiB over
 time does not close the document.
