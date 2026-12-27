@@ -3,7 +3,7 @@
 Python's default pool has CPU count + 4 threads. Most of TGDrive's blocking work
 waits for the network, so that is far too few on a small server. Catalog writes
 also wait for each other, and password hashing is slow and needs much memory, so
-both have their own small pool.
+both have their own pool. The server's size decides the number of threads.
 """
 
 from __future__ import annotations
@@ -17,15 +17,8 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from functools import partial
 from typing import TypedDict
 
+from tgdrive.core import sizing
 from tgdrive.core.timings import RecentTimings, TimingSummary
-
-# Reads, disk and other short blocking work: everything sent to asyncio.to_thread.
-# MongoBackend's connection pool is sized to match.
-IO_THREADS = 32
-# One write runs at a time; the others wait here instead of in the pool above.
-WRITE_THREADS = 4
-# Each Argon2 check can use 64 MiB or more.
-HASH_THREADS = 2
 
 
 class WorkerPoolSnapshot(TypedDict):
@@ -82,12 +75,23 @@ class WorkerPool(ThreadPoolExecutor):
 
 _guard = threading.Lock()
 _pools: dict[str, WorkerPool] = {}
-_SIZES = {"write": WRITE_THREADS, "hash": HASH_THREADS}
+_NAMES = ("write", "hash")
+
+
+def _threads(name: str) -> int:
+    sizes = sizing.current()
+    return {
+        # Reads, disk and other short blocking work: all of asyncio.to_thread.
+        "io": sizes.io_threads,
+        # One write runs at a time; the others wait here instead of in "io".
+        "write": sizes.write_threads,
+        "hash": sizes.hash_threads,
+    }[name]
 
 
 def install_default_pool() -> None:
     """Replace the running loop's default pool; the loop shuts it down."""
-    pool = WorkerPool("io", IO_THREADS)
+    pool = WorkerPool("io", _threads("io"))
     asyncio.get_running_loop().set_default_executor(pool)
     with _guard:
         _pools["io"] = pool
@@ -99,7 +103,7 @@ async def _run[T](name: str, call: Callable[[], T]) -> T:
     with _guard:
         pool = _pools.get(name)
         if pool is None:
-            pool = _pools[name] = WorkerPool(name, _SIZES[name])
+            pool = _pools[name] = WorkerPool(name, _threads(name))
         # Submit under the guard so close_worker_pools cannot come in between.
         future: Future[T] = pool.submit(lambda: context.run(call))
     return await asyncio.wrap_future(future)
@@ -122,7 +126,7 @@ async def hash_thread[**P, T](
 def close_worker_pools() -> None:
     """Finish accepted work and stop the threads. Later work starts a new pool."""
     with _guard:
-        closing = [_pools.pop(name) for name in _SIZES if name in _pools]
+        closing = [_pools.pop(name) for name in _NAMES if name in _pools]
         # The event loop owns the default pool; only stop reporting it.
         _pools.pop("io", None)
     for pool in closing:

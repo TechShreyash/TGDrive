@@ -8,10 +8,13 @@ import threading
 
 import pytest
 
-from tgdrive.core import workers
+from tgdrive.core import sizing, workers
 from tgdrive.core.concurrency import owned_write
 from tgdrive.core.timings import RecentTimings
 from tgdrive.storage.mongo import MongoBackend
+
+SIZES = sizing.current()
+IO_THREADS, WRITE_THREADS = SIZES.io_threads, SIZES.write_threads
 
 
 @pytest.fixture(autouse=True)
@@ -23,17 +26,14 @@ def fresh_pools():
 
 async def test_default_pool_runs_many_waiting_reads_at_once():
     workers.install_default_pool()
-    together = threading.Barrier(workers.IO_THREADS)
+    together = threading.Barrier(IO_THREADS)
     await asyncio.gather(
-        *(
-            asyncio.to_thread(together.wait, timeout=10)
-            for _ in range(workers.IO_THREADS)
-        )
+        *(asyncio.to_thread(together.wait, timeout=10) for _ in range(IO_THREADS))
     )
     snapshot = workers.worker_pools_snapshot()["io"]
-    assert snapshot["threads"] == workers.IO_THREADS
+    assert snapshot["threads"] == IO_THREADS
     assert snapshot["waiting"] == 0
-    assert snapshot["queue"]["count"] == workers.IO_THREADS
+    assert snapshot["queue"]["count"] == IO_THREADS
 
 
 async def test_mongodb_connections_cover_every_worker_thread():
@@ -42,26 +42,26 @@ async def test_mongodb_connections_cover_every_worker_thread():
         pool = backend.client.options.pool_options.max_pool_size
     finally:
         backend.client.close()
-    assert pool is not None and pool > workers.IO_THREADS + workers.WRITE_THREADS
+    assert pool is not None and pool > IO_THREADS + WRITE_THREADS
 
 
 async def test_waiting_writers_and_hashing_leave_reads_free():
     workers.install_default_pool()
     release = threading.Event()
-    queued = workers.IO_THREADS + workers.WRITE_THREADS
+    queued = IO_THREADS + WRITE_THREADS
     waiting = [
         asyncio.create_task(workers.write_thread(release.wait, 10))
         for _ in range(queued)
     ]
     waiting += [
         asyncio.create_task(workers.hash_thread(release.wait, 10))
-        for _ in range(workers.HASH_THREADS)
+        for _ in range(SIZES.hash_threads)
     ]
     try:
         await asyncio.sleep(0)
         assert await asyncio.wait_for(asyncio.to_thread(lambda: "read"), 5) == "read"
         snapshot = workers.worker_pools_snapshot()
-        assert snapshot["write"]["waiting"] >= queued - workers.WRITE_THREADS
+        assert snapshot["write"]["waiting"] >= queued - WRITE_THREADS
         assert snapshot["io"]["waiting"] == 0
     finally:
         release.set()
@@ -84,7 +84,7 @@ async def test_write_pool_keeps_context_errors_and_cancelled_work_straight():
     ran = []
     blockers = [
         asyncio.create_task(workers.write_thread(release.wait, 10))
-        for _ in range(workers.WRITE_THREADS)
+        for _ in range(WRITE_THREADS)
     ]
     queued = asyncio.create_task(workers.write_thread(ran.append, "late"))
     await asyncio.sleep(0)

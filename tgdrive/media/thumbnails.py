@@ -16,6 +16,7 @@ from collections.abc import Awaitable, Callable, Hashable
 from dataclasses import dataclass
 from typing import Any
 
+from tgdrive.core import sizing
 from tgdrive.media.media_metadata import get_message
 from tgdrive.media.media_scheduler import media_priority
 from tgdrive.media.port import MediaError, is_retryable_media_error
@@ -104,18 +105,23 @@ class ThumbnailCache:
     def __init__(
         self,
         *,
-        max_bytes: int = 16 * 1024**2,
-        max_entries: int = 2048,
-        max_pending: int = 64,
-        max_loads: int = 4,
+        max_bytes: int | None = None,
+        max_loads: int | None = None,
+        max_entries: int | None = None,
+        max_pending: int | None = None,
         max_image_bytes: int = THUMBNAIL_BYTES,
         timeout: float = 10,
         ttl: float = 3600,
         missing_ttl: float = 300,
     ) -> None:
+        sizes = sizing.current()
+        if max_bytes is None:
+            max_bytes = sizes.image_cache_bytes
+        if max_loads is None:
+            max_loads = sizes.image_loads
         self.max_bytes = max_bytes
-        self.max_entries = max_entries
-        self.max_pending = max_pending
+        self.max_entries = max_entries or max(2048, max_bytes // 8192)
+        self.max_pending = max_pending or max(64, 16 * max_loads)
         self.max_image_bytes = max_image_bytes
         self.timeout = timeout
         self.ttl = ttl
