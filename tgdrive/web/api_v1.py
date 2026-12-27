@@ -28,6 +28,7 @@ from tgdrive.web.context import (
     TransferGetter,
     WebContext,
 )
+from tgdrive.web.routing import add_router
 
 __all__ = [
     "create_folder_node",
@@ -87,10 +88,10 @@ def register_routes_with_context(app: FastAPI, context: WebContext) -> None:
         job_snapshot=job_snapshot,
     )
 
-    app.include_router(build_system_router(context))
-    app.include_router(build_catalog_router(context))
-    app.include_router(build_transfers_router(context, job_snapshot=job_snapshot))
-    app.include_router(build_shares_router(context))
+    add_router(app, build_system_router(context))
+    add_router(app, build_catalog_router(context))
+    add_router(app, build_transfers_router(context, job_snapshot=job_snapshot))
+    add_router(app, build_shares_router(context))
 
 
 def register_routes(

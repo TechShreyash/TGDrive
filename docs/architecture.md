@@ -83,7 +83,7 @@ modules from their owning package; package initializers do not load services.
 | Package | Responsibility |
 | --- | --- |
 | `core/` | Configuration, lifecycle (`DriveAdmission`), concurrency (`SingleFlight`, `ResizableSemaphore`, `owned_worker`), worker threads (`workers.py`), volume check (`container_storage.py`), security, errors and deployment policy |
-| `web/` | Application factory, route admission (`admission.py`), HTTP routes (`api_v1.py`, `reader_progress.py`, `transfer_api.py`, `media_streaming.py`, `thumbnail_api.py`, `file_requests.py`), schemas, guards, share links, starting page and stop (`service_gate.py`), proxy and visitor addresses (`client_address.py`) and compression (`compression.py`) |
+| `web/` | Application factory, route admission (`admission.py`), HTTP routes (`api_v1.py`, `reader_progress.py`, `transfer_api.py`, `media_streaming.py`, `thumbnail_api.py`, `file_requests.py`), schemas, guards, share links, starting page and stop (`service_gate.py`), proxy and visitor addresses (`client_address.py`), direct lookup of fixed paths (`routing.py`) and compression (`compression.py`) |
 | `storage/` | Catalog facade (`mongo_store.py`), fenced `CatalogSession`, `PortableCatalog`, schema/domain collaborators (`catalog_*.py`), `reader_progress.py` and file-part records |
 | `telegram/` | Client pools, origin admission (`origin_admission.py`), channel state, account identity and bot commands/mode |
 | `transfers/` | Typed lifecycles (`lifecycle.py`), `TransferHistoryStore`, concurrent `WorkspaceChildRunner`, durable jobs, upload receipts, staging, split uploads and URL/torrent/archive imports |

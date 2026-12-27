@@ -101,6 +101,7 @@ from tgdrive.web.request_ids import (
     RequestIdNotFound,
     TransferStarts,
 )
+from tgdrive.web.routing import add_router, shorten_routing
 from tgdrive.web.schemas import LoginRequest
 from tgdrive.web.service_gate import ServiceGate, ServiceGateMiddleware
 from tgdrive.web.transfer_api import register_transfer_routes
@@ -755,8 +756,8 @@ def create_app(
         load_storyboard=lambda **kwargs: load_storyboard(**kwargs),
     )
 
-    app.include_router(build_legacy_router(context, starts=starts))
-    app.include_router(build_file_delivery_router(app, file_delivery, hooks=hooks))
+    add_router(app, build_legacy_router(context, starts=starts))
+    add_router(app, build_file_delivery_router(app, file_delivery, hooks=hooks))
 
     from tgdrive.replication.replica_api import register_replica_routes
 
@@ -792,6 +793,7 @@ def create_app(
             StaticFiles(directory=notices, check_dir=True),
             name="third-party",
         )
+    shorten_routing(app)
     app.add_middleware(
         UploadGuardMiddleware,
         sessions=sessions,
