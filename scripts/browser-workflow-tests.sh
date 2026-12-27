@@ -41,21 +41,21 @@ while IFS= read -r -d '' path; do
         website/src/features/files/*)
             printf '%s\0' tests/browser/test_browser_{file_views,file_actions,file_manager,marked,recent,scoped_search,rename,move_start,mobile_interactions}.py ;;
         website/src/features/shares/*|tgdrive/web/share_links.py)
-            printf '%s\0' tests/browser/test_browser_{share_links,public_sharing,embeds}.py ;;
+            printf '%s\0' tests/browser/test_browser_{share_links,public_sharing,embeds,viewer_failures}.py ;;
         website/src/features/previews/archives/*|tgdrive/media/archive_preview*.py)
-            printf '%s\0' tests/browser/test_browser_zip_preview.py ;;
+            printf '%s\0' tests/browser/test_browser_{zip_preview,viewer_failures}.py ;;
         website/src/features/previews/MarkdownPreview*)
             printf '%s\0' tests/browser/test_browser_document_previews.py ;;
         website/src/features/previews/pdf/*|website/scripts/patch-pdf-worker.js|website/scripts/pdfjs-assets.ts)
-            printf '%s\0' tests/browser/test_browser_pdf_{features,ranges,rendering,resume}.py ;;
+            printf '%s\0' tests/browser/test_browser_pdf_{features,ranges,rendering,resume}.py tests/browser/test_browser_viewer_failures.py ;;
         website/src/features/previews/video/videoPlayerPip*)
             printf '%s\0' tests/browser/test_browser_player_pip.py ;;&
-        website/src/features/previews/video/videoPlayerPreviews*)
+        website/src/features/previews/video/videoStoryboard*)
             printf '%s\0' tests/browser/test_browser_player_previews.py ;;&
         website/src/features/previews/video/*|website/src/features/previews/Preview.*|website/scripts/movi-*|website/scripts/patch-movi-player.js)
-            printf '%s\0' tests/browser/test_browser_player_{controls,gestures,hardening,mobile,native,pip,previews,resume,settings}.py tests/browser/test_browser_{preview_player,video_playback,mkv_refill}.py tests/browser/test_player_transfer_regressions.py ;;&
+            printf '%s\0' tests/browser/test_browser_player_{controls,gestures,hardening,mobile,native,pip,previews,resume,settings,sync}.py tests/browser/test_browser_{preview_player,video_playback,mkv_refill}.py tests/browser/test_player_transfer_regressions.py ;;&
         website/src/features/previews/Preview.*)
-            printf '%s\0' tests/browser/test_browser_{document_previews,previews,preview_controls,zip_preview}.py ;;&
+            printf '%s\0' tests/browser/test_browser_{document_previews,previews,preview_controls,viewer_failures,zip_preview}.py ;;&
         tgdrive/media/*thumbnail*.py|tgdrive/web/thumbnail_api.py|website/src/features/performance/ThumbnailSettings*)
             printf '%s\0' tests/browser/test_browser_{thumbnail_rebuild,starred_thumbnails}.py ;;&
         tgdrive/media/preloading.py|website/src/features/performance/Preloads*)
@@ -65,7 +65,7 @@ while IFS= read -r -d '' path; do
         website/src/features/previews/*ProgressBackend*|website/src/features/previews/progressSchema*)
             printf '%s\0' tests/browser/test_browser_{player_resume,pdf_resume}.py ;;&
         website/src/features/previews/*|tgdrive/media/*|tgdrive/web/media_streaming.py|tgdrive/web/file_requests.py)
-            printf '%s\0' tests/browser/test_browser_{player_controls,player_resume,previews,pdf_ranges,video_playback,mkv_refill}.py ;;
+            printf '%s\0' tests/browser/test_browser_{player_controls,player_resume,previews,pdf_ranges,video_playback,viewer_failures,mkv_refill}.py ;;
         website/src/features/transfers/DeletionNotice*)
             printf '%s\0' tests/browser/test_browser_file_actions.py ;;&
         website/src/features/transfers/TransferHistory*|website/src/features/transfers/transferHistory*|tgdrive/transfers/task_history*.py|tgdrive/transfers/history_store.py)

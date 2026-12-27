@@ -19,7 +19,7 @@ from tests.support.browser_helpers import fixture_nodes
 pytestmark = pytest.mark.e2e
 browser, desktop, server = browser_fixture, desktop_fixture, server_fixture
 
-COLORS = ("red", "lime", "blue", "yellow", "magenta")
+COLORS: tuple[str, ...] = ("red", "lime", "blue", "yellow", "magenta")
 HEADERS = {
     "Content-Type": "image/jpeg",
     "X-Storyboard-Cols": "5",
@@ -65,7 +65,9 @@ def _shown_color(locator: Any) -> str:
     return "".join("1" if channel > 120 else "0" for channel in raw[:3])
 
 
-BITS = dict(zip(COLORS, ("100", "010", "001", "110", "101"), strict=True))
+BITS: dict[str, str] = dict(
+    zip(COLORS, ("100", "010", "001", "110", "101"), strict=True)
+)
 
 
 def _storyboard(page: Any, answer: Callable[[Any], None]) -> list[str]:
