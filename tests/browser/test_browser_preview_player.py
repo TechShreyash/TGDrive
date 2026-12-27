@@ -24,7 +24,10 @@ from tests.support.browser_fixtures import (
 from tests.support.browser_fixtures import browser as browser
 from tests.support.browser_fixtures import desktop as desktop
 from tests.support.browser_fixtures import server as server
-from tests.support.browser_helpers import assert_readable
+from tests.support.browser_helpers import (
+    assert_readable,
+    wait_for_opening_picture,
+)
 
 pytestmark = pytest.mark.e2e
 
@@ -295,9 +298,10 @@ def test_video_missing_poster_decodes_representative_frame_without_watching(
     server: Server, desktop: tuple[Any, Any]
 ) -> None:
     _, page = desktop
+    # Chromium can lose requests that start while a first route is being added.
+    page.route("**/api/v1/poster?*", lambda route: route.fulfill(status=204))
     login(page, server.url)
     page.get_by_role("button", name="Preview samples", exact=True).dblclick()
-    page.route("**/api/v1/poster?*", lambda route: route.fulfill(status=204))
     file = page.get_by_role("button", name="movtext-subtitles.mp4", exact=True)
     row = page.locator(".file-row").filter(has=file)
     item_id = row.get_attribute("data-item-id")
@@ -421,9 +425,9 @@ def test_video_bytes_are_requested_once_while_the_player_loads(
     expect(player).to_be_attached(timeout=30000)
     # The engine has not arrived yet, but the video has been requested.
     assert len(asked) == 1 and asked[0].startswith("bytes=0-"), asked
-    page.unroute("**/*.wasm")
     for route in engine:
         route.continue_()
+    page.unroute("**/*.wasm")
     page.wait_for_function("()=>document.querySelector('movi-player')?.duration>0")
     assert "HEAD" not in asked
     assert sum(value.startswith("bytes=0-") for value in asked) == 1, asked
@@ -441,7 +445,8 @@ def test_failed_video_offers_the_browser_player_only_where_it_can_help(
     page.get_by_role("button", name=name, exact=True).dblclick()
     dialog = preview_dialog(page)
     player = dialog.locator("movi-player")
-    page.wait_for_function("()=>document.querySelector('movi-player')?.duration>0")
+    # A player that is still opening reports itself ready afterwards.
+    wait_for_opening_picture(page)
     link = dialog.get_by_role("link", name="Open in browser player", exact=True)
     expect(link).to_have_count(0)
     player.evaluate("element=>element.dispatchEvent(new Event('error'))")

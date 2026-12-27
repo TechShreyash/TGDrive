@@ -349,7 +349,9 @@ export default function Preview({
                     trigger?.isConnected && trigger.getClientRects().length
                         ? trigger
                         : row || document.getElementById("main-content");
-                target?.focus({ preventScroll: true });
+                // Leave the focus alone if it is already on an item again.
+                if (!document.activeElement?.closest("[data-item-id]"))
+                    target?.focus({ preventScroll: true });
                 window.scrollTo(position.x, position.y);
             });
         };
