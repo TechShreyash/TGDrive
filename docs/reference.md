@@ -167,8 +167,8 @@ The managed variable names are `CACHE_MEMORY_BYTES`,
 `TELEGRAM_UPLOAD_PIPELINE`, `TELEGRAM_REQUEST_LIMIT`, `TELEGRAM_PARTS_PER_SECOND`,
 `TELEGRAM_MEDIA_PER_BOT`, `TELEGRAM_MAX_QUEUE`, `TELEGRAM_UPLOADS_PER_BOT`,
 `MAX_FILE_SIZE`, `STAGING_BUDGET_BYTES`, `MIN_FREE_BYTES`.
-`REMOTE_DOWNLOAD_CONCURRENCY` is still accepted but has no effect; use
-`MAX_CONCURRENT_TRANSFERS`.
+`REMOTE_DOWNLOAD_CONCURRENCY` and `SLEEP_THRESHOLD` are still accepted but have no
+effect. Use `MAX_CONCURRENT_TRANSFERS` instead of the first one.
 `PATCH /api/v1/settings/performance` rejects those managed names with `422`.
 It also accepts the five nullable owner byte ceilings below, saved in MongoDB.
 `null` selects Auto. Values must be strict integers up to `2^53 - 1`; cache
@@ -247,7 +247,7 @@ warming thresholds. Settings do not guarantee bandwidth or free disk.
 | `DEMO_ADMIN_PASSWORD` | Empty by default, secret | Optional different password granting full access only while `DEMO_MODE=true`. At least 12 characters after trimming. Not stored/restored in bootstrap preferences. |
 | `DEMO_ADMIN_PASSWORD_HASH` | None by default, secret | Optional Argon2id alternative to `DEMO_ADMIN_PASSWORD`, with the same validation bounds as `ADMIN_PASSWORD_HASH`. Takes precedence over demo administrator plaintext. Not stored/restored in bootstrap preferences. |
 | `SESSION_SECRET` | Auto-generated in standard Compose; otherwise required, secret | Independent random signing secret of at least 32 characters after trimming. Do not reuse an account or password credential. |
-| `SESSION_TTL_SECONDS` | 24 hours (`86400`) | Integer 300-2592000 inclusive: absolute browser session lifetime in seconds (24 hours by default). No separate idle timeout. |
+| `SESSION_TTL_SECONDS` | 24 hours (`86400`) | Integer, at least 300: how long a browser stays signed in, in seconds. A longer time also gives a stolen browser session longer access. No separate idle timeout. |
 | `COOKIE_SECURE` | true | Secure cookies require HTTPS. Local Compose sets false for loopback HTTP. Disabling it does not enable full remote HTTP support; see [HTTP requirements](operations.md#can-tgdrive-run-over-http). |
 
 At least one password representation is required. The hash takes precedence
@@ -311,7 +311,7 @@ For lost drive data, follow [backup recovery](backup-recovery.md).
 | `MONGODB_URI` | Required | Secret URI beginning mongodb:// or mongodb+srv://. Missing/invalid configuration or failed database access rejects startup; no local database fallback. |
 | `ENCRYPTION_KEY` | Required, secret | 64 hex characters. Protects new encrypted Telegram documents (AES-256-CTR); current backup-file keys derive from it. Never stored in MongoDB, backups or logs. The drive remembers a fingerprint; startup stops if the key differs. [Coverage and exceptions](#stored-file-encryption). |
 | `MONGODB_DATABASE` | tgdrive | 1–63 ASCII letters/digits, underscores or hyphens; dedicated to one drive. |
-| `MONGODB_BACKUP_SECONDS` | 1 day (`86400`) | Integer 60–604800 seconds between successful automatic standalone safety copies, including unchanged catalogs. Manual backup requests an immediate point or retries pending publication; recovery or paused independent protection can block it. Check the confirmed-backup date and errors. Separate standalone publication pauses while independent channel protection is enabled. |
+| `MONGODB_BACKUP_SECONDS` | 1 day (`86400`) | Integer, at least 60: seconds between successful automatic standalone safety copies, including unchanged catalogs. Manual backup requests an immediate point or retries pending publication; recovery or paused independent protection can block it. Check the confirmed-backup date and errors. Separate standalone publication pauses while independent channel protection is enabled. |
 | `DATA_DIR` | data | Persistent generated keys, Telegram sessions, helper locks, recovery/activation state and media cache. MongoDB holds the live catalog and durable job/receipt records. |
 | `CACHE_DIR` | cache | Persistent unfinished upload payloads and encrypted temporary database backup files. Keep unfinished bytes. |
 | `LOG_LEVEL` | INFO | DEBUG, INFO, WARNING, ERROR or CRITICAL. |
@@ -397,7 +397,7 @@ retry and cancellation rules.
 | `ALLOW_PRIVATE_REMOTE_URLS` | false | Enables private/internal destinations only when explicitly true. It broadens what the authenticated owner can reach. |
 | `REMOTE_CONNECT_TIMEOUT` | 20 | Seconds, greater than 0. |
 | `REMOTE_READ_TIMEOUT` | 120 | Seconds, greater than 0. A source that sends no new bytes for this long counts as stalled and is retried; imports have no overall time limit. |
-| `REMOTE_MAX_REDIRECTS` | 5 | Integer 0-20 inclusive; manually validated redirect count. |
+| `REMOTE_MAX_REDIRECTS` | 5 | Integer, 0 or more. Every redirect target is checked like the first address. |
 
 URL requests validate destinations and redirects, request identity encoding,
 and enforce declared and observed sizes. The configured global ceiling still
