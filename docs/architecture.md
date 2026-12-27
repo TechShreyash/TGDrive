@@ -697,8 +697,8 @@ partially received local folders out of server-only counts.
 
 Numbered and cursor history read ordered task summaries from a rebuildable MongoDB
 index. An exact archived task total is maintained in the same transactions as
-index changes. Unfiltered pages read that total and adjust it for active jobs
-that belong to archived folders. Filtered pages evaluate literal substring
+index changes. Pages of all or finished tasks read that total and adjust it for active
+jobs that belong to archived folders. Filtered pages evaluate literal substring
 matches against archived file and folder names. Common page windows count
 and select tasks in one aggregation. Deep windows count before selecting the
 page so the shared aggregation stays bounded. The reader loads all archived

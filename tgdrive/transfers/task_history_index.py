@@ -238,7 +238,6 @@ class TaskHistoryIndex:
 
         def commit(session):
             self.backend.fence(session)
-            query = {"_id": document["_id"]}
             previous = self.jobs.find_one(query, {"archive_task": 1}, session=session)
             self.jobs.replace_one(query, document, upsert=True, session=session)
             head = (
@@ -438,8 +437,14 @@ class TaskHistoryIndex:
         if search is not None:
             skip, size = _page_window(requested_offset, limit, extra)
             count, search_rows = self._count_search(session, search, skip, size)
-        elif status == "all" and not excluded:
+        elif status in {"all", "finished"}:
+            # Everything in the archive has finished, so its saved total is enough.
             count = archived_total - archived_overlaps
+            if excluded:
+                count -= self.tasks.count_documents(
+                    {"_id": {"$in": [f"{generation}:{key}" for key in excluded]}},
+                    session=session,
+                )
         else:
             count = self.tasks.count_documents(filters, session=session)
         total = count + len(extra)

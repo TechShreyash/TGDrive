@@ -1394,6 +1394,10 @@ async def test_indexed_numbered_history_matches_legacy_across_rebuild_and_archiv
                 type(reopened_index.tasks), "count_documents", unexpected_count
             )
             assert reopened_index.numbered(live, pending) == legacy
+            finished = replace(pending, status="finished")
+            assert reopened_index.numbered(
+                live, finished
+            ) == registry._history_store._numbered_history(live, finished)
 
         with monkeypatch.context() as counted:
             aggregate = Mock(wraps=reopened_index.jobs.aggregate)
