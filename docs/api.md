@@ -471,9 +471,17 @@ All routes are **Owner**.
 | `GET /api/v1/jobs` | All retained jobs, including finished ones and `history_cleared` markers | Optional `since`; see below |
 | `GET /api/v1/jobs/{job_id}` | One job | `404` |
 | `POST /api/v1/jobs/{job_id}/cancel` | Cancel | May stay `cancelling` while Telegram work settles |
+| `POST /api/v1/jobs/cancel` | `{"ids": [...]}`: cancel up to 1,000 jobs, or receipts without a job | One result per ID; see below. `422` for an empty or longer list |
 | `POST /api/v1/jobs/{job_id}/retry` | Retry with the same operation identity | `409` for invalid transitions, and for jobs that a restart ended with `interrupted_upload_recovery: "start_again"` |
 | `POST /api/v1/jobs/{job_id}/review-bot-intake` | Owner confirms review of an uncertain temporary copy | Offered as `bot_intake_review_required` on the job. Jobs awaiting cleanup expose `bot_intake_cleanup_pending`. A saved import keeps its completed status and phase. Repeating confirmation is safe. `409` if the copy is known or dispatch is still active |
 | `POST /api/v1/jobs/{job_id}/torrent-files` | `{"files": [indexes]}`: choose torrent files | `422` for empty, duplicate or out-of-range indexes |
+
+`POST /api/v1/jobs/cancel` returns `200` with `{results}`. An accepted item is
+`{id, status: 200, job}`, where `job` is `null` for a receipt that had no job. A refused
+item is `{id, status, code, error}` with the HTTP status that its own request would have,
+such as `404 TRANSFER_NOT_FOUND`, `409 BACKUP_PENDING` or `503 DATABASE_UNAVAILABLE`.
+`503 CANCELLATION_PENDING` means that the item is still busy; send it again. One refused
+item does not stop the others.
 
 `GET /api/v1/jobs` returns `{jobs, revision, removed, complete}`. Pass `revision` back
 as `since` to get only the jobs that are unfinished or changed after it. Then

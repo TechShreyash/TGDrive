@@ -18,6 +18,7 @@ import type {
     TransferTaskHistoryPage,
     FolderUploadMetadata,
     TransferLocation,
+    CancelledTransfer,
 } from "./types";
 export class ApiError extends Error {
     constructor(
@@ -204,6 +205,11 @@ export function createTransferApiClient(fetcher: Fetcher = fetch) {
                 {},
             ),
         }),
+        /** Jobs, and uploads that have no job yet. */
+        cancelTransfers: (ids: string[]) =>
+            send<{ results: CancelledTransfer[] }>("/api/v1/jobs/cancel", {
+                ids,
+            }),
         retryJob: (id: string, password?: string, newPassword?: string) =>
             send<Job>(
                 "/api/v1/jobs/" + encodeURIComponent(id) + "/retry",

@@ -478,7 +478,8 @@ recovery storage is available, a waiting tab reloads saved ownership before
 sending, so it reuses an accepted receipt or job instead of creating another.
 Cross-tab cancellation signals the current sender to stop, waits for its
 in-flight work to drain, then cancels the latest
-server identity. Web Locks are required for device sending; unsupported browsers
+server identity. **Cancel All** and cancelling a folder send up to 100 of these
+cancellations in one request, and each file keeps its own result. Web Locks are required for device sending; unsupported browsers
 fail explicitly. The locks coordinate tabs in one browser origin, not other
 devices, and closing a tab releases its lock. Server-owned work remains durable
 independently of browser ownership. If recovery storage fails, keep the original

@@ -153,6 +153,14 @@ export interface Job {
     progress_updated_at?: number | null;
     download_mode?: "full" | "warm" | "queued" | "waiting_storage";
 }
+/** One item of a group cancellation. Refused items carry an error. */
+export interface CancelledTransfer {
+    id: string;
+    status: number;
+    job?: Job | null;
+    error?: string;
+    code?: string;
+}
 export interface TransferTaskHistoryPage {
     jobs: Job[];
     page: number;
