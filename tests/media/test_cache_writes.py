@@ -134,7 +134,7 @@ async def test_a_full_write_queue_never_holds_back_a_viewer(
             for identity in cache.disk.ready([key(i, 40 * BLOCK) for i in range(21)])
         }
         assert disk == {*range(16), 20}
-        assert key(19, 40 * BLOCK) in cache.memory.entries
+        assert (key(19, 40 * BLOCK), None) in cache.memory.entries
     finally:
         release.set()
         await cache.close()

@@ -566,8 +566,9 @@ not scan for malware. See
 | Key check | MongoDB `settings._id = "encryption"` holds an HMAC fingerprint, never the key. New drives and the schema-4 upgrader write it; a different key or a missing record after upgrade stops startup. |
 | Integrity | Complete-part reads verify a stored plaintext SHA-256 when available; partial reads check document identity/size but have no authenticated block tag. AES-CTR does not authenticate ranges. |
 
-The media cache keeps fetched Telegram bytes: ciphertext for encrypted documents,
-plaintext for legacy/plain documents. Decryption happens per read. Local upload
+The media cache on disk keeps fetched Telegram bytes: ciphertext for encrypted
+documents, plaintext for legacy/plain documents. The cache in RAM keeps decrypted
+blocks, so several viewers share one decryption; they are never written to disk. Local upload
 staging and parser/preview output can contain plaintext; these
 are not encrypted by `ENCRYPTION_KEY`. Cached preview images are encrypted with it,
 because they can stay on disk after their file is deleted. The host process holds the key and is a

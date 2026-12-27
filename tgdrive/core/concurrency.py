@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from functools import wraps
 from typing import Any
 
-from tgdrive.core.workers import write_thread
+from tgdrive.core.workers import submit_cpu, write_thread
 
 
 async def finish_owned[T](
@@ -93,6 +93,20 @@ async def owned_write[**P, T](
     """Run a catalog write in the write pool, draining through cancellation."""
     task = asyncio.create_task(write_thread(callback, *args, **kwargs))
     return await await_owned(task)
+
+
+async def owned_cpu[**P, T](
+    size: int, callback: Callable[P, T], *args: P.args, **kwargs: P.kwargs
+) -> T:
+    """Compute on ``size`` bytes, beside the event loop when that is faster.
+
+    Cancellation drops work that still waits for a thread and otherwise drains it,
+    so the bytes stay with their reservation until the thread is done with them.
+    """
+    work = submit_cpu(size, callback, *args, **kwargs)
+    if work is None:
+        return callback(*args, **kwargs)
+    return await await_owned(asyncio.wrap_future(work), on_cancel=work.cancel)
 
 
 @dataclass(slots=True)
