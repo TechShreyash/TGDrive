@@ -7,6 +7,8 @@ import re
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
+from starlette.exceptions import HTTPException
+
 _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?i)mongodb(?:\+srv)?://[^\s\"']+"), "[REDACTED_MONGODB_URI]"),
     (re.compile(r"\b\d{5,15}:[A-Za-z0-9_-]{20,}\b"), "[REDACTED]"),
@@ -52,6 +54,26 @@ class RedactingFilter(logging.Filter):
         return True
 
 
+class EndedResponseFilter(logging.Filter):
+    """Say in one line that access ended while a file was being sent.
+
+    The only way to cut a started response is an exception, and Uvicorn logs each
+    one as a crash with its whole traceback.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        error = record.exc_info[1] if record.exc_info else None
+        # Starlette wraps it once the response has started.
+        reason = error.__cause__ if type(error) is RuntimeError else None
+        if isinstance(reason, HTTPException) and reason.status_code < 500:
+            record.levelno, record.levelname = logging.INFO, "INFO"
+            record.msg = "Ended a file response with status %d: %s"
+            record.args = (reason.status_code, reason.detail)
+            record.exc_info = record.exc_text = None
+            return logging.getLogger(record.name).isEnabledFor(logging.INFO)
+        return True
+
+
 def configure_logging(level: str = "INFO", log_file: Path | None = None) -> None:
     """Configure the root logger once for console and optional rotated file output."""
 
@@ -71,6 +93,8 @@ def configure_logging(level: str = "INFO", log_file: Path | None = None) -> None
         for handler in server.handlers[:]:
             server.removeHandler(handler)
         server.propagate = True
+        if not any(isinstance(item, EndedResponseFilter) for item in server.filters):
+            server.addFilter(EndedResponseFilter())
     # Telethon's routine update/difference messages can dominate a busy drive's
     # logs. Keep provider warnings/errors visible; DEBUG deliberately restores
     # its connection/update diagnostics for a short troubleshooting session.

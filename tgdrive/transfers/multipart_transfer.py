@@ -969,9 +969,10 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
             destination = "/" if folder == ROOT_ID else "/" + folder
         from tgdrive.transfers.archives import check_exposure
 
-        await check_exposure(manager, record, destination)
         context["catalog_started"] = True
         try:
+            # Inside, so that a vanished folder cancels like it does for add_file.
+            await check_exposure(manager, record, destination)
             # The operation row in this transaction proves that the file exists, so
             # a restart needs no separate marker in the job.
             await asyncio.to_thread(

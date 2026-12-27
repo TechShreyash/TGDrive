@@ -115,7 +115,7 @@ additional response fields. See [Architecture](architecture.md) and
 | `POST /api/logout` | Cookie | Revokes the session and clears the cookie | |
 | `GET /api/v1/session` | Public | `{"authenticated": bool}` plus demo permission fields | `no-store` |
 | `GET /api/v1/status` | Owner | Connections, capacity, catalog revision, latest backup, client health, `telegram_issues`, `temporary_data` | `temporary_data` is `true` when the data directory is not on a mounted volume, so an update of the container deletes it. Does not query Telegram backup history |
-| `POST /api/v1/backup` | Owner | Requests an immediate backup or retries pending publication | `409` during recovery or while independent protection is paused; `503` if it can't be confirmed |
+| `POST /api/v1/backup` | Owner | Requests an immediate backup or retries pending publication | `200` when confirmed; `202` when it still runs after 25 seconds, and `recovery` in the status shows the result; another request follows the same backup. `409` during recovery or while independent protection is paused; `503` if it can't be confirmed |
 | `GET /health/live` | Public | `200` when HTTP answers | Used by the Docker health check, so an outage of Telegram or MongoDB does not hide the app |
 | `GET /health/ready` | Public | `200` when MongoDB, drive admission and Telegram are ready | `503` when unavailable or recovery is required. Use this one for monitoring |
 | `GET /healthz` | Public | `200` when the server can show its pages. It does not check MongoDB or Telegram, so an outage never hides the pages that explain it | `status` is `starting` while the drive opens and `recovery` while it needs recovery. While it is `starting`, API routes and `/file` answer `503` with code `STARTING` and `Retry-After` |
@@ -135,12 +135,12 @@ verification are in [architecture](architecture.md#independent-backup-pacing-and
 
 | Method and route | Purpose | Notes and errors |
 | --- | --- | --- |
-| `GET /api/v1/replica` | Configuration, phase, revisions, progress, retry guidance and any recovery candidate | In recovery mode, the backup_discovery_unconfirmed flag means the startup channel check could establish neither a clean setup nor a recovery candidate. See error.detail for the reason. Never returns tokens or the key |
+| `GET /api/v1/replica` | Configuration, phase, revisions, progress, retry guidance and any recovery candidate | In recovery mode, the backup_discovery_unconfirmed flag means the startup channel check could establish neither a clean setup nor a recovery candidate. See error.detail for the reason. `missing_files` lists files whose Telegram messages are gone, `uncopied_files` those the newest restore point has no copy of: `count` is exact, `files` has the first 20 (`id`, `name`, `reason`). `restore_test` is the weekly test of the pinned backup. `data_directory_warning` is set when an update would delete `DATA_DIR`. Never returns tokens or the key |
 | `POST /api/v1/replica/configure` | `channel_id`, `bot_token`, `independent_accounts: true`: set up a backup channel | Needs a separate private channel and bot |
 | `POST /api/v1/replica/action` | `action`: `sync`, `pause`, `resume`, `retry` or `disable` | |
 | `GET /api/v1/replica/file` | Download a locally retained confirmed or unverified `tgdrive-backup.tgdb` | `404` if no local archive is eligible or it disappears before opening; `409` for symlinks, unsafe permissions/file types, other unsafe opens or selected-file hash mismatch; denied in demo mode |
-| `GET /api/v1/replica/report` | Secret-free status report | May still contain private names and IDs |
-| `POST /api/v1/replica/import` | Raw `application/octet-stream` recovery bytes; optional `X-TGDrive-Source-Channel`, `X-TGDrive-Bot-Token` | Returns a candidate; does not activate. `413` above 2000 MiB encrypted; `415` wrong content type; `422 RECOVERY_FILE_INVALID` for malformed metadata; `507` HTTP staging failure. Resource, recognized legacy and authentication failures use structured `409` codes. Disabled in demo mode |
+| `GET /api/v1/replica/report` | Secret-free status report with up to 1,000 names of missing files | May still contain private names and IDs |
+| `POST /api/v1/replica/import` | Raw `application/octet-stream` recovery bytes; optional `X-TGDrive-Source-Channel`, `X-TGDrive-Bot-Token`, and `X-TGDrive-Recovery-Key` (64 hex characters) for a backup from 2.0, 2.1 or 2.2 | Returns a candidate; does not activate. `413` above 2000 MiB encrypted; `415` wrong content type; `422 RECOVERY_FILE_INVALID` for malformed metadata; `507` HTTP staging failure. Resource, recognized legacy and authentication failures use structured `409` codes. Disabled in demo mode |
 | `POST /api/v1/replica/restore` | Restore the backup found in the storage channel at startup | Restart when asked. Disabled in demo mode |
 | `POST /api/v1/replica/recover` | Three steps: `source_channel` + `bot_token` to inspect; `target_channel` + `target_bot_token` + `confirm_channel` (optional `catalog_only`) to copy; `activate: true` + `confirm_channel` to switch | Wrong confirmation or an incomplete candidate can't activate |
 | `POST /api/v1/start-new` | `confirm: "START NEW"` and `password`; in-place reset is unavailable | A valid request returns `409 START_NEW_UNAVAILABLE` without erasing the drive; `403` wrong password or demo mode; `422` invalid confirmation. [Fresh-drive procedure](backup-recovery.md#start-a-new-drive) |
@@ -151,6 +151,17 @@ Telegram confirmation. `recovery.independent_backup` reports `enabled`, `phase`,
 when disabled, its evidence fields are null. Current confirmation requires a
 protected phase, valid confirmation date, no error and a protected revision at
 least as new as the metadata revision. Pending/error states remain significant.
+
+`recovery.summary` answers what could be restored if MongoDB were lost now. It
+covers both kinds of backup:
+
+| Field | Meaning |
+| --- | --- |
+| `restore_point_at`, `restore_point_revision` | The newest confirmed backup in Telegram, or `null` and `0` |
+| `unprotected_changes` | Catalog changes since then |
+| `late` | Changes have waited for more than twice the backup interval |
+| `restore_test` | The last weekly test: `checked_at`, `ok`, `revision`, `files`, `error` |
+| `error`, `needs_attention` | The current problem, and whether the owner should look |
 
 The status endpoint's `backup` list is latest-first and may be empty.
 With independent protection enabled, retained main-channel history is separate

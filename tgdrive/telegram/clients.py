@@ -72,7 +72,11 @@ from tgdrive.telegram.media_types import (
     _photo_size,
     _variant_id,
 )
-from tgdrive.telegram.telethon_client import MediaTelegramClient, request_retries
+from tgdrive.telegram.telethon_client import (
+    MediaTelegramClient,
+    SessionFile,
+    request_retries,
+)
 from tgdrive.transfers.bandwidth import (
     payload_timeout,
     provider_seconds,
@@ -237,7 +241,7 @@ class Client:
         session = (
             StringSession(session_string)
             if session_string
-            else str(directory / self.name)
+            else SessionFile(str(directory / self.name))
         )
         self.native = MediaTelegramClient(
             session,

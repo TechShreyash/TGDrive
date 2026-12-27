@@ -12,6 +12,7 @@ from tests.replication.test_replica_transport import (
     started,
 )
 from tests.support.app_fixtures import login
+from tests.support.mongo_fixtures import Cursor
 from tgdrive.replication import replica_activation
 from tgdrive.replication.replica_state import atomic_private
 from tgdrive.replication.replica_transport import ReplicaTransportError
@@ -82,15 +83,13 @@ def test_mongo_preservation_rechecks_and_removes_only_its_failed_temporary(
     monkeypatch.setattr("tgdrive.storage.capacity.shutil.disk_usage", usage)
     db = {
         name: SimpleNamespace(
-            find=lambda *args, **kwargs: [
-                {"_id": "entry", "content": "x" * (128 * 1024)}
-            ]
+            find=lambda *args, **kwargs: Cursor(
+                [{"_id": "entry", "content": "x" * (128 * 1024)}]
+            )
         )
         for name in replica_activation._MONGO_ARCHIVE
     }
-    backend = SimpleNamespace(
-        db=db, fence=lambda _: None, transaction=lambda callback: callback(None)
-    )
+    backend = SimpleNamespace(db=db, check_owner=lambda: None)
     with pytest.raises(OSError):
         replica_activation._preserve_mongo(backend, archive, probe_directory=probe)
     assert marker.read_bytes() == b"retain"

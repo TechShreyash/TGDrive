@@ -343,7 +343,6 @@ def register_replica_routes(app, settings, require_admin, get_runtime):
                     )
                     # Without an open drive the loop applies it right away.
                     current.start()
-                    current._wake.set()
                     return result
                 if payload.target_channel is not None:
                     return await invoke(

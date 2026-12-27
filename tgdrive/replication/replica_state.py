@@ -328,10 +328,8 @@ class ReplicaJournal:
 
     def _backfill_metadata(self, key: str, value: Any) -> dict[str, Any]:
         fields = _key_metadata(key, value)
-        # Persist lazy backfill only while ownership is held and writes are active.
-        if (
-            not hasattr(self.backend, "token") or self.backend.token is not None
-        ) and not getattr(self.backend, "_writes_paused", False):
+        # Persist lazy backfill only while ownership is held.
+        if not hasattr(self.backend, "token") or self.backend.token is not None:
             self.backend.write(
                 self.backend.db.replica_state,
                 "update_one",
@@ -559,6 +557,16 @@ class ReplicaJournal:
             ).batch_size(5000)
         ) as rows:
             yield from rows
+
+    def copies_after(self, prefix, after, limit):
+        """Return the next confirmed copies in the order of their keys."""
+        rows = self.backend.db.replica_copies.find(
+            {
+                "_id": {"$gt": after or prefix, "$lt": prefix[:-1] + ";"},
+                "message_id": {"$ne": None},
+            }
+        )
+        return list(rows.sort("_id", 1).limit(limit))
 
     def import_copies(self, prefix, copies):
         """Take over confirmed (source, destination, size) copies from a backup."""
