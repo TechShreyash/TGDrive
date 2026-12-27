@@ -18,6 +18,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from fastapi.responses import JSONResponse
+from starlette.datastructures import MutableHeaders
 
 from tgdrive.core.governor import BYTES, CONCURRENCY, GIB, INTERVAL_SECONDS, decide
 from tgdrive.media.media_reader import BLOCK
@@ -243,15 +244,17 @@ def samples(start, end, count=100):
 def install(app, runtime, settings):
     @app.middleware("http")
     async def showcase(request, call_next):
-        response = await call_next(request)
-        if not getattr(runtime, "showcase", False) or response.status_code != 200:
-            return response
         path = request.url.path
-        if path not in {
+        if not getattr(runtime, "showcase", False) or path not in {
             "/api/config",
             "/api/v1/performance",
             "/api/v1/performance/history",
         }:
+            return await call_next(request)
+        # The sample values are added to the answer, so it must not be compressed.
+        del MutableHeaders(scope=request.scope)["accept-encoding"]
+        response = await call_next(request)
+        if response.status_code != 200:
             return response
         body = b"".join([chunk async for chunk in response.body_iterator])
         value = json.loads(body)

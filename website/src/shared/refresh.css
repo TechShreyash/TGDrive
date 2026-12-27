@@ -191,6 +191,14 @@
     .drive-nav:has(.nav-tools-toggle[aria-expanded="true"]) a {
         height: 36px;
     }
+    /* With Tools and settings open, every page link fits a 695px window. */
+    .nav-group,
+    .nav-tool-links:not([hidden]) {
+        gap: 2px;
+    }
+    .drive-nav .nav-tools-toggle {
+        min-height: 40px;
+    }
     .nav-group + .nav-group {
         margin-top: 6px;
         padding-top: 5px;
