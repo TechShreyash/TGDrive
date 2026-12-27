@@ -21,7 +21,7 @@ through [Setup](setup.md). How to propose changes: [CONTRIBUTING.md](../CONTRIBU
 ## Install the development environment
 
 ```bash
-uv sync --frozen --all-groups --python 3.14.8
+uv sync --frozen --all-groups
 npm ci --prefix website
 npm run build --prefix website
 ```
@@ -435,7 +435,7 @@ only to open a window, which TGDrive never does.
 
 | Tool/runtime | Baseline |
 | --- | --- |
-| App Python | 3.14.8 only |
+| App Python | 3.14.8 |
 | uv | 0.13.4 |
 | Frontend Node | 24.22.0 LTS |
 | Container targets | Linux AMD64/ARM64 |
@@ -443,8 +443,20 @@ only to open a window, which TGDrive never does.
 Exact libraries live in [pyproject.toml](../pyproject.toml), [uv.lock](../uv.lock),
 [package.json](../website/package.json), [package-lock.json](../website/package-lock.json)
 and [Dockerfile](../Dockerfile). Do not replace locks with unconstrained installs.
-Updates need affected integration checks. CI uses Python 3.14.8 only;
-configuration alone is not executed evidence.
+Updates need affected integration checks; configuration alone is not executed
+evidence.
+
+`requires-python` in `pyproject.toml` accepts every 3.14 release from the baseline on.
+Dependabot needs that range, because it resolves updates with a newer 3.14 release. The
+app still runs on the exact version in the table. To change it, update these places
+together, then run `uv lock`:
+
+- `.python-version`
+- the `python:` image tag and digest in `Dockerfile`
+- the ignored `python` versions in `.github/dependabot.yml`
+- the table above
+
+A test checks that they agree.
 
 ### Dependabot updates
 
@@ -455,8 +467,8 @@ four ecosystems allows at most two open routine PRs targeting `dev`, eight in
 total. Grouping reduces review work; it does not establish compatibility or
 merge updates automatically.
 
-Docker Python stays at the baseline above so its image matches the project and
-CI pins; same-version digest updates remain eligible. Docker Node and
+Docker Python stays at the baseline above so its image matches `.python-version`;
+same-version digest updates remain eligible. Docker Node and
 `@types/node` stay below 25. Change these constraints together with the runtime
 pins, locks and CI when deliberately upgrading the supported versions. Dependabot
 does not track the uv image in `COPY --from`; update it manually alongside CI's
