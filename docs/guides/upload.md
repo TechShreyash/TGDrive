@@ -3,7 +3,7 @@
 [← Docs home](../README.md) · [Import from Telegram, a URL, or a torrent](import.md)
 
 1. Open the destination folder in **My Files**.
-2. Choose **New → Upload Files** or **New → Upload Folder**. You can also drag files into the file area.
+2. Choose **New → Upload Files** or **New → Upload Folder**. You can also drag files, or one folder, into the file area.
 3. For a folder, review the upload summary and confirm.
 4. In **Transfers**, wait for **Completed**. Your files appear in **My Files**.
 
@@ -20,8 +20,11 @@ Keep it open until **Transfers** says **You can close this tab**. TGDrive needs 
 
 ## Recover an interrupted upload
 
-- **Browser closed or connection dropped.** Open the existing upload in **Transfers**. Choose **Retry** if offered, or use **Choose Files**, **Choose Folder**, or **Choose File** to select the same originals. TGDrive checks which bytes it already has.
-- **TGDrive restarted.** In v2.3, unfinished uploads show **Failed**. Check **My Files**, then start a new upload for anything missing. [Restart guidance for v2.2.0](https://github.com/TechShreyash/TGDrive/blob/v2.2.0/docs/operations.md#after-a-shutdown-crash-or-network-loss)
+- **Connection dropped.** Keep the tab open. TGDrive pauses every upload, says so in **Transfers**, and continues by itself when the connection is back.
+- **Session ended.** Sign in again in the same tab. Uploads continue without choosing the files again.
+- **File changed.** If a file was edited or moved while it was uploading, choose it again, or cancel and upload the new version.
+- **Browser closed.** Open the existing upload in **Transfers**. Choose **Retry** if offered, or use **Choose Files**, **Choose Folder**, or **Choose File** to select the same originals. TGDrive checks which bytes it already has.
+- **TGDrive restarted.** Files that this tab is still sending start again from the beginning, up to three times each. After that, choose **Retry**. Files that TGDrive had received but not yet stored, and files from a tab you closed, show **Failed**. Check **My Files**, then upload anything missing again. [Restart guidance for v2.2.0](https://github.com/TechShreyash/TGDrive/blob/v2.2.0/docs/operations.md#after-a-shutdown-crash-or-network-loss)
 
 ## Upload a large file
 

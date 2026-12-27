@@ -21,6 +21,10 @@ import { setTimezone, type DriveItem, type View } from "../shared/types";
 import { transfers, type Transfer } from "../features/transfers/transfers";
 import { transferFolderDestination } from "../features/transfers/transferTasks";
 import {
+    describeRejectedFiles,
+    readDroppedFolder,
+} from "../features/transfers/droppedFolder";
+import {
     LISTING_RETRY_NOTICE,
     type DriveListingController,
 } from "../features/files/driveListing";
@@ -655,7 +659,7 @@ export default function App() {
             destination,
             config.max_file_size || Number.MAX_SAFE_INTEGER,
         );
-        if (rejected.length) notify(rejected.join("; "), true);
+        if (rejected.length) notify(describeRejectedFiles(rejected), true);
         shellRef.current?.dismissMenus();
     };
     const pickFiles = () => {
@@ -713,14 +717,29 @@ export default function App() {
             notify("Open a folder in My Files before dropping files.", true);
             return;
         }
-        if (
-            Array.from(event.dataTransfer.items).some(
-                (item) => item.webkitGetAsEntry?.()?.isDirectory,
-            )
-        ) {
-            notify(
-                "Use New → Upload Folder to keep the folder structure.",
-                true,
+        const entries = Array.from(event.dataTransfer.items, (item) =>
+            item.webkitGetAsEntry?.(),
+        );
+        if (entries.some((entry) => entry?.isDirectory)) {
+            if (entries.length > 1) {
+                notify("Drop one folder at a time, without other files.", true);
+                return;
+            }
+            if (admissionPaused) {
+                notify(
+                    "File changes and new uploads are paused. You can still browse, preview and download.",
+                    true,
+                );
+                return;
+            }
+            void readDroppedFolder(entries[0] as FileSystemDirectoryEntry).then(
+                (files) =>
+                    setFolderSelection({ files, destination, name: title }),
+                () =>
+                    notify(
+                        "This folder could not be read. Use New → Upload Folder instead.",
+                        true,
+                    ),
             );
             return;
         }

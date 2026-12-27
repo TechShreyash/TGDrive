@@ -14,7 +14,7 @@ import {
 } from "./progress";
 import {
     batchCategory,
-    compareBatchCreatedAt,
+    sortBatches,
     type TransferBatch,
 } from "./transferBatches";
 import {
@@ -676,6 +676,29 @@ export function projectBatchStatus(batch: TransferBatch, deviceStage: boolean) {
     return counts.join(" · ");
 }
 
+/** The batch state without its file counts, which change with every file. */
+export function announceBatch(batch: TransferBatch, deviceStage: boolean) {
+    const state = batch.pending
+        ? batch.active + batch.queued > 0
+            ? deviceStage
+                ? batch.device.pending
+                    ? "Uploading from device"
+                    : "Received"
+                : "Uploading to Telegram"
+            : "Needs attention"
+        : batch.completed === batch.count
+          ? "Upload complete"
+          : batch.cancelled === batch.count
+            ? "Upload cancelled"
+            : "Upload finished";
+    return (
+        batch.name +
+        ": " +
+        state +
+        (batch.failed ? " · " + batch.failed + " failed" : "")
+    );
+}
+
 export function projectBatch(
     batch: TransferBatch,
     deviceUploadsPending: boolean,
@@ -836,15 +859,12 @@ export function projectPanelGroups(
           ];
     return categories
         .map((category) => {
-            const groupedBatches = batches.filter((batch) =>
-                category.key === "finished"
-                    ? !["running", "queued"].includes(batchCategory(batch))
-                    : batchCategory(batch) === category.key,
-            );
-            const oldestFirst =
-                category.key === "running" || category.key === "queued";
-            groupedBatches.sort((a, b) =>
-                compareBatchCreatedAt(a, b, oldestFirst),
+            const groupedBatches = sortBatches(
+                batches.filter((batch) =>
+                    category.key === "finished"
+                        ? !["running", "queued"].includes(batchCategory(batch))
+                        : batchCategory(batch) === category.key,
+                ),
             );
             return {
                 ...category,

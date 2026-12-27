@@ -366,7 +366,9 @@ available, the saved preparation supplies the allowed folder IDs, group name
 and creation time. The response returns the accepted paths and group metadata.
 
 Send exactly `chunk_size` bytes (8 MiB) per request, except a smaller last chunk,
-and wait for each acknowledgment. After a lost response, read the offset with
+and wait for each acknowledgment. The next chunk may be sent early, once every
+byte of the previous one is sent. If it overtakes that chunk, it returns
+`409 UPLOAD_OFFSET_CHANGED`; send it again. After a lost response, read the offset with
 `GET` or `HEAD` before resending. Call `complete` only when the offset equals
 `total_size`, then poll the job. Receipts expire after
 `UPLOAD_SESSION_TTL_SECONDS` without new chunks (default 24 hours). Simultaneous

@@ -421,12 +421,13 @@ def test_transfer_sections_locate_highlight_and_normal_preview(
             route.continue_()
 
     page.route("**/api/v1/uploads/*", hold_device)
-    upload(page, ["device-receiving.bin", "queued-device.bin"], add=True)
+    receiving = [f"device-receiving-{index}.bin" for index in range(3)]
+    upload(page, [*receiving, "queued-device.bin"], add=True)
     page.get_by_role("link", name="Transfers", exact=False).click()
     history = page.get_by_role("region", name="Transfer History", exact=True)
     for label in ("Running", "Queued", "Finished"):
         expect(history.get_by_role("region", name=label, exact=True)).to_be_visible()
-    # Device uploads start one at a time, so the second file waits its turn.
+    # Three small files are sent together, so the fourth waits its turn.
     queued = history.get_by_role("region", name="Queued", exact=True)
     expect(queued.get_by_role("listitem")).to_have_count(1)
     expect(queued).to_contain_text("queued-device.bin")

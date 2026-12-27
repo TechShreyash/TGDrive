@@ -151,6 +151,43 @@ def test_pdf_ignored_range_fails_without_full_download(server: Server, desktop):
     dialog.get_by_role("button", name="Close Preview", exact=True).click()
 
 
+def test_failed_pdf_read_offers_retry_and_keeps_drawn_pages(server: Server, desktop):
+    server.control("/pdf/large", method="POST")
+    _, page = desktop
+    calls = []
+
+    def busy(route):
+        calls.append(route.request.headers["range"])
+        route.fulfill(status=503, headers={"Retry-After": "1"}, body="busy")
+
+    login(page, server.url)
+    page.get_by_role("button", name="Preview samples", exact=True).dblclick()
+    name = "large-images.pdf"
+    page.get_by_role("button", name=name, exact=True).dblclick()
+    dialog = preview_dialog(page)
+    assert_rendered_pdf_page(page, name, 1)
+    page.wait_for_function(
+        "() => [...document.querySelectorAll('.pdf-page')].every("
+        "e => e.getAttribute('aria-busy') === 'false')"
+    )
+    zoom = dialog.get_by_role("status", name="PDF zoom").inner_text()
+    page.route("**/file?**", busy)
+    dialog.locator(".pdf-scroll").evaluate("e => { e.scrollTop = e.scrollHeight; }")
+    problem = dialog.locator(".pdf-read-problem")
+    expect(problem).to_contain_text("server is busy", timeout=15000)
+    assert calls.count(calls[0]) == 3, "One read is repeated twice before it stops"
+    dialog.locator(".pdf-scroll").evaluate("e => { e.scrollTop = 0; }")
+    assert_rendered_pdf_page(page, name, 1)
+    dialog.locator(".pdf-scroll").evaluate("e => { e.scrollTop = e.scrollHeight; }")
+
+    page.unroute("**/file?**", busy)
+    problem.get_by_role("button", name="Try again", exact=True).click()
+    expect(problem).to_have_count(0)
+    assert_rendered_pdf_page(page, name, 48)
+    assert dialog.get_by_role("status", name="PDF zoom").inner_text() == zoom
+    dialog.get_by_role("button", name="Close Preview", exact=True).click()
+
+
 def test_pdf_close_aborts_active_range_reads(server: Server, desktop):
     _, page = desktop
     held = []

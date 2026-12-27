@@ -3,6 +3,7 @@ import {
     DeviceUploadConcurrency,
     INITIAL_DEVICE_UPLOAD_CONCURRENCY,
     MAX_DEVICE_UPLOAD_CONCURRENCY,
+    SMALL_FILE_UPLOAD_CONCURRENCY,
 } from "./deviceUploadConcurrency";
 
 /** Two long PATCH bodies make rate tests independent of file completion. */
@@ -212,7 +213,33 @@ describe("adaptive device upload concurrency", () => {
             expect(controller.sample(now, true)).toBe(2);
     });
 
-    it("does not measure the server acknowledgement delay as device saturation or a stall", () => {
+    it("adds a sender when replies, not bandwidth, fill most of each request", () => {
+        const controller = new DeviceUploadConcurrency();
+        // Half of every second sends 1000 bytes. The other half waits for a reply.
+        for (let second = 0; second < 8; second++) {
+            const id = String(second);
+            controller.chunkStarted(id, second * 1000, 1000);
+            controller.chunkProgress(id, 1000, second * 1000 + 500);
+            controller.chunkFinished(id, second * 1000 + 1000, 1000);
+            controller.sample(second * 1000 + 1000, true);
+        }
+        expect(controller.limit).toBe(2);
+    });
+
+    it("starts small files together, but one at a time after pressure", () => {
+        const controller = new DeviceUploadConcurrency();
+        expect(controller.limitFor(true, 0)).toBe(
+            SMALL_FILE_UPLOAD_CONCURRENCY,
+        );
+        expect(controller.limitFor(false, 0)).toBe(1);
+        controller.reportPressure(1000);
+        expect(controller.limitFor(true, 30_999)).toBe(1);
+        expect(controller.limitFor(true, 31_000)).toBe(
+            SMALL_FILE_UPLOAD_CONCURRENCY,
+        );
+    });
+
+    it("does not treat a long wait for one reply as saturation or a stall", () => {
         const controller = new DeviceUploadConcurrency();
         controller.chunkStarted("a", 0, 1000);
         controller.chunkStarted("b", 0, 1000);

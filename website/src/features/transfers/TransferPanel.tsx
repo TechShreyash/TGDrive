@@ -3,6 +3,7 @@ import {
     useEffect,
     useRef,
     useState,
+    type ComponentProps,
     type ReactNode,
 } from "react";
 import {
@@ -11,9 +12,11 @@ import {
     ChevronUp,
     Layers,
     Upload,
+    WifiOff,
 } from "lucide-react";
 import { errorMessage } from "../../shared/api";
 import { Modal } from "../../shared/components";
+import ErrorBoundary from "../../shared/ErrorBoundary";
 import { BatchTransfer } from "./BatchTransfer";
 import { deviceUploadMessage, needsDeviceUpload } from "./deviceUploadStatus";
 import { isFolderPickerSupported } from "./folderPickerSupport";
@@ -32,7 +35,43 @@ import {
 } from "./transfers";
 import "./TransferPanel.css";
 
-export default function TransferPanel({
+const ROWS_PER_PAGE = 100;
+
+/** A panel that cannot be drawn must not take the page, or its uploads, along. */
+export default function TransferPanel(props: ComponentProps<typeof Panel>) {
+    return (
+        <ErrorBoundary
+            fallback={(retry) => (
+                <section
+                    id="transfer-dialog"
+                    className={
+                        "transfer-center " +
+                        (props.expandedPage ? "transfer-page" : "")
+                    }
+                    aria-label="Transfers"
+                >
+                    <div className="transfer-panel-failure">
+                        <p role="alert">
+                            Transfers could not be shown. Uploads from this page
+                            continue.
+                        </p>
+                        <button
+                            type="button"
+                            className="secondary-button"
+                            onClick={retry}
+                        >
+                            Try Again
+                        </button>
+                    </div>
+                </section>
+            )}
+        >
+            <Panel {...props} />
+        </ErrorBoundary>
+    );
+}
+
+function Panel({
     items,
     onError,
     expandedPage = false,
@@ -76,6 +115,7 @@ export default function TransferPanel({
     const [expandedBatches, setExpandedBatches] = useState<Set<string>>(
         new Set(),
     );
+    const [rowLimits, setRowLimits] = useState<Record<string, number>>({});
     const [cancelKeys, setCancelKeys] = useState<string[] | null>(null);
     const input = useRef<HTMLInputElement>(null);
     const bulkInput = useRef<HTMLInputElement>(null);
@@ -169,6 +209,8 @@ export default function TransferPanel({
         </button>
     );
     const CategoryHeading = expandedPage ? "h2" : "h3";
+    const listHidden = collapsed && !expandedPage;
+    const limitOf = (group: string) => rowLimits[group] ?? ROWS_PER_PAGE;
     const cancelCount = cancelKeys
         ? batches.filter((batch) =>
               batch.items.some(
@@ -319,12 +361,18 @@ export default function TransferPanel({
                     </h2>
                 </header>
             )}
+            {transfers.connectionNotice && (
+                <p className="transfer-connection-notice" role="status">
+                    <WifiOff size={16} aria-hidden="true" />
+                    {transfers.connectionNotice}
+                </p>
+            )}
             <div
                 id="transfer-list"
                 className="transfer-list"
-                hidden={collapsed && !expandedPage}
+                hidden={listHidden}
             >
-                {groups.map((group, index) => (
+                {(listHidden ? [] : groups).map((group, index) => (
                     <section
                         className="transfer-category"
                         data-category={group.key}
@@ -369,66 +417,88 @@ export default function TransferPanel({
                             !group.count &&
                             finishedEmpty}
                         <div role="list">
-                            {group.batches.map((batch) => (
-                                <BatchTransfer
-                                    key={batch.id}
-                                    batch={batch}
-                                    resumeNotice={
-                                        notice?.batchId === batch.id
-                                            ? {
-                                                  text: notice.text,
-                                                  dismiss: () =>
-                                                      setNotice(null),
-                                              }
-                                            : undefined
-                                    }
-                                    deviceUploadsPending={deviceUploadsPending}
-                                    expanded={expandedBatches.has(batch.id)}
-                                    onToggleExpanded={() =>
-                                        setExpandedBatches((previous) => {
-                                            const next = new Set(
-                                                [...previous].filter((id) =>
-                                                    batches.some(
-                                                        (current) =>
-                                                            current.id === id,
+                            {group.batches
+                                .slice(0, limitOf(group.key))
+                                .map((batch) => (
+                                    <BatchTransfer
+                                        key={batch.id}
+                                        batch={batch}
+                                        resumeNotice={
+                                            notice?.batchId === batch.id
+                                                ? {
+                                                      text: notice.text,
+                                                      dismiss: () =>
+                                                          setNotice(null),
+                                                  }
+                                                : undefined
+                                        }
+                                        deviceUploadsPending={
+                                            deviceUploadsPending
+                                        }
+                                        expanded={expandedBatches.has(batch.id)}
+                                        onToggleExpanded={() =>
+                                            setExpandedBatches((previous) => {
+                                                const next = new Set(
+                                                    [...previous].filter((id) =>
+                                                        batches.some(
+                                                            (current) =>
+                                                                current.id ===
+                                                                id,
+                                                        ),
                                                     ),
-                                                ),
-                                            );
-                                            if (next.has(batch.id))
-                                                next.delete(batch.id);
-                                            else next.add(batch.id);
-                                            return next;
-                                        })
-                                    }
-                                    onLocate={
-                                        onLocate
-                                            ? (item, folder) => {
-                                                  onCollapsedChange?.(true);
-                                                  onLocate(item, folder);
-                                              }
-                                            : undefined
-                                    }
-                                    showTimestamp={expandedPage}
-                                    now={now}
-                                    run={run}
-                                    onChooseFile={(key) => {
-                                        setNotice(null);
-                                        resumeKey.current = key;
-                                        input.current?.click();
-                                    }}
-                                    onChooseBatch={() => {
-                                        setNotice(null);
-                                        resumeBatch.current = batch.id;
-                                        if (batch.folder)
-                                            folderInput.current?.click();
-                                        else bulkInput.current?.click();
-                                    }}
-                                    folderPickerSupported={
-                                        folderPickerSupported
-                                    }
-                                />
-                            ))}
+                                                );
+                                                if (next.has(batch.id))
+                                                    next.delete(batch.id);
+                                                else next.add(batch.id);
+                                                return next;
+                                            })
+                                        }
+                                        onLocate={
+                                            onLocate
+                                                ? (item, folder) => {
+                                                      onCollapsedChange?.(true);
+                                                      onLocate(item, folder);
+                                                  }
+                                                : undefined
+                                        }
+                                        showTimestamp={expandedPage}
+                                        now={now}
+                                        run={run}
+                                        onChooseFile={(key) => {
+                                            setNotice(null);
+                                            resumeKey.current = key;
+                                            input.current?.click();
+                                        }}
+                                        onChooseBatch={() => {
+                                            setNotice(null);
+                                            resumeBatch.current = batch.id;
+                                            if (batch.folder)
+                                                folderInput.current?.click();
+                                            else bulkInput.current?.click();
+                                        }}
+                                        folderPickerSupported={
+                                            folderPickerSupported
+                                        }
+                                    />
+                                ))}
                         </div>
+                        {group.batches.length > limitOf(group.key) && (
+                            <button
+                                type="button"
+                                className="text-button transfer-show-more"
+                                onClick={() =>
+                                    setRowLimits((limits) => ({
+                                        ...limits,
+                                        [group.key]:
+                                            limitOf(group.key) + ROWS_PER_PAGE,
+                                    }))
+                                }
+                            >
+                                Show more (
+                                {group.batches.length - limitOf(group.key)}{" "}
+                                remaining)
+                            </button>
+                        )}
                     </section>
                 ))}
             </div>

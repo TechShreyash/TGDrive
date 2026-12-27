@@ -1,6 +1,7 @@
 import { Button } from "@mantine/core";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import Markdown from "react-markdown";
+import { isCostlyMarkdown } from "./markdownCost";
 import "./MarkdownPreview.css";
 
 export default function MarkdownPreview({
@@ -12,7 +13,8 @@ export default function MarkdownPreview({
     name: string;
     truncated?: boolean;
 }) {
-    const [source, setSource] = useState(false);
+    const costly = useMemo(() => isCostlyMarkdown(text), [text]);
+    const [source, setSource] = useState(costly);
     return (
         <div className="text-preview markdown-reader">
             <div className="preview-document-toolbar">
@@ -22,12 +24,18 @@ export default function MarkdownPreview({
                     variant="subtle"
                     size="compact-sm"
                     className="markdown-source-toggle"
-                    aria-pressed={source}
+                    aria-pressed={costly ? undefined : source}
                     onClick={() => setSource((show) => !show)}
                 >
-                    Show source
+                    {costly && source ? "Show rendered" : "Show source"}
                 </Button>
             </div>
+            {costly && source && (
+                <p className="preview-limit" role="status">
+                    Showing the source, because rendering this file could slow
+                    down this page.
+                </p>
+            )}
             {truncated && (
                 <p className="preview-limit" role="status">
                     Showing the first 256 KB. Download the original for the

@@ -7,11 +7,21 @@ import {
     useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { Copy, LoaderCircle, Play, RefreshCw } from "lucide-react";
+import {
+    Copy,
+    ExternalLink,
+    LoaderCircle,
+    Play,
+    RefreshCw,
+} from "lucide-react";
 import { Button, Group, Textarea } from "@mantine/core";
 import { formatBytes } from "../../../shared/types";
 import { Modal } from "../../../shared/components";
-import { MoviPlayerAdapter, videoResumeTime } from "./MoviPlayerAdapter";
+import {
+    MoviPlayerAdapter,
+    preloadVideoEngine,
+    videoResumeTime,
+} from "./MoviPlayerAdapter";
 import {
     codecError,
     usePlaybackStatus,
@@ -23,7 +33,11 @@ import {
     type ReaderProgress,
     type ReaderProgressMode,
 } from "../ReaderProgress";
-import { formatVideoTime, savedVideoResumeTime } from "./videoProgressHelpers";
+import {
+    formatVideoTime,
+    savedVideoResumeTime,
+    videoSaveIntervalMs,
+} from "./videoProgressHelpers";
 import "./AdvancedVideo.css";
 
 export default function AdvancedVideo({
@@ -34,6 +48,7 @@ export default function AdvancedVideo({
     size,
     name,
     playback,
+    browserPlayerUrl,
     onPlaybackFailure,
     onPlaybackReady,
 }: {
@@ -44,6 +59,8 @@ export default function AdvancedVideo({
     size: number;
     name: string;
     playback: { current: { time: number; playing: boolean } | null };
+    /** The page with the browser's own player, for formats it may play. */
+    browserPlayerUrl?: string;
     onPlaybackFailure?: (signal: AbortSignal) => Promise<void>;
     onPlaybackReady?: () => void;
 }) {
@@ -444,7 +461,11 @@ export default function AdvancedVideo({
             )
                 return;
             const now = performance.now();
-            if (!force && now - lastSavedAt < 5000) return;
+            if (
+                !force &&
+                now - lastSavedAt < videoSaveIntervalMs(progressAccess.current)
+            )
+                return;
             const time =
                 finished || playerAdapter.ended() ? 0 : lastPlayback.time;
             void readerProgress.current?.save({
@@ -769,13 +790,35 @@ export default function AdvancedVideo({
             rememberPlayback();
             if (!playerAdapter.seeking()) savePosition(true);
         };
-        void Promise.all([
-            import("movi-player/element/slim"),
-            playback.current
-                ? Promise.resolve(null)
-                : loadVideoPoster(posterUrl, playerAdapter.signal),
-        ])
-            .then(([{ MoviElement }, poster]) => {
+        let storedPoster: Blob | null = null;
+        // A late poster still helps, but only while the video is untouched.
+        const showStoredPoster = () => {
+            if (
+                !storedPoster ||
+                !mounted ||
+                resume ||
+                watchStarted ||
+                progressSeek ||
+                posterSeekGuarded ||
+                manualPosition.current ||
+                resumeAppliedAdapter.current === playerAdapter ||
+                !playerAdapter.paused()
+            )
+                return;
+            representativePoster = false;
+            playerAdapter.clearPosterTime();
+            playerAdapter.setPoster(storedPoster);
+        };
+        if (!playback.current)
+            void loadVideoPoster(posterUrl, playerAdapter.signal).then(
+                (poster) => {
+                    storedPoster = poster;
+                    if (!playerAdapter.disposed) showStoredPoster();
+                },
+            );
+        preloadVideoEngine();
+        void import("movi-player/element/slim")
+            .then(({ MoviElement }) => {
                 if (playerAdapter.disposed || !host.current) return;
                 const saved = playback.current;
                 if (saved) {
@@ -785,7 +828,11 @@ export default function AdvancedVideo({
                         positionApplied: false,
                         playRequested: false,
                     };
-                } else if (!poster && size > 0 && size <= 4 * 1024 * 1024) {
+                } else if (
+                    !storedPoster &&
+                    size > 0 &&
+                    size <= 4 * 1024 * 1024
+                ) {
                     // A small file fits the opening range. A remote midpoint
                     // outside it can occupy the demuxer while the viewer plays.
                     representativePoster = true;
@@ -794,7 +841,7 @@ export default function AdvancedVideo({
                     name,
                     size,
                     startAt: resume?.target,
-                    posterBlob: poster,
+                    posterBlob: storedPoster,
                     representativePoster,
                     openDiagnostics,
                     deviceMemoryGiB: (
@@ -1198,6 +1245,19 @@ export default function AdvancedVideo({
                                 <Copy size={16} aria-hidden="true" /> Playback
                                 Diagnostics
                             </button>
+                            {playbackError && browserPlayerUrl && (
+                                <a
+                                    href={browserPlayerUrl}
+                                    target="_blank"
+                                    rel="noopener"
+                                >
+                                    <ExternalLink
+                                        size={16}
+                                        aria-hidden="true"
+                                    />{" "}
+                                    Open in browser player
+                                </a>
+                            )}
                         </div>
                     )}
                 </div>

@@ -13,3 +13,12 @@ TGDrive previously started browser-to-server **Upload Receipts** with `INITIAL_D
 - Active uploads finish predictably in FIFO group order with stable **Running** / **Queued** grouping and more accurate ETAs on slow connections.
 - A newly added selection or folder waits behind the current group's remaining device payloads instead of immediately preempting it.
 - Multi-file folders and loose multi-file selections on fast connections still probe up to `4` concurrent uploads inside the active group once the link proves it has headroom, while loose files keep individual UI rows.
+
+## Update: files below one chunk, and waiting for replies
+
+The adaptive ramp-up judged a link by how long bytes were moving. A file below 8 MiB spends most of its time waiting for the server's replies, so uploads of many small files stayed at concurrency `1` on any fast link. Two rules changed:
+
+- Files below 8 MiB start **three** at a time while no larger file is being sent. After a network or overload error they use the measured limit for 30 seconds. Their speed depends on file size, so it is never used to raise the limit for larger files.
+- Waiting for the reply to a chunk now counts as busy time when deciding whether to try another file. A probe is still kept only when it raises total throughput by 10%, so slow links stay at `1` for files of 8 MiB and more.
+
+FIFO single-group focus, the maximum of `4`, and the start at `1` for larger files are unchanged.

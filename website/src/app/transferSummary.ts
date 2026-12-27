@@ -1,5 +1,5 @@
 import { useMemo, useSyncExternalStore } from "react";
-import { needsDeviceUpload } from "../features/transfers/deviceUploadStatus";
+import { leavingStopsUpload } from "../features/transfers/deviceUploadStatus";
 import { transferTaskId } from "../features/transfers/transferTasks";
 import { transfers, type Transfer } from "../features/transfers/transfers";
 
@@ -37,7 +37,7 @@ export function summarizeTransfers(
             [...mobileActive].sort(),
             [...issues].sort(),
         ]),
-        hasDeviceUploads: items.some(needsDeviceUpload),
+        hasDeviceUploads: items.some(leavingStopsUpload),
     };
 }
 

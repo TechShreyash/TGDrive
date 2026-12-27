@@ -284,6 +284,31 @@
     font-size: 12px;
     line-height: 1.6;
 }
+.transfer-connection-notice {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+    margin: 0;
+    padding: 10px 16px;
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--warning);
+    background: var(--warning-soft);
+}
+.transfer-connection-notice svg {
+    flex: none;
+}
+.transfer-panel-failure {
+    display: grid;
+    gap: 12px;
+    justify-items: start;
+    padding: 16px;
+    font-size: 13px;
+    line-height: 1.4;
+}
+.transfer-panel-failure p {
+    margin: 0;
+}
 .transfer-storage-warning {
     display: block;
     margin-top: 8px;

@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-    BROWSER_RECEIVE_CONCURRENCY,
-    BROWSER_RECEIVE_INITIAL_CONCURRENCY,
-    TransferManager,
-} from "./transfers";
+    SMALL_FILE_BYTES,
+    SMALL_FILE_UPLOAD_CONCURRENCY,
+} from "./deviceUploadConcurrency";
+import { BROWSER_RECEIVE_CONCURRENCY, TransferManager } from "./transfers";
 import type { UploadChunkTransport } from "./uploadTransport";
 import {
     createMemoryDeviceLocks,
@@ -95,7 +95,7 @@ describe("device upload scheduling", () => {
                               : options.method === "PATCH";
                     if (
                         shouldReject &&
-                        rejected < BROWSER_RECEIVE_INITIAL_CONCURRENCY
+                        rejected < SMALL_FILE_UPLOAD_CONCURRENCY
                     ) {
                         rejected++;
                         return Response.json(
@@ -127,11 +127,11 @@ describe("device upload scheduling", () => {
                 for (const item of manager.snapshot())
                     item.uploadId = "resumed-" + item.name;
             const initialCreations =
-                stage === "head" ? 0 : BROWSER_RECEIVE_INITIAL_CONCURRENCY;
+                stage === "head" ? 0 : SMALL_FILE_UPLOAD_CONCURRENCY;
             try {
                 manager.setEnabled(true);
                 await vi.advanceTimersByTimeAsync(0);
-                expect(rejected).toBe(BROWSER_RECEIVE_INITIAL_CONCURRENCY);
+                expect(rejected).toBe(SMALL_FILE_UPLOAD_CONCURRENCY);
                 expect(created).toBe(initialCreations);
                 await vi.advanceTimersByTimeAsync(29999);
                 expect(created).toBe(initialCreations);
@@ -340,7 +340,7 @@ describe("device upload scheduling", () => {
         }
     });
 
-    it("starts with one device slot and fills a cancelled slot immediately", async () => {
+    it("starts small files together and fills a cancelled slot immediately", async () => {
         let active = 0;
         let maximum = 0;
         const pending = new Map<string, () => void>();
@@ -385,7 +385,7 @@ describe("device upload scheduling", () => {
         const manager = managerForTest(sendChunk);
         manager.add(
             Array.from(
-                { length: BROWSER_RECEIVE_INITIAL_CONCURRENCY + 1 },
+                { length: SMALL_FILE_UPLOAD_CONCURRENCY + 1 },
                 (_, index) => new File(["data"], "file-" + index + ".bin"),
             ),
             "/",
@@ -393,32 +393,79 @@ describe("device upload scheduling", () => {
         );
         manager.setEnabled(true);
         await vi.waitFor(() =>
-            expect(active).toBe(BROWSER_RECEIVE_INITIAL_CONCURRENCY),
+            expect(active).toBe(SMALL_FILE_UPLOAD_CONCURRENCY),
         );
-        expect(started).toHaveLength(BROWSER_RECEIVE_INITIAL_CONCURRENCY);
+        expect(started).toHaveLength(SMALL_FILE_UPLOAD_CONCURRENCY);
         const running = manager
             .snapshot()
             .find((item) => item.state === "receiving");
         if (!running) throw new Error("Expected receiving item");
         await manager.cancel(running.key);
         await vi.waitFor(() =>
-            expect(started).toHaveLength(
-                BROWSER_RECEIVE_INITIAL_CONCURRENCY + 1,
-            ),
+            expect(started).toHaveLength(SMALL_FILE_UPLOAD_CONCURRENCY + 1),
         );
-        expect(active).toBe(BROWSER_RECEIVE_INITIAL_CONCURRENCY);
-        expect(maximum).toBe(BROWSER_RECEIVE_INITIAL_CONCURRENCY);
+        expect(active).toBe(SMALL_FILE_UPLOAD_CONCURRENCY);
+        expect(maximum).toBe(SMALL_FILE_UPLOAD_CONCURRENCY);
         expect(running.state).toBe("cancelled");
         for (const finish of Array.from(pending.values())) finish();
         await vi.waitFor(() =>
             expect(
                 manager.snapshot().filter((item) => Boolean(item.jobId)),
-            ).toHaveLength(BROWSER_RECEIVE_INITIAL_CONCURRENCY),
+            ).toHaveLength(SMALL_FILE_UPLOAD_CONCURRENCY),
         );
-        expect(new Set(started).size).toBe(
-            BROWSER_RECEIVE_INITIAL_CONCURRENCY + 1,
+        expect(new Set(started).size).toBe(SMALL_FILE_UPLOAD_CONCURRENCY + 1);
+        expect(maximum).toBe(SMALL_FILE_UPLOAD_CONCURRENCY);
+    });
+});
+
+describe("mixed file sizes", () => {
+    it("does not send a large file beside others until the link proves room", async () => {
+        const active = new Set<string>();
+        const waiting = new Map<string, () => void>();
+        testFetch = async (url: string, options: RequestInit = {}) => {
+            if (url === "/api/v1/jobs") return Response.json({ jobs: [] });
+            if (url === "/api/v1/uploads") {
+                const { name, total_size } = JSON.parse(String(options.body));
+                return Response.json({
+                    id: name,
+                    offset: 0,
+                    total_size,
+                    chunk_size: total_size,
+                });
+            }
+            return Response.json({ id: url.split("/")[4] });
+        };
+        const manager = managerForTest((url, options) => {
+            const id = url.split("/")[4] ?? "";
+            active.add(id);
+            return new Promise((resolve) =>
+                waiting.set(id, () => {
+                    active.delete(id);
+                    resolve(received(options.body.size));
+                }),
+            );
+        });
+        const large = new File([new Uint8Array(SMALL_FILE_BYTES)], "large");
+        const small = (index: number) => new File(["data"], "small-" + index);
+        manager.add(
+            [small(0), small(1), large, small(2), small(3)],
+            "/",
+            SMALL_FILE_BYTES,
         );
-        expect(maximum).toBe(BROWSER_RECEIVE_INITIAL_CONCURRENCY);
+        const finish = async (id: string) => {
+            await vi.waitFor(() => expect(waiting.has(id)).toBe(true));
+            waiting.get(id)!();
+        };
+        manager.setEnabled(true);
+        await vi.waitFor(() => expect(active.size).toBe(2));
+        expect([...active]).toEqual(["small-0", "small-1"]);
+        await finish("small-0");
+        await finish("small-1");
+        await vi.waitFor(() => expect([...active]).toEqual(["large"]));
+        await finish("large");
+        await vi.waitFor(() =>
+            expect([...active]).toEqual(["small-2", "small-3"]),
+        );
     });
 });
 
@@ -564,7 +611,7 @@ describe("upload responsiveness", () => {
         const writes = vi.spyOn(localStorage, "setItem");
         firstChunk.resolve(received(4));
         await vi.advanceTimersByTimeAsync(0);
-        expect(sent).toBe(BROWSER_RECEIVE_INITIAL_CONCURRENCY + 1);
+        expect(sent).toBe(SMALL_FILE_UPLOAD_CONCURRENCY + 1);
         expect(manager.snapshot().some((item) => item.current === 4)).toBe(
             true,
         );

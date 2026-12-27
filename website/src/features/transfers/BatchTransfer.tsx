@@ -13,11 +13,15 @@ import {
     formatBytes,
     getTimezone,
 } from "../../shared/types";
+import { Modal } from "../../shared/components";
 import { formatDuration, formatProgressPercent } from "./progress";
 import type { TransferBatch } from "./transferBatches";
-import { projectBatch } from "./TransferProjection";
+import { announceBatch, projectBatch } from "./TransferProjection";
 import { TransferRow } from "./TransferRow";
-import { transfers, type Transfer } from "./transfers";
+import { canCancelTransfer, transfers, type Transfer } from "./transfers";
+
+/** Above this many files a stray click costs too much to go unasked. */
+const CONFIRM_CANCEL_ABOVE = 10;
 
 export function BatchTransfer({
     batch,
@@ -48,6 +52,7 @@ export function BatchTransfer({
 }) {
     const [filter, setFilter] = useState("all");
     const [limit, setLimit] = useState(20);
+    const [confirmingCancel, setConfirmingCancel] = useState(false);
     const listId = useId();
     const view = projectBatch(
         batch,
@@ -55,6 +60,7 @@ export function BatchTransfer({
         filter,
         Boolean(onLocate),
     );
+    const cancellable = batch.items.filter(canCancelTransfer).length;
     if (!view.hasFolder)
         return (
             <>
@@ -153,10 +159,12 @@ export function BatchTransfer({
                     </span>
                 )}
                 {batch.pending && (
-                    <p className="transfer-batch-status" aria-live="polite">
-                        {view.statusText}
-                    </p>
+                    <p className="transfer-batch-status">{view.statusText}</p>
                 )}
+                {/* The visible line counts files. Announce only what changes state. */}
+                <span className="sr-only" role="status">
+                    {announceBatch(batch, view.deviceStage)}
+                </span>
                 {showTimestamp && view.finishedAt && (
                     <time
                         className="transfer-batch-time"
@@ -190,9 +198,13 @@ export function BatchTransfer({
                 {view.canCancel && (
                     <button
                         className="icon-button transfer-batch-cancel"
-                        aria-label="Cancel Upload"
+                        aria-label={"Cancel Upload of " + batch.name}
                         title="Cancel Upload"
-                        onClick={() => run(transfers.cancelBatch(batch.id))}
+                        onClick={() => {
+                            if (cancellable > CONFIRM_CANCEL_ABOVE)
+                                setConfirmingCancel(true);
+                            else run(transfers.cancelBatch(batch.id));
+                        }}
                     >
                         <X size={18} />
                     </button>
@@ -274,6 +286,37 @@ export function BatchTransfer({
                     </div>
                 )}
             </div>
+            {confirmingCancel && view.canCancel && (
+                <Modal
+                    title="Cancel Folder Upload?"
+                    initialFocus="[data-keep-uploading]"
+                    onClose={() => setConfirmingCancel(false)}
+                >
+                    <p>
+                        Cancel {cancellable.toLocaleString()} unfinished files
+                        in “{batch.name}”? Files already in your drive will be
+                        kept.
+                    </p>
+                    <div className="dialog-actions">
+                        <button
+                            className="secondary-button"
+                            data-keep-uploading
+                            onClick={() => setConfirmingCancel(false)}
+                        >
+                            Keep Uploading
+                        </button>
+                        <button
+                            className="danger-button"
+                            onClick={() => {
+                                setConfirmingCancel(false);
+                                run(transfers.cancelBatch(batch.id));
+                            }}
+                        >
+                            Cancel Uploads
+                        </button>
+                    </div>
+                </Modal>
+            )}
             {expanded && (
                 <div className="transfer-batch-files" id={listId}>
                     {view.mixedStatuses && (

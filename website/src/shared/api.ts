@@ -126,7 +126,8 @@ export async function request<T>(
         throw new ApiError(
             detail,
             response.status,
-            typeof data.code === "string" ? data.code : detail,
+            // Only TGDrive's own JSON error has a code; an empty reply does not.
+            typeof data.code === "string" ? data.code : text ? detail : "",
             Math.max(0, Number(response.headers.get("Retry-After")) || 0),
         );
     }
@@ -181,6 +182,16 @@ export function createTransferApiClient(fetcher: Fetcher = fetch) {
                 cache: "no-store",
                 signal,
             }),
+        job: (id: string, signal?: AbortSignal) =>
+            send<Job>("/api/v1/jobs/" + encodeURIComponent(id), undefined, {
+                signal,
+            }),
+        /** The cheapest reply that proves TGDrive itself is answering. */
+        live: (signal?: AbortSignal) =>
+            send<{ status: string }>("/health/live", undefined, {
+                cache: "no-store",
+                signal,
+            }),
         clearTransferHistory: (excludeFolders: string[] = []) =>
             send<{ cleared: number }>(
                 "/api/v1/transfers/history",
@@ -210,11 +221,13 @@ export function createTransferApiClient(fetcher: Fetcher = fetch) {
             parent_id: string,
             total_size: number,
             folderUpload?: FolderUploadMetadata,
+            client_request_id?: string,
         ) =>
             send<UploadSnapshot>("/api/v1/uploads", {
                 name,
                 parent_id,
                 total_size,
+                client_request_id,
                 ...(folderUpload ? { folder_upload: folderUpload } : {}),
             }),
         uploadHead: async (

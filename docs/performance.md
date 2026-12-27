@@ -490,8 +490,8 @@ progress. Choose sensible host-measured rates and keep cancellation available.
 
 ## Device upload receipts
 
-Browser uploads use sequential **8 MiB** resumable chunks. Live progress counts
-sent bytes; acknowledgement follows server write, checksum, synchronization and
+Browser uploads use **8 MiB** resumable chunks and send the next chunk while the
+server saves the previous one. Live progress counts sent bytes; acknowledgement follows server write, checksum, synchronization and
 MongoDB receipt commit. New files need no whole-device prehash; resumed files
 verify acknowledged chunks. Writes, hashing and receipt commits run off the HTTP
 event loop. Disconnect drains an active commit before releasing its lock.
@@ -503,8 +503,8 @@ route. See [transfer durability](architecture.md#transfer-pipeline).
 
 New receipts avoid redundant offset/snapshot requests. Payload slots are released
 after the last acknowledged chunk; at most two completion requests run separately
-so verification can overlap the next device file. Eligible batches rotate through
-slots. Slow disk, database commits, staging pressure and the uplink can still
+so verification can overlap the next device file. One upload selection finishes
+sending before the next one starts. Slow disk, database commits, staging pressure and the uplink can still
 limit intake. [Receipt admission and durable handoff](architecture.md#transfer-pipeline)
 describe the worker, storage-reservation and commit boundaries.
 
@@ -516,16 +516,16 @@ requests; upload sending, completion and retry keep their own schedules.
 
 | Check | Work in progress | Healthy idle tab | Healthy idle hidden tab |
 | --- | --- | --- | --- |
-| Transfer jobs | 1.5 seconds | 30 seconds | 60 seconds |
+| Transfer jobs | 1.5 seconds, 5 seconds in a hidden tab | 30 seconds | 60 seconds |
 | Server readiness | 5 seconds | 30 seconds | 60 seconds |
 
-Active jobs, deletions, receipts and remote-request recovery retain fast checks
-in hidden tabs. During a known connection issue or admission pause, readiness is
-checked every 5 seconds in a visible tab. The Backups page and the rest of the
-interface share one readiness reading. Returning to the tab refreshes promptly;
-simultaneous focus/visibility events share a request. Explicit actions do not
-wait for the idle interval. Browser throttling and network latency can delay
-updates.
+Active jobs, deletions, receipts and remote-request recovery are checked every
+5 seconds in hidden tabs. During a known connection issue or admission pause,
+readiness is checked every 5 seconds in a visible tab. The Backups page and the
+rest of the interface share one readiness reading. Returning to the tab refreshes
+promptly; simultaneous focus/visibility events share a request. Explicit actions
+do not wait for the idle interval. Browser throttling and network latency can
+delay updates.
 
 When the server cannot be reached, the page keeps its files on screen and shows
 **Reconnecting…** after two failed checks. Checks and list refreshes then wait 3
@@ -654,8 +654,9 @@ wait without byte/playback progress; a separate playback deadline still permits
 retry when arriving bytes do not make the decoder usable. Source and seek
 changes reset that wait tracking.
 
-A stored poster has a short startup budget. If the request takes longer,
-the player cancels it and decodes a picture from the video itself.
+The player's script, its engine and the stored poster load at the same time.
+Playback never waits for the poster. A poster that arrives late still appears
+if the video has not been started or moved yet.
 
 The animated waiting status shows measured bytes received and current delivery
 speed when available. Bytes include repeated reads/seeks, not a whole-file

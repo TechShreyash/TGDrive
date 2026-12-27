@@ -334,12 +334,14 @@ Visitor steps and deployment limits live in [public demo mode](configuration.md#
 Browser receiving and Telegram dispatch run independently. An **upload receipt**
 records the device bytes the server has confirmed. Each completed receipt creates
 a durable job without waiting for its batch. Device receives start at one
-file and adapt between one and four; staging space and disk headroom gate
-admission.
+file and adapt between one and four; files below 8 MiB start three at a time.
+Staging space and disk headroom gate admission.
 
 Device slots stay within the active receiving scheduling group until its payloads
-finish, then take the oldest eligible group (group ID tiebreak); adaptive
-concurrency above one stays within that group. An upload selection or folder
+finish, then take the oldest eligible group (group ID tiebreak); concurrency
+above one stays within that group. While the server saves one chunk of a file,
+the browser already sends the next one. The server applies a receipt's chunks in
+order, so at most two are in flight. An upload selection or folder
 batch shares one group, while loose files keep individual UI rows. A new receipt
 reuses the creation
 response; existing receipts fetch their confirmed offset and checksums before
@@ -394,6 +396,11 @@ The job's first durable record includes its staged path, destination, name and
 upload identity. During the same server run a repeated completion request can
 return that job. After a server restart an unfinished browser upload keeps a
 **Failed** transfer row under its original identity and requires a fresh upload.
+A tab that still has the file starts that upload itself: it reads the ended
+receipt's job, accepts a completed one, and otherwise sends the file again with a
+new receipt, the same destination and the same folder upload. It does so at most
+three times per file, then waits for **Retry**. The replaced failed job is hidden
+in that browser; the server keeps it in the history.
 Startup reclaims the upload's local staging once the old process has stopped.
 It leaves Telegram messages and any catalogued file alone.
 
@@ -447,14 +454,15 @@ Freed slots admit eligible files immediately; reductions let active files finish
 | Policy | Value |
 | --- | --- |
 | Start/range/reset after queue drains | 1 / 1–4 / 1 files |
+| Files below 8 MiB | 3 at a time while no larger file is being sent; the measured limit for 30 seconds after pressure |
 | Group order | Active receiving selection/folder group until its payloads finish, then oldest eligible group (group ID tiebreak) |
 | Sample | 4-second HTTP PATCH payload windows; confirmed-byte fallback |
-| Eligible window | Ready backlog; payload occupies ≥70% of receive slots |
+| Eligible window | Ready backlog; chunk requests, including the wait for their reply, occupy ≥70% of receive slots |
 | Probe | After 2 stable windows (within 25% of baseline), add one file |
 | Keep increase | Next 2 eligible windows gain ≥10% aggregate throughput |
 | Degradation | Reduce after 2 nonzero windows below 65% of baseline |
 | Stall | Reduce after 15 seconds without previously observed payload progress |
-| Pressure | Network errors or HTTP 408/429/500/502/503/504 before handoff |
+| Pressure | Network errors or HTTP 408/429/500/502/503/504/520–530 before handoff |
 | Settle before another probe | 30 seconds after pressure/failed probe; 12 after success |
 | Discard measurements | Hidden/paused, sample gaps or windows >12 seconds |
 
@@ -473,14 +481,21 @@ See [deviceUploadConcurrency.ts](../website/src/features/transfers/deviceUploadC
 - HTTP 429 pauses new device admission globally; 507 defers only that file.
   Both retain source/offset and retry after at least five seconds or the longer
   `Retry-After`. Unfinished browser batches have no count quota; finished browser history retains at most 30 tasks / 2,000 rows while keeping unresolved tasks.
-- Known device receipts retry network failures, HTTP 408/500/502/503/504 and
-  `UPLOAD_OFFSET_CHANGED` conflicts up to three times without further confirmed
-  byte progress. Delays are 2, 4 and 8 seconds, respecting a longer `Retry-After`.
-  Each retry checks the server offset and verifies the original file's confirmed
+- A network error, HTTP 408/502/503/504/520–530 or a 404 without TGDrive's JSON
+  error pauses every device upload. Files stay queued while the browser asks
+  `/health/live` after 2, 4, 8, 15 and then every 30 seconds, and at once when the
+  browser reports a connection. The queue continues after the first reply.
+- One file retries those failures, HTTP 401, and for a known receipt HTTP 500 and
+  `UPLOAD_OFFSET_CHANGED`, for about four minutes without further confirmed byte
+  progress. Delays grow from 2 to 60 seconds, respecting a longer `Retry-After`.
+  Time spent paused does not count. Each retry checks the server offset and verifies the original file's confirmed
   prefix; it also reconciles a lost completion response with the existing job.
   Confirmed byte progress or a manual retry resets the retry budget. Other
-  conflicts, authentication failures and checksum mismatches need owner action.
-  Creation without a returned receipt ID is not replayed automatically.
+  conflicts and checksum mismatches need owner action. A creation whose reply was
+  lost is repeated only after the server answers, with the same
+  `client_request_id`. Other creation failures are not replayed.
+- Signing out stops sending but keeps the files in the tab. They continue after
+  signing in again.
 - Uploads to Telegram automatically retry transient transport failures up to
   three times with 5, 15 and 45 second backoff (`retry_wait`). This covers device
   uploads and every import whose bytes are already staged: URL imports, torrent
@@ -508,7 +523,8 @@ See [deviceUploadConcurrency.ts](../website/src/features/transfers/deviceUploadC
 - If only the send fails, a retry in the same process reuses the uploaded parts.
   They are uploaded again when Telegram reports them missing or expired.
 - Confirmed documents survive restart. In-process retries use the saved
-  acknowledgements. A server restart ends unfinished browser uploads.
+  acknowledgements. A server restart ends unfinished browser uploads; an open tab
+  with the file sends it again with a new receipt.
 - File finalization does not wait for an encrypted snapshot. Completed catalog
   entries cannot be cancelled as unsent media.
 
@@ -857,7 +873,9 @@ checkpoint into the same browser-local history. Legacy browser keys are read onl
 zero. Opening a preview does not autoplay or overwrite its bookmark. Known
 positions prepare a paused seek; an early Play never jumps when a late read
 arrives, instead offering an explicit choice. Progress failures do not block
-playback or create a local fallback for owner history. See the
+playback or create a local fallback for owner history. An owner's position is saved every 30 seconds during
+playback, and at once on pause, seek, hiding the page and closing; browser-local
+positions are saved every 5 seconds. See the
 [watch-position behavior and storage limits](guides/files.md#open-preview-and-download).
 
 PDF progress uses the same ordered owner-save boundaries with page/count metadata;
@@ -869,12 +887,24 @@ public thumbnail views use scoped local progress, even with owner cookies.
 
 ## PDF and ZIP preview internals
 
-PDF.js retains a source buffer up to the [PDF file limit](formats.md#file-previews). HTTP requests use
-at most **1 MiB** ranges with **two** reader requests active. Combined active
-response buffers normally stay within **64 MiB**; a larger metadata request runs
-alone, bounded by source size. Queued requests hold descriptors, not response
-buffers. Success/failure releases claims. Reading more than 64 MiB over time does
-not close the document. Canvas/page/text budgets also apply; these limits do not
+PDF.js retains a source buffer up to the [PDF file limit](formats.md#file-previews).
+A file up to **4 MiB** arrives in one request. For a larger file, the first and
+the last **256 KiB** are requested together on opening, because the end holds the
+index. Later reads use **256 KiB** pieces, at most **4 MiB** per request, with
+**four** requests active. The newest waiting read runs first: it belongs to the
+page on the screen. Combined active response buffers normally stay within
+**64 MiB**; a larger metadata request runs alone, bounded by source size. Queued
+requests hold descriptors, not response buffers. Reading more than 64 MiB over
+time does not close the document.
+
+A read that fails because the server is busy or the connection is lost goes on
+from its last received byte, after 1 and 3 seconds or the delay the server asks
+for (up to 30 seconds). Then it waits for **Try again** or for the browser to
+come online; PDF.js keeps the document and its drawn pages. Lost access and a
+changed file end the preview at once.
+
+PDF.js leaves out images above **40 megapixels** (**16** on touch devices), and
+the page says so. Canvas/page/text budgets also apply; these limits do not
 guarantee a complex PDF will fit every device's memory.
 
 ZIP previews list directory entries without extracting payloads. The worker reads
@@ -904,9 +934,10 @@ versions. Cached bytes do not grant access to expired/deleted files. Startup mov
 separate `thumbnails` and `posters` folders into this cache.
 
 A bounded RAM cache coalesces poster requests; each response rechecks current file/share access and
-verifies the saved image's size and SHA-256. A fresh player gives its optional poster lookup 350 ms. The fallback decodes
-the opening frame for large or unknown-size media. A file up to 4 MiB can
-use a midpoint frame within the initial range.
+verifies the saved image's size and SHA-256. The player starts without waiting for its poster and shows one that arrives
+before playback. Until then it decodes the opening frame of large or
+unknown-size media. A file up to 4 MiB can use a midpoint frame within the
+initial range.
 Preview publication follows the original parts, with a **15-second attempt
 window** per image. Waiting for a free account or send slot does not count, for up
 to five minutes; a longer FloodWait skips the image at once. Transfer byte progress counts the original file, so it can

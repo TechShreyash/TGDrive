@@ -361,15 +361,73 @@ def test_video_missing_poster_decodes_representative_frame_without_watching(
     }""")
 
 
+def test_late_stored_poster_still_covers_an_untouched_video(
+    server: Server, desktop: tuple[Any, Any]
+) -> None:
+    _, page = desktop
+    login(page, server.url)
+    page.get_by_role("button", name="Preview samples", exact=True).dblclick()
+    image = page.evaluate("""()=>{
+        const canvas=document.createElement('canvas');
+        canvas.width=1600; canvas.height=900;
+        canvas.getContext('2d').fillRect(0,0,1600,900);
+        return canvas.toDataURL('image/jpeg').split(',')[1];
+    }""")
+    posters: list[Any] = []
+    media: list[Any] = []
+    page.route("**/api/v1/poster?*", lambda route: posters.append(route))
+    page.route("**/file?*", lambda route: media.append(route))
+    page.get_by_role("button", name="movtext-subtitles.mp4", exact=True).dblclick()
+    player = preview_dialog(page).locator("movi-player")
+    # The player no longer waits for its picture.
+    expect(player).to_be_attached(timeout=30000)
+    page.wait_for_timeout(600)
+    assert len(posters) == 1
+    posters[0].fulfill(body=base64.b64decode(image), content_type="image/jpeg")
+    poster = player.locator(".movi-poster-overlay")
+    expect(poster).to_be_visible()
+    expect(poster).to_have_js_property("naturalWidth", 1600)
+    assert player.get_attribute("postertime") is None
+
+    page.unroute("**/file?*")
+    for route in media:
+        route.continue_()
+    page.wait_for_function("()=>document.querySelector('movi-player')?.duration>4")
+    assert player.evaluate("element=>element.paused&&element.currentTime<0.1")
+    player.locator("button.movi-play-pause").click()
+    page.wait_for_function("()=>document.querySelector('movi-player')?.currentTime>0.5")
+    expect(poster).to_be_hidden()
+
+
+@pytest.mark.parametrize("name", ["movtext-subtitles.mp4", "multitrack.mkv"])
+def test_failed_video_offers_the_browser_player_only_where_it_can_help(
+    server: Server, desktop: tuple[Any, Any], name: str
+) -> None:
+    _, page = desktop
+    login(page, server.url)
+    page.get_by_role("button", name="Preview samples", exact=True).dblclick()
+    page.get_by_role("button", name=name, exact=True).dblclick()
+    dialog = preview_dialog(page)
+    player = dialog.locator("movi-player")
+    page.wait_for_function("()=>document.querySelector('movi-player')?.duration>0")
+    link = dialog.get_by_role("link", name="Open in browser player", exact=True)
+    expect(link).to_have_count(0)
+    player.evaluate("element=>element.dispatchEvent(new Event('error'))")
+    expect(dialog.get_by_role("button", name="Try again", exact=True)).to_be_visible()
+    if name.endswith(".mkv"):
+        expect(link).to_have_count(0)
+        return
+    with page.expect_popup() as opened:
+        link.click()
+    popup = opened.value
+    expect(popup.get_by_role("heading", name=name, exact=True)).to_be_visible()
+    popup.wait_for_function("()=>document.querySelector('#video-player').duration>4")
+
+
 def test_closing_preview_cancels_pending_stored_poster_lookup(
     server: Server, desktop: tuple[Any, Any]
 ) -> None:
     _, page = desktop
-    # Keep the optional poster pending long enough to verify close owns the abort.
-    page.add_init_script("""(() => {
-        const timeout = AbortSignal.timeout.bind(AbortSignal);
-        AbortSignal.timeout = delay => timeout(Math.max(3000, delay));
-    })()""")
     login(page, server.url)
     page.get_by_role("button", name="Preview samples", exact=True).dblclick()
     page.route("**/api/v1/poster?*", lambda route: None)
@@ -468,13 +526,24 @@ def test_playing_video_does_not_poll_or_display_a_stale_server_queue(
     page.route("**/api/v1/file-status?*", queued)
     login(page, server.url)
     page.get_by_role("button", name="Preview samples", exact=True).dblclick()
-    # Other preview types still show an actual provider queue when necessary.
+    # Other preview types still show an actual provider queue while they wait.
+    held: list[Any] = []
+    page.route("**/file?*", lambda route: held.append(route))
     page.get_by_role("button", name="sample.png", exact=True).dblclick()
     image = preview_dialog(page)
     expect(image.get_by_role("status")).to_contain_text(
         "Waiting for Telegram capacity · About 60 seconds"
     )
     assert diagnostics
+    page.unroute("**/file?*")
+    held[0].continue_()
+    expect(image.locator(".preview-surface img")).to_have_js_property(
+        "naturalWidth", 16
+    )
+    expect(image.get_by_text("Waiting for Telegram", exact=False)).to_have_count(0)
+    diagnostics.clear()
+    page.wait_for_timeout(3000)
+    assert diagnostics == [], "A picture that arrived needs no more status requests"
     image.get_by_role("button", name="Close Preview", exact=True).click()
     expect(image).to_have_count(0)
     diagnostics.clear()

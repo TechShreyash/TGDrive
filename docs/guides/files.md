@@ -71,6 +71,8 @@ Open a file and choose **Download** in the viewer to get the original. For files
 - **Jump to a page.** Enter its number and press **Enter**.
 - **Change the zoom.** Choose **Fit width** or **Fit page**. On a phone, tap the magnifier first.
 - **Open a locked PDF.** Enter its password when the viewer asks.
+- **Go on after a lost connection.** Choose **Try again**. Your page, zoom, and the pages already drawn stay.
+- **See a missing scan.** A very large page image is left out, and the page says so. Choose **Download** to see it.
 
 To change password protection, choose **PDF password** from the file menu. TGDrive saves a new copy. If the old password was incorrect, use **Retry** in **Transfers**.
 
@@ -81,8 +83,9 @@ Reopen the file. Choose **Play** to resume a video, or let the PDF return to you
 ### Video won't start or keeps buffering
 
 1. Open **Playback Diagnostics** in the player or its **Settings**.
-2. For slow delivery, try [preloading the file](transfers.md#preload-a-file-for-smoother-playback-and-downloads). If the device can't decode it, choose **Download** and try another player.
-3. Still stuck? Choose **Copy Report**, then **Report Playback Issue**. Say what you were doing when the video stalled.
+2. If the player shows an error for an MP4, M4V, WebM or MOV file, choose **Open in browser player**.
+3. For slow delivery, try [preloading the file](transfers.md#preload-a-file-for-smoother-playback-and-downloads). If the device can't decode it, choose **Download** and try another player.
+4. Still stuck? Choose **Copy Report**, then **Report Playback Issue**. Say what you were doing when the video stalled.
 
 ## Create ZIPs and extract archives
 
