@@ -292,6 +292,8 @@ def _indexes() -> dict[str, list[IndexModel]]:
             name="recent_activity",
         ),
         IndexModel("tokens"),
+        # Names that start with the search text, however common its words are.
+        IndexModel("natural_name"),
     ]
     for flag in ("trashed", "starred"):
         nodes.append(

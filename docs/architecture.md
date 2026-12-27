@@ -135,7 +135,7 @@ files-per-tier estimate ([MongoDB setup](setup.md#1-prepare-mongodb)).
 | Sorted Starred or Trash page | Partial index on the listing flag, item kind and selected sort. The first page and continuation use the same order. |
 | Duplicate name | Unique index on parent and case-folded name |
 | Location, breadcrumbs, share scope, Trash state | One `$graphLookup` up the parent chain |
-| Search | Indexed word-start tokens; ancestry resolved in one batched `$graphLookup`; at most 1,000 deterministic candidates ranked |
+| Search | Indexed word-start tokens; ancestry resolved in one batched `$graphLookup`; at most 1,000 matches ranked. They are the first ones in the index, so a common word costs no more than a rare one. If there are more, names that start with the query are added from an index on names |
 | Drive totals | Counters updated inside each write transaction; after trashing or restoring more than 5,000 items at once they follow within seconds. The first start of a version that counts differently counts them once again |
 | Old deletions, folder preparations, expired links | TTL indexes remove them after 7 or 30 days |
 

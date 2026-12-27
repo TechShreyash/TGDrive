@@ -914,7 +914,7 @@ class CatalogListingsDomain:
         )
         direction = order or ("asc" if sort == "name" else "desc")
         with self._session.transaction(snapshot=True):
-            matching: dict[str, Any] = {"$and": clauses, "_id": {"$ne": ROOT_ID}}
+            matching: dict[str, Any] = {"$and": clauses}
             if not include_trashed:
                 matching["trashed"] = False
             candidates, chains, capped = self._search_matches(
@@ -922,7 +922,8 @@ class CatalogListingsDomain:
             )
             if capped:
                 # Matches arrive in no useful order, so the best one may be among
-                # those left out. Names that start with the query go first.
+                # those left out. Names that start with the query go first; they
+                # have an index of their own.
                 best, best_chains, _ = self._search_matches(
                     matching
                     | {
@@ -1002,52 +1003,40 @@ class CatalogListingsDomain:
         include_trashed: bool,
         by_name: bool = False,
     ) -> tuple[list[dict[str, Any]], dict[str, Chain], bool]:
-        """Up to 1,000 visible matches, their folders, and whether more exist."""
+        """Up to 1,000 visible matches, their folders, and whether more exist.
+
+        They come in the order of the index that finds them. Any other order would
+        make MongoDB read every match of a common word first.
+        """
         fields = (
             "name name_key kind size upload_date parent_id trashed starred "
             "part_count tokens natural_name"
         )
         projection = dict.fromkeys(fields.split(), 1)
         size = MAX_SEARCH_MATCHES + 1
-        found: list[dict[str, Any]] = []
         chains: dict[str, Chain] = {}
-        hidden: set[str] = set()
+        left_out: set[str] = set()
+        batch: list[dict[str, Any]] = []
+        found: list[dict[str, Any]] = []
         query = dict(matching)
         for _ in range(_SEARCH_ROUNDS):
-            batch = list(
-                self._session.find("nodes", query, projection)
-                .sort([*([("natural_name", 1)] if by_name else []), ("_id", 1)])
-                .limit(size)
-                .batch_size(size)
-            )
-            # One query for every parent folder chain, however many folders match.
-            parents = {node["parent_id"] for node in batch}
-            chains |= self._graph.chains(parents - chains.keys())
-            if not include_trashed:
-                hidden |= {
-                    parent
-                    for parent in parents
-                    if parent in chains and is_hidden(chains[parent])
-                }
-            found += [
-                node
-                for node in batch
-                if node["parent_id"] in chains and node["parent_id"] not in hidden
-            ]
-            if len(found) >= size or len(batch) < size:
-                break
-            last = batch[-1]
+            cursor = self._session.find("nodes", query, projection)
             if by_name:
-                query["$or"] = [
-                    {"natural_name": {"$gt": last["natural_name"]}},
-                    {
-                        "natural_name": last["natural_name"],
-                        "_id": {"$gt": last["_id"]},
-                    },
-                ]
-            else:
-                query["_id"] = {"$gt": last["_id"], "$ne": ROOT_ID}
-            query["parent_id"] = {"$nin": sorted(hidden)}
-        else:
-            return found[:MAX_SEARCH_MATCHES], chains, True
-        return found[:MAX_SEARCH_MATCHES], chains, len(found) >= size
+                cursor = cursor.sort("natural_name", ASCENDING)
+            batch = list(cursor.limit(size).batch_size(size))
+            # One query for every parent folder chain, however many folders match.
+            parents = {node["parent_id"] for node in batch if node["_id"] != ROOT_ID}
+            chains |= self._graph.chains(parents - chains.keys())
+            left_out |= {
+                parent
+                for parent in parents
+                if parent not in chains
+                or (not include_trashed and is_hidden(chains[parent]))
+            }
+            shown = parents - left_out
+            found = [node for node in batch if node["parent_id"] in shown]
+            if len(batch) < size or len(found) == size:
+                break
+            # Trashed folders took places of visible items, so ask without them.
+            query["parent_id"] = {"$nin": list(left_out)}
+        return found[:MAX_SEARCH_MATCHES], chains, len(batch) == size
