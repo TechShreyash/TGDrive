@@ -80,30 +80,19 @@ async def test_delete_finishes_without_a_backup_cycle_and_the_next_one_records_i
 
 
 @pytest.mark.asyncio
-async def test_unavailable_backup_blocks_delete_without_erasing_main_or_its_refs(
-    tmp_path,
-):
+async def test_unconfirmed_backup_stops_the_removal_of_telegram_messages(tmp_path):
     _, store, _, replica, _ = setup(tmp_path)
     telegram = Telegram()
     telegram.messages[77] = SimpleNamespace(id=77)
     pool = ClientPool([telegram])
     await pool.start()
     manager = manager_for(tmp_path, pool, store=store)
-    path = store.resolve_id(next(files_in(store.export()))["id"])
-    store.set_trashed(path, True)
-    manager._ensure_replica = AsyncMock(
-        side_effect=SettingsProblem("Independent copy is not confirmed.", status=503)
-    )
+    manager._ensure_replica = replica.before_mutation
+    replica.update(phase="paused")
     try:
-        job = await manager.start_deletion(path)
-        assert job.task is not None
-        await job.task
-        assert job.status is TransferStatus.ERROR
-        manager._ensure_replica.assert_awaited_once()
-        assert job.phase == "checking_backup"
-        assert not telegram.deleted
-        assert store.pending_deletions()[0]["pending_message_ids"] == [77]
-        assert manager.store.message_ids(path, include_trashed=True) == [77]
+        with pytest.raises(SettingsProblem):
+            await manager.delete_telegram_messages([77])
+        assert telegram.deleted == [] and 77 in telegram.messages
     finally:
         await cleanup(manager, pool, replica)
 

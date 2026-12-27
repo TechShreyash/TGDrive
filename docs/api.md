@@ -357,11 +357,11 @@ and reconciliation are in [the transfer pipeline](architecture.md#from-a-browser
 
 | Method and route | Purpose | Notes and errors |
 | --- | --- | --- |
-| `POST /api/v1/uploads` | `name`, `parent_id`, `total_size`, optional `folder_upload`: create a receipt | `201`; `413` too large; `507` no staging space |
+| `POST /api/v1/uploads` | `name`, `parent_id`, `total_size`, optional `folder_upload`: create a receipt | `201`; `413` too large; `429 TRANSFER_LIMIT_REACHED` too many unfinished transfers; `507` no staging space |
 | `GET /api/v1/uploads/{upload_id}` | Current receipt with chunk checksums | `410` for an expired or interrupted receipt |
 | `HEAD /api/v1/uploads/{upload_id}` | `Upload-Offset`, `Upload-Length` headers | An interrupted receipt returns `410` with `Upload-Error: UPLOAD_INTERRUPTED` |
 | `PATCH /api/v1/uploads/{upload_id}` | Raw `application/octet-stream` chunk with `Upload-Offset` | `204`; `409 UPLOAD_OFFSET_CHANGED`; `413` chunk above 8 MiB; `415` wrong content type; `422` invalid offset/chunk; empty `499` on a disconnected chunk body |
-| `POST /api/v1/uploads/{upload_id}/complete` | Hand the file to a server job | `202 {id, job}`; repeats return the same job |
+| `POST /api/v1/uploads/{upload_id}/complete` | Hand the file to a server job | `202 {id, job}`; repeats return the same job. `409` if the folder is unavailable; `429 TRANSFER_LIMIT_REACHED` keeps the received bytes |
 | `POST /api/v1/uploads/{upload_id}/cancel` | Cancel the receipt | |
 
 For a prepared folder upload, use the preparation's `client_request_id` as
@@ -378,10 +378,12 @@ byte of the previous one is sent. If it overtakes that chunk, it returns
 `GET` or `HEAD` before resending. Call `complete` only when the offset equals
 `total_size`, then poll the job. Receipts expire after
 `UPLOAD_SESSION_TTL_SECONDS` without new chunks (default 24 hours). Simultaneous
-chunk receivers wait for the receive-work bound; receipt count is not a `429`
-quota. Staging admission can still reject new work.
+chunk receivers wait for the receive-work bound. TGDrive tracks at most 1,000
+unfinished transfers, counting open receipts. Above that, a new receipt and every
+other new transfer return `429` with `Retry-After`. Failed transfers do not count.
+Staging admission can still reject new work.
 
-A disconnect while receiving a chunk leaves its durable offset unchanged. The
+A disconnect while receiving a chunk leaves its offset unchanged. The
 `499` response may not reach the disconnected client; reconnect and query the
 offset before resending, following the lost-response procedure above.
 A server restart ends unfinished receipts. Reading, writing or completing an
@@ -459,12 +461,18 @@ All routes are **Owner**.
 
 | Method and route | Purpose | Notes and errors |
 | --- | --- | --- |
-| `GET /api/v1/jobs` | All retained jobs, including finished ones and `history_cleared` markers | |
+| `GET /api/v1/jobs` | All retained jobs, including finished ones and `history_cleared` markers | Optional `since`; see below |
 | `GET /api/v1/jobs/{job_id}` | One job | `404` |
 | `POST /api/v1/jobs/{job_id}/cancel` | Cancel | May stay `cancelling` while Telegram work settles |
-| `POST /api/v1/jobs/{job_id}/retry` | Retry with the same operation identity | `409` for invalid transitions or browser uploads, URL or torrent imports, and archive or PDF password jobs interrupted by restart |
+| `POST /api/v1/jobs/{job_id}/retry` | Retry with the same operation identity | `409` for invalid transitions, and for jobs that a restart ended with `interrupted_upload_recovery: "start_again"` |
 | `POST /api/v1/jobs/{job_id}/review-bot-intake` | Owner confirms review of an uncertain temporary copy | Offered as `bot_intake_review_required` on the job. Jobs awaiting cleanup expose `bot_intake_cleanup_pending`. A saved import keeps its completed status and phase. Repeating confirmation is safe. `409` if the copy is known or dispatch is still active |
 | `POST /api/v1/jobs/{job_id}/torrent-files` | `{"files": [indexes]}`: choose torrent files | `422` for empty, duplicate or out-of-range indexes |
+
+`GET /api/v1/jobs` returns `{jobs, revision, removed, complete}`. Pass `revision` back
+as `since` to get only the jobs that are unfinished or changed after it. Then
+`complete` is `false`, `jobs` replaces the jobs with the same IDs, and `removed` lists
+IDs that moved to history. When `complete` is `true`, `jobs` is the whole list. This
+is also the answer to an unknown or old `since` value, for example after a restart.
 
 A job has `id`, `kind` (`upload`, `remote`, `delete`, `archive`, `extract`, …),
 `status` (`queued`, `running`, `cancelling`, `completed`, `error`, `cancelled`),
@@ -480,8 +488,9 @@ structural stage fields so clients do not need to match display prose:
 - `is_waiting`, `is_byte_transfer`, `is_terminal`, `is_retryable`: booleans derived from lifecycle state
 
 Treat unknown phases as normal; rates
-and ETAs cover only the current phase. A browser upload or remote import ended
-by a restart has `status: "error"`, `phase: "interrupted"` and
+and ETAs cover only the current phase. An upload whose `complete` request returned a
+job continues after a restart. An upload that was still receiving bytes, or an
+import, that a restart ended has `status: "error"`, `phase: "interrupted"` and
 `interrupted_upload_recovery: "start_again"`. Submit a new job to start again.
 Use [transfer history](#transfer-history) for older work and see
 [the transfer pipeline](architecture.md#transfer-pipeline) for the lifecycle.
@@ -699,7 +708,8 @@ folder import can be partly filled. User steps:
 
 Errors usually carry `detail` and sometimes a stable `code`, such as
 `PUBLIC_EXPOSURE_CONFIRMATION_REQUIRED`, `FOLDER_TREE_CONFLICT`,
-`UPLOAD_OFFSET_CHANGED`, `BACKUP_PENDING` or `RECOVERY_REQUIRED`. Match on codes,
+`UPLOAD_OFFSET_CHANGED`, `TRANSFER_LIMIT_REACHED`, `BACKUP_PENDING` or
+`RECOVERY_REQUIRED`. Match on codes,
 not on message text.
 
 Settings failures use `{detail, code}` with their stated HTTP status, including
@@ -716,7 +726,7 @@ Settings failures use `{detail, code}` with their stated HTTP status, including
 | 413 | Too large | Use a smaller file or chunk |
 | 415 | Wrong chunk content type | Send `application/octet-stream` |
 | 422 | Invalid fields or empty file | Fix the request |
-| 429 | Login throttle, concurrent password-verification limit or too many counted visits | Wait for `Retry-After` |
+| 429 | Login throttle, concurrent password-verification limit, too many counted visits or too many unfinished transfers | Wait for `Retry-After` |
 | 502 | Remote source failed | Retry later |
 | 503 | Not ready or queue full | Wait for `Retry-After` |
 | 507 | Not enough staging space | Free space or wait |

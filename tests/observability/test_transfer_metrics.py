@@ -232,12 +232,9 @@ async def test_terminal_jobs_retain_provider_deadlines_until_they_expire(
     clock.now = 1010.0
     await registry.prune()
     assert registry.get(record.id) is record
-    with pytest.raises(RuntimeError, match="too many active"):
-        await registry.create("queued")
     clock.now = 1101.0
     await registry.prune()
     assert registry.list() == []
-    assert await registry.create("queued")
 
 
 @pytest.mark.parametrize("mode", ["warm", "queued", "waiting_storage"])

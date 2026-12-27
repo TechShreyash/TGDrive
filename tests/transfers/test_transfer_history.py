@@ -1,16 +1,26 @@
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 import time
 from types import SimpleNamespace
+from typing import Any, cast
+from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
+from pymongo import DeleteOne, ReplaceOne
 
 from tests.support.app_fixtures import FakeRuntime, login, make_settings
-from tests.support.mongo_fixtures import new_store, register_test_backend
+from tests.support.mongo_fixtures import (
+    FakeMongoBackend,
+    new_store,
+    register_test_backend,
+)
 from tgdrive.storage.mongo import for_directory
+from tgdrive.transfers.task_history import HistoryQuery
+from tgdrive.transfers.task_history_index import HISTORY_INDEX, TaskHistoryIndex
 from tgdrive.transfers.tasks import TransferNotFound, TransferRegistry, TransferStatus
 from tgdrive.web.app import create_app
 
@@ -105,6 +115,10 @@ async def test_new_transfer_archives_expired_unnamed_url_job(
         )
 
         assert registry.get(current.id) is current
+        for _ in range(1000):  # The archive pass runs in the background.
+            if previous not in registry.list():
+                break
+            await asyncio.sleep(0.001)
         with pytest.raises(TransferNotFound):
             registry.get(previous.id)
         archived = await registry.history(status="cancelled")
@@ -333,6 +347,68 @@ class HistoryCursor:
         return HistoryCursor(self.rows[:count])
 
 
+def finished_row(identity, *, folder=None, created_at=1.0):
+    summary = {
+        "id": identity,
+        "kind": "upload",
+        "name": identity,
+        "status": "completed",
+        "created_at": created_at,
+    }
+    if folder is not None:
+        summary["folder_upload"] = {"id": folder, "name": folder, "created_at": 1.0}
+    return {"_id": identity, "archived": True, "summary": summary}
+
+
+def test_new_job_reads_history_once_and_only_an_old_row_needs_a_transaction():
+    backend = FakeMongoBackend()
+    index = TaskHistoryIndex(backend, backend.db.jobs)
+    backend.db.runtime.insert_one(
+        {"_id": HISTORY_INDEX, "generation": "g", "ready": True, "total_tasks": 0}
+    )
+    for identity in ("old", "kept"):
+        backend.db.jobs.insert_one({"_id": identity, "data": {"id": identity}})
+    index.archive([finished_row("old"), finished_row("kept")])
+    backend.transaction = transaction = Mock(wraps=backend.transaction)
+    index.save_new_live({"_id": "new", "data": {"id": "new"}})
+    assert transaction.call_count == 0
+    assert backend.db.jobs.find_one({"_id": "new"})["data"] == {"id": "new"}
+
+    index.save_new_live({"_id": "old", "data": {"id": "old"}})
+    assert transaction.call_count == 1
+    assert "archived" not in backend.db.jobs.find_one({"_id": "old"})
+    assert {row["task_id"] for row in backend.db.transfer_tasks.rows} == {"job:kept"}
+    assert backend.db.runtime.find_one({"_id": HISTORY_INDEX})["total_tasks"] == 1
+
+
+def test_finished_history_uses_the_saved_total():
+    backend = FakeMongoBackend()
+    index = TaskHistoryIndex(backend, backend.db.jobs)
+    backend.db.runtime.insert_one(
+        {"_id": HISTORY_INDEX, "generation": "g", "ready": True, "total_tasks": 0}
+    )
+    index.archive(
+        [finished_row(f"{i}", created_at=float(i)) for i in range(5)]
+        + [finished_row(f"photo-{i}", folder="Photos") for i in range(3)]
+    )
+    counts = []
+    count = backend.db.transfer_tasks.count_documents
+
+    def bounded_count(query, **kwargs):
+        assert set(query) == {"_id"}, "The whole archive was counted again"
+        counts.append(query)
+        return count(query, **kwargs)
+
+    backend.db.transfer_tasks.count_documents = bounded_count
+    for status in ("all", "finished"):
+        page = cast(Any, index.numbered([], HistoryQuery(status=status, limit=2)))
+        assert page["total_tasks"] == 6
+    assert counts == []
+    query = HistoryQuery(status="finished", limit=2, exclude_folders=("Photos", "gone"))
+    assert cast(Any, index.numbered([], query))["total_tasks"] == 5
+    assert len(counts) == 1
+
+
 class HistoryMongo:
     """The archive operations used by task pages, without a MongoDB service."""
 
@@ -359,8 +435,13 @@ class HistoryMongo:
     def replace_one(self, query, document, **_kwargs):
         self.rows[query["_id"]] = copy.deepcopy(document)
 
-    def delete_one(self, query):
-        self.rows.pop(query["_id"], None)
+    def bulk_write(self, requests):
+        for request in requests:
+            if isinstance(request, ReplaceOne):
+                self.replace_one(request._filter, request._doc)
+            else:
+                assert isinstance(request, DeleteOne)
+                self.rows.pop(request._filter["_id"], None)
 
     def delete_many(self, query):
         kinds = query["$or"][0]["summary.kind"]["$nin"]

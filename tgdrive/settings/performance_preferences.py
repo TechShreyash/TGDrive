@@ -181,7 +181,6 @@ class PerformanceSettings:
             getattr(manager, "_semaphore", None),
             getattr(manager, "_torrent_slots", None),
             getattr(uploads, "slots", None),
-            chunk_receivers,
         ):
             set_limit = getattr(limiter, "set_limit", None)
             if callable(set_limit):
@@ -192,6 +191,12 @@ class PerformanceSettings:
 
             archive_slots.set_limit(
                 min(ARCHIVE_JOB_LIMIT, value.max_concurrent_transfers)
+            )
+        if chunk_receivers is not None:
+            from tgdrive.transfers.uploads import chunk_receiver_limit
+
+            chunk_receivers.set_limit(
+                chunk_receiver_limit(value.max_concurrent_transfers)
             )
         remote = getattr(manager, "remote", None) or getattr(
             self.runtime, "remote", None

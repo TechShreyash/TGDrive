@@ -1,6 +1,7 @@
 """Crash and suspended-database boundaries, using synthetic storage only."""
 
 import asyncio
+import hashlib
 import threading
 from contextlib import AsyncExitStack
 from io import BytesIO
@@ -264,7 +265,7 @@ async def test_cancel_flags_wait_for_ack_and_keep_parallel_part_references(
     assert bool(saved.get("cancel_requested")) is (not fail)
 
 
-async def test_complete_receipt_fails_if_process_stops_before_spawn(
+async def test_complete_receipt_continues_if_process_stops_before_spawn(
     tmp_path, monkeypatch
 ):
     manager, store, telegram, pool = await make_manager(tmp_path)
@@ -290,6 +291,7 @@ async def test_complete_receipt_fails_if_process_stops_before_spawn(
         assert saved["size"] == 3
         assert saved["destination_id"]
         assert saved["local_path"] == str(uploads.path(receipt["id"]))
+        assert saved["sha256"] == hashlib.sha256(b"one").hexdigest()
         recovered = TransferManager(
             settings=manager.settings,
             pool=pool,
@@ -300,12 +302,12 @@ async def test_complete_receipt_fails_if_process_stops_before_spawn(
         recovered.uploads = ResumableUploads(manager.settings, recovered)
         await recovered.recover()
         job = recovered.registry.get(receipt["id"])
-        assert job.task is None
-        assert job.status == TransferStatus.ERROR
-        assert job.requires_new_upload
-        assert not store.has_file_operation(job.id)
-        assert store.list_directory(destination) == {}
-        assert recovered.uploads.get_unchecked(job.id)["state"] == "failed"
+        assert job.task is not None
+        await job.task
+        assert job.status == TransferStatus.COMPLETED
+        assert store.has_file_operation(job.id)
+        assert len(store.list_directory(destination)) == 1
+        assert recovered.uploads.get_unchecked(job.id)["state"] == "finished"
         assert not uploads.path(job.id).exists()
 
         store.set_trashed(destination, True)
@@ -314,8 +316,8 @@ async def test_complete_receipt_fails_if_process_stops_before_spawn(
         await deletion.task
         assert deletion.status is TransferStatus.COMPLETED
         assert store.list_trash() == {}
-        assert not telegram.started_upload.is_set() and not telegram.deleted
-        history = await recovered.registry.history(status="error")
+        assert not telegram.deleted
+        history = await recovered.registry.history(status="completed")
         assert [row["id"] for row in history["jobs"]] == [job.id]
     finally:
         if recovered is not None:

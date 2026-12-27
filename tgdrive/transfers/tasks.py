@@ -10,15 +10,16 @@ import math
 import secrets
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable, Iterable
-from contextlib import suppress
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 from aiohttp import ClientConnectionError, ClientPayloadError
-from pymongo.errors import PyMongoError
+from pymongo.errors import ConnectionFailure, PyMongoError
 from telethon.errors import RpcCallFailError, ServerError, TimedOutError
 
 from tgdrive.core.concurrency import journalled, owned_worker
@@ -52,9 +53,17 @@ from tgdrive.transfers.task_history_index import TaskHistoryIndex
 logger = logging.getLogger(__name__)
 _DEFAULT_CANCEL_GRACE_SECONDS = 10.0
 _SHUTDOWN_DRAIN_SECONDS = 5.0
-_PROGRESS_JOURNAL_SECONDS = 0.5
 _PROGRESS_STALE_SECONDS = 15.0
 UPLOAD_RETRY_DELAYS = (5.0, 15.0, 45.0)
+# Finished jobs move to history in groups, one transaction each.
+_PRUNE_BATCH = 100
+_PRUNE_INTERVAL_SECONDS = 60.0
+# A result that MongoDB could not save, or a Telegram cleanup that failed, is
+# tried again after this many seconds; later attempts wait longer, up to the cap.
+_SETTLE_RETRY_SECONDS = 5.0
+_SETTLE_RETRY_LIMIT_SECONDS = 300.0
+_CLEANUP_TRIES = 10
+_REMOVED_REMEMBERED = 5000
 
 _BYTE_PHASES = frozenset(
     {
@@ -82,6 +91,55 @@ BOT_RESTART_GUIDANCE = "Send the attachment again in Telegram."
 BOT_INTAKE_CLEANUP_PENDING = "Temporary plaintext cleanup is pending; review Transfers."
 
 
+_SAVED_FIELDS = (
+    "id",
+    "phase",
+    "status",
+    "current",
+    "total",
+    "error",
+    "created_at",
+    "updated_at",
+    "started_at",
+    "finished_at",
+    "progress_updated_at",
+)
+_LONG_LISTS = ("archive_plan", "torrent_manifest")
+
+
+def _copy_changed(
+    context: dict[str, Any], saved: dict[str, Any] | None
+) -> dict[str, Any]:
+    """Copy job data for a save, reusing values that match the saved copy."""
+    unchanged = {
+        key: value
+        for key, value in (saved or {}).items()
+        if key in context and context[key] == value
+    }
+    return {
+        key: unchanged[key] if key in unchanged else copy.deepcopy(value)
+        for key, value in context.items()
+    }
+
+
+def _row_changes(previous: dict[str, Any], item: dict[str, Any]) -> dict[str, Any]:
+    old, new = previous["lifecycle"], item["lifecycle"]
+    changed = {
+        f"data.{key}": item[key]
+        for key in _SAVED_FIELDS
+        if key not in previous or previous[key] != item[key]
+    } | {
+        f"data.lifecycle.{key}": value
+        for key, value in new.items()
+        if key not in old or old[key] != value
+    }
+    # MongoDB refuses an empty change.
+    update: dict[str, Any] = {"$set": changed or {"data.id": item["id"]}}
+    if removed := {f"data.lifecycle.{key}": "" for key in old if key not in new}:
+        update["$unset"] = removed
+    return update
+
+
 def upload_effects(plan):
     """Original messages and optional sidecars share retry/cleanup ownership."""
     if not isinstance(plan, dict) or not isinstance(plan.get("parts"), list):
@@ -99,8 +157,37 @@ _journalled = journalled
 _owned_worker = owned_worker
 
 
+@dataclass(frozen=True, slots=True)
+class JobChanges:
+    records: list[TransferRecord]
+    removed: tuple[str, ...]
+    cursor: str
+    # False when jobs were left out because they did not change.
+    complete: bool
+
+
+class TransferCapacityError(RuntimeError):
+    """The server already tracks as many unfinished transfers as it allows."""
+
+    code = "TRANSFER_LIMIT_REACHED"
+    retry_after = 15
+
+    def __init__(self) -> None:
+        super().__init__(
+            "There are too many active transfers. "
+            "Wait for some to finish or cancel them, then try again."
+        )
+
+
+def _database_error(error: BaseException) -> bool:
+    """A lost or slow database connection; the same save can work a moment later."""
+    return isinstance(error, (DatabaseUnavailable, ConnectionFailure)) or (
+        isinstance(error, PyMongoError) and error.timeout
+    )
+
+
 def _retry_after_restart(error: Exception) -> bool:
-    """Only known temporary transport failures may restart without owner input."""
+    """Only known temporary failures may restart without owner input."""
     from tgdrive.recovery.backup import BackupError, RecoveryConflict
     from tgdrive.transfers.remote import (
         RemoteHTTPError,
@@ -113,6 +200,8 @@ def _retry_after_restart(error: Exception) -> bool:
     if isinstance(error, BackupError) and isinstance(error.__cause__, Exception):
         # Checkpoint publication wraps provider errors in a safe domain exception.
         error = error.__cause__
+    if _database_error(error):
+        return True
     if isinstance(
         error,
         (
@@ -234,12 +323,29 @@ class TransferRecord:
     cancel_handle: asyncio.TimerHandle | None = field(default=None, repr=False)
 
     context: dict[str, Any] = field(default_factory=dict)
+    # The staged bytes are gone, so storage checks need not look for them.
+    staging_released: bool = field(default=False, repr=False)
+    # Staged before a restart, and not yet compared with the saved checksum.
+    resumed: bool = field(default=False, repr=False)
     _lifecycle: TransferLifecycle | None = field(default=None, init=False, repr=False)
     _lifecycle_snapshot: dict[str, Any] | None = field(
         default=None, init=False, repr=False
     )
     _accepted: bool = field(default=True, repr=False)
+    # Serializes saves of this job. Other jobs never wait for it.
+    _lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)
+    # Display fields changed since the last save, and the saved view to show while
+    # the next save is in flight.
+    _shown: dict[str, Any] = field(default_factory=dict, repr=False)
+    _saving: dict[str, Any] | None = field(default=None, repr=False)
     _committed: TransferRecord | None = field(default=None, repr=False)
+    _saved_state: tuple[Any, ...] | None = field(default=None, repr=False)
+    # Saves asked for so far, and the newest one that a finished save included.
+    _saves_requested: int = field(default=0, repr=False)
+    _saves_done: int = field(default=0, repr=False)
+    _changed_at: int = field(default=0, repr=False)
+    # Tries to save a result or to finish a Telegram cleanup after the task ended.
+    _settle_tries: int = field(default=0, repr=False)
 
     def _seed_lifecycle(self, value: TransferLifecycle) -> None:
         self._lifecycle = value
@@ -263,7 +369,30 @@ class TransferRecord:
 
     @property
     def committed(self) -> TransferRecord:
-        return self._committed or self
+        """This job without the changes that a save in flight has not confirmed."""
+        if self._saving is None:
+            return self
+        if self._committed is None:
+            fields = {k: v for k, v in self._saving.items() if k != "lifecycle"}
+            fields.update(self._shown)
+            view = TransferRecord(
+                **fields,
+                context=lifecycle_to_context_dict(
+                    lifecycle_from_dict(self._saving["lifecycle"])
+                ),
+                task=self.task,
+                cancel_event=self.cancel_event,
+            )
+            view._progress_samples = self._progress_samples
+            self._committed = view
+        return self._committed
+
+    def show(self, **changes: Any) -> None:
+        """Publish display fields from memory; the next save includes them."""
+        for key, value in changes.items():
+            setattr(self, key, value)
+        self._shown.update(changes)
+        self._committed = None
 
     @property
     def ordinary_upload(self) -> bool:
@@ -272,6 +401,19 @@ class TransferRecord:
             isinstance(lc, DeviceUpload)
             and lc.kind in {"receiving", "upload"}
             and lc.source_kind in {None, "upload"}
+        )
+
+    @property
+    def accepted_upload(self) -> bool:
+        """An unfinished device upload that has received and checked every byte."""
+        lc = self.lifecycle
+        return (
+            self.ordinary_upload
+            and lc.kind == "upload"
+            and bool(lc.local_path and lc.size)
+            and not (lc.cancel_requested or lc.history_cleared)
+            and not self.requires_new_upload
+            and self.status not in {TransferStatus.COMPLETED, TransferStatus.CANCELLED}
         )
 
     @property
@@ -534,8 +676,8 @@ class TransferRecord:
         }
 
     def as_dict(self) -> dict[str, Any]:
-        if self._committed is not None:
-            return self._committed.as_dict()
+        if (committed := self.committed) is not self:
+            return committed.as_dict()
         lc = self.lifecycle
         now = time.time()
         elapsed = (
@@ -739,13 +881,30 @@ class TransferRegistry:
         self._bot_imports_on_open: set[str] = set()
         self._tasks: set[asyncio.Task[None]] = set()
         self._finalizers: set[asyncio.Task[None]] = set()
+        # Retry saves and cleanups for jobs whose own task has already ended.
+        self._settlers: set[asyncio.Task[None]] = set()
+        # Lock order: journal, batch, then the lock of each job. The journal lock
+        # covers adding jobs and work on every job; the batch lock keeps two groups
+        # of job locks from being taken at the same time. Saving or updating one
+        # job takes only that job's lock.
         self._journal_lock = asyncio.Lock()
+        self._batch_lock = asyncio.Lock()
+        self._prune_timer: asyncio.TimerHandle | None = None
+        self._pruner: asyncio.Task[None] | None = None
+        self._pruned_at = -math.inf
+        self.resume_cleanup: Callable[[TransferRecord], Awaitable[None]] | None = None
         self._shutting_down = False
         self._mongo = mongo
         self._mongo_backend = mongo_backend
+        # Saved rows and job data. Their values are never changed in place.
         self._durable: dict[str, dict[str, Any]] = {}
         self._durable_context: dict[str, dict[str, Any]] = {}
-        self._last_progress_commit: dict[str, float] = {}
+        self._untyped_rows: set[str] = set()
+        # Lets a client ask only for what changed. A restart starts a new sequence.
+        self._epoch = secrets.token_hex(4)
+        self._revision = 0
+        self._removed: deque[tuple[int, str]] = deque()
+        self._removed_before = 0
         self._logged: dict[str, tuple[TransferStatus, str, bool, float, bool]] = {}
         from tgdrive.transfers.recovery import TransferRecovery
 
@@ -761,7 +920,9 @@ class TransferRegistry:
                 "Transfer persistence requires MongoDB, not a local database path"
             )
         if mongo is not None:
-            for row in mongo.find({"archived": {"$ne": True}}):
+            # Live rows have no "archived" field. Matching null uses the index;
+            # "$ne" would read past every archived row.
+            for row in mongo.find({"archived": None}):
                 self._load_record(row["_id"], row["data"])
             if mongo_backend is not None:
                 mongo.create_index([("archived", 1), ("created_at", -1), ("_id", -1)])
@@ -885,6 +1046,9 @@ class TransferRegistry:
         durable_item["lifecycle"] = lifecycle_to_dict(lifecycle)
         self._durable[item_copy["id"]] = copy.deepcopy(durable_item)
         self._durable_context[item_copy["id"]] = copy.deepcopy(record.context)
+        if "lifecycle_type" not in (item.get("lifecycle") or {}):
+            self._untyped_rows.add(record.id)
+        record._saved_state = (record.status, record.phase, record.error)
         self._logged[record.id] = self._log_snapshot(record)
 
     async def _write(self, operation, *args, **kwargs):
@@ -941,39 +1105,62 @@ class TransferRegistry:
     async def fail_interrupted_jobs(self) -> None:
         await self._recovery.fail_interrupted_jobs()
 
-    @_journalled
+    @asynccontextmanager
+    async def _locked(self, record: TransferRecord) -> AsyncIterator[None]:
+        """Hold one job; another job's save never delays this one."""
+        async with record._lock:
+            if self._records.get(record.id) is not record:
+                raise TransferNotFound(record.id)
+            yield
+
+    @asynccontextmanager
+    async def exclusive(self) -> AsyncIterator[None]:
+        """Hold every job, for work that spans all of them."""
+        async with (
+            self._journal_lock,
+            self._batch_lock,
+            self._hold(self._records.values()),
+        ):
+            yield
+
+    @asynccontextmanager
+    async def _hold(self, records: Iterable[TransferRecord]) -> AsyncIterator[None]:
+        held: list[TransferRecord] = []
+        try:
+            for record in list(records):
+                await record._lock.acquire()
+                held.append(record)
+            yield
+        finally:
+            for record in held:
+                record._lock.release()
+
     async def persist(self, record: TransferRecord) -> None:
-        context = record.context
-        async with self._journal_lock:
+        """Save a job. Callers waiting for the same job share one save."""
+        record._saves_requested += 1
+        await self._save_requested(record, record.context, record._saves_requested)
+
+    @_journalled
+    async def _save_requested(
+        self, record: TransferRecord, context: dict[str, Any], ticket: int
+    ) -> None:
+        async with record._lock:
             if record.context is not context:
                 raise DatabaseUnavailable(
                     "Transfer state changed after a failed commit"
                 )
-            await self._persist(record)
-
-    @_journalled
-    async def prune(self, *, now: float | None = None) -> None:
-        async with self._journal_lock:
-            await self._prune(now=now)
+            if record._accepted and self._records.get(record.id) is not record:
+                return  # Already in history; a late save must not bring it back.
+            if record._saves_done < ticket:
+                await self._persist(record)
 
     @staticmethod
-    def _journal_item(record: TransferRecord) -> dict[str, Any]:
-        return {
-            key: getattr(record, key)
-            for key in (
-                "id",
-                "phase",
-                "status",
-                "current",
-                "total",
-                "error",
-                "created_at",
-                "updated_at",
-                "started_at",
-                "finished_at",
-                "progress_updated_at",
-            )
-        } | {"lifecycle": lifecycle_to_dict(record.lifecycle)}
+    def _saved_row(
+        record: TransferRecord, lifecycle: TransferLifecycle
+    ) -> dict[str, Any]:
+        return {key: getattr(record, key) for key in _SAVED_FIELDS} | {
+            "lifecycle": lifecycle_to_dict(lifecycle, shared=True)
+        }
 
     async def _persist(
         self,
@@ -982,79 +1169,135 @@ class TransferRegistry:
         diagnostic: tuple[str, str] | None = None,
         saved: bool = False,
     ) -> None:
-        """Commit one job. ``saved`` means a group insert already stored it."""
-        # Lifecycle/context commits are immediate; byte counters are advisory.
+        """Save the whole job. The caller holds its lock.
+
+        ``saved`` means that a group insert already stored it.
+        """
         if record.status is TransferStatus.RUNNING and record.started_at is None:
             record.started_at = time.time()
-        if record.terminal:
+        if record.status in _TERMINAL:
             if record.finished_at is None:
                 record.finished_at = time.time()
             record._progress_samples.clear()
         else:
             record.finished_at = None
             record.context.pop("history_cleared", None)
-        self._last_progress_commit[record.id] = time.monotonic()
-        if self._mongo is None:
-            record._accepted = True
-            self._log_record(record, diagnostic)
-            return
-        item = self._journal_item(record)
-        previous = self._durable.get(record.id)
-        if previous is not None:
-            previous_copy = copy.deepcopy(previous)
-            previous_lc = lifecycle_from_persisted(previous_copy)
-            previous_fields = {
-                key: value
-                for key, value in previous_copy.items()
-                if key not in ("context", "lifecycle")
-            }
-            record._committed = TransferRecord(
-                **previous_fields,
-                context=lifecycle_to_context_dict(previous_lc),
-                task=record.task,
-                cancel_event=record.cancel_event,
+        requested = record._saves_requested
+        state = (record.status, record.phase, record.error)
+        if self._mongo is not None:
+            # Copy before waiting: work on this job continues during the save.
+            context = _copy_changed(
+                record.context, self._durable_context.get(record.id)
             )
-        try:
-            document = {"_id": record.id, "data": item}
-            if saved:
-                pass
-            elif previous is None:
-                await self._history_store.save_new_live(document)
-            else:
-                await self._write(
-                    "replace_one", {"_id": record.id}, document, upsert=True
-                )
-        except (
-            PyMongoError,
-            DatabaseUnavailable,
-            ValueError,
-            TypeError,
-        ):
+            lifecycle = lifecycle_from_dict(context, shared=True)
+            item = self._saved_row(record, lifecycle)
+            previous = self._durable.get(record.id)
+            shown, record._shown = record._shown, {}
             if previous is not None:
-                for key, value in previous.items():
-                    if key in ("context", "lifecycle"):
-                        continue
-                    setattr(
-                        record,
-                        key,
-                        TransferStatus(value) if key == "status" else value,
-                    )
-                record.context = lifecycle_to_context_dict(
-                    lifecycle_from_persisted(previous)
-                )
-                if record.context.get("cancel_requested"):
-                    record.cancel_event.set()
-                else:
-                    record.cancel_event.clear()
-            raise DatabaseUnavailable(
-                "Transfer state could not be saved to MongoDB"
-            ) from None
-        finally:
-            record._committed = None
-        self._durable[record.id] = copy.deepcopy(item)
-        self._durable_context[record.id] = copy.deepcopy(record.context)
+                record._saving = previous | shown
+            try:
+                if not saved:
+                    await self._save_row(record.id, previous, item)
+            except (
+                PyMongoError,
+                DatabaseUnavailable,
+                ValueError,
+                TypeError,
+            ):
+                if previous is not None:
+                    self._restore_saved(record, previous, shown)
+                raise DatabaseUnavailable(
+                    "Transfer state could not be saved to MongoDB"
+                ) from None
+            finally:
+                record._saving = record._committed = None
+            self._durable[record.id] = item
+            self._durable_context[record.id] = context
+            record._lifecycle, record._lifecycle_snapshot = lifecycle, context
+        else:
+            record._shown = {}
+        record._saves_done = requested
+        record._saved_state = state
         record._accepted = True
+        self._touch(record)
+        if state[0] in _TERMINAL:
+            self._schedule_prune()
         self._log_record(record, diagnostic)
+
+    async def _save_row(
+        self, identity: str, previous: dict[str, Any] | None, item: dict[str, Any]
+    ) -> None:
+        document = {"_id": identity, "data": item}
+        if previous is None:
+            await self._history_store.save_new_live(document)
+            return
+        if identity not in self._untyped_rows and any(
+            item["lifecycle"].get(key) for key in _LONG_LISTS
+        ):
+            # Extraction and torrent jobs save after every file. Send what
+            # changed, not the list of all files again.
+            result = await self._write(
+                "update_one", {"_id": identity}, _row_changes(previous, item)
+            )
+            if result.matched_count:
+                return
+        await self._write("replace_one", {"_id": identity}, document, upsert=True)
+        self._untyped_rows.discard(identity)
+
+    @staticmethod
+    def _restore_saved(
+        record: TransferRecord, previous: dict[str, Any], shown: dict[str, Any]
+    ) -> None:
+        """Undo changes that MongoDB did not accept; keep published progress."""
+        record._shown = shown | record._shown
+        for key, value in (previous | record._shown).items():
+            if key != "lifecycle":
+                setattr(record, key, value)
+        record.context = lifecycle_to_context_dict(
+            lifecycle_from_dict(previous["lifecycle"])
+        )
+        if record.context.get("cancel_requested"):
+            record.cancel_event.set()
+        else:
+            record.cancel_event.clear()
+
+    def _touch(self, record: TransferRecord) -> None:
+        self._revision += 1
+        record._changed_at = self._revision
+
+    def _note_removed(self, identity: str) -> None:
+        self._revision += 1
+        self._removed.append((self._revision, identity))
+        if len(self._removed) > _REMOVED_REMEMBERED:
+            self._removed_before, _ = self._removed.popleft()
+
+    def changes(
+        self,
+        cursor: str = "",
+        *,
+        include: Callable[[TransferRecord], bool] = lambda _record: False,
+    ) -> JobChanges:
+        """Unfinished jobs, and finished ones that changed after ``cursor``.
+
+        ``include`` adds finished jobs that did not change themselves. Without a
+        cursor from this process that is recent enough, this is every job.
+        """
+        records = self.list()
+        current = f"{self._epoch}-{self._revision}"
+        epoch, _, number = cursor.partition("-")
+        since = int(number) if number.isascii() and number.isdecimal() else -1
+        if epoch != self._epoch or not self._removed_before <= since <= self._revision:
+            return JobChanges(records, (), current, complete=True)
+        return JobChanges(
+            [
+                record
+                for record in records
+                if not record.terminal or record._changed_at > since or include(record)
+            ],
+            tuple(identity for revision, identity in self._removed if revision > since),
+            current,
+            complete=False,
+        )
 
     @staticmethod
     def _log_snapshot(
@@ -1216,6 +1459,7 @@ class TransferRegistry:
             )
 
     def _retained(self, record: TransferRecord) -> bool:
+        released = record.staging_released
         record = record.committed
         context = record.context
         if (
@@ -1277,6 +1521,8 @@ class TransferRegistry:
             not in {TransferStatus.COMPLETED, TransferStatus.CANCELLED}
         ):
             return True
+        if released:
+            return False
         source = record.context.get("local_path")
         directory = record.context.get("staging_directory")
         return bool(
@@ -1295,14 +1541,40 @@ class TransferRegistry:
     def history_archive(record: TransferRecord) -> dict[str, Any]:
         return TransferHistoryStore.archive_document(record)
 
-    async def _remove(self, transfer_id: str) -> None:
-        record = self._records[transfer_id]
-        await self._history_store.remove_record(record)
-        self._records.pop(transfer_id, None)
-        self._durable.pop(transfer_id, None)
-        self._durable_context.pop(transfer_id, None)
-        self._last_progress_commit.pop(transfer_id, None)
-        self._logged.pop(transfer_id, None)
+    def _archivable(self) -> list[TransferRecord]:
+        """Finished jobs that nothing needs any more, oldest first."""
+        return sorted(
+            (record for record in self._records.values() if self._can_archive(record)),
+            key=lambda record: record.updated_at,
+        )
+
+    def _can_archive(self, record: TransferRecord) -> bool:
+        return (
+            record.terminal
+            and (record.task is None or record.task.done())
+            and not self._retained(record)
+        )
+
+    async def _archive(self, records: list[TransferRecord]) -> None:
+        """Move finished jobs to history in one transaction."""
+        async with self._batch_lock, self._hold(records):
+            # A retry can have claimed one of them while this waited.
+            records = [
+                record
+                for record in records
+                if self._records.get(record.id) is record and self._can_archive(record)
+            ]
+            if not records:
+                return
+            await self._history_store.remove_records(records)
+            for record in records:
+                identity = record.id
+                del self._records[identity]
+                self._note_removed(identity)
+                self._durable.pop(identity, None)
+                self._durable_context.pop(identity, None)
+                self._logged.pop(identity, None)
+                self._untyped_rows.discard(identity)
 
     async def history(
         self,
@@ -1339,26 +1611,32 @@ class TransferRegistry:
     @_journalled
     async def clear_history(self, *, exclude_folders=()) -> int:
         """Forget finished display history without discarding recovery contexts."""
-        async with self._journal_lock:
+        async with self.exclusive():
             cleared = await self._history_store.clear(
                 self.list(), self._durable, exclude_folders=exclude_folders
             )
             for identity, saved in self._durable.items():
-                if (
-                    saved.get("lifecycle", {}).get("history_cleared")
-                    and (ctx := self._durable_context.get(identity)) is not None
+                context = self._durable_context[identity]
+                if saved["lifecycle"].get("history_cleared") and not context.get(
+                    "history_cleared"
                 ):
-                    ctx["history_cleared"] = True
+                    self._durable_context[identity] = context | {
+                        "history_cleared": True
+                    }
+                    self._touch(self._records[identity])
             return cleared
 
     def close(self) -> None:
         if self._tasks or self._finalizers:
             raise RuntimeError("Drain transfer tasks before closing the journal")
+        if self._prune_timer is not None:
+            self._prune_timer.cancel()
+            self._prune_timer = None
 
     @_journalled
     async def review_bot_intake(self, transfer_id: str) -> TransferRecord:
-        async with self._journal_lock:
-            record = self.get(transfer_id)
+        record = self.get(transfer_id)
+        async with self._locked(record):
             if not record.bot_intake_copy_uncertain:
                 raise ValueError(
                     "This transfer has no uncertain intake copy to review."
@@ -1399,8 +1677,8 @@ class TransferRegistry:
     async def retry(
         self, transfer_id: str, *, demo_read_only: bool | None = None
     ) -> TransferRecord:
-        async with self._journal_lock:
-            record = self.get(transfer_id)
+        record = self.get(transfer_id)
+        async with self._locked(record):
             lc = record.lifecycle
             if record.bot_intake_copy_uncertain and not (
                 isinstance(lc, BotIntake)
@@ -1440,7 +1718,6 @@ class TransferRegistry:
         restoring_deletion: bool = False,
     ) -> TransferRecord:
         async with self._journal_lock:
-            await self._prune()
             if transfer_id is not None and transfer_id in self._records:
                 return self._records[transfer_id]
             if self._shutting_down:
@@ -1452,7 +1729,8 @@ class TransferRegistry:
                 return self._records[transfer_id]
             record = self._new_record(transfer_id, phase, total, context)
             await self._insert(record)
-            return record
+        self._schedule_prune()
+        return record
 
     @_journalled
     async def create_group(
@@ -1464,7 +1742,6 @@ class TransferRegistry:
         at the end of the list are left out while the registry has no room.
         """
         async with self._journal_lock:
-            await self._prune()
             if self._shutting_down:
                 raise RuntimeError("Transfer registry is shutting down")
             jobs = [job for job in jobs if job[0] not in self._records]
@@ -1482,7 +1759,10 @@ class TransferRegistry:
                 if self._mongo is not None:
                     await self._history_store.save_new_group(
                         [
-                            {"_id": record.id, "data": self._journal_item(record)}
+                            {
+                                "_id": record.id,
+                                "data": self._saved_row(record, record.lifecycle),
+                            }
                             for record in records
                         ]
                     )
@@ -1496,27 +1776,18 @@ class TransferRegistry:
                         "Transfer state could not be saved to MongoDB"
                     ) from None
                 raise
+        self._schedule_prune()
 
     async def _make_room(self, wanted: int) -> int:
-        """Archive the oldest finished jobs and return how many new ones fit."""
-        missing = len(self._records) - self._max_entries + wanted
-        if missing <= 0:
-            return wanted
-        finished = sorted(
-            (
-                record
-                for record in self._records.values()
-                if record.terminal
-                and not self._retained(record)
-                and (record.task is None or record.task.done())
-            ),
-            key=lambda record: record.updated_at,
-        )
-        room = wanted - max(0, missing - len(finished))
-        if room < 1:
-            raise RuntimeError("too many active transfers")
-        for record in finished[:missing]:
-            await self._remove(record.id)
+        """Move the oldest finished jobs to history; return how many new ones fit."""
+        self.require_room()
+        unfinished = sum(not record.terminal for record in self._records.values())
+        room = min(wanted, self._max_entries - unfinished)
+        excess = len(self._records) - self._max_entries + room
+        if excess > 0:
+            await self._archive(
+                self._archivable()[: max(excess, self._max_entries // 10)]
+            )
         return room
 
     def _new_record(
@@ -1533,6 +1804,16 @@ class TransferRegistry:
         if self.demo_mode and restricted_writes.get():
             record.context["demo_read_only"] = True
         return record
+
+    def require_room(self, waiting: int = 0) -> None:
+        """Refuse new work while too many jobs are unfinished.
+
+        ``waiting`` counts accepted uploads that will become jobs later. Failed jobs
+        wait for the owner, so they never use up this limit.
+        """
+        unfinished = sum(not record.terminal for record in self._records.values())
+        if unfinished + waiting >= self._max_entries:
+            raise TransferCapacityError
 
     async def _insert(self, record: TransferRecord) -> None:
         record._accepted = False
@@ -1552,7 +1833,6 @@ class TransferRegistry:
             raise TransferNotFound(transfer_id)
         return record
 
-    @_journalled
     async def update(
         self,
         transfer_id: str,
@@ -1563,93 +1843,121 @@ class TransferRegistry:
         total: int | None = None,
         error=_ERROR_UNSET,
         checkpoint_progress: bool = True,
+        save: bool = True,
         diagnostic: tuple[str, str] | None = None,
     ) -> TransferRecord:
-        async with self._journal_lock:
-            record = self.get(transfer_id)
-            # Terminal snapshots are immutable.  In particular, a late progress
-            # callback from a transport that is winding down after cancellation
-            # must not change the phase/bytes the API has already reported.
+        """Change a job, and save it unless only byte counts changed.
+
+        Byte counts are published from memory, so a transfer never waits for
+        MongoDB to report progress. ``save=False`` does the same for stages that
+        recovery does not read; the next save includes them.
+        ``checkpoint_progress`` is accepted from callers that mark advisory counts.
+        """
+        record = self.get(transfer_id)
+        if error is not _ERROR_UNSET:
+            if error is not None and not isinstance(error, str):
+                raise TypeError("Transfer errors must be strings or None")
+            error = error[:500] if error is not None else None
+        changes: dict[str, Any] = {}
+        for key, value in (("status", status), ("phase", phase)):
+            if value is not None:
+                changes[key] = value
+        for key, count in (("current", current), ("total", total)):
+            if count is not None:
+                changes[key] = max(0, count)
+        if error is not _ERROR_UNSET:
+            changes["error"] = error
+        if not save or not self._needs_save(record, changes):
+            self._publish(record, changes)
+            return record
+        return await self._save_update(record, changes, diagnostic)
+
+    def _needs_save(self, record: TransferRecord, changes: dict[str, Any]) -> bool:
+        if record._saved_state != tuple(
+            changes.get(key, getattr(record, key))
+            for key in ("status", "phase", "error")
+        ):
+            return True
+        # Staging write counts are advisory, like byte progress: a restart does not
+        # resume from them. Every other change to the job data must be saved.
+        saved = self._durable_context.get(record.id)
+        if saved is None:
+            return False
+        return any(
+            key not in saved or saved[key] != value
+            for key, value in record.context.items()
+            if key != "staging_written"
+        ) or any(key not in record.context for key in saved if key != "staging_written")
+
+    def _publish(self, record: TransferRecord, changes: dict[str, Any]) -> None:
+        """Show a change from memory, without waiting for a save in flight."""
+        # A late callback must not alter a result that is saved or being saved.
+        if record.terminal or record.status in _TERMINAL:
+            return
+        if record.status is TransferStatus.CANCELLING:
+            changes = {
+                key: value
+                for key, value in changes.items()
+                if key not in {"status", "phase"}
+            }
+        before = record.status, record.phase
+        record.show(**self._changed_fields(record, changes))
+        self._touch(record)
+        if (record.status, record.phase) != before:
+            self._log_record(record, None)
+
+    @_journalled
+    async def _save_update(
+        self,
+        record: TransferRecord,
+        changes: dict[str, Any],
+        diagnostic: tuple[str, str] | None,
+    ) -> TransferRecord:
+        async with self._locked(record):
+            # Finished jobs do not change, even when a transport reports late.
             if record.terminal:
                 return record
-            previous_phase = record.phase
-            previous_status = record.status
-            previous_current = record.current
-            previous_total = record.total
-            previous_error = record.error
-            if status is not None:
-                record.status = status
-            if phase is not None:
-                record.phase = phase
-            if current is not None:
-                record.current = max(0, current)
-            if total is not None:
-                record.total = max(0, total)
-            if error is not _ERROR_UNSET:
-                if error is not None and not isinstance(error, str):
-                    raise TypeError("Transfer errors must be strings or None")
-                record.error = error[:500] if error is not None else None
-            now = time.time()
-            monotonic = time.monotonic()
-            record.updated_at = now
-            transition = (
-                record.phase != previous_phase or record.status != previous_status
-            )
-            if (
-                transition
-                or record.current < previous_current
-                or record.total != previous_total
-                or record.phase not in _BYTE_PHASES
-                or record.status is not TransferStatus.RUNNING
-            ):
-                record._progress_samples.clear()
-            if (
-                record.phase in _BYTE_PHASES
-                and record.status is TransferStatus.RUNNING
-                and current is not None
-            ):
-                record.progress_updated_at = now
-                record._progress_samples.append((monotonic, record.current))
-                while (
-                    len(record._progress_samples) > 2
-                    and record._progress_samples[1][0] < monotonic - 5
-                ):
-                    record._progress_samples.popleft()
-            # Never throttle phase/status/error or recovery-context changes. Staging
-            # write counts are advisory, like current; they are not resumable receipt
-            # offsets or Telegram send identities. URL retrieval restarts from zero.
-            durable_ctx = self._durable_context.get(record.id)
-            if durable_ctx is not None:
-                context_changed = {
-                    key: value
-                    for key, value in durable_ctx.items()
-                    if key != "staging_written"
-                } != {
-                    key: value
-                    for key, value in record.context.items()
-                    if key != "staging_written"
-                }
-            else:
-                context_changed = False
-            if (
-                transition
-                or record.error != previous_error
-                or context_changed
-                or (
-                    checkpoint_progress
-                    and self._mongo is None
-                    and monotonic - self._last_progress_commit.get(record.id, 0)
-                    >= _PROGRESS_JOURNAL_SECONDS
-                )
-            ):
+            if self._needs_save(record, changes):
+                for key, value in self._changed_fields(record, changes).items():
+                    setattr(record, key, value)
                 await self._persist(record, diagnostic=diagnostic)
+            else:
+                self._publish(record, changes)
             return record
+
+    @staticmethod
+    def _changed_fields(
+        record: TransferRecord, changes: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Add timestamps to a change and keep the samples that measure speed."""
+        now, monotonic = time.time(), time.monotonic()
+        status = changes.get("status", record.status)
+        phase = changes.get("phase", record.phase)
+        current = changes.get("current", record.current)
+        fields = changes | {"updated_at": now}
+        if status is TransferStatus.RUNNING and record.started_at is None:
+            fields["started_at"] = now
+        moving = phase in _BYTE_PHASES and status is TransferStatus.RUNNING
+        samples = record._progress_samples
+        if (
+            not moving
+            or (status, phase) != (record.status, record.phase)
+            or current < record.current
+            or changes.get("total", record.total) != record.total
+        ):
+            samples.clear()
+        if moving and "current" in changes:
+            fields["progress_updated_at"] = now
+            samples.append((monotonic, current))
+            while len(samples) > 2 and samples[1][0] < monotonic - 5:
+                samples.popleft()
+        return fields
 
     @_journalled
     async def acknowledge_deletion(self, transfer_id: str) -> TransferRecord:
         # The catalog may have committed after the last transfer update failed.
-        async with self._journal_lock:
-            record = self.get(transfer_id)
+        record = self.get(transfer_id)
+        async with self._locked(record):
             if not isinstance(record.lifecycle, DeletionIntent):
                 raise ValueError(
                     "Only permanent deletions have a catalog acknowledgement"
@@ -1669,8 +1977,8 @@ class TransferRegistry:
 
     @_journalled
     async def cancel(self, transfer_id: str) -> TransferRecord:
-        async with self._journal_lock:
-            record = self.get(transfer_id)
+        record = self.get(transfer_id)
+        async with self._locked(record):
             if record.phase == "bot_intake_reviewed" or record.requires_new_upload:
                 return record
             if isinstance(record.lifecycle, DeletionIntent) and record.status not in {
@@ -1688,6 +1996,7 @@ class TransferRegistry:
                     context=dict(record.context, cancel_requested=True),
                     cancel_event=asyncio.Event(),
                     _progress_samples=record._progress_samples.copy(),
+                    _shown={},
                 )
                 running = record.task is not None and not record.task.done()
                 ambiguous = bool(record.context.get("send_started"))
@@ -1711,6 +2020,9 @@ class TransferRegistry:
                 await self._persist(candidate)
                 for key in ("status", "phase", "error", "updated_at", "finished_at"):
                     setattr(record, key, getattr(candidate, key))
+                record._shown.clear()
+                record._saved_state = candidate._saved_state
+                record._changed_at = candidate._changed_at
                 record.context["cancel_requested"] = True
                 record.cancel_event.set()
                 if record.terminal:
@@ -1771,7 +2083,7 @@ class TransferRegistry:
                         error="Transfer cancelled",
                     )
 
-            async def wait_for_upload_retry(retryable: bool) -> bool:
+            async def wait_for_upload_retry(retryable: bool, database: bool) -> bool:
                 nonlocal retries
                 if not (
                     retryable
@@ -1784,15 +2096,23 @@ class TransferRegistry:
                     return False
                 delay = max(0.0, UPLOAD_RETRY_DELAYS[retries])
                 retries += 1
-                record.context["retry_at"] = time.time() + delay
-                record.context["retry_attempt"] = retries
                 try:
-                    await self.update(
-                        record.id,
-                        status=TransferStatus.QUEUED,
-                        phase="retry_wait",
-                        error=None,
-                    )
+                    # Saving to a database that just failed would only wait for it
+                    # and drop the parts confirmed in memory.
+                    for save in (False,) if database else (True, False):
+                        record.context["retry_at"] = time.time() + delay
+                        record.context["retry_attempt"] = retries
+                        try:
+                            await self.update(
+                                record.id,
+                                status=TransferStatus.QUEUED,
+                                phase="retry_wait",
+                                error=None,
+                                save=save,
+                            )
+                            break
+                        except DatabaseUnavailable:
+                            continue
                     if delay > 0:
                         with suppress(TimeoutError):
                             await asyncio.wait_for(record.cancel_event.wait(), delay)
@@ -1805,6 +2125,7 @@ class TransferRegistry:
                         status=TransferStatus.RUNNING,
                         phase="queued",
                         error=None,
+                        save=False,
                     )
                 except asyncio.CancelledError:
                     await settle_interruption()
@@ -1827,7 +2148,10 @@ class TransferRegistry:
                         raise
                     except Exception as exc:
                         retryable = _retry_after_restart(exc)
-                        if retryable and await wait_for_upload_retry(retryable):
+                        database = _database_error(exc)
+                        if retryable and await wait_for_upload_retry(
+                            retryable, database
+                        ):
                             if record.cancel_event.is_set():
                                 return
                             continue
@@ -1855,29 +2179,10 @@ class TransferRegistry:
                             record.error = str(exc)[:500] or type(exc).__name__
                             await self.persist(record)
                         else:
-                            if retryable:
-                                workspace_kind = record.workspace_job_kind
-                                if workspace_kind is None or (
-                                    workspace_kind in ARCHIVE_KINDS
-                                    and record.context.get("send_started") is True
-                                ):
-                                    record.context["restart_retryable"] = True
-                                recovery = (
-                                    "Restore the connection and retry this transfer."
-                                    if record.ordinary_upload or workspace_kind
-                                    else (
-                                        "Retry this transfer, or restart TGDrive "
-                                        "after restoring the connection."
-                                    )
-                                )
-                                error = "The connection was interrupted. " + recovery
-                            else:
-                                record.context.pop("restart_retryable", None)
-                                error = str(exc) or type(exc).__name__
-                            await self.update(
-                                record.id,
-                                status=TransferStatus.ERROR,
-                                error=error,
+                            await self._save_failure(
+                                record,
+                                exc,
+                                retryable=retryable,
                                 diagnostic=(code, action),
                             )
                         return
@@ -1901,6 +2206,41 @@ class TransferRegistry:
             )
             task.cancel()
 
+    async def _save_failure(
+        self,
+        record: TransferRecord,
+        exc: BaseException,
+        *,
+        retryable: bool,
+        diagnostic: tuple[str, str],
+    ) -> None:
+        if retryable:
+            workspace_kind = record.workspace_job_kind
+            if workspace_kind is None or (
+                workspace_kind in ARCHIVE_KINDS
+                and record.context.get("send_started") is True
+            ):
+                record.context["restart_retryable"] = True
+            recovery = (
+                "Restore the connection and retry this transfer."
+                if record.ordinary_upload or workspace_kind
+                else (
+                    "Retry this transfer, or restart TGDrive "
+                    "after restoring the connection."
+                )
+            )
+            subject = "database connection" if _database_error(exc) else "connection"
+            error = f"The {subject} was interrupted. {recovery}"
+        else:
+            record.context.pop("restart_retryable", None)
+            error = str(exc) or type(exc).__name__
+        await self.update(
+            record.id,
+            status=TransferStatus.ERROR,
+            error=error,
+            diagnostic=diagnostic,
+        )
+
     def _task_done(
         self,
         record: TransferRecord,
@@ -1916,18 +2256,94 @@ class TransferRegistry:
             finalizer = asyncio.create_task(self._settle_cancelled(record))
             self._finalizers.add(finalizer)
             finalizer.add_done_callback(self._finalizer_done)
-        if not task.cancelled():
-            error = task.exception()
-            if error is not None:
-                logger.error(
-                    "Transfer task %s failed during supervision",
-                    record.id,
-                    exc_info=(type(error), error, error.__traceback__),
+        error = None if task.cancelled() else task.exception()
+        if error is not None:
+            logger.error(
+                "Transfer task %s failed during supervision",
+                record.id,
+                exc_info=(type(error), error, error.__traceback__),
+            )
+        if record.terminal:
+            record._settle_tries = 0
+            return
+        if error is not None:
+            # The result could not be saved. Without another try the job would
+            # stay "running" with nothing working on it.
+            self._publish(
+                record,
+                {
+                    "status": TransferStatus.QUEUED,
+                    "phase": "retry_wait",
+                    "error": "The result of this transfer could not be saved yet. "
+                    "TGDrive will try again.",
+                },
+            )
+            self._settle_later(record, partial(self._save_result, record, error))
+        elif (
+            record.cancel_event.is_set()
+            and record.context.get("send_started")
+            and record.workspace_parent_id is None
+            and record._settle_tries < _CLEANUP_TRIES
+        ):
+            self._settle_later(record, partial(self._resume_cleanup, record))
+
+    async def _save_result(self, record: TransferRecord, error: BaseException) -> None:
+        if record.cancel_event.is_set():
+            await self._settle_cancelled(record)
+            if not record.terminal:
+                await self._resume_cleanup(record)
+            return
+        if not isinstance(error, Exception):
+            error = RuntimeError("The transfer stopped unexpectedly.")
+        await self._save_failure(
+            record,
+            error,
+            retryable=_retry_after_restart(error),
+            diagnostic=_failure_diagnostic(error),
+        )
+
+    async def _resume_cleanup(self, record: TransferRecord) -> None:
+        if self.resume_cleanup is not None:
+            await self.resume_cleanup(record)
+
+    def _settle_later(
+        self, record: TransferRecord, settle: Callable[[], Awaitable[None]]
+    ) -> None:
+        """Finish a job whose own task has ended, once its cause may have passed."""
+
+        async def attempt() -> None:
+            while True:
+                delay = min(
+                    _SETTLE_RETRY_LIMIT_SECONDS,
+                    _SETTLE_RETRY_SECONDS * 2**record._settle_tries,
                 )
+                record._settle_tries = min(record._settle_tries + 1, 16)
+                await asyncio.sleep(delay)
+                if (
+                    record.terminal
+                    or self._records.get(record.id) is not record
+                    or (record.task is not None and not record.task.done())
+                ):
+                    return
+                try:
+                    await settle()
+                    return
+                except Exception as error:
+                    logger.warning(
+                        "Could not settle transfer id=%s (%s); TGDrive will try again",
+                        record.id,
+                        type(error).__name__,
+                    )
+
+        if self._shutting_down:
+            return
+        task = asyncio.create_task(attempt(), name=f"transfer-settle:{record.id}")
+        self._settlers.add(task)
+        task.add_done_callback(self._settlers.discard)
 
     @_journalled
     async def _settle_cancelled(self, record: TransferRecord) -> None:
-        async with self._journal_lock:
+        async with record._lock:
             if record.cancel_event.is_set() and not record.terminal:
                 if record.context.get("send_started"):
                     record.status = TransferStatus.QUEUED
@@ -1960,22 +2376,74 @@ class TransferRegistry:
                 exc_info=(type(error), error, error.__traceback__),
             )
 
-    async def _prune(self, *, now: float | None = None) -> None:
-        current = time.time() if now is None else now
-        expired = [
-            transfer_id
-            for transfer_id, record in self._records.items()
+    @_journalled
+    async def prune(self, *, now: float | None = None) -> None:
+        """Move expired jobs to history. New work never waits for this."""
+        deadline = (time.time() if now is None else now) - self._ttl
+        while batch := [
+            record for record in self._archivable() if record.updated_at <= deadline
+        ][:_PRUNE_BATCH]:
+            await self._archive(batch)
+
+    def _schedule_prune(self, *, checked: bool = False) -> None:
+        """Arrange one background pass for when the next finished job expires."""
+        if self._shutting_down or self._pruner is not None:
+            return
+        now = time.time()
+        waits = [
+            record.updated_at + self._ttl - now
+            for record in self._records.values()
             if record.terminal
-            and not self._retained(record)
-            and (record.task is None or record.task.done())
-            and record.updated_at <= current - self._ttl
         ]
-        for transfer_id in expired:
-            await self._remove(transfer_id)
+        ahead = [wait for wait in waits if wait > 0]
+        if len(ahead) < len(waits) and not checked:
+            # Something expired already. Jobs that must stay, such as failed ones,
+            # would match every time, so passes keep a minimum distance.
+            delay = max(
+                0.0, self._pruned_at + _PRUNE_INTERVAL_SECONDS - time.monotonic()
+            )
+        elif ahead:
+            delay = max(_PRUNE_INTERVAL_SECONDS, min(ahead))
+        else:
+            return
+        loop = asyncio.get_running_loop()
+        if self._prune_timer is not None:
+            if self._prune_timer.when() <= loop.time() + delay:
+                return
+            self._prune_timer.cancel()
+        self._prune_timer = loop.call_later(delay, self._start_prune)
+
+    def _start_prune(self) -> None:
+        self._prune_timer = None
+        if not self._shutting_down:
+            self._pruner = asyncio.create_task(
+                self._prune_expired(), name="transfer-history-prune"
+            )
+
+    async def _prune_expired(self) -> None:
+        try:
+            await self.prune()
+        except (DatabaseUnavailable, PyMongoError) as error:
+            logger.warning(
+                "Could not move finished transfers to history (%s); "
+                "TGDrive will try again",
+                type(error).__name__,
+            )
+        finally:
+            self._pruner = None
+            self._pruned_at = time.monotonic()
+            self._schedule_prune(checked=True)
 
     async def shutdown(self) -> None:
         self._shutting_down = True
+        if self._prune_timer is not None:
+            self._prune_timer.cancel()
+            self._prune_timer = None
         await self._history_store.shutdown()
+        background = [*self._settlers, *([self._pruner] if self._pruner else [])]
+        for task in background:
+            task.cancel()
+        await asyncio.gather(*background, return_exceptions=True)
         if self._mongo is None:
             for record in list(self._records.values()):
                 if not record.terminal:

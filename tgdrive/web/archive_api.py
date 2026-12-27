@@ -77,7 +77,7 @@ def register_archive_routes(
             password=payload.password.get_secret_value() if payload.password else None,
             allow_public_exposure=payload.allow_public_exposure,
         )
-        return {"id": record.id, "job": job_snapshot(record, request)}
+        return {"id": record.id, "job": await job_snapshot(record, request)}
 
     @app.post("/api/v1/archives/extract", dependencies=admin, status_code=202)
     async def extract_archive(payload: ExtractArchive, request: Request) -> Any:
@@ -91,7 +91,7 @@ def register_archive_routes(
             password=payload.password.get_secret_value() if payload.password else None,
             allow_public_exposure=payload.allow_public_exposure,
         )
-        return {"id": record.id, "job": job_snapshot(record, request)}
+        return {"id": record.id, "job": await job_snapshot(record, request)}
 
     @app.post("/api/v1/pdfs/password", dependencies=admin, status_code=202)
     async def pdf_password(payload: PdfPasswordRequest, request: Request) -> Any:
@@ -111,4 +111,4 @@ def register_archive_routes(
             ),
             allow_public_exposure=payload.allow_public_exposure,
         )
-        return {"id": record.id, "job": job_snapshot(record, request)}
+        return {"id": record.id, "job": await job_snapshot(record, request)}

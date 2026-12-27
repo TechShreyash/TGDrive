@@ -341,7 +341,7 @@ async def test_insufficient_checkpoint_keeps_staging_and_retryable_phase(
         await pool.stop()
 
 
-async def test_shutdown_during_checkpoint_keeps_catalogued_file_and_fails_transfer(
+async def test_restart_reports_a_catalogued_file_as_completed(
     tmp_path,
 ):
     client = MediaClient()
@@ -377,14 +377,11 @@ async def test_shutdown_during_checkpoint_keeps_catalogued_file_and_fails_transf
         await recovered.recover()
         await recovered.recover()
         interrupted = recovered.registry.get(record.id)
-        assert interrupted.status == TransferStatus.ERROR
+        assert interrupted.status == TransferStatus.COMPLETED
+        assert interrupted.error is None
         assert interrupted.task is None
         confirmed.assert_not_awaited()
         assert len(client.sent) == 1
-
-        with pytest.raises(ValueError, match="Start a new upload"):
-            await recovered.retry_job(record.id)
-        confirmed.assert_not_awaited()
         assert len(recovered.store.list_directory("/")) == 1
         assert client.deleted == []
         assert not source.exists()

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import inspect
 import logging
 import math
+import os
 import secrets
 import time
 from collections.abc import Awaitable, Callable, Iterable
@@ -54,9 +56,13 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 _worker = owned_worker
 _CHUNK_SIZE = 1024 * 1024
+# The whole file is reserved before it arrives, so free space is sampled.
+_STAGING_CHECK_BYTES = 8 * _CHUNK_SIZE
 _UPLOAD_CLEANUP_TIMEOUT = 1.0
 # Each archive job may use a full core and 512 MiB, so more settings never help.
 ARCHIVE_JOB_LIMIT = 2
+# Checksums keep a CPU and the disk busy; two at a time leave room for playback.
+_HASHING_LIMIT = 2
 _MEDIA_ATTRIBUTES = (
     "document",
     "video",
@@ -186,6 +192,7 @@ class TransferManager:
         self._archive_slots = ResizableSemaphore(
             min(ARCHIVE_JOB_LIMIT, settings.max_concurrent_transfers)
         )
+        self._hash_slots = ResizableSemaphore(_HASHING_LIMIT)
         self._pending_staging: dict[str, int] = {}
         self._bot_receipt_locks: WeakValueDictionary[str, asyncio.Lock] = (
             WeakValueDictionary()
@@ -195,6 +202,9 @@ class TransferManager:
         self._settled_startup_uploads = False
         self._workspace_cleanup_lock = asyncio.Lock()
         self._recovery = TransferRecovery(self.registry, self)
+        # Startup settlement can now also ask the catalog what was saved.
+        self.registry._recovery = self._recovery
+        self.registry.resume_cleanup = self._resume
 
     def background_slot(self):
         background = getattr(self.pool, "background", None)
@@ -239,15 +249,41 @@ class TransferManager:
             await self.registry.persist(record)
             return path
 
-    def _destination_path(self, record: TransferRecord) -> str:
-        path = record.context.get("destination", "")
-        identity = record.context.get("destination_id")
-        if identity is not None:
-            try:
-                return self.store.resolve_id(identity)
-            except DriveError:
-                pass
-        return path
+    async def _unfinished_under(
+        self, path: str, *, exclude: str
+    ) -> list[TransferRecord]:
+        """Transfers that still write into a folder or anything below it."""
+        records = [
+            record
+            for record in self.registry.list()
+            if record.id != exclude
+            and record.status
+            not in {TransferStatus.COMPLETED, TransferStatus.CANCELLED}
+            and not (
+                record.status is TransferStatus.ERROR
+                and record.ordinary_upload
+                and record.requires_new_upload
+            )
+        ]
+        identities = {
+            identity
+            for record in records
+            if (identity := record.context.get("destination_id")) is not None
+        }
+        paths: dict[str, str] = {}
+        if identities:
+            # Without a current path, the saved one below still applies.
+            with suppress(DriveError):
+                paths = await asyncio.to_thread(self.store.resolve_ids, identities)
+        prefix = path.rstrip("/")
+        result = []
+        for record in records:
+            destination = paths.get(record.context.get("destination_id") or "")
+            if destination is None:
+                destination = record.context.get("destination", "")
+            if destination == prefix or destination.startswith(prefix + "/"):
+                result.append(record)
+        return result
 
     async def receive_browser_upload(
         self,
@@ -331,8 +367,11 @@ class TransferManager:
         finally:
             self._pending_staging.pop(transfer_id, None)
         written = 0
+        digest = hashlib.sha256()
         try:
-            await self.registry.update(record.id, status=TransferStatus.RUNNING)
+            await self.registry.update(
+                record.id, status=TransferStatus.RUNNING, save=False
+            )
             if on_created is not None:
                 created = on_created(record)
                 if inspect.isawaitable(created):
@@ -341,8 +380,9 @@ class TransferManager:
                 raise TransferCancelled("Transfer cancelled")
             upload_dir.mkdir(parents=True, exist_ok=True)
             await self._check_capacity(upload_dir)
+            # The client is sending already. Waiting behind whole Telegram uploads
+            # here would only make it give up.
             async with (
-                self.background_slot(),
                 self._semaphore,
                 aiofiles.open(local_path, "xb") as output,
             ):
@@ -357,21 +397,26 @@ class TransferManager:
                         raise TransferTooLarge(
                             f"file exceeds the {admission_limit}-byte upload limit"
                         )
-                    check_staging(
-                        self.settings,
-                        self,
-                        record.context["staging_size"],
-                        exclude=record.id,
-                        written=written - len(chunk),
-                        directory=upload_dir,
-                    )
+                    if (written - len(chunk)) % _STAGING_CHECK_BYTES < _CHUNK_SIZE:
+                        check_staging(
+                            self.settings,
+                            self,
+                            record.context["staging_size"],
+                            exclude=record.id,
+                            written=written - len(chunk),
+                            directory=upload_dir,
+                        )
                     await output.write(chunk)
+                    await asyncio.to_thread(digest.update, chunk)
                     record.context["staging_written"] = written
                     await self.registry.update(
                         record.id,
                         current=written,
                         total=max(record.total, written),
                     )
+                # The client may leave now, so the bytes must survive a power loss.
+                await output.flush()
+                await asyncio.to_thread(os.fsync, output.fileno())
             if isinstance(declared_size, int) and written != declared_size:
                 raise TransferError(
                     f"multipart stream ended at {written} of {declared_size} bytes"
@@ -389,6 +434,7 @@ class TransferManager:
                 destination=destination,
                 name=file_name,
                 size=written,
+                sha256=digest.hexdigest(),
             )
             await self.registry.persist(record)
             self.registry.spawn(
@@ -552,7 +598,9 @@ class TransferManager:
         transfer_id: str | None = None,
         destination_id: str | None = None,
         folder_upload: dict[str, Any] | None = None,
+        sha256: str | None = None,
     ) -> TransferRecord:
+        """Accept a staged file. From its first save on, a restart continues it."""
         if self._check_upload_allowed is not None:
             await _worker(self._check_upload_allowed)
         binding = await _worker(
@@ -567,6 +615,8 @@ class TransferManager:
             name=file_name,
             size=size,
         )
+        if sha256 is not None:
+            context["sha256"] = sha256
         if folder_upload is not None:
             context["folder_upload"] = folder_upload_at_destination(
                 folder_upload, destination
@@ -654,7 +704,10 @@ class TransferManager:
 
         try:
             await self.registry.update(
-                record.id, status=TransferStatus.RUNNING, phase="downloading"
+                record.id,
+                status=TransferStatus.RUNNING,
+                phase="downloading",
+                save=False,
             )
             await self._check_capacity(local_path.parent)
             await download(local_path, progress)
@@ -675,7 +728,9 @@ class TransferManager:
                 return
             raise
         record.context.update(kind="upload", size=written, staging_written=written)
-        await self.registry.update(record.id, phase="queued", current=0, total=written)
+        await self.registry.update(
+            record.id, phase="queued", current=0, total=written, save=False
+        )
         await self._upload_path(record, local_path, destination, file_name, written)
 
     async def _verify_lineage(self, record: TransferRecord | None = None) -> None:
@@ -768,7 +823,7 @@ class TransferManager:
         if record.status not in {
             TransferStatus.COMPLETED,
             TransferStatus.CANCELLED,
-        } and self._metadata_committed(record):
+        } and await self._is_catalogued(record):
             raise BackupPending(
                 "This file is already catalogued. Allow finalization to finish, "
                 "or retry this transfer instead of cancelling it."
@@ -807,8 +862,9 @@ class TransferManager:
                         )
 
                         discard_upload_images(target)
+                    return not target.exists()
 
-                await asyncio.to_thread(discard)
+                record.staging_released = await asyncio.to_thread(discard)
             if hasattr(self, "uploads"):
                 await asyncio.to_thread(self.uploads.release, record.id)
         if record.context.get("source_kind") == "archive":
@@ -895,7 +951,7 @@ class TransferManager:
         if context.get("kind") == "torrent":
             task = self.registry.spawn(record.id, self._torrent_pipeline)
             task.add_done_callback(lambda _: self._discard_torrent_stage(record))
-        elif self._metadata_committed(record):
+        elif await self._is_catalogued(record):
             self.registry.spawn(
                 record.id,
                 lambda item: self._upload_path(
@@ -953,7 +1009,20 @@ class TransferManager:
                 else "Interrupted browser receipt. Reselect the file to resume.",
             )
 
+    async def _is_catalogued(self, record: TransferRecord) -> bool:
+        """Whether this job's file is already in the catalog."""
+        context = record.context
+        if context.get("metadata_committed"):
+            return True
+        if record.resumed:
+            return False  # Startup has just looked.
+        if record.ordinary_upload and not context.get("send_started"):
+            # Only a dispatched message is ever added to the catalog.
+            return False
+        return await asyncio.to_thread(self._metadata_committed, record)
+
     def _metadata_committed(self, record: TransferRecord) -> bool:
+        """Read the catalog. Call this from a worker, not from the event loop."""
         operation_id = (
             record.context.get("bot_operation_id", record.id)
             if record.context.get("bot_encrypt") is False
@@ -964,10 +1033,21 @@ class TransferManager:
             or self.store.has_file_operation(operation_id)
         )
 
-    async def _protect_committed_upload(
-        self, record: TransferRecord, size: int
+    async def _release_upload(self, record: TransferRecord, local_path: Path) -> None:
+        """Free the staged bytes and the receipt of a finished or cancelled upload."""
+        from tgdrive.transfers.multipart_transfer import discard_upload_images
+
+        await asyncio.to_thread(local_path.unlink, missing_ok=True)
+        await asyncio.to_thread(discard_upload_images, local_path)
+        record.staging_released = True
+        uploads = getattr(self, "uploads", None)
+        if uploads is not None:
+            await asyncio.to_thread(uploads.release, record.id)
+
+    async def _finish_committed_upload(
+        self, record: TransferRecord, local_path: Path, size: int
     ) -> None:
-        """Finish only the durable catalog checkpoint, never another media send."""
+        """Complete a job whose file is in the catalog, without another send."""
         context = record.context
         context["metadata_committed"] = True
         context.setdefault("catalog_revision", self.store.revision)
@@ -980,13 +1060,13 @@ class TransferManager:
         if record.cancel_handle is not None:
             record.cancel_handle.cancel()
             record.cancel_handle = None
-        await self.registry.persist(record)
         await self.registry.update(
             record.id,
             status=TransferStatus.RUNNING,
             phase="finalizing",
             current=size,
             total=size,
+            save=False,
         )
         while self._ensure_backup is not None:
             retry_at = context.get("backup_retry_at", 0)
@@ -1012,7 +1092,6 @@ class TransferManager:
                 )
             context["protected_revision"] = protected
             context.pop("backup_retry_at", None)
-            await self.registry.persist(record)
             break
         await self.registry.update(
             record.id,
@@ -1021,6 +1100,7 @@ class TransferManager:
             current=size,
             total=size,
         )
+        await self._release_upload(record, local_path)
 
     async def _upload_path(
         self,
@@ -1030,15 +1110,8 @@ class TransferManager:
         file_name: str,
         size: int,
     ) -> None:
-        if self._metadata_committed(record):
-            await self._protect_committed_upload(record, size)
-            await asyncio.to_thread(local_path.unlink, missing_ok=True)
-            from tgdrive.transfers.multipart_transfer import discard_upload_images
-
-            await asyncio.to_thread(discard_upload_images, local_path)
-            uploads = getattr(self, "uploads", None)
-            if uploads is not None:
-                await asyncio.to_thread(uploads.release, record.id)
+        if await self._is_catalogued(record):
+            await self._finish_committed_upload(record, local_path, size)
             return
         context = record.context
         if "multipart_plan" not in context and (
@@ -1048,13 +1121,54 @@ class TransferManager:
                 "A dispatched upload is missing its part journal. "
                 "Preserve the staged file and inspect the transfer before retrying."
             )
-        from tgdrive.transfers.multipart_transfer import upload_multipart
+        from tgdrive.transfers.multipart_transfer import (
+            StagedFileChanged,
+            upload_multipart,
+        )
 
         async with self.background_slot():
             with media_priority.set("preload"):
-                await upload_multipart(
-                    self, record, local_path, destination, file_name, size
-                )
+                try:
+                    if record.resumed:
+                        await self._check_resumed(record, local_path, size)
+                    await upload_multipart(
+                        self, record, local_path, destination, file_name, size
+                    )
+                except StagedFileChanged:
+                    if not record.resumed:
+                        raise
+                    await self._recovery.fail_damaged_upload(record, local_path)
+
+    async def _check_resumed(
+        self, record: TransferRecord, local_path: Path, size: int
+    ) -> None:
+        """Compare bytes staged before a restart with what was accepted then."""
+        from tgdrive.transfers.multipart_transfer import StagedFileChanged
+        from tgdrive.transfers.uploads import UploadError
+
+        context = record.context
+        saved = context.get("sha256")
+
+        def check() -> None:
+            try:
+                if local_path.stat().st_size != size:
+                    raise StagedFileChanged
+                if saved is None:
+                    # Saved by an older version. Its receipt lists every chunk.
+                    if (uploads := getattr(self, "uploads", None)) is not None:
+                        uploads.check_staged(record.id)
+                elif "multipart_plan" in context:
+                    with local_path.open("rb") as source:
+                        if hashlib.file_digest(source, "sha256").hexdigest() != saved:
+                            raise StagedFileChanged
+            except FileNotFoundError, UploadError:
+                raise StagedFileChanged from None
+
+        async with self._hash_slots:
+            await _worker(check)
+        if "multipart_plan" in context:
+            record.resumed = False
+        # Without a plan, the upload compares the checksum while it makes one.
 
     async def _register_deletion(
         self,
@@ -1098,17 +1212,6 @@ class TransferManager:
         self, paths: list[str], *, report_partial: bool = True
     ) -> list[TransferRecord]:
         records = []
-        protect = getattr(self, "_ensure_replica", None)
-        protection = None
-
-        async def protect_batch():
-            nonlocal protection
-            if protect is None:
-                return
-            if protection is None:
-                protection = asyncio.create_task(protect())
-            await protection
-
         try:
             items = await asyncio.to_thread(self.store.validate_deletions, paths)
             # One transaction records the whole selection, or none of it.
@@ -1154,20 +1257,15 @@ class TransferManager:
             # Start accepted work even if accepting a later item failed.
             for record in records:
                 if not record.terminal and (record.task is None or record.task.done()):
-                    self.registry.spawn(
-                        record.id,
-                        lambda item: self._delete_intent(
-                            item, protect=protect_batch if protect else None
-                        ),
-                    )
+                    self.registry.spawn(record.id, self._delete_intent)
         return records
 
-    async def _delete_intent(
-        self,
-        record: TransferRecord,
-        *,
-        protect: Callable[[], Awaitable[None]] | None = None,
-    ) -> None:
+    async def _delete_intent(self, record: TransferRecord) -> None:
+        """Remove a deleted item from the catalog. Its Telegram messages stay.
+
+        The previous restore point still lists the item, so this does not wait for
+        a backup. The next backup cycle records the deletion.
+        """
         intent = None
         try:
             intent = await asyncio.to_thread(
@@ -1176,39 +1274,15 @@ class TransferManager:
             if intent is None:
                 await self.registry.acknowledge_deletion(record.id)
                 return
-            await self._verify_lineage(record)
-            protect = protect or self._ensure_replica
-            if protect is not None:
-                await self.registry.update(record.id, phase="checking_backup")
-                try:
-                    await protect()
-                except Exception as exc:
-                    reason = (
-                        str(exc)
-                        if isinstance(exc, (SettingsProblem, BackupError))
-                        else "Backup protection could not be verified. "
-                        "Check Channel Backup and retry permanent deletion."
-                    )
-                    raise TransferError(reason) from exc
             await self.registry.update(
-                record.id, status=TransferStatus.RUNNING, phase="deleting"
+                record.id,
+                status=TransferStatus.RUNNING,
+                phase="deleting",
+                save=False,
             )
-            prefix = intent["path"].rstrip("/")
-            for other in self.registry.list():
-                destination = self._destination_path(other)
-                if other.id == record.id or not (
-                    destination == prefix or destination.startswith(prefix + "/")
-                ):
-                    continue
-                if other.status in {
-                    TransferStatus.COMPLETED,
-                    TransferStatus.CANCELLED,
-                } or (
-                    other.status is TransferStatus.ERROR
-                    and other.ordinary_upload
-                    and other.requires_new_upload
-                ):
-                    continue
+            for other in await self._unfinished_under(
+                intent["path"], exclude=record.id
+            ):
                 await self.cancel_job(other.id)
                 if other.task is not None:
                     await self.registry.update(record.id, phase="waiting_for_uploads")
@@ -1243,6 +1317,10 @@ class TransferManager:
     async def delete_telegram_messages(self, message_ids: list[int]) -> None:
         if not message_ids:
             return
+        if self._ensure_replica is not None:
+            # A restore point cannot bring deleted messages back, so the newest one
+            # must already stop listing them.
+            await self._ensure_replica()
         async with self.pool.lease() as client:
             for start in range(0, len(message_ids), 100):
                 await self._verify_lineage()

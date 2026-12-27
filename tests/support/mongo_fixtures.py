@@ -56,6 +56,7 @@ _UPDATE_OPERATORS = {
     "$unset",
     "$inc",
     "$max",
+    "$min",
     "$push",
     "$addToSet",
     "$pull",
@@ -187,6 +188,8 @@ def _apply(row, update):
         row[field] = row.get(field, 0) + value
     for field, value in update.get("$max", {}).items():
         row[field] = max(row.get(field, value), value)
+    for field, value in update.get("$min", {}).items():
+        row[field] = min(row.get(field, value), value)
     for field, value in update.get("$push", {}).items():
         *parents, leaf = field.split(".")
         target = row
@@ -236,6 +239,12 @@ class Cursor:
 
     def close(self):
         pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_error):
+        self.close()
 
 
 def _locked(method):
@@ -429,7 +438,9 @@ class Collection:
         row.update(copy.deepcopy(update.get("$setOnInsert", {})))
         _apply(row, update)
         self.insert_one(row)
-        return SimpleNamespace(matched_count=0, modified_count=0)
+        return SimpleNamespace(
+            matched_count=0, modified_count=0, upserted_id=row["_id"]
+        )
 
     @_locked
     def find_one_and_update(self, query, update, *, return_document=False, **_kwargs):
@@ -462,6 +473,7 @@ class Collection:
 
     @_locked
     def bulk_write(self, requests, **_kwargs):
+        upserted = 0
         for request in requests:
             if isinstance(request, ReplaceOne):
                 self.replace_one(
@@ -470,7 +482,10 @@ class Collection:
             elif isinstance(request, DeleteOne):
                 self.delete_one(request._filter)
             elif isinstance(request, UpdateOne):
-                self.update_one(request._filter, request._doc)
+                result = self.update_one(
+                    request._filter, request._doc, upsert=bool(request._upsert)
+                )
+                upserted += hasattr(result, "upserted_id")
             elif isinstance(request, UpdateMany):
                 self.update_many(request._filter, request._doc)
             elif isinstance(request, DeleteMany):
@@ -479,6 +494,7 @@ class Collection:
                 self.insert_one(request._doc)
             else:
                 raise AssertionError("Unsupported synthetic database operation")
+        return SimpleNamespace(upserted_count=upserted)
 
 
 class Database:

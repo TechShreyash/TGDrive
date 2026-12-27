@@ -210,8 +210,19 @@ def _int_or_zero(value: Any) -> int:
     return value if type(value) is int and value >= 0 else 0
 
 
-def lifecycle_from_dict(data: Mapping[str, Any]) -> TransferLifecycle:
-    """Parse either a typed lifecycle payload or a legacy untyped context dict."""
+def _same[T](value: T) -> T:
+    return value
+
+
+def lifecycle_from_dict(
+    data: Mapping[str, Any], *, shared: bool = False
+) -> TransferLifecycle:
+    """Parse either a typed lifecycle payload or a legacy untyped context dict.
+
+    ``shared`` keeps references to values that no caller will change, instead of
+    copying long file lists.
+    """
+    keep = _same if shared else copy.deepcopy
     cls = _classify(data)
     allowed = _FIELD_NAMES[cls]
     kwargs: dict[str, Any] = {}
@@ -228,7 +239,7 @@ def lifecycle_from_dict(data: Mapping[str, Any]) -> TransferLifecycle:
             if "interrupted_workspace_cleanup_pending" in allowed:
                 workspace_cleanup_pending = workspace_cleanup_pending or bool(value)
             else:
-                extra[key] = copy.deepcopy(value)
+                extra[key] = keep(value)
             continue
         if key in ("torrent_parent_id", "archive_parent_id") and cls is WorkspaceJob:
             if value is not None:
@@ -246,9 +257,9 @@ def lifecycle_from_dict(data: Mapping[str, Any]) -> TransferLifecycle:
             elif key in ("destination", "kind") and value is None:
                 continue
             else:
-                kwargs[key] = copy.deepcopy(value)
+                kwargs[key] = keep(value)
         else:
-            extra[key] = copy.deepcopy(value)
+            extra[key] = keep(value)
 
     if workspace_cleanup_pending:
         kwargs["interrupted_workspace_cleanup_pending"] = True
@@ -274,8 +285,13 @@ def lifecycle_from_persisted(item: Mapping[str, Any]) -> TransferLifecycle:
 
 
 def _dump_fields(
-    lifecycle: TransferLifecycle, *, include_type: bool, legacy_parent_keys: bool
+    lifecycle: TransferLifecycle,
+    *,
+    include_type: bool,
+    legacy_parent_keys: bool,
+    shared: bool = False,
 ) -> dict[str, Any]:
+    keep = _same if shared else copy.deepcopy
     result: dict[str, Any] = {}
     if include_type:
         result["lifecycle_type"] = lifecycle.lifecycle_type
@@ -297,7 +313,7 @@ def _dump_fields(
                     if lifecycle.workspace_kind == "torrent"
                     else "archive_parent_id"
                 )
-                result[key] = copy.deepcopy(value)
+                result[key] = keep(value)
                 continue
             if name == "file_index":
                 key = (
@@ -305,20 +321,24 @@ def _dump_fields(
                     if lifecycle.workspace_kind == "torrent"
                     else "archive_file_index"
                 )
-                result[key] = copy.deepcopy(value)
+                result[key] = keep(value)
                 continue
             if name == "workspace_kind":
                 continue
-        result[name] = copy.deepcopy(value)
+        result[name] = keep(value)
     for key, value in lifecycle.extra.items():
         if key not in result:
-            result[key] = copy.deepcopy(value)
+            result[key] = keep(value)
     return result
 
 
-def lifecycle_to_dict(lifecycle: TransferLifecycle) -> dict[str, Any]:
+def lifecycle_to_dict(
+    lifecycle: TransferLifecycle, *, shared: bool = False
+) -> dict[str, Any]:
     """Serialize a typed lifecycle record for durable MongoDB persistence."""
-    return _dump_fields(lifecycle, include_type=True, legacy_parent_keys=False)
+    return _dump_fields(
+        lifecycle, include_type=True, legacy_parent_keys=False, shared=shared
+    )
 
 
 def lifecycle_to_context_dict(lifecycle: TransferLifecycle) -> dict[str, Any]:
