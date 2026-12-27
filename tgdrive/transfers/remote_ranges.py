@@ -157,6 +157,8 @@ async def download_ranges(
     paused_until = 0.0
     more_connections_at = time.monotonic() + _MORE_CONNECTIONS_SECONDS
     failure: Exception | None = None
+    # Set once the source accepted or refused the first range.
+    answered = asyncio.Event()
     progress_lock = asyncio.Lock()
     workers: set[asyncio.Task[None]] = set()
     cancelled = asyncio.create_task(cancel_event.wait()) if cancel_event else None
@@ -186,13 +188,15 @@ async def download_ranges(
                 if renewing:
                     partial.url, partial.renew = final_url, False
                 accepted = True
+                answered.set()
                 return response
             error = RemoteHTTPError(
                 response.status,
                 final_url,
                 retry_after=client._header(response.headers, "Retry-After"),
             )
-            if response.status in _LINK_REFUSED and not renewing:
+            if response.status in _LINK_REFUSED and (not renewing or live > 1):
+                # Either the link expired, or only this extra request is refused.
                 partial.renew = True
                 raise error
             if source_retryable(error):
@@ -249,6 +253,7 @@ async def download_ranges(
         """Keep the other requests running, with fewer connections if refused."""
         nonlocal failure, paused_until, more_connections_at
         failure = error
+        answered.set()
         now, pause = time.monotonic(), 1.0
         if refused:
             partial.connections = max(1, live - 1)
@@ -269,6 +274,10 @@ async def download_ranges(
                 if body is not None:
                     # The full response stays useful while no range overtook it.
                     claim = partial.take(policy.block_size, at=end)
+                    if claim is None and live > 1:
+                        # Do not give it up before ranges are known to work.
+                        await answered.wait()
+                        claim = partial.take(policy.block_size, at=end)
                     continue
                 elapsed = time.monotonic() - began
                 if elapsed > 0:
@@ -288,7 +297,12 @@ async def download_ranges(
             return partial.take()
         remaining = sum(end - start for start, end in partial.missing)
         fair_block = max(policy.block_size, remaining // width())
-        return partial.take(min(block_size, fair_block))
+        limit = min(block_size, fair_block)
+        if initial is not None and partial.connections is not None:
+            # Another refusal must not cut off the full response, which reads on
+            # from the front.
+            return partial.take_last(limit)
+        return partial.take(limit)
 
     def spawn(claim: tuple[int, int] | None, body: Any = None) -> None:
         nonlocal live

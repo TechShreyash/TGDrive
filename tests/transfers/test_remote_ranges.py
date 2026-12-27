@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 import threading
-from itertools import chain, pairwise, repeat
+from itertools import chain, count, pairwise, repeat
 from random import Random
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -326,6 +326,30 @@ async def test_refused_connections_leave_the_running_ones_alone(tmp_path, monkey
     assert progress == sorted(progress)
 
 
+async def test_forbidden_extra_connections_never_end_a_running_download(
+    tmp_path, monkeypatch
+):
+    def forbid(response):
+        response.status = 403
+
+    source = RangeSource(failure=forbid)
+    client = client_for(source, chunk_size=4)
+    client.range_policy = RangePolicy(
+        minimum_size=16, block_size=8, max_connections=4, sample_seconds=0.001
+    )
+    # Every look at the clock is minutes later, so a refused connection is soon
+    # tried again while the first response still runs.
+    clock = count(step=200)
+    monkeypatch.setattr(
+        "tgdrive.transfers.remote_ranges.time",
+        SimpleNamespace(monotonic=lambda: next(clock)),
+    )
+    result = await client.download("https://files.example/a", tmp_path)
+    assert result.path.read_bytes() == source.data
+    assert source.full_requests == 1
+    assert len(source.calls) > 2
+
+
 async def test_ranges_that_never_deliver_are_replaced_by_a_full_response(
     tmp_path, monkeypatch
 ):
@@ -412,11 +436,12 @@ def test_partial_file_tracks_every_missing_byte(tmp_path):
         content_type=None,
     )
     received = bytearray(1000)
+    takes = [partial.take, partial.take_last]
     while partial.missing:
         claims = [
             claim
             for _ in range(random.randint(1, 4))
-            if (claim := partial.take(random.randint(1, 90))) is not None
+            if (claim := random.choice(takes)(random.randint(1, 90))) is not None
         ]
         random.shuffle(claims)
         for start, end in claims:
