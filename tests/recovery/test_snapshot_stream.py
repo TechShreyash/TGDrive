@@ -9,6 +9,7 @@ from unittest.mock import Mock
 
 import pytest
 from bson import json_util
+from pymongo.errors import OperationFailure
 
 from tests.support.mongo_fixtures import FakeMongoBackend
 from tests.support.recovery_fixtures import settings as recovery_settings
@@ -321,3 +322,25 @@ def test_encryption_rechecks_disk_reserve_after_validation(
         )
     assert path.read_bytes() == b"last good backup"
     assert sorted(item.name for item in tmp_path.iterdir()) == [path.name]
+
+
+@pytest.mark.parametrize("code", [239, 11600])
+def test_too_slow_snapshot_read_is_named(source, tmp_path, monkeypatch, code):
+    settings, backend, _, _ = source
+
+    class Slow(list):
+        def batch_size(self, _size):
+            raise OperationFailure("synthetic detail", code=code)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(backend.db.nodes, "find", lambda *_args, **_kwargs: Slow())
+    expected = BackupError if code == 239 else OperationFailure
+    with pytest.raises(expected) as error:
+        recovery_file.write_recovery_snapshot(
+            backend, tmp_path / "snapshot.tgdb", KEY, settings
+        )
+    if code == 239:
+        assert "SnapshotTooOld" in str(error.value)
+    assert not (tmp_path / "snapshot.tgdb").exists()

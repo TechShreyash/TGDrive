@@ -6,8 +6,9 @@ import asyncio
 import fcntl
 import os
 import time
+from itertools import repeat
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
@@ -31,6 +32,8 @@ from tgdrive.transfers.torrent import (
     TorrentError,
     TorrentFile,
     TorrentManifest,
+    TorrentMetadataTimeout,
+    TorrentStalled,
     TorrentTransportError,
 )
 
@@ -123,6 +126,137 @@ async def test_permanent_failure_stops_and_transient_failures_use_three_retries(
             )
         assert ledger.calls == []
         assert not record.context.get("restart_retryable")
+    finally:
+        await dispose(manager)
+
+
+PAGE = 4096
+
+
+async def stalling_import(tmp_path, monkeypatch, outcomes):
+    """Each attempt writes the next number of pages; only 8 pages finish it."""
+    size = 8 * PAGE
+    manifest = TorrentManifest(
+        "file.bin", (TorrentFile("file.bin", size),), size, False
+    )
+    manager, ledger = await manager_for(tmp_path)
+    settings = cast(Any, manager.settings)
+    settings.upload_limit = settings.bot_upload_limit = size
+    clock = SimpleNamespace(now=time.time())
+    monkeypatch.setattr("tgdrive.transfers.torrent.available", lambda: True)
+    monkeypatch.setattr(
+        "tgdrive.transfers.torrent_pipeline.time",
+        SimpleNamespace(time=lambda: clock.now),
+    )
+
+    async def download(_source, directory, *, admit, progress, **_kwargs):
+        await admit(manifest)
+        received = next(outcomes) * PAGE
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "file.bin").write_bytes(b"x" * received)
+        await progress(received, size)
+        if received < size:
+            raise TorrentStalled("Synthetic stall")
+        return manifest
+
+    monkeypatch.setattr("tgdrive.transfers.torrent.download_torrent", download)
+    return manager, ledger, clock
+
+
+async def test_stalled_torrent_waits_without_its_slot_and_unused_space(
+    tmp_path, monkeypatch
+):
+    manager, ledger, clock = await stalling_import(
+        tmp_path, monkeypatch, iter([2, 2, 2, 5, 8])
+    )
+    waits = []
+
+    async def wait(delay, cancel_event):
+        assert (
+            manager._torrent_slots._value == manager.settings.max_concurrent_transfers
+        )
+        row = record.as_dict()
+        assert row["phase"] == "source_retry_wait" and row["status"] == "queued"
+        assert row["source_stalled"] is True and row["retry_at"] > clock.now
+        # Only the pieces on disk stay claimed.
+        claimed, unwritten = staging_usage(manager)
+        assert unwritten == 0 and claimed in {2 * PAGE, 5 * PAGE}
+        waits.append(round(delay))
+        clock.now += delay
+
+    manager.remote._wait_for_retry = wait
+    try:
+        record = await manager.start_torrent(source=SOURCE, destination="/")
+        assert record.task is not None
+        await record.task
+        assert record.status is TransferStatus.COMPLETED, record.error
+        # New data starts the waits over.
+        assert waits == [300, 900, 3600, 300]
+        assert "source_stalled" not in record.as_dict()
+        assert record.context.get("source_attempt") is None
+        assert len(ledger.messages) == 1
+    finally:
+        await dispose(manager)
+
+
+async def test_torrent_without_new_data_for_a_day_fails(tmp_path, monkeypatch):
+    manager, ledger, clock = await stalling_import(tmp_path, monkeypatch, repeat(2))
+
+    async def wait(delay, cancel_event):
+        clock.now += delay
+
+    manager.remote._wait_for_retry = wait
+    started = clock.now
+    try:
+        record = await manager.start_torrent(source=SOURCE, destination="/")
+        assert record.task is not None
+        await record.task
+        assert record.status is TransferStatus.ERROR
+        assert "24 hours" in (record.error or "")
+        assert 24 <= (clock.now - started) / 3600 <= 25
+        assert ledger.calls == []
+    finally:
+        await dispose(manager)
+
+
+async def test_woken_torrent_waits_again_while_storage_is_full(tmp_path, monkeypatch):
+    manager, _ledger, clock = await stalling_import(tmp_path, monkeypatch, iter([2, 8]))
+    manager.settings.staging_budget_bytes = 10 * PAGE
+    waits = []
+
+    async def wait(delay, cancel_event):
+        waits.append(round(delay))
+        clock.now += delay
+        manager._pending_staging["other"] = 7 * PAGE if len(waits) == 1 else 0
+
+    manager.remote._wait_for_retry = wait
+    try:
+        record = await manager.start_torrent(source=SOURCE, destination="/")
+        assert record.task is not None
+        await record.task
+        assert record.status is TransferStatus.COMPLETED, record.error
+        assert waits == [300, 900]
+    finally:
+        await dispose(manager)
+
+
+async def test_magnet_without_metadata_is_tried_twice(tmp_path, monkeypatch):
+    manager, _ledger = await manager_for(tmp_path)
+    attempts = []
+    monkeypatch.setattr("tgdrive.transfers.torrent.available", lambda: True)
+
+    async def failed(*_args, **_kwargs):
+        attempts.append(True)
+        raise TorrentMetadataTimeout("No torrent metadata arrived")
+
+    manager.remote._wait_for_retry = AsyncMock()
+    monkeypatch.setattr("tgdrive.transfers.torrent.download_torrent", failed)
+    try:
+        record = await manager.start_torrent(source=SOURCE, destination="/")
+        assert record.task is not None
+        await record.task
+        assert record.status is TransferStatus.ERROR
+        assert len(attempts) == 2
     finally:
         await dispose(manager)
 
@@ -231,6 +365,7 @@ async def test_torrent_retry_skips_completed_files_even_after_child_pruning(
     tmp_path, monkeypatch, restart
 ):
     calls = torrent_source(monkeypatch)
+    monkeypatch.setattr("tgdrive.transfers.tasks.UPLOAD_RETRY_DELAYS", ())
     manager, ledger = await manager_for(tmp_path)
     original = manager._upload_path
     failed = False
@@ -249,7 +384,7 @@ async def test_torrent_retry_skips_completed_files_even_after_child_pruning(
     assert record.status is TransferStatus.ERROR
     assert record.context["torrent_completed"] == [0]
     assert len(ledger.messages) == 1
-    await manager.registry._remove(f"{record.id}_0")
+    await manager.registry._archive([manager.registry.get(f"{record.id}_0")])
     if restart:
         settings = manager.settings
         await dispose(manager)

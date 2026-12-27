@@ -12,6 +12,7 @@ Single-document writes outside the catalog prove it in the same command.
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import threading
 import time
@@ -44,6 +45,8 @@ from pymongo.errors import (
 from pymongo.read_concern import ReadConcern
 from pymongo.results import DeleteResult, InsertOneResult, UpdateResult
 from pymongo.write_concern import WriteConcern
+
+from tgdrive.observability.server_timings import MeasuredWriteLock
 
 logger = logging.getLogger(__name__)
 
@@ -162,6 +165,35 @@ def for_settings(settings: Any) -> MongoBackend:
     )
 
 
+def _compression(uri: str) -> dict[str, Any]:
+    """Compress a connection over the internet, unless MONGODB_URI decides.
+
+    Compressing takes longer than sending on the same machine or network: it was
+    a third of the CPU time of busy page requests with a local database.
+    """
+    scheme, _, rest = uri.strip().partition("://")
+    if "compressors=" in rest.lower():
+        return {}
+    addresses = rest.split("/", 1)[0].split("?", 1)[0].rpartition("@")[2].split(",")
+    if scheme == "mongodb" and all(map(_nearby, addresses)):
+        return {}
+    # Python 3.14 ships zstd; it cut a 2.9 MB catalog read to 0.37 MB. zlib is
+    # the fallback for older servers.
+    return {"compressors": "zstd,zlib"}
+
+
+def _nearby(address: str) -> bool:
+    """A private address, or a name without a domain such as a Docker service."""
+    if address.startswith("["):
+        host = address[1:].partition("]")[0]
+    else:
+        host = address.partition(":")[0]
+    try:
+        return ipaddress.ip_address(host).is_private
+    except ValueError:
+        return "." not in host
+
+
 class MongoBackend:
     def __init__(self, uri: str, database: str):
         if not isinstance(uri, str) or not uri.strip().startswith(
@@ -177,13 +209,11 @@ class MongoBackend:
                 serverSelectionTimeoutMS=8000,
                 connectTimeoutMS=5000,
                 timeoutMS=COMMAND_SECONDS * 1000,
-                maxPoolSize=12,
+                maxPoolSize=40,  # Every worker thread and the heartbeat.
                 minPoolSize=0,
                 retryWrites=True,
                 retryReads=True,
-                # Python 3.14 ships zstd; it cut a 2.9 MB catalog read to
-                # 0.37 MB locally. zlib is the fallback for older servers.
-                compressors="zstd,zlib",
+                **_compression(uri),
             )
             self.db = self.client.get_database(
                 database,
@@ -202,7 +232,7 @@ class MongoBackend:
                 "Check MONGODB_URI and MONGODB_DATABASE."
             ) from None
         self._settings_lock = threading.RLock()
-        self._write_lock = threading.RLock()
+        self._write_lock = MeasuredWriteLock()
         self.deletion_lock = threading.Lock()
         self._settings_cached = False
         self._settings_document: ManagedDocument | None = None
@@ -422,7 +452,7 @@ class MongoBackend:
 
     # -------------------------------------------------------------- writes
 
-    def write(self, collection, method, *args, **kwargs):
+    def write(self, collection, method, *args, **kwargs) -> Any:
         """Save one change, but only while this process owns the database.
 
         One command is enough for a single document outside the catalog when the

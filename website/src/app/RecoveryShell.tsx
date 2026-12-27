@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import BrandLogo from "../shared/BrandLogo";
 import ThemeControl from "../shared/ThemeControl";
-import { ToastNotice as Toast } from "../shared/components";
+import { ToastNotice as Toast, type ToastMessage } from "../shared/components";
 import type { View } from "../shared/types";
 import SidebarLogout from "./SidebarLogout";
 
@@ -12,7 +12,7 @@ export interface RecoveryShellProps {
     configGate: ReactNode;
     logsPage: ReactNode;
     recoveryContent: ReactNode;
-    toast: { message: string; error: boolean } | null;
+    toast: ToastMessage | null;
     onCloseToast: () => void;
     onLoggedOut: () => void;
 }

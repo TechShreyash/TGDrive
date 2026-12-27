@@ -77,6 +77,8 @@ media_priority: ContextVar[MediaPriority | MediaPriorityScope] = ContextVar(
 @dataclass(slots=True)
 class MediaFairScope:
     group: str | None = None
+    # Ends this HTTP response. Set only while its body is being sent.
+    end_response: Callable[[], None] | None = None
 
 
 media_fair_scope: ContextVar[MediaFairScope | None] = ContextVar(
@@ -146,11 +148,14 @@ class MediaScheduler:
 
     async def flood(self, seconds: float) -> None:
         async with self._condition:
+            now = time.monotonic()
             self.floods += 1
             self._successes = 0
-            self.effective_limit = max(1, self.effective_limit // 2)
-            self.effective_rate = max(1.0, self.effective_rate / 2)
-            self._cooldown = max(self._cooldown, time.monotonic() + seconds)
+            # Requests in flight together report the same Telegram limit.
+            if now >= self._cooldown:
+                self.effective_limit = max(1, self.effective_limit // 2)
+                self.effective_rate = max(1.0, self.effective_rate / 2)
+            self._cooldown = max(self._cooldown, now + seconds)
             self._condition.notify_all()
 
     def record_bytes(self, amount: int, *, upload: bool = False) -> None:
@@ -234,8 +239,10 @@ class MediaScheduler:
                     self._durations.append(time.monotonic() - started)
                     if self._successes >= 32:
                         self._successes = 0
-                        self.effective_limit = min(self.limit, self.effective_limit + 1)
-                        self.effective_rate = min(self.rate, self.effective_rate + 1)
+                        self.effective_limit = min(
+                            self.limit, max(self.effective_limit * 3 // 2, 2)
+                        )
+                        self.effective_rate = min(self.rate, self.effective_rate * 1.5)
                 else:
                     self.failed += 1
                 self._condition.notify_all()

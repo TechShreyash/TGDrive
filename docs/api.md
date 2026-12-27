@@ -111,14 +111,14 @@ additional response fields. See [Architecture](architecture.md) and
 | Method and route | Access | Purpose | Notes and errors |
 | --- | --- | --- | --- |
 | `GET /api/config` | Public | `status`, `max_file_size`, `timezone`, `recovery_only`, `demo_mode`, `demo_read_only`, `demo_admin` | `no-store` |
-| `POST /api/checkPassword` | Public | `{"pass": "..."}` signs in and sets the cookie | `401` wrong password; `429` after five failures per IP in five minutes |
+| `POST /api/checkPassword` | Public | `{"pass": "..."}` signs in and sets the cookie | `401` wrong password; `429` after five failures per IP (IPv6: per /64) in five minutes, or `LOGIN_BUSY` when other sign-ins take too long |
 | `POST /api/logout` | Cookie | Revokes the session and clears the cookie | |
 | `GET /api/v1/session` | Public | `{"authenticated": bool}` plus demo permission fields | `no-store` |
-| `GET /api/v1/status` | Owner | Connections, capacity, catalog revision, latest backup, client health, `telegram_issues` | Does not query Telegram backup history |
+| `GET /api/v1/status` | Owner | Connections, capacity, catalog revision, latest backup, client health, `telegram_issues`, `temporary_data` | `temporary_data` is `true` when the data directory is not on a mounted volume, so an update of the container deletes it. Does not query Telegram backup history |
 | `POST /api/v1/backup` | Owner | Requests an immediate backup or retries pending publication | `409` during recovery or while independent protection is paused; `503` if it can't be confirmed |
-| `GET /health/live` | Public | `200` when HTTP answers | |
-| `GET /health/ready` | Public | `200` when drive admission and Telegram are ready | `503` when unavailable or recovery is required |
-| `GET /healthz` | Public | Same readiness checks, with `200` during recovery so the proxy can serve the owner UI | Used by Docker |
+| `GET /health/live` | Public | `200` when HTTP answers | Used by the Docker health check, so an outage of Telegram or MongoDB does not hide the app |
+| `GET /health/ready` | Public | `200` when MongoDB, drive admission and Telegram are ready | `503` when unavailable or recovery is required. Use this one for monitoring |
+| `GET /healthz` | Public | `200` when the server can show its pages. It does not check MongoDB or Telegram, so an outage never hides the pages that explain it | `status` is `starting` while the drive opens and `recovery` while it needs recovery. While it is `starting`, API routes and `/file` answer `503` with code `STARTING` and `Retry-After` |
 | `GET /`, `GET /stream`, `GET /embed` | Public | App, standalone player and embed shells | Data requests still check access |
 | `GET /assets/…`, `/static/…`, `/third-party/…` | Public | Frontend and player assets | |
 
@@ -210,7 +210,7 @@ match. Match connection rows by `id`.
 
 | Method and route | Access | Purpose | Notes and errors |
 | --- | --- | --- | --- |
-| `POST /api/getDirectory` | Owner, Share | `{"path", "auth"}`: whole folder contents keyed by child ID | Shared folders use the same scope and visibility as the paged route below. Special paths: `/trash`, `/search_<q>` (max 500 results), `/share_<folder-id>` |
+| `POST /api/getDirectory` | Owner, Share | `{"path", "auth", "cursor"}`: folder contents keyed by child ID | Special paths: `/trash`, `/search_<q>` (max 500 results), `/share_<folder-id>`. The owner gets a whole folder. A share gets up to 1,000 items with `total` and `next_cursor`; send that value back as `cursor` until it is `null`. Shared folders use the same scope and visibility as the paged route below |
 | `GET /api/v1/nodes` | Owner | `parent_id` (default `/`), `limit` (1–500; default 100), `sort` (`name`, `size`, `type`, `date`; default `name`), `order` (`asc`, `desc`; default `asc`), optional `type` filter, then one of `cursor` (up to 16,384 characters), `offset` or `around` (an item ID, up to 64 characters) | `{items, total, offset, next_cursor}`, plus `folder` on pages that don't continue a cursor and `index` with `around`. `next_cursor` is `null` on the last page. `422` for an invalid cursor or mixed paging parameters; `404` if the `around` item isn't in the folder |
 | `GET /api/v1/shared/nodes` | Share | `auth` (1–512 characters) plus the same parameters as `/api/v1/nodes` | `{items, total, offset, next_cursor, share_home}` plus `folder` and `index` as above, without `starred`; breadcrumbs start at the shared folder; `private, no-store`. `403` invalid share, folder outside it or `around` item not in the folder; `409` during recovery; `422` bad paging |
 | `GET /api/v1/search` | Owner | `q` (1–255), `offset`, `limit` (`25`, `50` or `100`; default 50), `sort` (`name`, `date`, `size`), `order` | Word-start match, excludes Trash; ranks at most 1,000 candidates, not all global matches. `{items, total, capped, has_more, next_offset}`; `422` for other limits |
@@ -229,7 +229,8 @@ in a large folder, and `index` is its position under the current sort and filter
 Pass `next_cursor` back as `cursor` to page large folders without a deep offset
 scan. `total` is counted for the first page and repeated on the pages that follow it.
 Folders sort first. File rows include `part_count` but never message IDs or
-checksums.
+checksums. A file with a stored thumbnail also has `thumbnail_version`, an opaque
+value that changes with it.
 
 Search ranks up to 1,000 visible matches. If more names match, `capped` is true and
 names that start with the query are always among the ranked ones. Items in Trash or
@@ -287,7 +288,7 @@ All routes are **Owner**. Field meanings and limits are in
 | --- | --- | --- |
 | `GET /api/v1/settings/performance` | Owner preferences, revision, defaults, `auto_resource_limits` and `auto_free_space_reserve`; excludes managed live resource values | Live managed values are under `/api/v1/performance` → `tuning` |
 | `PATCH /api/v1/settings/performance` | `timezone`, `auto_preload`, `max_concurrent_transfers` (`1–8`, default `2`), `upload_split_mib`, `cache_ttl_seconds` and nullable `cache_disk_limit_bytes`, `cache_memory_limit_bytes`, `staging_limit_bytes`, `stream_memory_limit_bytes`, `protected_free_bytes`, `upload_limit_bytes_per_second`, `download_limit_bytes_per_second` ([bounds](reference.md#performance-and-cache-settings)) | Optional revision in `If-Match`; stale edits return `409`. Managed keys (including `max_file_size`, `staging_budget_bytes`, `min_free_bytes`) and unknown fields return `422` |
-| `GET /api/v1/performance` | Live accounts, queues, `traffic`, `server`, `drive`/`database` readings, `management_stats`, `tuning` and `diagnosis` | Live samples reset on restart; includes staging reservation and disk capacity statistics (`management_stats`); recorded history/totals use the history route |
+| `GET /api/v1/performance` | Live accounts, queues, `traffic`, `server`, `drive`/`database` readings, `management_stats`, `tuning`, `diagnosis` and [`timings`](performance.md#find-out-what-is-slow) | Optional `include` returns only the named sections (`bandwidth`, `cache`, `database`, `diagnosis`, `drive`, `management_stats`, `server`, `telegram`, `timings`, `traffic`, `tuning`; comma-separated, `422` for others). Optional `history_since` (Unix seconds) returns only newer live samples. `database` is up to a minute old. Live samples reset on restart; includes staging reservation and disk capacity statistics (`management_stats`); recorded history/totals use the history route |
 | `GET /api/v1/performance/history` | `start`, `end` (Unix seconds, within 31 days): up to 360 bins plus lifetime `totals` | `422` bad range; `503` storage unavailable. Don't add the totals together |
 | `GET /api/v1/preloads` | Cached files, coverage as `[start, end)` intervals and jobs | |
 | `POST /api/v1/preloads` | `{"path"}`: preload a file | Rejected if it can't fit RAM or disk cache |
@@ -336,8 +337,11 @@ smaller of the upload limit and the original size plus 4 MiB.
 | ZIP creation | Stored entries, no recompression. Password-protected files use AES-256 |
 | Disk space | Shares `STAGING_BUDGET_BYTES` and `MIN_FREE_BYTES` with uploads; extraction needs the archive and its output together |
 | Entries | At most 1,000 files/folders, including implicit parent folders; applies to ZIP creation and extraction |
-| Paths | At most 64 components and 4,096 characters |
+| Paths | At most 64 components and 4,096 characters. [Name conversion](formats.md#archive-extraction) |
+| Early check | A ZIP of 8 MiB or more is refused from its directory alone, before the archive is downloaded from Telegram. This covers names, limits, unsupported compression and a missing password |
 | Metadata | 4 MiB manifest/job-plan bound; ZIP central directory at most 8 MiB, checked before allocating entry objects |
+| Concurrency | Two archive or PDF jobs at once, or one when **Concurrent transfers** is 1; separate from upload limits |
+| Failed files | Other extracted files continue. The job then reports how many were saved; **Retry** uploads the rest. Five failures in a row stop the job |
 | Worker | Separate process; 512 MiB virtual address-space and 600-second CPU-time limits where supported. Expensive valid archives may be rejected; originals remain downloadable |
 
 While TGDrive keeps running, failed jobs keep their staged bytes for **Retry**.
@@ -353,11 +357,11 @@ and reconciliation are in [the transfer pipeline](architecture.md#from-a-browser
 
 | Method and route | Purpose | Notes and errors |
 | --- | --- | --- |
-| `POST /api/v1/uploads` | `name`, `parent_id`, `total_size`, optional `folder_upload`: create a receipt | `201`; `413` too large; `507` no staging space |
+| `POST /api/v1/uploads` | `name`, `parent_id`, `total_size`, optional `folder_upload`: create a receipt | `201`; `413` too large; `429 TRANSFER_LIMIT_REACHED` too many unfinished transfers; `507` no staging space |
 | `GET /api/v1/uploads/{upload_id}` | Current receipt with chunk checksums | `410` for an expired or interrupted receipt |
 | `HEAD /api/v1/uploads/{upload_id}` | `Upload-Offset`, `Upload-Length` headers | An interrupted receipt returns `410` with `Upload-Error: UPLOAD_INTERRUPTED` |
 | `PATCH /api/v1/uploads/{upload_id}` | Raw `application/octet-stream` chunk with `Upload-Offset` | `204`; `409 UPLOAD_OFFSET_CHANGED`; `413` chunk above 8 MiB; `415` wrong content type; `422` invalid offset/chunk; empty `499` on a disconnected chunk body |
-| `POST /api/v1/uploads/{upload_id}/complete` | Hand the file to a server job | `202 {id, job}`; repeats return the same job |
+| `POST /api/v1/uploads/{upload_id}/complete` | Hand the file to a server job | `202 {id, job}`; repeats return the same job. `409` if the folder is unavailable; `429 TRANSFER_LIMIT_REACHED` keeps the received bytes |
 | `POST /api/v1/uploads/{upload_id}/cancel` | Cancel the receipt | |
 
 For a prepared folder upload, use the preparation's `client_request_id` as
@@ -368,14 +372,18 @@ available, the saved preparation supplies the allowed folder IDs, group name
 and creation time. The response returns the accepted paths and group metadata.
 
 Send exactly `chunk_size` bytes (8 MiB) per request, except a smaller last chunk,
-and wait for each acknowledgment. After a lost response, read the offset with
+and wait for each acknowledgment. The next chunk may be sent early, once every
+byte of the previous one is sent. If it overtakes that chunk, it returns
+`409 UPLOAD_OFFSET_CHANGED`; send it again. After a lost response, read the offset with
 `GET` or `HEAD` before resending. Call `complete` only when the offset equals
 `total_size`, then poll the job. Receipts expire after
 `UPLOAD_SESSION_TTL_SECONDS` without new chunks (default 24 hours). Simultaneous
-chunk receivers wait for the receive-work bound; receipt count is not a `429`
-quota. Staging admission can still reject new work.
+chunk receivers wait for the receive-work bound. TGDrive tracks at most 1,000
+unfinished transfers, counting open receipts. Above that, a new receipt and every
+other new transfer return `429` with `Retry-After`. Failed transfers do not count.
+Staging admission can still reject new work.
 
-A disconnect while receiving a chunk leaves its durable offset unchanged. The
+A disconnect while receiving a chunk leaves its offset unchanged. The
 `499` response may not reach the disconnected client; reconnect and query the
 offset before resending, following the lost-response procedure above.
 A server restart ends unfinished receipts. Reading, writing or completing an
@@ -398,9 +406,11 @@ password requires a new unlock.
 | `GET /api/v1/media` | Original metadata and stored image variants | `/file?quality=<id>` selects an image variant. Unsupported IDs return `404` |
 | `GET /api/v1/thumbnail` | Cover JPEG up to 128 KiB | `204` none; `304` unchanged; `503 THUMBNAIL_BUSY` with `Retry-After: 5` |
 | `GET /api/v1/poster` | Stored video poster up to 1 MiB | `204` none; `304`; `503 POSTER_BUSY` with `Retry-After: 5` |
+| `GET /api/v1/storyboard` | One JPEG up to 512 KiB with small pictures from the whole video, for the seek bar | `X-Storyboard-*` headers give columns, rows, count, seconds between pictures and tile size. `204` none; `304`; `503 STORYBOARD_BUSY` with `Retry-After: 5` |
 | `GET /api/v1/file-status` | `request_id`: queue estimate, size, `phase`, `retry_after` | `TELEGRAM_QUEUE_FULL` matches a `503` from `/file` |
 | `GET /api/v1/settings/thumbnails/rebuild` | Owner: latest rebuild run | |
-| `POST /api/v1/settings/thumbnails/rebuild` | Owner: `{"confirmed": true}` starts a rebuild | `202`; reuses a running one |
+| `POST /api/v1/settings/thumbnails/rebuild` | Owner: `{"confirmed": true}` starts a rebuild; optional `mode` is `missing_or_failed` (default) or `force` | `202`; reuses a running one |
+| `POST /api/v1/settings/thumbnails/rebuild/pause`, `POST /api/v1/settings/thumbnails/rebuild/resume` | Owner: pause the rebuild, or continue it | `503` when the media tools are unavailable |
 | `POST /api/v1/settings/thumbnails/rebuild/cancel` | Owner: stop the rebuild | |
 
 Owner or independently authenticated demo-admin cookies can use video and PDF progress;
@@ -441,18 +451,28 @@ Thumbnails and posters recheck access on every request, including cache hits
 and `304`, and use `Cache-Control: private, no-cache`. They never download an
 original video. Cover and poster rules: [Thumbnails](thumbnails.md).
 
+`GET /api/v1/thumbnail` accepts an optional `version`, the `thumbnail_version`
+of a file row. When it is current and the request uses the owner's session
+instead of `auth`, the response is `private, max-age=31536000, immutable`.
+
 ## Jobs
 
 All routes are **Owner**.
 
 | Method and route | Purpose | Notes and errors |
 | --- | --- | --- |
-| `GET /api/v1/jobs` | All retained jobs, including finished ones and `history_cleared` markers | |
+| `GET /api/v1/jobs` | All retained jobs, including finished ones and `history_cleared` markers | Optional `since`; see below |
 | `GET /api/v1/jobs/{job_id}` | One job | `404` |
 | `POST /api/v1/jobs/{job_id}/cancel` | Cancel | May stay `cancelling` while Telegram work settles |
-| `POST /api/v1/jobs/{job_id}/retry` | Retry with the same operation identity | `409` for invalid transitions or browser uploads, URL or torrent imports, and archive or PDF password jobs interrupted by restart |
+| `POST /api/v1/jobs/{job_id}/retry` | Retry with the same operation identity | `409` for invalid transitions, and for jobs that a restart ended with `interrupted_upload_recovery: "start_again"` |
 | `POST /api/v1/jobs/{job_id}/review-bot-intake` | Owner confirms review of an uncertain temporary copy | Offered as `bot_intake_review_required` on the job. Jobs awaiting cleanup expose `bot_intake_cleanup_pending`. A saved import keeps its completed status and phase. Repeating confirmation is safe. `409` if the copy is known or dispatch is still active |
 | `POST /api/v1/jobs/{job_id}/torrent-files` | `{"files": [indexes]}`: choose torrent files | `422` for empty, duplicate or out-of-range indexes |
+
+`GET /api/v1/jobs` returns `{jobs, revision, removed, complete}`. Pass `revision` back
+as `since` to get only the jobs that are unfinished or changed after it. Then
+`complete` is `false`, `jobs` replaces the jobs with the same IDs, and `removed` lists
+IDs that moved to history. When `complete` is `true`, `jobs` is the whole list. This
+is also the answer to an unknown or old `since` value, for example after a restart.
 
 A job has `id`, `kind` (`upload`, `remote`, `delete`, `archive`, `extract`, …),
 `status` (`queued`, `running`, `cancelling`, `completed`, `error`, `cancelled`),
@@ -468,8 +488,9 @@ structural stage fields so clients do not need to match display prose:
 - `is_waiting`, `is_byte_transfer`, `is_terminal`, `is_retryable`: booleans derived from lifecycle state
 
 Treat unknown phases as normal; rates
-and ETAs cover only the current phase. A browser upload or remote import ended
-by a restart has `status: "error"`, `phase: "interrupted"` and
+and ETAs cover only the current phase. An upload whose `complete` request returned a
+job continues after a restart. An upload that was still receiving bytes, or an
+import, that a restart ended has `status: "error"`, `phase: "interrupted"` and
 `interrupted_upload_recovery: "start_again"`. Submit a new job to start again.
 Use [transfer history](#transfer-history) for older work and see
 [the transfer pipeline](architecture.md#transfer-pipeline) for the lifecycle.
@@ -600,6 +621,8 @@ URL formats:
 - `/file` supports one range per request (`bytes=0-1023`, `bytes=1024-`,
   `bytes=-1024`). Multi-range or malformed headers get the full file with `200`.
 - `If-Range` needs the strong ETag from a `GET`; otherwise the full file is sent.
+- Responses are `private, no-store`. Photos opened with `preview=1` are `private,
+  no-cache`: the browser may keep one, but asks again before showing it.
 - A supplied `auth` must be valid even with an owner cookie. Revocation and expiry
   apply to cached bytes too, but can't recall bytes already sent.
 - Share tokens are HMACs of the share ID under `SESSION_SECRET`; only their hash is
@@ -654,12 +677,13 @@ cancel and retry. Job snapshots omit the source link.
 | Engine | `aria2c` on `PATH`; included in Docker |
 | Concurrency | Live **Concurrent transfers** setting (`max_concurrent_transfers`, `1–8`, default `2`, seeded from `MAX_CONCURRENT_TRANSFERS`) |
 | Sources | [Torrent and magnet compatibility](formats.md#torrents-and-magnet-links) |
-| Metadata | `.torrent` up to 256 MiB input; decoded complexity and parser-worker limits also apply. Magnet lookup times out after 120 seconds |
+| Metadata | `.torrent` up to 256 MiB input; decoded complexity and parser-worker limits also apply. Magnet lookup times out after 5 minutes and is tried twice. Known DHT peers are kept for later torrents |
 | File choice | With `select_files: true`, the job waits in `torrent_select` with `torrent_choice`; send indexes to `/torrent-files`. Padding (`attr` containing `p`) and 0-byte files are omitted; piece-count validation still checks the full declared torrent length, true 1-based `select-file` indexes are preserved, empty subfolders for omitted entries are not created, and torrents with zero non-empty, non-pad files fail clearly |
 | Peers | HTTP/HTTPS trackers and web seeds (`url-list` and magnet `ws=`) route through TGDrive's loopback validating HTTP/`CONNECT` proxy (post-DNS and redirect-safe private-IP blocking); IP-pinned UDP trackers and IPv4 DHT stay direct. Mixed tracker lists skip unsafe or unreachable entries and proceed. See [peer discovery support](formats.md#torrents-and-magnet-links). |
-| Stall | Five minutes without progress fails with a retry option |
+| Stall | After five minutes without progress the job waits 5, 15 and then every 60 minutes and tries again. `source_stalled` is true and `retry_at` holds the next time. Waiting releases the download slot and all staging except pieces on disk. New data starts the waits over; 24 hours without new data fails the job |
+| Peer connections | Peers receive at most 2 MiB/s while downloading unless an upload limit is set. Optional fixed port: [`TORRENT_PORT`](reference.md#remote-https-uploads) |
 | Automatic retry | Typed timeout/network interruptions only; four total attempts with 15/30/60-second waits. Waiting releases the download slot while retaining staging and file selection |
-| Terminal failures / manual retry | No-peer stalls and permanent peer, disk or input errors need owner action. Verified pieces and already uploaded files are kept. Manual retry starts a fresh attempt budget. |
+| Terminal failures / manual retry | Permanent peer, disk or input errors need owner action. Verified pieces and already uploaded files are kept. Manual retry starts a fresh attempt budget. |
 | Server restart | Unfinished imports and their unfinished files become Failed. Start a new import to continue. Already saved files remain available. |
 
 <details>
@@ -684,7 +708,8 @@ folder import can be partly filled. User steps:
 
 Errors usually carry `detail` and sometimes a stable `code`, such as
 `PUBLIC_EXPOSURE_CONFIRMATION_REQUIRED`, `FOLDER_TREE_CONFLICT`,
-`UPLOAD_OFFSET_CHANGED`, `BACKUP_PENDING` or `RECOVERY_REQUIRED`. Match on codes,
+`UPLOAD_OFFSET_CHANGED`, `TRANSFER_LIMIT_REACHED`, `BACKUP_PENDING` or
+`RECOVERY_REQUIRED`. Match on codes,
 not on message text.
 
 Settings failures use `{detail, code}` with their stated HTTP status, including
@@ -701,7 +726,7 @@ Settings failures use `{detail, code}` with their stated HTTP status, including
 | 413 | Too large | Use a smaller file or chunk |
 | 415 | Wrong chunk content type | Send `application/octet-stream` |
 | 422 | Invalid fields or empty file | Fix the request |
-| 429 | Login throttle, concurrent password-verification limit or too many counted visits | Wait for `Retry-After` |
+| 429 | Login throttle, concurrent password-verification limit, too many counted visits or too many unfinished transfers | Wait for `Retry-After` |
 | 502 | Remote source failed | Retry later |
 | 503 | Not ready or queue full | Wait for `Retry-After` |
 | 507 | Not enough staging space | Free space or wait |

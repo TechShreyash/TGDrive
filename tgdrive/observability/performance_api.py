@@ -9,21 +9,37 @@ import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from tgdrive.core.system_resources import cpu_snapshot, memory_snapshot
 from tgdrive.observability.log_descriptions import SystemOperation
 from tgdrive.observability.owner_logs_api import log_operation
+from tgdrive.observability.server_timings import timings_snapshot
 from tgdrive.settings.performance_preferences import get_performance_settings
 from tgdrive.storage.capacity import measure_capacity
 from tgdrive.transfers.staging import (
     capture_staging,
     measure_staging_claims,
     staging_and_disk_stats,
+)
+
+DATABASE_SIZE_SECONDS = 60.0
+PERFORMANCE_SECTIONS = (
+    "bandwidth",
+    "cache",
+    "database",
+    "diagnosis",
+    "drive",
+    "management_stats",
+    "server",
+    "telegram",
+    "timings",
+    "traffic",
+    "tuning",
 )
 
 
@@ -129,6 +145,7 @@ def register_performance_routes(
     app, settings, *, require_admin, get_runtime, get_store
 ):
     admin = [Depends(require_admin)]
+    database_reading: tuple[float, dict[str, int] | None] = (0.0, None)
 
     async def service(request):
         value = get_performance_settings(settings, get_runtime(request))
@@ -238,92 +255,138 @@ def register_performance_routes(
             raise HTTPException(404, "Preload job not found") from None
         return response({"status": "ok"})
 
-    @app.get("/api/v1/performance", dependencies=admin)
-    async def performance(request: Request):
-        value = await service(request)
-        runtime, store = get_runtime(request), get_store(request)
-        pool = getattr(runtime, "pool", None)
-        snapshot = getattr(pool, "performance_snapshot", None)
+    async def database_size(runtime):
+        """The totals change slowly and MongoDB computes them, so reuse them."""
+        nonlocal database_reading
+        read_at, value = database_reading
+        if value is None or time.monotonic() - read_at >= DATABASE_SIZE_SECONDS:
+            value = await asyncio.to_thread(database_snapshot, runtime)
+            database_reading = time.monotonic(), value
+        return value
+
+    async def drive_section(store):
+        sampled_at = time.time()
+        statistics: Callable[[], dict[str, Any]] | None = getattr(
+            store, "statistics", None
+        )
+        drive = await asyncio.to_thread(statistics) if callable(statistics) else {}
+        return {"drive": drive, "drive_sampled_at": sampled_at}
+
+    async def cache_section(request, policy):
+        runtime = get_runtime(request)
         cache = getattr(runtime, "media_cache", None)
         if cache is None:
             from tgdrive.media.media_reader import peek_media_cache
 
-            cache = peek_media_cache(pool)
+            cache = peek_media_cache(getattr(runtime, "pool", None))
         if cache is not None:
-            cache.backfill_metadata(store, settings.storage_channel)
-        statistics: Callable[[], dict[str, Any]] | None = getattr(
-            store, "statistics", None
-        )
-        claims = capture_staging(getattr(runtime, "transfers", None))
-        drive_sampled_at = time.time()
-        drive_task = (
-            asyncio.to_thread(statistics)
-            if callable(statistics)
-            else asyncio.sleep(0, result={})
-        )
-        cache_task = (
-            cache.snapshot()
-            if cache is not None
-            else asyncio.sleep(
-                0,
-                result={
-                    "policy": value.value.cache_policy().as_dict(),
-                    "memory": {
-                        "bytes": 0,
-                        "max_bytes": value.value.cache_memory_bytes,
-                        "effective_max_bytes": 0,
-                        "entries": 0,
-                        "hits": 0,
-                        "misses": 0,
-                    },
-                    "disk": {
-                        "available": False,
-                        "bytes": 0,
-                        "max_bytes": value.value.cache_disk_bytes,
-                    },
-                    "files": [],
-                    "pending_writes": 0,
+            cache.backfill_metadata(get_store(request), settings.storage_channel)
+            return {"cache": await cache.snapshot()}
+        return {
+            "cache": {
+                "policy": policy.cache_policy().as_dict(),
+                "memory": {
+                    "bytes": 0,
+                    "max_bytes": policy.cache_memory_bytes,
+                    "effective_max_bytes": 0,
+                    "entries": 0,
+                    "hits": 0,
+                    "misses": 0,
                 },
-            )
-        )
-        (
-            drive,
-            database,
-            server,
-            measured_staging,
-            cache_snapshot,
-        ) = await asyncio.gather(
-            drive_task,
-            asyncio.to_thread(database_snapshot, runtime),
+                "disk": {
+                    "available": False,
+                    "bytes": 0,
+                    "max_bytes": policy.cache_disk_bytes,
+                },
+                "files": [],
+                "pending_writes": 0,
+            }
+        }
+
+    async def server_section(request, sections):
+        claims = capture_staging(getattr(get_runtime(request), "transfers", None))
+        server, measured_staging = await asyncio.gather(
             asyncio.to_thread(system_snapshot, settings),
             asyncio.to_thread(measure_staging_claims, claims),
-            cache_task,
         )
-        governor = getattr(runtime, "governor", None)
         summary = server.pop("resource_summary")
-        management_stats = staging_and_disk_stats(
-            settings,
-            claims,
-            disk_capacity=summary["storage"]["cache"],
-            disk_sampled_at=summary["sampled_at"],
-            measured_staging=measured_staging,
-        )
+        result = {}
+        if "server" in sections:
+            result["server"] = server | request.app.state.traffic.resources.snapshot()
+            result["resource_summary"] = summary
+        if "management_stats" in sections:
+            result["management_stats"] = staging_and_disk_stats(
+                settings,
+                claims,
+                disk_capacity=summary["storage"]["cache"],
+                disk_sampled_at=summary["sampled_at"],
+                measured_staging=measured_staging,
+            )
+        return result
+
+    def newer(section, since):
+        """Leave out live samples that the page already has."""
+        if since is None or not isinstance(section.get("history"), list):
+            return section
+        return section | {
+            "history": [row for row in section["history"] if row["at"] > since]
+        }
+
+    @app.get("/api/v1/performance", dependencies=admin)
+    async def performance(
+        request: Request,
+        include: Annotated[str | None, Query(max_length=256)] = None,
+        history_since: Annotated[float | None, Query(ge=0)] = None,
+    ):
+        """All readings, or only the sections named in ``include``."""
+        sections = set(PERFORMANCE_SECTIONS)
+        if include is not None:
+            sections = {name.strip() for name in include.split(",") if name.strip()}
+            if not sections or sections - set(PERFORMANCE_SECTIONS):
+                raise HTTPException(
+                    422, "Choose from: " + ", ".join(PERFORMANCE_SECTIONS)
+                )
+        value = await service(request)
+        runtime = get_runtime(request)
+        pending = []
+        if "drive" in sections:
+            pending.append(drive_section(get_store(request)))
+        if "cache" in sections:
+            pending.append(cache_section(request, value.value))
+        if sections & {"server", "management_stats"}:
+            pending.append(server_section(request, sections))
+        if "database" in sections:
+
+            async def database_section():
+                return {"database": await database_size(runtime)}
+
+            pending.append(database_section())
+        result: dict[str, Any] = {}
+        for part in await asyncio.gather(*pending):
+            result |= part
+        if "tuning" in sections:
+            governor = getattr(runtime, "governor", None)
+            result["tuning"] = governor.snapshot() if governor is not None else None
+        if "telegram" in sections:
+            snapshot = getattr(
+                getattr(runtime, "pool", None), "performance_snapshot", None
+            )
+            result["telegram"] = snapshot() if callable(snapshot) else {}
+        if "bandwidth" in sections:
+            bandwidth = getattr(runtime, "bandwidth", None)
+            result["bandwidth"] = bandwidth.snapshot() if bandwidth else None
+        if "traffic" in sections:
+            result["traffic"] = request.app.state.traffic.snapshot()
+        if "diagnosis" in sections:
+            result["diagnosis"] = request.app.state.traffic.diagnosis.snapshot()
+        if "timings" in sections:
+            result["timings"] = timings_snapshot(request.app.state, runtime)
+        for name in ("telegram", "server", "traffic"):
+            if name in result:
+                result[name] = newer(result[name], history_since)
         return response(
-            {
-                "tuning": governor.snapshot() if governor is not None else None,
-                "telegram": snapshot() if callable(snapshot) else {},
-                "cache": cache_snapshot,
-                "server": server | request.app.state.traffic.resources.snapshot(),
-                "resource_summary": summary,
-                "bandwidth": runtime.bandwidth.snapshot()
-                if getattr(runtime, "bandwidth", None) is not None
-                else None,
-                "drive": drive,
-                "drive_sampled_at": drive_sampled_at,
-                "management_stats": management_stats,
-                "database": database,
-                "traffic": request.app.state.traffic.snapshot(),
-                "diagnosis": request.app.state.traffic.diagnosis.snapshot(),
+            result
+            | {
                 "history_scope": (
                     "Last 5 minutes; sampled every 3 seconds; resets on restart."
                 ),

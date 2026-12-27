@@ -374,18 +374,6 @@ async def test_telegram_error_retains_staging_for_retry(
 
 
 @pytest.mark.asyncio
-async def test_delete_messages_is_chunked(tmp_path: Path) -> None:
-    manager, _, client, pool = await make_manager(tmp_path)
-    message_ids = list(range(1, 206))
-
-    await manager.delete_telegram_messages(message_ids)
-
-    assert client.deleted == message_ids
-    await manager.close()
-    await pool.stop()
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("declared_size", [0, None])
 async def test_empty_file_is_rejected_and_closed(
     tmp_path: Path, declared_size: int | None

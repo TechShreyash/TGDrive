@@ -30,7 +30,11 @@ from tgdrive.storage.store import (
 LIGHT_NODE_PROJECTION = {
     "parts": 0,
     "poster": 0,
-    "thumbnail": 0,
+    # The checksum stays: it versions the thumbnail's address in a listing.
+    "thumbnail.message_id": 0,
+    "thumbnail.document_id": 0,
+    "thumbnail.size": 0,
+    "thumbnail.nonce": 0,
     "storyboard": 0,
     "preview_failures": 0,
     "tokens": 0,
@@ -175,6 +179,8 @@ def node_record(
         result["starred"] = True
     if row["kind"] == "file":
         result["part_count"] = row["part_count"]
+        if row.get("thumbnail"):
+            result["thumbnail_version"] = row["thumbnail"]["sha256"][:16]
     if message:
         result["message_id"] = row["message_id"]
         if row.get("sha256") is not None:

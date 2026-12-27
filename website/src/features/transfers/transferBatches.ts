@@ -282,19 +282,28 @@ function batchCreatedAt(batch: TransferBatch): number {
     return starts.length ? Math.min(...starts) : 0;
 }
 
-export function compareBatchCreatedAt(
-    a: TransferBatch,
-    b: TransferBatch,
-    oldestFirst: boolean,
-): number {
-    const left = batchCreatedAt(a);
-    const right = batchCreatedAt(b);
-    if (!left || !right) {
-        if (left !== right) return left ? -1 : 1;
-    } else if (left !== right) {
-        return oldestFirst ? left - right : right - left;
-    }
-    return a.id.localeCompare(b.id);
+/** Active batches come first, oldest first. Finished ones follow, newest first. */
+export function sortBatches(batches: TransferBatch[]): TransferBatch[] {
+    // Read each key once: a large selection has one batch for every file.
+    return batches
+        .map((batch) => ({
+            batch,
+            active: ["running", "queued"].includes(batchCategory(batch)),
+            createdAt: batchCreatedAt(batch),
+        }))
+        .sort((a, b) => {
+            if (a.active !== b.active) return a.active ? -1 : 1;
+            if (a.createdAt !== b.createdAt) {
+                if (!a.createdAt || !b.createdAt) return a.createdAt ? -1 : 1;
+                return a.active
+                    ? a.createdAt - b.createdAt
+                    : b.createdAt - a.createdAt;
+            }
+            return a.batch.id < b.batch.id
+                ? -1
+                : Number(a.batch.id > b.batch.id);
+        })
+        .map(({ batch }) => batch);
 }
 
 /** Pure aggregation: no browser storage, timers, mutations, or provider requests. */
@@ -310,14 +319,9 @@ export function summarizeBatches(
         group.push(item);
         groups.set(id, group);
     }
-    return [...groups]
-        .map(([id, group]) => summarize(id, group, now, meters))
-        .sort((a, b) => {
-            const aActive = ["running", "queued"].includes(batchCategory(a));
-            const bActive = ["running", "queued"].includes(batchCategory(b));
-            if (aActive !== bActive) return aActive ? -1 : 1;
-            return compareBatchCreatedAt(a, b, aActive);
-        });
+    return sortBatches(
+        [...groups].map(([id, group]) => summarize(id, group, now, meters)),
+    );
 }
 
 /** A batch belongs to one category; child file states never split its identity. */

@@ -260,11 +260,18 @@ export function ErrorNotice({ id, message }: { id?: string; message: string }) {
 
 /** Native modal dialogs live above CSS z-index. Keep notices in their focus tree
  * and raise a manual popover without moving the user's keyboard focus. */
+export interface ToastMessage {
+    message: string;
+    error: boolean;
+    /** A button in the notice, such as Undo. It closes the notice. */
+    action?: { label: string; run: () => void };
+}
+
 export function ToastNotice({
     toast,
     close,
 }: {
-    toast: { message: string; error: boolean };
+    toast: ToastMessage;
     close: () => void;
 }) {
     const [container, setContainer] = useState<HTMLElement>(document.body);
@@ -280,7 +287,10 @@ export function ToastNotice({
     const [focused, setFocused] = useState(false);
     useEffect(() => {
         if (toast.error || hovered || focused) return;
-        const timer = window.setTimeout(() => closeNotice.current(), 6000);
+        const timer = window.setTimeout(
+            () => closeNotice.current(),
+            toast.action ? 12000 : 6000,
+        );
         return () => window.clearTimeout(timer);
     }, [toast, hovered, focused]);
     useEffect(() => {
@@ -316,6 +326,14 @@ export function ToastNotice({
                 node.hidePopover();
         };
     }, [container, toast.message, toast.error]);
+    const dismiss = () => {
+        const restore = notice.current?.contains(document.activeElement);
+        close();
+        if (!restore) return;
+        const target = returnFocus.current;
+        if (target?.isConnected && target !== document.body) target.focus();
+        else document.getElementById("main-content")?.focus();
+    };
     return createPortal(
         <div
             ref={notice}
@@ -349,22 +367,23 @@ export function ToastNotice({
                 />
             )}
             <span tabIndex={toast.error ? 0 : undefined}>{toast.message}</span>
+            {toast.action && (
+                <button
+                    className="text-button toast-action"
+                    type="button"
+                    onClick={() => {
+                        dismiss();
+                        toast.action?.run();
+                    }}
+                >
+                    {toast.action.label}
+                </button>
+            )}
             <button
                 className="icon-button"
                 type="button"
                 aria-label="Dismiss Notification"
-                onClick={() => {
-                    const restore = notice.current?.contains(
-                        document.activeElement,
-                    );
-                    close();
-                    if (restore) {
-                        const target = returnFocus.current;
-                        if (target?.isConnected && target !== document.body)
-                            target.focus();
-                        else document.getElementById("main-content")?.focus();
-                    }
-                }}
+                onClick={dismiss}
             >
                 <X size={17} />
             </button>

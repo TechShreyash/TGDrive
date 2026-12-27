@@ -849,6 +849,31 @@ async def test_transfer_journal_cannot_write_after_owner_takeover(backend):
 
 
 @pytest.mark.asyncio
+async def test_grouped_child_jobs_survive_reopen(backend):
+    registry = TransferRegistry(mongo=backend.db.jobs, mongo_backend=backend)
+    await registry.create("queued", transfer_id="child-1", context={"kind": "upload"})
+    children = [
+        (
+            f"child-{index}",
+            index + 1,
+            {
+                "kind": "upload",
+                "archive_parent_id": "parent",
+                "archive_file_index": index,
+            },
+        )
+        for index in range(20)
+    ]
+    await registry.create_group("queued", children[2:])
+    await registry.create_group("queued", children)
+    reopened = TransferRegistry(mongo=backend.db.jobs, mongo_backend=backend)
+    assert {job.id for job in reopened.list()} == {row[0] for row in children}
+    assert reopened.get("child-19").total == 20
+    assert reopened.get("child-19").workspace_parent_id == "parent"
+    # The first job already existed, so the group leaves it as it was.
+    assert reopened.get("child-1").workspace_parent_id is None
+
+
 async def test_transfer_history_archive_survives_pruning_and_reopen(backend):
     import json
     import time
@@ -1407,6 +1432,10 @@ async def test_indexed_numbered_history_matches_legacy_across_rebuild_and_archiv
                 type(reopened_index.tasks), "count_documents", unexpected_count
             )
             assert reopened_index.numbered(live, pending) == legacy
+            finished = replace(pending, status="finished")
+            assert reopened_index.numbered(
+                live, finished
+            ) == registry._history_store._numbered_history(live, finished)
 
         with monkeypatch.context() as counted:
             aggregate = Mock(wraps=reopened_index.jobs.aggregate)
@@ -1705,7 +1734,7 @@ def test_staged_deletion_recovers_with_connected_tree_and_shared_references(
 
 
 @pytest.mark.parametrize("larger_subtree", [False, True])
-async def test_protected_deletion_resumes_after_committed_catalog_cleanup(
+async def test_deletion_resumes_after_committed_catalog_cleanup(
     store, backend, tmp_path, monkeypatch, larger_subtree
 ):
     from unittest.mock import AsyncMock
@@ -1741,15 +1770,15 @@ async def test_protected_deletion_resumes_after_committed_catalog_cleanup(
         )
 
     manager = open_manager(deletion_store)
-    backup_reason = "The backup channel is unavailable. Check Channel Backup and retry."
-    manager._ensure_replica = AsyncMock(side_effect=SettingsProblem(backup_reason))
+    reason = "The storage channel is unavailable. Check Connections and retry."
+    manager._verify_lineage = AsyncMock(side_effect=SettingsProblem(reason))
     completed_batches = 0
     try:
         job = await manager.start_deletion(target)
         assert job.task is not None
         await job.task
         assert job.status is TransferStatus.ERROR
-        assert job.error == backup_reason
+        assert job.error == reason
         assert job.context["name"] == (
             "Selected subtree" if larger_subtree else "Selected file"
         )
@@ -1757,7 +1786,7 @@ async def test_protected_deletion_resumes_after_committed_catalog_cleanup(
         assert set(store.list_trash()) == {target.rsplit("/", 1)[-1]}
         assert not telegram.deleted
 
-        manager._ensure_replica = protection = AsyncMock()
+        manager._verify_lineage = AsyncMock()
         remove_nodes = deletion_store._deletions.remove_nodes
         finish_deletion = deletion_store.finish_deletion
 
@@ -1787,7 +1816,6 @@ async def test_protected_deletion_resumes_after_committed_catalog_cleanup(
             await retry.task
         assert retry.status is TransferStatus.ERROR
         assert retry.phase == "deletion_retry_pending"
-        protection.assert_awaited_once()
         assert store.list_trash() == {}
         assert store.statistics()["trashed_files"] == (3 if larger_subtree else 0)
         if larger_subtree:
@@ -1813,7 +1841,6 @@ async def test_protected_deletion_resumes_after_committed_catalog_cleanup(
 
     reopened = MongoStore(backend)
     recovered = open_manager(reopened)
-    recovered._ensure_replica = protection_after_restart = AsyncMock()
     try:
         assert (await recovered.registry.history())["jobs"] == []
         await recovered.recover()
@@ -1825,7 +1852,6 @@ async def test_protected_deletion_resumes_after_committed_catalog_cleanup(
             assert completed.task is None
         assert completed.status is TransferStatus.COMPLETED
         assert completed.current == completed.total == len(message_ids)
-        assert protection_after_restart.await_count == (1 if larger_subtree else 0)
         assert reopened.pending_deletions() == []
         assert reopened.statistics()["trashed_files"] == 0
         assert reopened.message_ids(untouched) == [999]

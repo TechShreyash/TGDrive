@@ -7,6 +7,7 @@ import re
 import ssl
 import subprocess
 import sys
+from importlib.util import cache_from_source
 from pathlib import Path
 from urllib.request import ProxyHandler, build_opener
 
@@ -54,8 +55,14 @@ def verify() -> None:
     for name in ("/app/.env", "/app/.git"):
         assert not Path(name).exists(), f"{name} must not be bundled"
 
-    for module in ("aiohttp", "telethon", "cryptg", "argon2", "libarchive"):
+    assert not os.access("/app/tgdrive", os.W_OK), "The app can change its own code"
+
+    import aiohttp
+
+    for module in ("telethon", "cryptg", "argon2", "libarchive"):
         importlib.import_module(module)
+    for source in (json.__file__, aiohttp.__file__, "/app/tgdrive/server.py"):
+        assert Path(cache_from_source(source)).is_file(), f"{source} is not compiled"
     roots = ssl.create_default_context().get_ca_certs()
     assert "emSign ECC Root CA - G3" not in str(roots), "Unexpected trusted CA"
 

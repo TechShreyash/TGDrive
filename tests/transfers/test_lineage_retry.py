@@ -5,8 +5,6 @@ import time
 from typing import cast
 from unittest.mock import AsyncMock
 
-import pytest
-
 from tests.recovery.test_upload_backup_barrier import (
     MediaClient,
     manager_for,
@@ -146,7 +144,9 @@ async def test_append_admission_uses_local_guard_but_still_waits_for_checkpoint(
         await close(manager, pool)
 
 
-async def test_restart_fails_upload_that_was_waiting_on_a_guard(tmp_path, monkeypatch):
+async def test_restart_continues_upload_that_was_waiting_on_a_guard(
+    tmp_path, monkeypatch
+):
     manager, pool, client = await ready_manager(tmp_path)
     manager._ensure_lineage = AsyncMock(
         side_effect=BackupError("Provider cooldown", retry_after=0.3)
@@ -172,12 +172,13 @@ async def test_restart_fails_upload_that_was_waiting_on_a_guard(tmp_path, monkey
         await resumed.recover()
         recovered = resumed.registry.get(record.id)
         assert recovered.context["lineage_retry_at"] == deadline
-        assert recovered.status == TransferStatus.ERROR
-        assert recovered.task is None
-        with pytest.raises(ValueError, match="Start a new upload"):
-            await resumed.retry_job(record.id)
-        resumed._ensure_lineage.assert_not_awaited()
-        assert not client.sent
+        assert recovered.task is not None
+        await recovered.task
+        # It still waits for the provider's pause before it asks again.
+        assert time.time() >= deadline
+        resumed._ensure_lineage.assert_awaited()
+        assert recovered.status == TransferStatus.COMPLETED
+        assert len(client.sent) == 1
         assert not source.exists()
     finally:
         await close(resumed, pool)

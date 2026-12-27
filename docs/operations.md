@@ -38,7 +38,12 @@ Follow [Upgrade and rollback](#upgrade-and-rollback) before changing versions.
 
 Check **Connections** for Telegram access, **Backups** for database,
 disk and backups, and **Performance** for queues, caches and cooldowns.
-Queue times are estimates. `/health/ready` does not test a full file or public domain.
+Queue times are estimates.
+
+For an uptime monitor, watch `/health/ready`. It fails when MongoDB or Telegram is
+unavailable or the drive needs recovery. It does not test a full file or public
+domain. Docker watches `/healthz` instead, which only says that the server can show
+its pages, so an outage does not take the whole site offline.
 
 Accepted server jobs continue with the browser closed while TGDrive, MongoDB and
 Telegram stay available. A server can keep them running while your laptop is off.
@@ -86,7 +91,7 @@ Start the **same deployment**, then check **Transfers**, **Connections** and **B
 | Interrupted work | Next step |
 | --- | --- |
 | Completed file | Its MongoDB [catalog](reference.md#terms-used-here) and Telegram documents survive a normal restart. |
-| Browser upload | After a server restart, look for the **Failed** transfer in Transfers and start a new upload if the file is missing from My Files. TGDrive reclaims its local staging and leaves any saved file in place. If only the browser or network stopped, resume the existing upload while the same server process is running. |
+| Browser upload | After a server restart, files that TGDrive had received completely continue by themselves. They need the same data and cache folders. A file that was still being sent, or whose staged copy is missing or damaged, appears as **Failed** in Transfers; start a new upload if it is missing from My Files. If only the browser or network stopped, resume the existing upload while the same server process is running. |
 | URL import | An unfinished import appears as **Failed** in Transfers after a restart. Start a new URL import if the file is missing from My Files. |
 | Torrent import | An unfinished import appears as **Failed** in Transfers after a restart, including imports waiting for file selection. Start a new torrent import for the files you still need. Files already saved remain in My Files. |
 | Telegram outage | Restore connectivity and observe the displayed retry/cooldown time; restarting does not bypass it. |
@@ -116,9 +121,10 @@ A running instance renews its ownership every 15 seconds. After an outage or a
 paused server of any length, it continues by itself as long as no other instance
 took over in the meantime. Until then it refuses changes.
 
-If another instance did take over, writes stay stopped here. Restoring network
-access or repairing Telegram does not change that. Stop the competing instance and
-restart the same deployment once.
+When another instance takes over the database, the older one refuses every
+change, logs the reason and stops. Its restart policy starts it again, and it
+waits for ownership like any new instance. If this repeats, two deployments use
+the same database: stop one of them.
 
 ## If someone changed the Telegram channel
 
@@ -129,7 +135,12 @@ Missing/replaced documents are detected when checked or accessed; cached bytes c
 <details>
 <summary>Channel checks</summary>
 
-Guarded Telegram writes check channel privacy and usable bots' permissions. Successful checks are reused for up to 30 seconds; failures block affected work and appear in Connections. This is not a continuous channel audit or a lock on Telegram settings.
+Guarded Telegram writes check channel privacy and usable bots' permissions. All bots are asked at once, for up to 15 seconds. A successful check is reused for up to 30 seconds.
+
+- **One bot lost access or a permission:** uploads continue through the other bots. The bot appears in Connections with its problem. TGDrive checks it again after one minute, then less often, up to once an hour.
+- **The channel is public, uses auto-delete, or no bot can verify it:** uploads stop until a check succeeds.
+
+Once a day, TGDrive also looks up the messages of up to 100 random stored files and shows a warning if some are missing. This is not a continuous channel audit or a lock on Telegram settings.
 
 </details>
 
@@ -143,7 +154,7 @@ Guarded Telegram writes check channel privacy and usable bots' permissions. Succ
 | Private `.env` | Database access and deployment configuration |
 
 > [!WARNING]
-> **`docker compose down -v` removes persistent volumes**, risking secrets and unfinished uploads. Use `docker compose stop` to stop safely.
+> **`docker compose down -v` removes persistent volumes**, risking secrets and unfinished uploads. It also deletes the database if you run [MongoDB on the same server](setup.md#mongodb-on-the-same-server). Use `docker compose stop` to stop safely.
 
 Keep the same Compose project name to reuse its volumes. Deleting the app folder
 alone does not delete Docker volumes, Telegram documents or MongoDB records;
@@ -426,16 +437,17 @@ database, [match the archive to its restore version](backup-recovery.md#upgrade-
 
 | Symptom | Check |
 | --- | --- |
+| Every page is slow | Measure the [distance to MongoDB](performance-tuning.md#database-distance). |
 | MongoDB cannot connect | URI/password, Atlas Network Access, cluster availability and permissions |
 | Startup exits; website unavailable | Correct MongoDB configuration, authentication, network access and replica-set transaction support. A pristine database initializes automatically; existing or incomplete state requires recovery. See [setup](setup.md). |
-| Another installation owns the database | Stop the old app and let its lease expire. |
+| Another installation owns the database | Stop the old app and let its lease expire. After a forced stop this takes about a minute. On Coolify, check that it [does not start two containers at once](setup.md#coolify-with-the-docker-image-type). |
 | Catalog missing | Verify database name and use [recovery](backup-recovery.md); preserve the database, volumes, secrets and unfinished bytes. Do not clear a volume to bypass recovery. |
 | Old transfer stuck after a fresh install | It is saved in this browser only. Cancel marks it cancelled when the server no longer knows it. |
 | A saved account shows an error | It could not connect. Fix the token, session or channel permissions, then use **Connections → Refresh**. |
 | Backup fails or the recovery file cannot open | [Confirm pin and backup status](backup-recovery.md#how-backups-work). [Choose the version and key for the archive](backup-recovery.md#upgrade-or-restore-an-older-drive). |
 | Upload waits for server space | [Read the staging budget, reservations, and available space](performance-tuning.md#diagnose-an-upload-space-wait). |
 | `ACTIVATION_RESOURCE_LIMIT` | Preserve the rejected pending record, database, volumes and keys. Follow the separate-deployment procedure only with an intact compatible archive; [prerequisites and limits](backup-recovery.md#restore-after-losing-mongodb). |
-| Upload cannot resume | After a browser or network interruption, reselect the original in the existing transfer. After a server restart, check My Files and start a new upload if needed. |
+| Upload cannot resume | After a browser or network interruption, reselect the original in the existing transfer. After a server restart, start a new upload for files shown as **Failed**. |
 | Archive job fails | Read its error in Transfers, free temporary server storage if needed, then retry the existing job. Unsupported, encrypted or damaged archives need a corrected source; non-Docker installations also need libarchive. Earlier committed outputs remain; see [archive workflow and limits](guides/files.md#create-zips-and-extract-archives). |
 | Video/download slow or fails | Check [performance](performance.md), connections and the Telegram document; unsupported codecs need original download. |
 | Browser slow, server download fast | Check [HTTP delivery](#http-delivery-and-proxy-configuration). |
@@ -467,6 +479,11 @@ connection protocol; a response header alone does not establish it.
 <summary>External proxies and existing custom rules</summary>
 
 Traefik can append its own advertisement, so the Compose middleware ensures the final edge response carries the policy. An external CDN/proxy must preserve it, range/length headers and streaming delivery. Avoid compression of byte-addressed responses; TGDrive supplies `Content-Encoding: identity`.
+
+TGDrive compresses its own interface files and API JSON with zstd or gzip, so a
+proxy does not need to. File, stream and range responses are never compressed.
+Interface files have a content hash in their names and are cached for a year
+(`immutable`); fonts are cached for 30 days, and pages are never stored.
 
 Remove temporary custom rules once the updated app/Compose supplies the policy. Redundant routers can break when domains/services change. Coolify watches dynamic files; main proxy Compose edits need restart and must be saved through its UI.
 

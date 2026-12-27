@@ -202,6 +202,7 @@ async def test_oversized_worker_output_is_killed_and_reaped(monkeypatch, tmp_pat
                 )
             )
         ),
+        stderr=SimpleNamespace(read=AsyncMock(return_value=b"")),
         wait=AsyncMock(return_value=0),
         kill=lambda: None,
     )

@@ -246,3 +246,37 @@
         background: var(--pdf-stage);
     }
 }
+
+/* A read that failed after its retries: the drawn pages stay below. */
+.pdf-read-problem {
+    display: flex;
+    flex: 0 0 auto;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 8px 12px;
+    padding: 8px max(16px, env(safe-area-inset-right)) 8px
+        max(16px, env(safe-area-inset-left));
+    border-bottom: 1px solid var(--line-subtle);
+    background: var(--surface);
+    color: var(--ink);
+    font-size: 13px;
+    line-height: 1.4;
+}
+.pdf-read-problem button {
+    min-height: 44px;
+}
+.pdf-page-notice {
+    position: absolute;
+    z-index: 2;
+    inset: 0;
+    display: grid;
+    place-content: center;
+    margin: 0;
+    padding: 24px;
+    color: #3c4656;
+    font-size: 13px;
+    line-height: 1.5;
+    text-align: center;
+    pointer-events: none;
+}

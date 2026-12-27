@@ -56,6 +56,23 @@ def test_markdown_preview(server, browser, width, height, touch, theme):
         expect(
             dialog.get_by_role("region", name="Source of Read me.md")
         ).to_contain_text("# Local setup")
+        dialog.get_by_role("button", name="Close Preview", exact=True).click()
+
+        # This file overflows the Markdown renderer. The rest of the page stays.
+        open_item("Deep quotes.md")
+        dialog = preview_dialog(page)
+        expect(
+            dialog.get_by_role("region", name="Source of Deep quotes.md")
+        ).to_contain_text("deepest")
+        dialog.get_by_role("button", name="Show rendered", exact=True).click()
+        expect(dialog.get_by_role("alert")).to_contain_text("stopped the preview")
+        expect(
+            dialog.get_by_role("link", name="Download Original", exact=True)
+        ).to_be_visible()
+        dialog.get_by_role("button", name="Close Preview", exact=True).click()
+        expect(
+            page.get_by_role("button", name="Read me.md", exact=True)
+        ).to_be_visible()
 
 
 def test_protected_guest_can_preview_markdown_and_download_documents_until_revoked(

@@ -24,6 +24,18 @@ export function uploadRestartFailed(
     return item.interruptedUploadRecovery === "start_again";
 }
 
+/**
+ * The server reports the receipts that a restart ended as failed. This tab
+ * settles such an upload itself while it has the file, or once it is cancelled.
+ */
+export function settlesRestart(item: Transfer): boolean {
+    return (
+        !item.jobId &&
+        (item.state === "cancelled" ||
+            (Boolean(item.file) && item.state !== "cancelling"))
+    );
+}
+
 export function transferBlocksRetry(
     item: BotIntakeState &
         Pick<Transfer, "interruptedUploadRecovery" | "isRetryable">,

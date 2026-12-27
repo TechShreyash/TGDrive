@@ -41,30 +41,37 @@ export function readFileRequestStatus(
     });
 }
 
+/** Poll until stopped. A hidden page asks again when it returns. */
 export function watchFileRequestStatus(
     url: string,
     onStatus: (status: FileRequestStatus | null, error?: unknown) => void,
     timeoutMs?: number,
+    delayMs = 0,
 ) {
     const controller = new AbortController();
+    const { signal } = controller;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const poll = async () => {
+        if (document.hidden) {
+            document.addEventListener("visibilitychange", poll, {
+                once: true,
+                signal,
+            });
+            return;
+        }
         let status = null;
         let failure: unknown;
         try {
-            status = await readFileRequestStatus(
-                url,
-                controller.signal,
-                timeoutMs,
-            );
+            status = await readFileRequestStatus(url, signal, timeoutMs);
         } catch (error) {
             failure = error;
         }
-        if (controller.signal.aborted) return;
+        if (signal.aborted) return;
         onStatus(status, failure);
         timer = setTimeout(poll, 2500);
     };
-    void poll();
+    if (delayMs) timer = setTimeout(poll, delayMs);
+    else void poll();
     return () => {
         controller.abort();
         clearTimeout(timer);

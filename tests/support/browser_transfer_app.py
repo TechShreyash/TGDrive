@@ -185,6 +185,7 @@ class FixtureTransfers:
         transfer_id: str | None = None,
         destination_id: str | None = None,
         folder_upload: dict[str, Any] | None = None,
+        sha256: str | None = None,
     ) -> TransferRecord:
         destination = self.store.upload_destination(
             destination, directory_id=destination_id
@@ -352,10 +353,6 @@ class FixtureTransfers:
                 total=total,
             )
         )
-
-    async def delete_telegram_messages(self, message_ids: list[int]) -> None:
-        for message_id in message_ids:
-            self.payloads.pop(message_id, None)
 
 
 def _preview_pdf(page_count: int = 3) -> bytes:
@@ -1503,6 +1500,7 @@ async def seed_document_samples(request: Request):
                 "cbr",
             )
         },
+        "Deep quotes.md": b">" * 20_000 + b" deepest\n",
     }
     for message_id, (name, content) in enumerate(samples.items(), 980):
         runtime.payloads[message_id] = content

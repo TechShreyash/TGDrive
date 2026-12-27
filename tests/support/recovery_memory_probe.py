@@ -107,15 +107,21 @@ class Telegram:
                 and size == 3
             )
 
-    async def verify_many(self, channel, documents):
+    async def unusable_documents(self, channel, documents):
         for message, size in documents:
             await self.verify(channel, message, size)
+        return {}
 
-    async def copy(self, source, message, target, *, random_id, expected_size):
-        await self.verify(source, message, expected_size)
-        assert type(random_id) is int and random_id > 0
-        self.copies += 1
-        return SLOTS[target] * STRIDE + message % STRIDE
+    async def copy_many(self, source, target, requests, outcome, *, stopped):
+        for request in requests:
+            assert not stopped()
+            await self.verify(source, request.message_id, request.size)
+            assert type(request.random_id) is int and request.random_id > 0
+            self.copies += 1
+            outcome.sent[request.message_id] = (
+                SLOTS[target] * STRIDE + request.message_id % STRIDE
+            )
+        outcome.verified |= set(outcome.sent)
 
     async def verify_capsule(self, channel, message, size, digest):
         await self.verify(channel, message, size)

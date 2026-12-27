@@ -4,25 +4,32 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import io
 import json
 import os
-import re
 import secrets
 import shutil
 import stat
 import struct
 import sys
+from collections import deque
 from contextlib import aclosing
 from functools import partial
+from itertools import accumulate
 from pathlib import Path
 from zipfile import ZIP_BZIP2, ZIP_DEFLATED, ZIP_LZMA, ZIP_STORED, BadZipFile, ZipFile
 
 from tgdrive.core.concurrency import journalled, owned_worker
-from tgdrive.core.errors import InvalidNameError, NotDirectoryError, ValidationError
+from tgdrive.core.errors import NotDirectoryError, ValidationError
 from tgdrive.media.logical_media import part_ranges, read_logical_range
 from tgdrive.media.ranges import ByteRange
 from tgdrive.storage.demo_files import write_policy
-from tgdrive.storage.store import _name_key, _normalize_name, _normalize_path
+from tgdrive.storage.store import _normalize_name, _normalize_path
+from tgdrive.transfers.archive_names import (
+    available_name,
+    decode_name,
+    legacy_charset,
+)
 from tgdrive.transfers.archive_worker import (
     MAX_DEPTH,
     MAX_ENTRIES,
@@ -31,21 +38,26 @@ from tgdrive.transfers.archive_worker import (
     WorkerError,
     archive_format,
 )
+from tgdrive.transfers.lifecycle import ARCHIVE_KINDS
 from tgdrive.transfers.manager import BackupPending, TransferCancelled
 from tgdrive.transfers.staging import (
     check_staging,
     pending_staging_claim,
     reserve_staging,
 )
-from tgdrive.transfers.tasks import TransferRecord, TransferStatus
+from tgdrive.transfers.tasks import TransferStatus
 from tgdrive.transfers.worker_process import (
     cancel_worker_tasks,
     start_worker,
     stop_worker,
+    yielding,
 )
 
 BLOCK = 1024**2
 MAX_DIRECTORY_BYTES = 8 * BLOCK
+# Smaller archives are downloaded about as fast as their directory.
+EARLY_CHECK_BYTES = 8 * BLOCK
+ZIP_TAIL_BYTES = 256 * 1024
 _worker = owned_worker
 
 
@@ -116,40 +128,26 @@ async def _open(callback, *args):
         raise
 
 
-def public_destination(store, path):
-    return any(
-        path == row["path"] or path.startswith(row["path"].rstrip("/") + "/")
-        for row in store.list_shares()
-    )
-
-
 def _signature(file):
     media = {key: file.get(key) for key in ("message_id", "size", "sha256", "parts")}
     return hashlib.sha256(json.dumps(media, sort_keys=True).encode()).hexdigest()
 
 
 def _source(store, member):
-    file = store.get_file(store.resolve_id(member["id"]))
+    file = store.get_file("/" + member["id"])
     if _signature(file) != member["signature"]:
         raise ArchiveError("An archive source changed. Start a new archive job.")
     return file
 
 
+def _stored_parts(file):
+    return file.get("parts") or [
+        {"message_id": file["message_id"], "size": file["size"], "offset": 0}
+    ]
+
+
 def _member(file):
     return {"id": file["id"], "size": file["size"], "signature": _signature(file)}
-
-
-def _available_name(name, used, *, folder=False):
-    suffix = "" if folder else Path(name).suffix
-    stem = name[: -len(suffix)] if suffix else name
-    candidate, index = name, 1
-    while _name_key(candidate) in used:
-        label = f" ({index})"
-        ending = label + suffix[: 255 - len(label) - 1]
-        candidate = stem[: 255 - len(ending)] + ending
-        index += 1
-    used.add(_name_key(candidate))
-    return candidate
 
 
 def archive_members(store, paths):
@@ -175,7 +173,7 @@ def archive_members(store, paths):
         except NotDirectoryError:
             node = store.get_file(path)
         name = (
-            _available_name(node["name"], used, folder=node["type"] == "folder")
+            available_name(node["name"], used, folder=node["type"] == "folder")
             if root
             else node["name"]
         )
@@ -257,126 +255,179 @@ def _zip_directory(source):
         raise ArchiveError("ZIP directory entry count is inconsistent.")
 
 
-def zip_manifest(path, limit, budget):
-    entries, folders, explicit, files = [], {}, set(), set()
-    total = 0
-    password_required = False
-    try:
-        with Path(path).open("rb") as source:
-            _zip_directory(source)
-            with ZipFile(source) as archive:
-                for index, entry in enumerate(archive.infolist()):
-                    raw = entry.orig_filename
-                    if (
-                        raw != entry.filename
-                        or "\\" in raw
-                        or raw.startswith("/")
-                        or re.match(r"^[A-Za-z]:", raw)
-                    ):
-                        raise ArchiveError("ZIP contains an unsafe entry path.")
-                    parts = raw[:-1].split("/") if entry.is_dir() else raw.split("/")
-                    if not parts or len(parts) > MAX_DEPTH or len(raw) > 4096:
-                        raise ArchiveError(
-                            "ZIP paths exceed 64 components or 4096 characters."
-                        )
-                    try:
-                        parts = tuple(_normalize_name(part) for part in parts)
-                    except InvalidNameError as exc:
-                        raise ArchiveError(
-                            "ZIP contains an unsafe entry name."
-                        ) from exc
-                    key = tuple(_name_key(part) for part in parts)
-                    mode = stat.S_IFMT(entry.external_attr >> 16)
-                    if mode not in {
-                        0,
-                        stat.S_IFDIR if entry.is_dir() else stat.S_IFREG,
-                    }:
-                        raise ArchiveError(
-                            "ZIP symlinks and special files are unsupported."
-                        )
-                    encrypted = bool(entry.flag_bits & 1)
-                    password_required |= encrypted
-                    if not (
-                        encrypted and entry.compress_type == 99
-                    ) and entry.compress_type not in {
-                        ZIP_STORED,
-                        ZIP_DEFLATED,
-                        ZIP_BZIP2,
-                        ZIP_LZMA,
-                    }:
-                        raise ArchiveError(
-                            "Use ZIP with Stored, Deflate, BZIP2 or LZMA compression."
-                        )
-                    if (
-                        key in explicit
-                        or (not entry.is_dir() and key in folders)
-                        or key in files
-                    ):
-                        raise ArchiveError(
-                            "ZIP contains duplicate or conflicting entry paths."
-                        )
-                    explicit.add(key)
-                    for depth in range(1, len(parts)):
-                        parent = key[:depth]
-                        if parent in files or (
-                            parent in folders and folders[parent] != parts[:depth]
-                        ):
-                            raise ArchiveError(
-                                "ZIP contains duplicate or conflicting folder names."
-                            )
-                        folders[parent] = parts[:depth]
-                    if (
-                        len(files) + len(folders) + int(key not in folders)
-                        > MAX_ENTRIES
-                    ):
-                        raise ArchiveError(
-                            "A ZIP job supports at most 1000 files and folders."
-                        )
-                    if entry.is_dir():
-                        if entry.file_size or (
-                            key in folders and folders[key] != parts
-                        ):
-                            raise ArchiveError(
-                                "ZIP directory entries must be empty and unambiguous."
-                            )
-                        folders[key] = parts
-                        continue
-                    if entry.file_size <= 0:
-                        raise ArchiveError(
-                            "TGDrive cannot extract ZIP archives "
-                            "containing empty files."
-                        )
-                    if entry.file_size > limit:
-                        raise ArchiveError(
-                            "An extracted file exceeds the configured upload limit."
-                        )
-                    files.add(key)
-                    total += entry.file_size
-                    if total + Path(path).stat().st_size > budget:
-                        raise ArchiveError(
-                            "ZIP and extracted files exceed the staging budget."
-                        )
-                    entries.append(
-                        {
-                            "name": "/".join(parts),
-                            "size": entry.file_size,
-                            "index": index,
-                        }
-                    )
-    except (BadZipFile, EOFError, struct.error) as exc:
-        raise ArchiveError("This ZIP archive is damaged or incomplete.") from exc
-    plan = {
-        "files": entries,
-        "folders": sorted(folders.values(), key=lambda p: (len(p), p)),
-        "size": total,
+def _zip_names(entries):
+    """Decode every entry name, with one charset for those that are not Unicode."""
+    raw = {
+        index: entry.orig_filename.encode("cp437")
+        for index, entry in enumerate(entries)
+        if not entry.flag_bits & 0x800
     }
+    charset = legacy_charset(raw.values())
+    names = []
+    for index, entry in enumerate(entries):
+        name = entry.orig_filename
+        if "\0" in name:
+            raise ArchiveError("ZIP contains an unsafe entry path.")
+        if entry.filename != name:
+            # An Info-ZIP extra field gives the Unicode name.
+            name = entry.filename
+        elif index in raw:
+            name = decode_name(raw[index], charset)
+        names.append(name)
+    return names, charset
+
+
+def _check_zip_entry(entry):
+    mode = stat.S_IFMT(entry.external_attr >> 16)
+    if mode not in {0, stat.S_IFDIR if entry.is_dir() else stat.S_IFREG}:
+        raise ArchiveError("ZIP symlinks and special files are unsupported.")
+    encrypted = bool(entry.flag_bits & 1)
+    if not (encrypted and entry.compress_type == 99) and entry.compress_type not in {
+        ZIP_STORED,
+        ZIP_DEFLATED,
+        ZIP_BZIP2,
+        ZIP_LZMA,
+    }:
+        raise ArchiveError("Use ZIP with Stored, Deflate, BZIP2 or LZMA compression.")
+    return encrypted
+
+
+def read_zip_manifest(source, limit, budget):
+    """List a ZIP from its directory alone; the file data is not read."""
+    try:
+        size = source.seek(0, 2)
+        _zip_directory(source)
+        with ZipFile(source) as archive:
+            entries = archive.infolist()
+        names, charset = _zip_names(entries)
+        manifest = Manifest(limit, budget - size)
+        password_required = False
+        for index, (entry, name) in enumerate(zip(entries, names, strict=True)):
+            password_required |= _check_zip_entry(entry)
+            manifest.add(
+                name,
+                directory=entry.is_dir(),
+                size=entry.file_size,
+                index=index,
+                container="zip",
+            )
+        plan = manifest.result()
+    except WorkerError as exc:
+        raise ArchiveError(str(exc)) from exc
+    except (BadZipFile, EOFError, struct.error, UnicodeError) as exc:
+        raise ArchiveError("This ZIP archive is damaged or incomplete.") from exc
+    plan["charset"] = charset
     if password_required:
         plan["password_required"] = True
-    if len(json.dumps(plan).encode()) > MAX_MANIFEST_BYTES:
-        raise ArchiveError(
-            "The expanded ZIP manifest exceeds the 4 MiB metadata limit."
-        )
     return plan
+
+
+def zip_manifest(path, limit, budget):
+    with Path(path).open("rb") as source:
+        return read_zip_manifest(source, limit, budget)
+
+
+class _MissingBytes(Exception):
+    def __init__(self, start, end):
+        self.start, self.end = start, end
+        super().__init__(f"bytes {start}-{end} are not loaded")
+
+
+class PartlyLoadedFile(io.RawIOBase):
+    """A file known by size, of which only some ranges were fetched."""
+
+    def __init__(self, size):
+        super().__init__()
+        self._size, self._at = size, 0
+        self._ranges = []
+
+    def load(self, start, data):
+        self._ranges.append((start, data))
+
+    def readable(self):
+        return True
+
+    def seekable(self):
+        return True
+
+    def tell(self):
+        return self._at
+
+    def seek(self, offset, whence=0):
+        base = {0: 0, 1: self._at, 2: self._size}[whence]
+        if base + offset < 0:
+            raise OSError("negative seek position")
+        self._at = base + offset
+        return self._at
+
+    def read(self, count=-1, /):
+        start = min(self._at, self._size)
+        end = self._size if count is None or count < 0 else start + count
+        end = min(end, self._size)
+        if start >= end:
+            return b""
+        for at, data in self._ranges:
+            if at <= start and end <= at + len(data):
+                self._at = end
+                return data[start - at : end - at]
+        raise _MissingBytes(start, end)
+
+
+async def _check_zip_directory(manager, record, password):
+    """Refuse a ZIP that cannot be extracted before downloading all of it."""
+    context = record.context
+    member = context["archive_source"]
+    size = member["size"]
+    if context.get("archive_downloaded") or size < EARLY_CHECK_BYTES:
+        return
+
+    async def check_cancelled():
+        if record.cancel_event.is_set():
+            raise TransferCancelled("Transfer cancelled")
+
+    file = await _worker(_source, manager.store, member)
+    parts = _stored_parts(file)
+    source = PartlyLoadedFile(size)
+    start, end = size - ZIP_TAIL_BYTES, size
+    loaded = 0
+    while True:
+        data = bytearray()
+        async with aclosing(
+            read_logical_range(
+                manager.pool,
+                manager.settings.storage_channel,
+                part_ranges(parts, ByteRange(start, end - 1, size, is_partial=True)),
+                background=True,
+                authorize=check_cancelled,
+            )
+        ) as stream:
+            async for chunk in stream:
+                data += chunk
+        loaded += len(data)
+        source.load(start, bytes(data))
+        try:
+            plan = await _worker(
+                read_zip_manifest,
+                source,
+                manager.settings.upload_limit,
+                manager.settings.staging_budget_bytes,
+            )
+            break
+        except _MissingBytes as missing:
+            # The directory, or a ZIP64 record that locates it, is before the tail.
+            wanted = missing.start, missing.end
+            if (
+                len(data) != end - start
+                or loaded + missing.end - missing.start > 2 * MAX_DIRECTORY_BYTES
+            ):
+                raise ArchiveError(
+                    "This ZIP archive is damaged or incomplete."
+                ) from None
+            start, end = wanted
+    if plan.get("password_required") and not password:
+        context["archive_password_required"] = True
+        await manager.registry.persist(record)
+        raise ArchiveError("Enter the ZIP password to extract these files.")
 
 
 def _directory(manager, record):
@@ -392,27 +443,36 @@ async def _destination(manager, record):
     path = await manager._resolve_upload_destination(
         record, record.context["destination"]
     )
-    if not record.context.get("allow_public_exposure") and public_destination(
-        manager.store, path
-    ):
+    await check_exposure(manager, record, path)
+    return path
+
+
+async def check_exposure(manager, record, path):
+    """Keep new files out of a folder that was shared after the owner confirmed."""
+    context = record.context
+    if (
+        context.get("source_kind") not in ARCHIVE_KINDS
+        and not context.get("archive_parent_id")
+    ) or context.get("allow_public_exposure"):
+        return
+    if await _worker(manager.store.is_public, path):
         raise ArchiveError(
             "The destination is now publicly shared. "
             "Start again and confirm public access."
         )
-    return path
 
 
 async def _bytes(manager, record, member):
-    async def authorize():
+    """Read one source, confirming it first and again after each stored part."""
+
+    async def check_cancelled():
         if record.cancel_event.is_set():
             raise TransferCancelled("Transfer cancelled")
-        _source(manager.store, member)
 
-    file = _source(manager.store, member)
+    file = await _worker(_source, manager.store, member)
     digest, length = hashlib.sha256(), 0
-    parts = file.get("parts") or [
-        {"message_id": file["message_id"], "size": file["size"], "offset": 0}
-    ]
+    parts = _stored_parts(file)
+    part_ends = deque(accumulate(part["size"] for part in parts))
     selected = ByteRange(0, file["size"] - 1, file["size"], is_partial=False)
     async with aclosing(
         read_logical_range(
@@ -420,14 +480,18 @@ async def _bytes(manager, record, member):
             manager.settings.storage_channel,
             part_ranges(parts, selected),
             background=True,
-            authorize=authorize,
+            # Runs for every block, so it must not reach the catalog.
+            authorize=check_cancelled,
         )
     ) as stream:
         async for chunk in stream:
-            if record.cancel_event.is_set():
-                raise TransferCancelled("Transfer cancelled")
+            await check_cancelled()
             digest.update(chunk)
             length += len(chunk)
+            if part_ends and length >= part_ends[0]:
+                while part_ends and length >= part_ends[0]:
+                    part_ends.popleft()
+                await _worker(_source, manager.store, member)
             yield chunk
     if length != file["size"] or (
         file.get("sha256") and digest.hexdigest() != file["sha256"]
@@ -435,16 +499,6 @@ async def _bytes(manager, record, member):
         raise ArchiveError(
             "An archive source failed its size or checksum verification."
         )
-
-
-def _sync(file):
-    file.flush()
-    os.fsync(file.fileno())
-
-
-def _sync_path(path):
-    with path.open("rb+") as file:
-        _sync(file)
 
 
 @journalled
@@ -625,7 +679,7 @@ async def _create_zip(manager, record, directory, *, password=None):
     if not context.get("archive_ready"):
         if context.get("archive_password_required") and not password:
             raise ArchiveError("Enter the ZIP password to retry.")
-        async with manager._semaphore:
+        async with manager._archive_slots:
             context["staging_written"] = 0
             await manager.registry.update(
                 record.id, status=TransferStatus.RUNNING, phase="archiving", current=0
@@ -710,7 +764,6 @@ async def _create_zip(manager, record, directory, *, password=None):
                             await _worker(finish)
             finally:
                 await _worker(archive.close)
-            await _worker(_sync_path, path)
             context.update(
                 archive_ready=True,
                 size=path.stat().st_size,
@@ -735,8 +788,10 @@ async def _extract_files(manager, record, directory, *, password=None):
     source = directory / "source.zip"
     context.update(local_path=str(source), staging_directory=str(directory))
     await manager.registry.persist(record)
-    async with manager._semaphore:
+    async with manager._archive_slots:
         if not context.get("archive_extracted"):
+            if archive_format(context["name"])[1][0] == "zip":
+                await _check_zip_directory(manager, record, password)
             await _stage_source(manager, record, source)
             await _decode_archive(manager, record, source, directory, password=password)
 
@@ -782,7 +837,6 @@ async def _stage_source(manager, record, source):
             await manager.registry.update(
                 record.id, current=output.tell(), checkpoint_progress=False
             )
-        await _worker(_sync, output)
     finally:
         try:
             await stream.aclose()
@@ -800,7 +854,7 @@ async def _rewrite_pdf(manager, record, directory, password, new_password):
     if not context.get("archive_ready"):
         operation = context["pdf_password_operation"]
         validate_passwords(operation, password, new_password)
-        async with manager._semaphore:
+        async with manager._archive_slots:
             await _stage_source(manager, record, source)
             await manager.registry.update(
                 record.id, status=TransferStatus.RUNNING, phase="rewriting_pdf"
@@ -824,7 +878,6 @@ async def _rewrite_pdf(manager, record, directory, password, new_password):
                     limit=context["pdf_output_limit"],
                     cancelled=record.cancel_event,
                 )
-                await _worker(_sync_path, output)
                 size = output.stat().st_size
                 if not 0 < size <= context["pdf_output_limit"]:
                     raise ArchiveError(
@@ -897,6 +950,10 @@ def _validate_plan(plan, limit, budget, directory):
         result = verified.result()
         if result["size"] != plan["size"]:
             raise ArchiveError("The archive processor returned an invalid size.")
+        if [entry["name"] for entry in result["files"]] != [
+            entry["name"] for entry in plan["files"]
+        ]:
+            raise ArchiveError("The archive processor returned conflicting names.")
         return result
     except (KeyError, TypeError, WorkerError) as error:
         raise ArchiveError(
@@ -911,7 +968,7 @@ async def _decode_archive(manager, record, source, directory, *, password=None):
     entry_limit = manager.settings.upload_limit
     budget = manager.settings.staging_budget_bytes
     original = await _worker(lambda: source.stat().st_size)
-    total = 0
+    total, charset = 0, None
     if archive_format(context["name"])[1][0] == "zip":
         metadata = await _worker(
             zip_manifest,
@@ -919,7 +976,7 @@ async def _decode_archive(manager, record, source, directory, *, password=None):
             entry_limit,
             budget,
         )
-        total = metadata["size"]
+        total, charset = metadata["size"], metadata["charset"]
         if metadata.get("password_required"):
             context["archive_password_required"] = True
             await manager.registry.persist(record)
@@ -948,9 +1005,7 @@ async def _decode_archive(manager, record, source, directory, *, password=None):
     if os.environ.get("LIBARCHIVE"):
         environment["LIBARCHIVE"] = os.environ["LIBARCHIVE"]
     process = await start_worker(
-        sys.executable,
-        "-m",
-        "tgdrive.transfers.archive_worker",
+        *yielding(sys.executable, "-m", "tgdrive.transfers.archive_worker"),
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
@@ -972,6 +1027,7 @@ async def _decode_archive(manager, record, source, directory, *, password=None):
                     "limit": entry_limit,
                     "budget": budget,
                     "password": password,
+                    "charset": charset,
                 }
             ).encode()
             + b"\n"
@@ -1132,8 +1188,10 @@ async def _upload_extracted(manager, record, directory):
             context.update(destination=binding["path"], destination_id=binding["id"])
         await manager.registry.persist(record)
     from tgdrive.transfers.workspace_runner import (
+        WorkspaceChildren,
         WorkspaceChildRunner,
         WorkspaceChildSpec,
+        WorkspaceFile,
     )
 
     files = context["archive_plan"]["files"]
@@ -1146,41 +1204,33 @@ async def _upload_extracted(manager, record, directory):
         current=sum(files[i]["size"] for i in completed),
     )
 
-    async def make_resolve_child(index: int, file: dict) -> TransferRecord:
-        await _destination(manager, record)
-        identity = f"{record.id}_{index}"
-        try:
-            return manager.registry.get(identity)
-        except KeyError:
-            relative, _, name = file["name"].rpartition("/")
-            target = context["archive_folders"][relative]
-            target = (
-                await _worker(manager.store.resolve_id, target.rsplit("/", 1)[-1])
-                if target != "/"
-                else "/"
+    done = set(completed)
+    children = WorkspaceChildren(
+        manager,
+        record,
+        "archive",
+        (
+            WorkspaceFile(
+                index=index,
+                folder=context["archive_folders"][file["name"].rpartition("/")[0]],
+                name=file["name"].rpartition("/")[2],
+                size=file["size"],
+                local_path=directory / f"{index}.file",
+                context={
+                    "allow_public_exposure": bool(context.get("allow_public_exposure"))
+                },
             )
-            binding = await _worker(manager.store.upload_destination, target)
-            return await manager.registry.create(
-                "queued",
-                total=file["size"],
-                transfer_id=identity,
-                context=dict(
-                    kind="upload",
-                    archive_parent_id=record.id,
-                    archive_file_index=index,
-                    local_path=str(directory / f"{index}.file"),
-                    destination=binding["path"],
-                    destination_id=binding["id"],
-                    name=name,
-                    size=file["size"],
-                ),
-            )
+            for index, file in enumerate(files)
+            if index not in done
+        ),
+        before_group=partial(_destination, manager, record),
+    )
 
     async def before_start(child) -> None:
         if (
             child.status is not TransferStatus.COMPLETED
-            and not manager._metadata_committed(child)
             and not await _worker(Path(child.context["local_path"]).exists)
+            and not await _worker(manager._metadata_committed, child)
         ):
             raise ArchiveError(
                 "Temporary extracted files are missing. Cancel this extraction "
@@ -1190,13 +1240,12 @@ async def _upload_extracted(manager, record, directory):
     async def on_complete(spec, _child) -> None:
         context["staging_written"] = max(0, context["staging_written"] - spec.size)
         context["staging_size"] = max(0, context["staging_size"] - spec.size)
-        await manager.registry.persist(record)
 
     specs = [
         WorkspaceChildSpec(
             index=index,
             size=file["size"],
-            resolve_child=partial(make_resolve_child, index, file),
+            resolve_child=partial(children.get, index),
             before_start=before_start,
             on_complete=on_complete,
             missing_error=(
@@ -1227,7 +1276,7 @@ async def _upload_extracted(manager, record, directory):
 async def run_archive(manager, record, *, password=None, new_password=None):
     directory = _directory(manager, record)
     try:
-        committed = manager._metadata_committed(record)
+        committed = await _worker(manager._metadata_committed, record)
         if committed or (
             record.context.get("source_kind") in {"archive", "pdf_password"}
             and record.context.get("archive_ready")

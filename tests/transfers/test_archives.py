@@ -20,7 +20,7 @@ from tgdrive.core.config import Settings
 from tgdrive.observability.owner_logs import OwnerLogs
 from tgdrive.storage.demo_files import DemoFilesReadOnly
 from tgdrive.telegram.client_pool import ClientPool
-from tgdrive.transfers import archives
+from tgdrive.transfers import archives, tasks
 from tgdrive.transfers.archives import ArchiveError, archive_members, zip_manifest
 from tgdrive.transfers.manager import TransferManager
 from tgdrive.transfers.remote import RemoteClient
@@ -54,11 +54,14 @@ def write_zip(tmp_path, entries, **kwargs):
         "../escape",
         "/absolute",
         "C:/drive",
-        "a\\escape",
+        "..\\escape",
+        "C:\\drive",
+        "\\\\server\\share",
+        "a/ /b",
+        "a/ .. /b",
         "a//b",
         "a/./b",
         "a/../b",
-        " a ",
         "a\x00b",
     ],
 )
@@ -73,14 +76,15 @@ def test_reject_unsafe_zip_paths(tmp_path, name):
 @pytest.mark.parametrize(
     "entries",
     [
-        [("one.txt", b"a"), ("ONE.txt", b"b")],
+        [("one.txt", b"a"), ("one.txt", b"b")],
+        [("a/b", b"a"), ("a\\b", b"b")],
         [("a", b"a"), ("a/b", b"b")],
-        [("A/b", b"a"), ("a/c", b"b")],
-        [("cafe\u0301", b"a"), ("caf\u00e9", b"b")],
+        [("a/b", b"b"), ("a", b"a")],
         [("empty.txt", b"")],
         [("folder/", b"hidden bytes")],
     ],
 )
+@pytest.mark.filterwarnings("ignore:Duplicate name")
 def test_reject_conflicting_or_unrepresentable_entries(tmp_path, entries):
     path = write_zip(tmp_path, entries)
     with pytest.raises(ArchiveError):
@@ -456,7 +460,10 @@ async def test_cancel_drains_source_read_and_removes_only_workspace(tmp_path):
         await dispose(manager)
 
 
-async def test_restart_fails_the_interrupted_archive_and_allows_a_fresh_run(tmp_path):
+async def test_restart_fails_the_interrupted_archive_and_allows_a_fresh_run(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(tasks, "UPLOAD_RETRY_DELAYS", ())
     manager, ledger, _ = await manager_for(tmp_path)
     file = source(manager, ledger, "file.txt", b"content")
     original_path = manager.store.resolve_id(file["id"])
@@ -753,8 +760,9 @@ async def test_source_move_follows_identity_and_wrong_checksum_cannot_upload(tmp
 
 
 async def test_cancel_after_ambiguous_zip_send_cleans_uncommitted_telegram_parts(
-    tmp_path,
+    tmp_path, monkeypatch
 ):
+    monkeypatch.setattr(tasks, "UPLOAD_RETRY_DELAYS", ())
     manager, ledger, _ = await manager_for(tmp_path)
     try:
         item = source(manager, ledger, "source.txt", b"payload")

@@ -19,7 +19,7 @@ Open **⋯** next to a file or folder for actions like **Rename**, **Move**, or 
 | To… | Do this |
 | --- | --- |
 | Make a folder | **New → New Folder**. In **Move** or the **Bot Mode** folder picker, you can also create a subfolder inline with **New Folder** without leaving the picker. |
-| Move items | Choose **Move**, pick a destination, then choose **Move Here**. TGDrive asks before moving items into a shared folder if the move will give others access. |
+| Move items | Choose **Move**, pick a destination, then choose **Move Here**. A long folder list has a filter above it. TGDrive asks before moving items into a shared folder if the move will give others access. |
 | Find something you just used | Open **Recent**. From the file menu, choose **Show in Folder** to see where it is. |
 | Keep something handy | Choose **Add to Starred**. Find it in **Starred** in the sidebar. |
 
@@ -28,6 +28,29 @@ Open **⋯** next to a file or folder for actions like **Rename**, **Move**, or 
 
 Use **Select** or hold **Ctrl** (**Command** on Mac) as you click items.
 **Shift**-click selects a range on the current page. Filters and sorting apply to the entire folder.
+
+A selection stays while you change pages. To take a whole folder, select every item on the page, then choose **Select all … in this folder**.
+
+</details>
+
+<details>
+<summary>Use the keyboard</summary>
+
+Select a file, or press **Tab** until its name is focused. Then:
+
+| Press | To… |
+| --- | --- |
+| Arrow keys, **Home**, **End** | Move between items |
+| The first letters of a name | Go to that item |
+| **Enter** | Open it |
+| **Space** | Select it or clear it |
+| **Shift** + arrow keys | Select a range |
+| **Ctrl + A** (**Command + A** on Mac) | Select every item on the page |
+| **F2** | Rename it |
+| **Delete** (**Command + Delete** on Mac) | Move it, or your selection, to Trash. In Trash, delete it permanently after you confirm. |
+| **Shift + F10** | Open its menu |
+
+In a shared folder, you can move, find and open items.
 
 </details>
 
@@ -48,6 +71,8 @@ Open a file and choose **Download** in the viewer to get the original. For files
 - **Jump to a page.** Enter its number and press **Enter**.
 - **Change the zoom.** Choose **Fit width** or **Fit page**. On a phone, tap the magnifier first.
 - **Open a locked PDF.** Enter its password when the viewer asks.
+- **Go on after a lost connection.** Choose **Try again**. Your page, zoom, and the pages already drawn stay.
+- **See a missing scan.** A very large page image is left out, and the page says so. Choose **Download** to see it.
 
 To change password protection, choose **PDF password** from the file menu. TGDrive saves a new copy. If the old password was incorrect, use **Retry** in **Transfers**.
 
@@ -58,8 +83,9 @@ Reopen the file. Choose **Play** to resume a video, or let the PDF return to you
 ### Video won't start or keeps buffering
 
 1. Open **Playback Diagnostics** in the player or its **Settings**.
-2. For slow delivery, try [preloading the file](transfers.md#preload-a-file-for-smoother-playback-and-downloads). If the device can't decode it, choose **Download** and try another player.
-3. Still stuck? Choose **Copy Report**, then **Report Playback Issue**. Say what you were doing when the video stalled.
+2. If the player shows an error for an MP4, M4V, WebM or MOV file, choose **Open in browser player**.
+3. For slow delivery, try [preloading the file](transfers.md#preload-a-file-for-smoother-playback-and-downloads). If the device can't decode it, choose **Download** and try another player.
+4. Still stuck? Choose **Copy Report**, then **Report Playback Issue**. Say what you were doing when the video stalled.
 
 ## Create ZIPs and extract archives
 
@@ -70,11 +96,12 @@ Follow the job in **Transfers**. It can finish with the tab closed while TGDrive
 
 ## Trash and permanent deletion
 
-- **Move to Trash** revokes share links for the item and everything inside it.
+- **Move to Trash** revokes share links for the item and everything inside it. Choose **Undo** in the notice to restore the item. Its share links stay revoked.
 - **Restore** brings the item back. Create a new share link if you want to share it again.
+- **Empty Trash** counts every item in Trash and asks you to confirm before it deletes them permanently.
 - **Delete permanently** removes the item from TGDrive. If the job fails, check **View Failed Items** before retrying.
 
-Accepted deletions can continue after you close the tab or restart TGDrive. [Backup and recovery](../backup-recovery.md)
+Accepted deletions can continue after you close the tab or restart TGDrive. They do not wait for a backup. The next backup records the deletion, and an older backup can still contain the item. [Backup and recovery](../backup-recovery.md)
 
 ### Why permanent deletion keeps the Telegram files
 

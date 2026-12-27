@@ -83,7 +83,7 @@ class FakePool:
         self.started = True
 
     async def stop(self, *, drain_timeout: float | None = None):
-        assert drain_timeout in {10, 20}
+        assert drain_timeout in {runtime_module.POOL_DRAIN_SECONDS, 10}
         self.stopped = True
         return ()
 
@@ -511,9 +511,9 @@ async def test_oversize_legacy_journal_stops_startup_without_redecoding_or_erasu
         await runtime.stop()
 
 
-@pytest.mark.parametrize("filename", ["drive.json", "tgdrive-legacy.tgdb"])
+@pytest.mark.parametrize("pinned", ["drive.json", "v2.1-main", "v2.1-backup"])
 async def test_known_legacy_pin_stops_fresh_initialization(
-    tmp_path, monkeypatch, mongo_backend, filename
+    tmp_path, monkeypatch, mongo_backend, pinned
 ):
     from telethon.tl.types import DocumentAttributeFilename
 
@@ -533,14 +533,17 @@ async def test_known_legacy_pin_stops_fresh_initialization(
         async def pinned_message(self, _channel, **_kwargs):
             return 77
 
-        async def download(self, *_args, **_kwargs):
+        async def download(self, _channel, _message, destination, **_kwargs):
+            if pinned != "drive.json":
+                samples = Path(__file__).parents[1] / "fixtures" / "recovery"
+                shutil.copy(samples / f"{pinned}-channel.tgdb", destination)
+                return
             ReplicaTransport._capsule(
                 SimpleNamespace(
-                    size=123,
-                    attributes=[DocumentAttributeFilename(filename)],
+                    size=123, attributes=[DocumentAttributeFilename(pinned)]
                 )
             )
-            raise AssertionError("Known legacy content must not be imported")
+            raise AssertionError("A file list must not be imported")
 
     initialize = Mock(side_effect=AssertionError("Must preserve the legacy drive"))
     monkeypatch.setattr("tgdrive.storage.mongo.initialize_if_empty", initialize)
@@ -963,6 +966,8 @@ async def test_cleanup_drains_transfers_before_pool_even_when_replica_close_fail
         events.append("transfers_closed")
 
     async def stop_pool(**_kwargs):
+        # Telegram session files stay protected until their clients have stopped.
+        assert runtime._owner_lock is not None
         events.append("pool_stopped")
         return ()
 
@@ -1000,11 +1005,12 @@ async def test_cleanup_drains_transfers_before_pool_even_when_replica_close_fail
             failures = await task
             assert failures is not None and len(failures) == 1
             assert str(failures[0]) == "Synthetic replica cleanup failure"
+        # A normal stop hands the database over once its last writer has stopped.
+        last = ["pool_stopped", "owner_released"]
         assert events == [
             "transfers_closed",
             "bot_stopped",
-            "pool_stopped",
-            "owner_released",
+            *(last if partial else reversed(last)),
         ]
         assert runtime._owner_lock is None and not runtime._mongo_acquired
     finally:
@@ -1153,8 +1159,11 @@ async def test_logs_drain_under_directory_ownership_before_cleanup(
     pool.stop = stop_pool
 
     def release_ownership():
-        assert prune_finished.is_set()
-        assert write_finished.is_set()
+        # The directory lock protects the logs; a normal stop frees MongoDB sooner.
+        assert runtime._owner_lock is not None
+        if failed_start:
+            assert prune_finished.is_set()
+            assert write_finished.is_set()
 
     mongo_backend.release.side_effect = release_ownership
     start = asyncio.create_task(runtime.start())
@@ -1170,7 +1179,7 @@ async def test_logs_drain_under_directory_ownership_before_cleanup(
             closing = asyncio.create_task(runtime.stop())
         await asyncio.wait_for(pool_stopped.wait(), 2)
         assert not closing.done()
-        mongo_backend.release.assert_not_called()
+        assert mongo_backend.release.called is not failed_start
         finish_prune.set()
         assert await asyncio.to_thread(prune_finished.wait, 2)
         assert not closing.done()
@@ -1197,6 +1206,8 @@ async def test_rejected_directory_owner_does_not_start_log_maintenance(
 ):
     import fcntl
 
+    monkeypatch.setattr(runtime_module, "OWNERSHIP_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(runtime_module, "OWNERSHIP_RETRY_INTERVAL", 0.01)
     runtime = Runtime(settings(tmp_path), pool=cast(ClientPool, FakePool()))
     runtime._prepare_runtime_directories()
     start_logs = Mock()
@@ -1206,6 +1217,238 @@ async def test_rejected_directory_owner_does_not_start_log_maintenance(
         with pytest.raises(RuntimeError, match="Another TGDrive instance"):
             await runtime.start()
     start_logs.assert_not_called()
+
+
+@pytest.mark.parametrize("temporary", [True, False])
+async def test_startup_warns_when_an_update_would_delete_the_data(
+    tmp_path, monkeypatch, caplog, temporary
+):
+    monkeypatch.setattr(runtime_module, "temporary_storage", lambda _path: temporary)
+    monkeypatch.setattr(runtime_module, "build_bot_mode_client", lambda _settings: None)
+    runtime = Runtime(settings(tmp_path), pool=cast(ClientPool, FakePool()))
+    runtime.backup = cast(
+        MongoProtection, FakeBackup(new_store(tmp_path / "drive.json"))
+    )
+    runtime.remote = cast(RemoteClient, FakeRemote())
+    await runtime.start()
+    try:
+        assert runtime.temporary_data is temporary
+        assert ("not on a mounted volume" in caplog.text) is temporary
+        # The database double answers at once, like one on the same server.
+        assert runtime.database_round_trip is not None
+        assert "MongoDB takes" not in caplog.text
+    finally:
+        await runtime.stop()
+
+
+def test_only_the_running_drive_sets_the_encryption_key(tmp_path):
+    from tgdrive.core import encryption
+
+    configured = settings(tmp_path)
+    other = Settings(
+        **configured.model_dump(by_alias=True) | {"ENCRYPTION_KEY": "a" * 64},
+        _env_file=None,
+    )
+    nonce, plain = encryption.new_nonce(), b"stored file bytes"
+    Runtime(configured, pool=cast(ClientPool, FakePool()))
+    stored = encryption.crypt(nonce, 0, plain)
+    # Another settings object, as a tool or a check may build, changes nothing.
+    Settings(
+        **configured.model_dump(by_alias=True) | {"ENCRYPTION_KEY": "a" * 64},
+        _env_file=None,
+    )
+    assert encryption.crypt(nonce, 0, stored) == plain
+    Runtime(other, pool=cast(ClientPool, FakePool()))
+    assert encryption.crypt(nonce, 0, stored) != plain
+
+
+async def test_startup_waits_for_the_previous_directory_owner(
+    tmp_path, monkeypatch, caplog
+):
+    import fcntl
+
+    monkeypatch.setattr(runtime_module, "OWNERSHIP_RETRY_INTERVAL", 0.01)
+    monkeypatch.setattr(runtime_module, "build_bot_mode_client", lambda _settings: None)
+    runtime = Runtime(settings(tmp_path), pool=cast(ClientPool, FakePool()))
+    runtime.backup = cast(
+        MongoProtection, FakeBackup(new_store(tmp_path / "drive.json"))
+    )
+    runtime.remote = cast(RemoteClient, FakeRemote())
+    runtime._prepare_runtime_directories()
+    refused = asyncio.Event()
+    flock = fcntl.flock
+
+    def observed(handle, operation):
+        try:
+            flock(handle, operation)
+        except BlockingIOError:
+            asyncio.get_running_loop().call_soon(refused.set)
+            raise
+
+    monkeypatch.setattr(runtime_module.fcntl, "flock", observed)
+    with caplog.at_level("INFO", logger="tgdrive.core.runtime"):
+        with (runtime.settings.resolved_data_dir / ".instance.lock").open("a") as old:
+            flock(old, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            start = asyncio.create_task(runtime.start())
+            await asyncio.wait_for(refused.wait(), 5)
+            assert "using the data directory" in caplog.text
+            assert not start.done() and not runtime._mongo_acquired
+        await asyncio.wait_for(start, 5)
+    try:
+        assert runtime.ready
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.parametrize("answers", ["never", "late"])
+async def test_main_bot_start_never_holds_up_the_drive(tmp_path, monkeypatch, answers):
+    pool = FakePool()
+    pool.pace_send = AsyncMock()
+    pool.defer_channel = AsyncMock()
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def connect():
+        entered.set()
+        await release.wait()
+
+    client = Mock(start=AsyncMock(side_effect=connect), stop=AsyncMock())
+    client.is_connected = False
+    runtime = Runtime(settings(tmp_path), pool=cast(ClientPool, pool))
+    runtime.backup = cast(MongoProtection, FakeBackup(new_store(tmp_path / "drive")))
+    runtime.remote = cast(RemoteClient, FakeRemote())
+    monkeypatch.setattr(runtime_module, "build_bot_mode_client", lambda _: client)
+    intake_started = Mock()
+    monkeypatch.setattr(
+        "tgdrive.telegram.bot_intake.BotIntake.start", lambda _: intake_started()
+    )
+    try:
+        await asyncio.wait_for(runtime.start(), 5)
+        assert runtime.ready
+        await asyncio.wait_for(entered.wait(), 5)
+        assert runtime.bot_mode is not None and not runtime.bot_mode._started
+        intake_started.assert_not_called()  # Imports wait for the bot.
+        if answers == "late":
+            release.set()
+            assert runtime._reconnector is not None
+            await asyncio.wait_for(runtime._reconnector, 5)
+            assert runtime.bot_mode._started
+            intake_started.assert_called_once_with()
+    finally:
+        await asyncio.wait_for(runtime.stop(), 5)
+    assert client.stop.await_count == (answers == "late")
+
+
+async def test_slow_telegram_login_opens_the_drive_and_finishes_in_background(
+    tmp_path, monkeypatch, caplog
+):
+    from tgdrive.transfers.manager import TransferManager
+
+    monkeypatch.setattr(runtime_module, "TELEGRAM_START_SECONDS", 0.01)
+    monkeypatch.setattr(runtime_module, "build_bot_mode_client", lambda _settings: None)
+    release, recovered = asyncio.Event(), asyncio.Event()
+
+    class SlowPool(FakePool):
+        starts = 0
+
+        async def start(self):
+            self.starts += 1
+            await release.wait()
+            await super().start()
+
+    async def recover(_manager):
+        recovered.set()
+
+    monkeypatch.setattr(TransferManager, "recover", recover)
+    pool = SlowPool()
+    runtime = Runtime(settings(tmp_path), pool=cast(ClientPool, pool))
+    backup = FakeBackup(new_store(tmp_path / "drive.json"))
+    runtime.backup = cast(MongoProtection, backup)
+    runtime.remote = cast(RemoteClient, FakeRemote())
+    try:
+        await asyncio.wait_for(runtime.start(), 5)
+        assert runtime.ready and runtime.store is not None
+        assert runtime.store.list_directory("/") == {}
+        assert not pool.started and not recovered.is_set()
+        assert "Telegram is slow to connect" in caplog.text
+        release.set()
+        await asyncio.wait_for(recovered.wait(), 5)
+        assert pool.started and backup.backups >= 1
+    finally:
+        release.set()
+        await asyncio.wait_for(runtime.stop(), 5)
+
+
+async def test_stop_while_telegram_never_connects(tmp_path, monkeypatch):
+    monkeypatch.setattr(runtime_module, "TELEGRAM_START_SECONDS", 0.01)
+    cancelled = asyncio.Event()
+    pool = FakePool()
+
+    async def never():
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    pool.start = never
+    runtime = Runtime(settings(tmp_path), pool=cast(ClientPool, pool))
+    runtime.backup = cast(
+        MongoProtection, FakeBackup(new_store(tmp_path / "drive.json"))
+    )
+    runtime.remote = cast(RemoteClient, FakeRemote())
+    await asyncio.wait_for(runtime.start(), 5)
+    await asyncio.wait_for(runtime.stop(), 5)
+    assert cancelled.is_set() and pool.stopped
+    assert runtime._connecting is None and runtime._reconnector is None
+
+
+async def test_unfinished_writer_keeps_ownership_until_telegram_has_stopped(
+    tmp_path, mongo_backend
+):
+    events = []
+    pool = FakePool()
+
+    async def stop_pool(**_kwargs):
+        events.append("pool_stopped")
+        return ()
+
+    pool.stop = stop_pool
+    runtime = Runtime(settings(tmp_path), pool=cast(ClientPool, pool))
+    runtime._mongo_acquired = True
+    mongo_backend.release.side_effect = lambda: events.append("owner_released")
+
+    def busy():
+        raise RuntimeError("Drain transfer tasks before closing the journal")
+
+    runtime.registry.close = busy
+    failures = await runtime.stop()
+    assert events == ["pool_stopped", "owner_released"]
+    assert failures is not None and len(failures) == 1
+
+
+@pytest.mark.parametrize("launcher", [True, False])
+async def test_lost_ownership_stops_the_process_from_any_thread(
+    tmp_path, mongo_backend, monkeypatch, caplog, launcher
+):
+    monkeypatch.setattr(runtime_module, "build_bot_mode_client", lambda _settings: None)
+    runtime = Runtime(settings(tmp_path), pool=cast(ClientPool, FakePool()))
+    runtime.backup = cast(
+        MongoProtection, FakeBackup(new_store(tmp_path / "drive.json"))
+    )
+    runtime.remote = cast(RemoteClient, FakeRemote())
+    stopped = asyncio.Event()
+    if launcher:
+        runtime.stop_process = stopped.set
+    await runtime.start()
+    try:
+        # MongoBackend calls this hook from its renewal or a writing thread.
+        await asyncio.to_thread(mongo_backend.on_ownership_lost)
+        assert "Another TGDrive instance took over" in caplog.text
+        if launcher:
+            await asyncio.wait_for(stopped.wait(), 2)
+        else:
+            assert not stopped.is_set() and "until this one restarts" in caplog.text
+    finally:
+        await runtime.stop()
 
 
 async def test_bot_upload_guard_runs_blocking_admission_off_loop():

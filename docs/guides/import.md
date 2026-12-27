@@ -11,6 +11,8 @@
 
 The default destination is **My Files / TGDriveBotModeFiles**. To change it, go to **Settings → Transfer limits → Bot uploads → Change folder**. [Choose who can send files to your bot](../configuration.md#telegram-bot-access)
 
+- **Files sent while TGDrive was off.** They are imported after TGDrive starts again. Telegram keeps waiting messages for a limited time, so check **My Files** after a long break.
+- **Links.** The bot does not save links. Use [New → Upload from URL](#import-from-a-url).
 - **Stop an import.** Reply to the message with **/cancel**, or choose **Cancel** in **Transfers**.
 - **Try again.** Use **Retry** while TGDrive is running if offered. After a restart, check **My Files** and send any missing attachments again.
 
@@ -19,7 +21,7 @@ The default destination is **My Files / TGDriveBotModeFiles**. To change it, go 
 <details>
 <summary>Pooled bot imports and temporary copies</summary>
 
-If the storage channel is used for pooled imports, temporary Telegram copies are plaintext. Limit channel membership to people you trust. If **Transfers** shows **Review temporary copy**, identify the tagged message before removing it. Check **My Files** before resending a file whose upload could not be confirmed.
+Encrypted imports of 20 MiB or more can use a temporary copy in the storage channel to download through several bots. These copies are plaintext. Limit channel membership to people you trust. If **Transfers** shows **Review temporary copy**, identify the tagged message before removing it. Check **My Files** before resending a file whose upload could not be confirmed.
 
 [Bot upload encryption](../reference.md#stored-file-encryption)
 
@@ -42,14 +44,14 @@ You can close the tab once the job starts. Keep TGDrive running.
 | What happened? | Try this |
 | --- | --- |
 | A web page opens, access is denied, or the link expired | Get a fresh direct link that works from the server. If the source requires signing in, save the file to your device and [upload it from there](upload.md). |
-| The source rejects parallel downloads | TGDrive can fall back to one connection. If the import still fails, start it again with **Compatibility Mode** on. |
+| The source rejects parallel downloads | TGDrive uses fewer connections, down to one. If the import still fails, start it again with **Compatibility Mode** on. |
 | The connection dropped or TGDrive restarted | Let any countdown finish. Use **Retry** for a failed job if the link still works. After a restart, check **My Files** before importing again. |
 | The job is waiting for temporary storage | [Check staging space](../performance-tuning.md#diagnose-an-upload-space-wait) on the server. |
 
 <details>
 <summary>What the source needs for multiple connections</summary>
 
-A source can advertise byte ranges with `Accept-Ranges: bytes`. TGDrive also needs a known file size, a strong `ETag`, and valid partial responses. **Compatibility Mode** uses one connection from the start.
+A source can advertise byte ranges with `Accept-Ranges: bytes`. TGDrive also needs a known file size, a strong `ETag` or an older `Last-Modified` date, and valid partial responses. The same information lets an interrupted import continue instead of starting again. **Compatibility Mode** uses one connection from the start.
 
 Up to 8 extra waiting URL imports open immediately as warm connections paced at 64 KiB/s (with 32 MiB staging windows), even when background admission is at 1 or a preview is active. Only full-speed promotion waits for a background slot.
 
@@ -72,6 +74,6 @@ Use a `magnet:?` link or a public HTTP(S) download link to a `.torrent` file. Lo
 
 ![The torrent file picker with two files selected and a third file unchecked](../assets/guides/torrent-files.jpg)
 
-You can close the tab after the download starts. Keep TGDrive running. If there are no peers, try again when peers are online or use another source. Use **Retry** if offered. After a server restart, check **My Files**, then reimport anything missing.
+You can close the tab after the download starts. Keep TGDrive running. If no peer sends data, TGDrive waits and tries again for up to 24 hours without new data. After that, try again when peers are online or use another source. Use **Retry** if offered. After a server restart, check **My Files**, then reimport anything missing.
 
 Peers may see your server's IP and receive pieces during the transfer. Import content you have the right to use. [Torrent limits](../api.md#torrent-imports)

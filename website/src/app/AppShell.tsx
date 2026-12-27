@@ -5,6 +5,8 @@ import {
     useLayoutEffect,
     useRef,
     useState,
+    useSyncExternalStore,
+    type ComponentProps,
     type DragEvent,
     type FormEvent,
     type MouseEvent,
@@ -37,13 +39,18 @@ import {
     SlidersHorizontal,
     Star,
     Trash2,
+    Upload,
+    WifiOff,
     X,
 } from "lucide-react";
 import BrandLogo from "../shared/BrandLogo";
 import GitHubMark from "../shared/GitHubMark";
 import ThemeControl from "../shared/ThemeControl";
 import type { View } from "../shared/types";
-import type { Transfer } from "../features/transfers/transfers";
+import {
+    transfers as transferStore,
+    type Transfer,
+} from "../features/transfers/transfers";
 import TransferPanel from "../features/transfers/TransferPanel";
 import { MobileTransferSummary } from "../features/transfers/TransferPanelSummary";
 import SidebarLogout from "./SidebarLogout";
@@ -469,6 +476,7 @@ export interface AppShellNavigation {
     demoData?: boolean;
     admissionPaused: boolean;
     telegramWarning: TelegramWarning | null;
+    connectionLost: boolean;
     onNavigate: (
         path: string,
         view?: View,
@@ -482,11 +490,10 @@ export interface AppShellNavigation {
 }
 
 export interface AppShellTransfers {
-    items: Transfer[];
     activeCount: number;
     mobileUploadIssues: boolean;
     mobileActiveCount: number;
-    transferNoticeKey: string;
+    noticeKey: string;
     collapsed: boolean | undefined;
     onCollapsedChange: (collapsed: boolean) => void;
     onLocate: (item: Transfer, folder?: boolean) => void;
@@ -511,8 +518,25 @@ export interface AppShellProps {
     navigation: AppShellNavigation;
     transfers: AppShellTransfers;
     newMenu: AppShellNewMenuActions;
+    /** What dropping files here does. Null when this page takes no files. */
+    dropLabel: string | null;
     onDropFiles: (event: DragEvent<HTMLElement>) => void;
     children: ReactNode;
+}
+
+const useTransferItems = () =>
+    useSyncExternalStore(transferStore.subscribe, transferStore.snapshot);
+
+// These read the transfer list themselves. Upload progress arrives several
+// times a second and must not re-render the page around them.
+function LiveTransferPanel(
+    props: Omit<ComponentProps<typeof TransferPanel>, "items">,
+) {
+    return <TransferPanel {...props} items={useTransferItems()} />;
+}
+
+function LiveMobileTransferSummary() {
+    return <MobileTransferSummary items={useTransferItems()} />;
 }
 
 export default function AppShell({
@@ -525,6 +549,7 @@ export default function AppShell({
     navigation,
     transfers,
     newMenu,
+    dropLabel,
     onDropFiles,
     children,
 }: AppShellProps) {
@@ -646,6 +671,7 @@ export default function AppShell({
     }, [isPublic, navigationDrawer, mobileNav, view]);
 
     const [dismissedTransferNotice, setDismissedTransferNotice] = useState("");
+    const [draggingFiles, setDraggingFiles] = useState(false);
     const mobileTransfersButton = useRef<HTMLButtonElement>(null);
 
     const navLinkOptions = {
@@ -849,11 +875,27 @@ export default function AppShell({
                 tabIndex={-1}
                 inert={navigationDrawer && mobileNav}
                 onDragOver={(event) => {
-                    if (event.dataTransfer.types.includes("Files"))
-                        event.preventDefault();
+                    if (!event.dataTransfer.types.includes("Files")) return;
+                    event.preventDefault();
+                    setDraggingFiles(true);
                 }}
-                onDrop={onDropFiles}
+                onDragLeave={(event) => {
+                    const entered = event.relatedTarget as Node | null;
+                    if (!event.currentTarget.contains(entered))
+                        setDraggingFiles(false);
+                }}
+                onDrop={(event) => {
+                    setDraggingFiles(false);
+                    onDropFiles(event);
+                }}
             >
+                {draggingFiles && dropLabel && (
+                    <div className="drop-overlay" aria-hidden="true">
+                        <span>
+                            <Upload size={20} /> {dropLabel}
+                        </span>
+                    </div>
+                )}
                 <header
                     className="topbar"
                     hidden={!navigationDrawer && !isPublic}
@@ -923,6 +965,12 @@ export default function AppShell({
                     className={"workspace" + (isFiles ? " file-workspace" : "")}
                     aria-label={title}
                 >
+                    {navigation.connectionLost && (
+                        <p className="connection-lost" role="status">
+                            <WifiOff size={16} aria-hidden="true" />
+                            Could not reach TGDrive. Reconnecting…
+                        </p>
+                    )}
                     {!isPublic && navigation.admissionPaused && (
                         <div className="restart-required-banner" role="status">
                             <ShieldAlert size={20} />
@@ -982,14 +1030,13 @@ export default function AppShell({
                     {children}
                 </section>
                 {!mobile && !isPublic && view !== "activity" && (
-                    <TransferPanel
+                    <LiveTransferPanel
                         pageContext={view}
                         collapsed={transfers.collapsed}
                         onCollapsedChange={transfers.onCollapsedChange}
                         onOpenTransfers={() =>
                             navigation.onNavigate("/", "activity")
                         }
-                        items={transfers.items}
                         onLocate={transfers.onLocate}
                         onError={transfers.onError}
                     />
@@ -997,7 +1044,7 @@ export default function AppShell({
                 {mobile &&
                     !isPublic &&
                     view !== "activity" &&
-                    dismissedTransferNotice !== transfers.transferNoticeKey &&
+                    dismissedTransferNotice !== transfers.noticeKey &&
                     (transfers.mobileUploadIssues ||
                         (!routineUploadsInTabBar &&
                             transfers.mobileActiveCount > 0)) && (
@@ -1012,9 +1059,7 @@ export default function AppShell({
                                 aria-describedby="mobile-transfer-description"
                             >
                                 <span id="mobile-transfer-description">
-                                    <MobileTransferSummary
-                                        items={transfers.items}
-                                    />
+                                    <LiveMobileTransferSummary />
                                 </span>
                                 <ChevronRight size={18} aria-hidden="true" />
                             </button>
@@ -1024,7 +1069,7 @@ export default function AppShell({
                                 aria-label="Dismiss transfer notice"
                                 onClick={() => {
                                     setDismissedTransferNotice(
-                                        transfers.transferNoticeKey,
+                                        transfers.noticeKey,
                                     );
                                     mobileTransfersButton.current?.focus();
                                 }}

@@ -1,9 +1,11 @@
-"""Concurrent-only Telegram metadata coalescing, never an authorization cache."""
+"""Shared Telegram message lookups, never an authorization cache."""
 
 from __future__ import annotations
 
 import asyncio
+import time
 import weakref
+from collections import OrderedDict
 from typing import Any
 
 from tgdrive.core.concurrency import SingleFlight
@@ -18,6 +20,47 @@ _FLIGHTS: weakref.WeakKeyDictionary[
     asyncio.AbstractEventLoop,
     SingleFlight[tuple[int, int, int], Any],
 ] = weakref.WeakKeyDictionary()
+
+# Messages whose document the catalog identifies. Their file references stay
+# valid for hours and the transport refreshes an expired one.
+RECENT_MESSAGE_SECONDS = 300
+MAX_RECENT_MESSAGES = 512
+
+
+class RecentMessages:
+    """Reuse an account's message for a few minutes, across seeks and ranges."""
+
+    def __init__(self) -> None:
+        # The entry keeps its client, so that id cannot be reused meanwhile.
+        self._entries: OrderedDict[tuple[int, int, int], tuple[float, Any, Any]] = (
+            OrderedDict()
+        )
+
+    async def get(self, client: Any, channel: int, message_id: int) -> Any:
+        key = (id(client), channel, message_id)
+        entry = self._entries.get(key)
+        if entry is not None and entry[0] > time.monotonic():
+            return entry[2]
+        message = await get_message(client, channel, message_id)
+        now = time.monotonic()
+        self._entries.pop(key, None)
+        while self._entries:
+            oldest = next(iter(self._entries))
+            if (
+                len(self._entries) < MAX_RECENT_MESSAGES
+                and self._entries[oldest][0] > now
+            ):
+                break
+            del self._entries[oldest]
+        self._entries[key] = (now + RECENT_MESSAGE_SECONDS, client, message)
+        return message
+
+    def forget(self, client: Any, channel: int, message_id: int) -> None:
+        """Drop a message that failed, so the next read asks Telegram again."""
+        self._entries.pop((id(client), channel, message_id), None)
+
+    def clear(self) -> None:
+        self._entries.clear()
 
 
 async def get_message(

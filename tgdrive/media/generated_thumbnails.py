@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import secrets
 import signal
@@ -13,16 +14,17 @@ import sys
 import threading
 import time
 import weakref
-from collections import OrderedDict
 from contextlib import suppress
 from pathlib import Path
 
+from tgdrive.core import encryption
 from tgdrive.core.concurrency import await_owned, finish_owned, owned_worker
 from tgdrive.media.media_cache import write_checked_atomic
 from tgdrive.media.thumbnail_worker import (
     MAX_POSTER_BYTES,
     MAX_STORYBOARD_BYTES,
     NO_ARTWORK_EXIT,
+    REASON,
     STORYBOARD_HEADER,
     STORYBOARD_MAGIC,
     VIDEO_FORMATS,
@@ -35,9 +37,13 @@ from tgdrive.storage.capacity import (
     require_headroom,
 )
 
+logger = logging.getLogger(__name__)
 MAX_BYTES = 64 * 1024
+JPEG = b"\xff\xd8\xff"
+# An encrypted cache file: this mark, 16 nonce bytes, then the encrypted image.
+SEAL = b"TGDP"
+SEAL_BYTES = len(SEAL) + 16
 DISK_BYTES = 512 * 1024**2
-MAX_REPAIR_ATTEMPTS = 4096
 _slots = weakref.WeakKeyDictionary()
 _background_slots = weakref.WeakKeyDictionary()
 _lru_lock = threading.Lock()
@@ -77,7 +83,6 @@ SUPPORTED = {
     ".mpg",
     ".pdf",
 }
-REPAIR_SOURCE_BYTES = 128 * 1024**2
 REPAIR_SECONDS = 8
 NATIVE_ADMISSION_SECONDS = 2
 
@@ -96,7 +101,7 @@ _owned_disk_call = owned_worker
 
 
 class CachedThumbnailRepair:
-    """One bounded local repair; missing bytes never initiate Telegram reads."""
+    """Locked private files for rendering, and startup care of the image cache."""
 
     def __init__(
         self, directory: Path, *, storage_settings=None, remaining_staging_bytes=None
@@ -105,7 +110,6 @@ class CachedThumbnailRepair:
         self.storage_settings = storage_settings
         self.remaining_staging_bytes = remaining_staging_bytes
         self._slot = asyncio.Lock()
-        self._attempts = weakref.WeakKeyDictionary()
 
     async def start(self):
         with suppress(OSError):
@@ -266,148 +270,6 @@ class CachedThumbnailRepair:
             finally:
                 self._slot.release()
 
-    async def get(self, cache, *, source, name, version, authorize):
-        from tgdrive.media.media_reader import CachedSourceUnavailable
-        from tgdrive.media.thumbnails import ThumbnailBusy
-
-        if (
-            version is None
-            or Path(name).suffix.lower() not in SUPPORTED
-            or not 0 < source["size"] <= REPAIR_SOURCE_BYTES
-        ):
-            return None
-        attempts = self._attempts.setdefault(cache, OrderedDict())
-        if attempts.get(version.file_id) == version.revision:
-            return None
-        # Optional work never forms another long queue behind the sole renderer.
-        deadline = asyncio.get_running_loop().time() + REPAIR_SECONDS
-        try:
-            await asyncio.wait_for(self._slot.acquire(), timeout=0.05)
-        except TimeoutError as exc:
-            raise ThumbnailBusy from exc
-        output = path = None
-        rendering = False
-        rendered = False
-
-        def remember_failure():
-            attempts[version.file_id] = version.revision
-            attempts.move_to_end(version.file_id)
-            while len(attempts) > MAX_REPAIR_ATTEMPTS:
-                attempts.popitem(last=False)
-
-        def native_started():
-            nonlocal rendering
-            rendering = True
-
-        try:
-            if attempts.get(version.file_id) == version.revision:
-                return None
-            async with asyncio.timeout_at(deadline):
-                written = 0
-                async for block in cache.cached_file_blocks(
-                    **source,
-                    version=version,
-                    max_bytes=REPAIR_SOURCE_BYTES,
-                    authorize=authorize,
-                ):
-                    if output is None:
-                        opening = asyncio.create_task(
-                            asyncio.to_thread(
-                                self._open_source,
-                                source["size"],
-                                max(64 * 1024**2, cache.policy.min_free_bytes),
-                                outstanding_bytes=self._outstanding_staging(),
-                            )
-                        )
-                        opened, interrupted = await _finish_owned(opening)
-                        if opened is not None:
-                            output, path = opened
-                        if interrupted:
-                            raise asyncio.CancelledError
-                    if output is None or path is None:
-                        raise CachedSourceUnavailable
-                    count = await _owned_disk_call(
-                        self._write_source,
-                        output,
-                        block,
-                        source["size"] - written,
-                        max(64 * 1024**2, cache.policy.min_free_bytes),
-                        outstanding_bytes=self._outstanding_staging(),
-                    )
-                    assert count is not None
-                    if count != len(block):
-                        raise CachedSourceUnavailable
-                    written += count
-                if output is None or path is None or written != source["size"]:
-                    raise CachedSourceUnavailable
-                await _owned_disk_call(output.flush)
-                if await _owned_disk_call(lambda: path.stat().st_size) != written:
-                    raise CachedSourceUnavailable
-                await authorize()
-                cover = await generate(
-                    path, name, raise_busy=True, on_start=native_started
-                )
-                rendered = True
-                await authorize()
-                if cache.cached_source_version(**source) != version:
-                    raise CachedSourceUnavailable
-                if cover:
-                    await _owned_disk_call(
-                        save,
-                        self.directory,
-                        source["channel_id"],
-                        source["message_id"],
-                        cover,
-                        storage_settings=self.storage_settings,
-                        min_free_bytes=getattr(
-                            self.storage_settings, "min_free_bytes", 0
-                        ),
-                        outstanding_bytes=self._outstanding_staging(),
-                    )
-                    await authorize()
-                    if cache.cached_source_version(**source) != version:
-                        raise CachedSourceUnavailable
-                elif rendering:
-                    remember_failure()
-                else:
-                    # A transient spawn failure never tested this source.
-                    raise ThumbnailRendererBusy
-                return cover
-        except asyncio.CancelledError:
-            # A disconnected request can retry; an unsuccessful completed
-            # repair stays suppressed until this file receives new cached data.
-            if attempts.get(version.file_id) == version.revision:
-                attempts.pop(version.file_id, None)
-            raise
-        except CachedSourceUnavailable as exc:
-            if cache.cached_source_version(**source) != version:
-                raise ThumbnailBusy from exc
-            return None
-        except ThumbnailRendererBusy as exc:
-            raise ThumbnailBusy from exc
-        except TimeoutError as exc:
-            if rendering and not rendered:
-                remember_failure()
-                return None
-            raise ThumbnailBusy from exc
-        except OSError as exc:
-            raise ThumbnailBusy from exc
-        except ValueError:
-            return None
-        except BaseException:
-            # Authorization/catalog failures belong to this request, not to
-            # the immutable source's ability to render for another viewer.
-            if attempts.get(version.file_id) == version.revision:
-                attempts.pop(version.file_id, None)
-            raise
-        finally:
-            try:
-                if output is not None:
-                    with suppress(OSError):
-                        await _owned_disk_call(self._cleanup_source, output, path)
-            finally:
-                self._slot.release()
-
 
 async def generate(
     path: Path,
@@ -482,6 +344,20 @@ async def generate_video_images(
 STORYBOARD_TIMEOUT_SECONDS = 60
 
 
+def _log_failure(suffix: str, messages: bytes, returncode: int | None) -> None:
+    """Log why a file has no preview, without its name or any text from it."""
+    for line in messages.decode(errors="replace").splitlines():
+        if line.startswith(REASON):
+            reason = line.removeprefix(REASON)
+            break
+    else:
+        # The rest is a Python traceback, which can hold the file's path.
+        if returncode in {0, NO_ARTWORK_EXIT}:
+            return
+        reason = f"the renderer stopped with exit status {returncode}"
+    logger.warning("No preview for a %s file: %s", suffix, reason)
+
+
 async def _run_worker(
     args: list[str],
     *,
@@ -513,7 +389,7 @@ async def _run_worker(
                         "tgdrive.media.thumbnail_worker",
                         *args,
                         stdout=asyncio.subprocess.PIPE,
-                        stderr=asyncio.subprocess.DEVNULL,
+                        stderr=asyncio.subprocess.PIPE,
                         start_new_session=os.name == "posix",
                         env={
                             "PATH": os.defpath,
@@ -525,7 +401,8 @@ async def _run_worker(
                 process, interrupted = await _finish_owned(opening)
                 if interrupted:
                     raise asyncio.CancelledError
-                assert process is not None and process.stdout is not None
+                assert process is not None
+                assert process.stdout is not None and process.stderr is not None
                 if on_start is not None:
                     on_start()
                 content = bytearray()
@@ -534,9 +411,18 @@ async def _run_worker(
                     if len(content) > maximum:
                         return None, None
                 data = bytes(content)
+                # A failed worker ends with one short line, well below the pipe size.
+                messages = await process.stderr.read(64 * 1024)
                 await process.wait()
+                _log_failure(args[1], messages, process.returncode)
                 return data, process.returncode
-        except OSError, TimeoutError:
+        except TimeoutError:
+            logger.warning(
+                "No preview for a %s file: the renderer ran longer than %d seconds",
+                args[1],
+                run_timeout,
+            )
+        except OSError:
             pass
         finally:
             if process is not None:
@@ -678,11 +564,48 @@ def preview_cache_dir(cache_dir: Path) -> Path:
     return cache_dir / "previews"
 
 
+def _seal(image: bytes) -> bytes:
+    """Encrypt an image for the disk, where it can outlive its deleted file."""
+    if not encryption.configured():  # Only tests and tools run without a key.
+        return image
+    nonce = encryption.new_nonce()
+    return SEAL + bytes.fromhex(nonce) + encryption.crypt(nonce, 0, image)
+
+
+def _unseal(data: bytes) -> bytes:
+    if data.startswith(SEAL) and encryption.configured():
+        nonce = data[len(SEAL) : SEAL_BYTES].hex()
+        return encryption.crypt(nonce, 0, data[SEAL_BYTES:])
+    return data
+
+
+def _seal_old_images(directory: Path) -> None:
+    """Encrypt images that earlier versions cached as plain files."""
+    if not encryption.configured():
+        return
+    for path in directory.glob("*.jpg"):
+        with suppress(OSError):
+            if len(path.stem) != 64 or path.is_symlink():
+                continue
+            with path.open("rb") as source:
+                if source.read(len(JPEG)) != JPEG:
+                    continue
+            info = path.stat()
+            write_checked_atomic(
+                path,
+                _seal(path.read_bytes()),
+                min_free_bytes=64 * 1024**2,
+                prefix=".thumbnail-",
+            )
+            os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+
+
 def adopt_old_caches(directory: Path) -> None:
     """Move v2.2's separate thumbnail and poster caches into the shared cache.
 
     The file names are unchanged, so upgraded drives keep their images, and the
-    old folders stop holding disk space outside the shared limit.
+    old folders stop holding disk space outside the shared limit. Images from
+    earlier versions are encrypted in place.
     """
     for name in ("thumbnails", "posters"):
         old = directory.parent / name
@@ -705,6 +628,7 @@ def adopt_old_caches(directory: Path) -> None:
                     path.replace(target)
         with suppress(OSError):
             old.rmdir()  # Keeps the folder when it holds anything else.
+    _seal_old_images(directory)
     _cache_bytes.pop(directory, None)
     _enforce_cache_limit(directory)
 
@@ -722,11 +646,11 @@ def read(
 ) -> bytes | None:
     path = location(directory, channel, message, version=version)
     try:
-        if path.is_symlink() or path.stat().st_size > maximum:
+        if path.is_symlink() or path.stat().st_size > maximum + SEAL_BYTES:
             return None
         with path.open("rb") as source:
-            data = source.read(maximum + 1)
-        if 0 < len(data) <= maximum and data.startswith(b"\xff\xd8\xff"):
+            data = _unseal(source.read(maximum + SEAL_BYTES + 1))
+        if 0 < len(data) <= maximum and data.startswith(JPEG):
             _touch_lru(path)
             return data
         return None
@@ -747,8 +671,9 @@ def save(
     min_free_bytes=0,
     outstanding_bytes=0,
 ) -> None:
-    if not 0 < len(data) <= maximum or not data.startswith(b"\xff\xd8\xff"):
+    if not 0 < len(data) <= maximum or not data.startswith(JPEG):
         return
+    data = _seal(data)
     target = location(directory, channel, message, version=version)
     try:
         write_checked_atomic(

@@ -187,7 +187,7 @@ async def test_failed_archives_never_publish_folders_or_files(tmp_path, kind):
         entries = {
             "traversal": [("../escape", b"hello")],
             "empty": [("empty", b"")],
-            "duplicate": [("one", b"a"), ("ONE", b"b")],
+            "duplicate": [("one", b"a"), ("one", b"b")],
         }[kind]
         data, suffix = tar_bytes(entries), ".tar"
     else:

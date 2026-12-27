@@ -29,6 +29,31 @@ from tests.support.browser_fixtures import server as server
 pytestmark = pytest.mark.e2e
 
 
+# Opening shows a picture from the middle of the clip, so a late picture alone does
+# not prove playback. It must also be close to the current playback position.
+PICTURE_IS_PLAYING = """(element => {
+    const time = element.currentTime;
+    const picture = element.player.videoRenderer.getLastPresentedTime();
+    return element.player.getState() === "playing" && time > 0.25 &&
+        Math.abs(time - picture) < 0.5;
+})"""
+
+
+def wait_for_opening_picture(page: Any) -> None:
+    """Wait until the player has finished its own seek to a preview picture.
+
+    On a slow CPU that seek can end after the test starts playback or adds its
+    own seek, and then it moves the position or ends the test's wait.
+    """
+    page.wait_for_function(
+        """() => {
+            const element = document.querySelector("movi-player");
+            return element?.duration > 4 && element.paused && !element.seeking &&
+                element.player.getState() === "paused";
+        }"""
+    )
+
+
 @pytest.mark.parametrize("clipboard", ["allowed", "blocked"])
 def test_playback_diagnostics_copy_or_select_without_file_identity(
     server, desktop, clipboard
@@ -204,10 +229,10 @@ def test_buffering_keeps_render_delay_seen_before_the_player_holds(server, deskt
         """() => document.querySelector('movi-player')?.player?.getSource()
             ?.isFullyCached()"""
     )
+    wait_for_opening_picture(page)
     player.locator("button.movi-play-pause").click()
     page.wait_for_function(
-        """() => document.querySelector('movi-player')?.player?.videoRenderer
-            ?.getLastPresentedTime() > .25"""
+        f"() => {PICTURE_IS_PLAYING}(document.querySelector('movi-player'))"
     )
     player.evaluate("""el => {
         const core = el.player;
@@ -284,23 +309,23 @@ def test_hidden_video_keeps_playing_audio_without_a_picture_wait(server, desktop
     page.get_by_role("button", name="Preview samples", exact=True).dblclick()
     page.get_by_role("button", name="multitrack.mkv", exact=True).dblclick()
     player = page.locator("movi-player")
-    page.wait_for_function("() => document.querySelector('movi-player')?.duration > 4")
+    wait_for_opening_picture(page)
     player.locator("button.movi-play-pause").click()
-    page.wait_for_function(
-        """() => document.querySelector('movi-player')?.player?.videoRenderer
-            .getLastPresentedTime() > 0.25"""
-    )
-
-    started = page.evaluate("""() => {
-        Object.defineProperty(document, "visibilityState", {
+    # Hide the page in the same callback that sees playback, so a slow test
+    # runner cannot let most of this five-second clip play in between.
+    started = page.wait_for_function(f"""() => {{
+        const element = document.querySelector("movi-player");
+        if (!{PICTURE_IS_PLAYING}(element)) return null;
+        Object.defineProperty(document, "visibilityState", {{
             configurable: true, get: () => "hidden",
-        });
-        Object.defineProperty(document, "hidden", {
+        }});
+        Object.defineProperty(document, "hidden", {{
             configurable: true, get: () => true,
-        });
+        }});
         document.dispatchEvent(new Event("visibilitychange"));
-        return document.querySelector("movi-player").currentTime;
-    }""")
+        return {{time: element.currentTime}};
+    }}""").json_value()["time"]
+    assert started < 2, "Too little of the clip is left to test hidden playback"
     page.wait_for_function(
         "start => document.querySelector('movi-player').currentTime > start + 2.5",
         arg=started,
@@ -1086,12 +1111,7 @@ def test_retry_tracks_delivery_stalls_and_bounds_decode_waits(server, desktop, n
     player = page.locator("movi-player")
     page.wait_for_function("()=>document.querySelector('movi-player')?.duration>4")
     player.evaluate("el=>el.pause()")
-    # Opening seeks to a preview picture; on a slow CPU it can finish later and
-    # end the synthetic wait below.
-    page.wait_for_function(
-        "()=>{const el=document.querySelector('movi-player');"
-        "return el.paused&&!el.seeking&&el.player.getState()==='paused'}"
-    )
+    wait_for_opening_picture(page)
     expect(page.locator(".advanced-player-host")).to_have_attribute(
         "aria-busy", "false"
     )

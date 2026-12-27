@@ -90,7 +90,7 @@ def server(tmp_path: Path) -> Iterator[Server]:
             ready = False
             while time.monotonic() < deadline and process.poll() is None:
                 try:
-                    with urlopen(url + "/healthz", timeout=1) as response:  # noqa: S310
+                    with urlopen(url + "/health/ready", timeout=1) as response:  # noqa: S310
                         ready = response.status == 200
                 except OSError:
                     pass

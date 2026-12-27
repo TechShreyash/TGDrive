@@ -442,20 +442,15 @@ def test_prepared_upload_receipt_survives_trash_and_catalog_outage(
 
     store.set_trashed(root_path, True)
     assert http.post("/api/v1/uploads", json=receipt_request).status_code == 404
-    trashed = http.patch(receipt_url, content=b"two", headers=headers)
-    assert trashed.status_code == 409
     assert http.head(receipt_url).headers["Upload-Offset"] == "3"
-    store.set_trashed(root_path, False)
 
     def unavailable(*_args, **_kwargs):
         raise ConnectionFailure("injected catalog outage")
 
     with monkeypatch.context() as patch:
         patch.setattr(store.db.nodes, "aggregate", unavailable)
-        response = http.patch(receipt_url, content=b"two", headers=headers)
-        assert response.status_code == 503
-        assert response.json()["code"] == "DATABASE_UNAVAILABLE"
-    assert http.head(receipt_url).headers["Upload-Offset"] == "3"
-    restored = http.patch(receipt_url, content=b"two", headers=headers)
-    assert restored.status_code == 204
-    assert restored.headers["Upload-Offset"] == "6"
+        # Receiving bytes needs no catalog. Adding the file does.
+        received = http.patch(receipt_url, content=b"two", headers=headers)
+        assert received.status_code == 204
+        assert received.headers["Upload-Offset"] == "6"
+    assert http.head(receipt_url).headers["Upload-Offset"] == "6"

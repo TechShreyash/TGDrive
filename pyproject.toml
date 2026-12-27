@@ -3,7 +3,7 @@ name = "tgdrive"
 version = "2.3.0"
 description = "A secure Telegram-backed personal file drive"
 readme = "README.md"
-requires-python = "==3.14.8"
+requires-python = ">=3.14.8,<3.15"
 license = "MIT"
 dependencies = [
     "aiofiles==25.1.0",
@@ -15,7 +15,7 @@ dependencies = [
     "ijson==3.6.0",
     "libarchive-c==5.3",
     "pydantic-settings==2.16.0",
-    "pymongo==4.19.0",
+    "pymongo==4.20.3",
     "python-multipart==0.0.32",
     "telethon==1.45.0",
     "uvicorn[standard]==0.54.0",

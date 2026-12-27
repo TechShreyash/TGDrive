@@ -77,7 +77,7 @@ server logs ([where to read logs](../operations.md#read-useful-logs)).
    Pyright command from the merged checkout before pushing:
 
    ~~~bash
-   uv run --frozen --all-groups --python 3.14.8 pyright
+   uv run --frozen --all-groups pyright
    ~~~
 
 3. Record the tested commit, verified deployment revision (for hosted checks),

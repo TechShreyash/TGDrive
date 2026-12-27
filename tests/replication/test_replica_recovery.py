@@ -419,8 +419,8 @@ async def test_database_only_restore_checks_existing_parts_without_payload_copie
         await replica._recover_copy(recovery)
         assert journal_record(replica.journal, "candidate")["complete"]
         assert len([call for call in remote.calls if call[0] == "copy"]) == before
-        verified = [call[2] for call in remote.calls if call[0] == "verify"]
-        assert verified == [77, 78]
+        checked = [call[2] for call in remote.calls if call[0] == "check"]
+        assert checked == [[77, 78]], "Both parts share one Telegram request"
     finally:
         await dispose(replica, store)
 
@@ -651,10 +651,13 @@ async def test_read_bundle_rejects_v1_inline_archive_without_fallback(tmp_path):
 
 def test_complete_activation_encapsulates_journal_reset(tmp_path):
     _configured, store, _remote, replica, _config = setup(tmp_path)
+    replica.runtime.mongo.db.catalog.update_one(
+        {"_id": "catalog"}, {"$set": {"replica_activation_id": "a" * 64}}
+    )
     try:
         replica.journal.set_many(
             {
-                "activation": True,
+                "activation": {"id": "a" * 64, "replaces": None},
                 "recovery": {"target": REPLACEMENT},
                 "candidate": {
                     "complete": True,

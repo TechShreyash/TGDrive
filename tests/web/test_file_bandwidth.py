@@ -4,6 +4,7 @@ import time
 import pytest
 from starlette.responses import Response
 
+from tgdrive.media.media_scheduler import media_priority
 from tgdrive.observability.traffic import TrafficCounters, TrafficMiddleware
 from tgdrive.transfers.bandwidth import FileBandwidth
 from tgdrive.web.file_bandwidth import (
@@ -297,3 +298,28 @@ async def test_control_errors_static_head_and_not_modified_are_not_charged(
         scope(path, method=method), upstream.get, send
     )
     assert limits.upload.admitted_bytes == 0
+
+
+@pytest.mark.parametrize("name", ["thumbnail", "poster", "storyboard"])
+async def test_every_preview_image_is_paced_and_has_preview_priority(name):
+    limits = FileBandwidth()
+    await limits.configure(1024**2, None)
+    path, payload = "/api/v1/" + name, b"image"
+    seen = []
+
+    async def image(request_scope, receive, send):
+        seen.append(media_priority.get())
+        await Response(payload)(request_scope, receive, send)
+
+    async def receive():
+        await asyncio.Event().wait()
+
+    async def send(_message):
+        pass
+
+    app = TrafficMiddleware(
+        FileBandwidthMiddleware(image, bandwidth=limits), TrafficCounters()
+    )
+    await app(scope(path), receive, send)
+    assert seen == ["playback"]
+    assert limits.upload.admitted_bytes == len(payload)

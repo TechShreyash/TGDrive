@@ -525,6 +525,10 @@ class MongoStore:
         """Record that the owner opened a file, for Recent."""
         self._listings.mark_opened(item_id)
 
+    def preview_states(self, item_ids):
+        """Which stored previews these files have, without checking their folders."""
+        return self._listings.preview_states(item_ids)
+
     def list_recent(self, *, limit=50, after=None, group=None):
         """Files by latest activity (opened or uploaded), one cursor page."""
         return self._listings.list_recent(limit=limit, after=after, group=group)

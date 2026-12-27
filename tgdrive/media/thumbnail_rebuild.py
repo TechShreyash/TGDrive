@@ -5,11 +5,14 @@ from __future__ import annotations
 import asyncio
 import copy
 import hashlib
+import itertools
 import json
 import secrets
 import time
 from contextlib import suppress
 from pathlib import Path
+
+from pymongo.errors import PyMongoError
 
 from tgdrive.core import encryption
 from tgdrive.core.concurrency import finish_owned, owned_worker
@@ -47,6 +50,7 @@ from tgdrive.media.thumbnail_worker import (
 from tgdrive.media.thumbnails import ThumbnailBusy
 from tgdrive.storage import pacing
 from tgdrive.storage.file_parts import STORYBOARD_META_KEYS
+from tgdrive.storage.mongo import DatabaseUnavailable
 
 __all__ = [
     "BLOCK",
@@ -69,6 +73,10 @@ MAX_FAILED_FILES = 500
 SUPPORTED = covers.SUPPORTED
 # Recorded results that no retry can change. "Everything" still checks again.
 SETTLED = {"thumbnail": "no_artwork", "storyboard": "too_short"}
+CHECK_BATCH = 500
+# Wait out a short database outage; a longer one pauses the rebuild.
+DATABASE_ERRORS = (DatabaseUnavailable, PyMongoError)
+DATABASE_RETRY_SECONDS = (2, 5, 15, 30, 60)
 
 
 def write_state(
@@ -679,6 +687,104 @@ class ThumbnailRebuild:
             await self.wait_turn()
         raise SourceLimit("Thumbnail rendering time budget reached")
 
+    async def _lookup(self, function, *args):
+        """Read the catalog, waiting out a short database outage."""
+        for delay in DATABASE_RETRY_SECONDS:
+            try:
+                return await asyncio.to_thread(function, *args)
+            except DATABASE_ERRORS:
+                self.state["phase"] = "Waiting for the database"
+                await self.persist_progress()
+                await asyncio.sleep(delay)
+        return await asyncio.to_thread(function, *args)
+
+    def _wanted_assets(self, data: dict, mode: str) -> dict[str, bool] | None:
+        """What to make for a file, or None when it needs nothing."""
+        if Path(data["name"]).suffix.lower() not in SUPPORTED:
+            return None
+        thumb, poster, storyboard = self._needed_assets(data, mode)
+        if not (thumb or poster or storyboard):
+            return None
+        return {
+            "need_thumb": thumb,
+            "need_poster": poster,
+            "need_storyboard": storyboard,
+        }
+
+    async def _rebuild_file(self, item_id: str, mode) -> bool:
+        """Make one file's missing previews; False if it needs none after all."""
+        try:
+            await pacing.background.wait()
+            data = await self._lookup(self.runtime().store.get_file, "/" + item_id)
+        except NotFoundError, NotFileError, TrashedItemError:
+            return False
+        wanted = self._wanted_assets(data, mode)
+        if wanted is None:
+            return False
+        self.state.update(current_name=data["name"], current_bytes=0)
+        await self.wait_turn()
+        source = RebuildSource(self, data, mode=mode, **wanted)
+        try:
+            rendered = await self.render_when_runnable(source)
+            await source.authorize()
+            if rendered:
+                (
+                    thumbs,
+                    posters,
+                    storyboards,
+                    asset_failures,
+                ) = await self._store_assets(source, data, rendered)
+                asset_count = thumbs + posters + storyboards
+                self.state["thumbnails_generated"] += thumbs
+                self.state["posters_generated"] += posters
+                self.state["storyboards_generated"] += storyboards
+                settled = isinstance(rendered, dict) and rendered.get("settled")
+                if asset_count > 0:
+                    self.state["generated"] += 1
+                    if asset_failures:
+                        summary = ", ".join(
+                            f"{k}: {v}" for k, v in sorted(asset_failures.items())
+                        )
+                        self.issue(
+                            data["name"],
+                            f"Partial preview failure ({summary})",
+                        )
+                elif asset_failures:
+                    summary = ", ".join(
+                        f"{k}: {v}" for k, v in sorted(asset_failures.items())
+                    )
+                    self.state["failed"] += 1
+                    self.issue(
+                        data["name"],
+                        f"Preview failure ({summary})",
+                    )
+                elif settled:
+                    self.state["skipped"] += 1
+                else:
+                    self.state["skipped"] += 1
+                    self.issue(
+                        data["name"],
+                        "No thumbnail within the rendering/read limits",
+                    )
+            else:
+                self.state["skipped"] += 1
+                self.issue(
+                    data["name"],
+                    "No thumbnail within the rendering/read limits",
+                )
+        except SourceLimit as error:
+            self.state["skipped"] += 1
+            self.issue(data["name"], str(error))
+        except DATABASE_ERRORS:
+            raise  # Not this file's fault; resuming tries it again.
+        except Exception:
+            self.state["failed"] += 1
+            self.issue(
+                data["name"],
+                "File unavailable or preview generation failed",
+            )
+        return True
+
     async def run(self):
         priority = media_priority.set("preload")
         try:
@@ -693,9 +799,7 @@ class ThumbnailRebuild:
                 visited.add(path)
                 try:
                     await pacing.background.wait(2)
-                    rows = await asyncio.to_thread(
-                        self.runtime().store.list_directory, path
-                    )
+                    rows = await self._lookup(self.runtime().store.list_directory, path)
                 except NotFoundError, NotDirectoryError, TrashedItemError:
                     # A concurrent move/deletion can invalidate this directory.
                     continue
@@ -708,103 +812,29 @@ class ThumbnailRebuild:
                 await self.persist_progress()
                 await asyncio.sleep(0)
             await self.persist()
-            for item_id in sorted(files):
-                if cursor is not None and item_id <= cursor:
-                    continue
-                try:
-                    await pacing.background.wait()
-                    store = self.runtime().store
-                    data = await asyncio.to_thread(store.get_file, "/" + item_id)
-                except NotFoundError, NotFileError, TrashedItemError:
-                    self.state["skipped"] += 1
+            remaining = sorted(files)
+            if cursor is not None:
+                remaining = [item_id for item_id in remaining if item_id > cursor]
+            for batch in itertools.batched(remaining, CHECK_BATCH, strict=False):
+                await pacing.background.wait()
+                states = await self._lookup(
+                    self.runtime().store.preview_states, list(batch)
+                )
+                for item_id in batch:
+                    state = states.get(item_id)
+                    worked = (
+                        state is not None
+                        and self._wanted_assets(state, mode) is not None
+                        and await self._rebuild_file(item_id, mode)
+                    )
+                    if not worked:
+                        self.state["skipped"] += 1
                     self.state["processed"] += 1
                     self.state["cursor"] = item_id
-                    await self.persist()
-                    continue
-                self.state.update(current_name=data["name"], current_bytes=0)
-                if Path(data["name"]).suffix.lower() not in SUPPORTED:
-                    self.state["skipped"] += 1
-                else:
-                    need_thumb, need_poster, need_storyboard = self._needed_assets(
-                        data, mode
-                    )
-                    if not (need_thumb or need_poster or need_storyboard):
-                        self.state["skipped"] += 1
-                    else:
-                        await self.wait_turn()
-                        source = RebuildSource(
-                            self,
-                            data,
-                            mode=mode,
-                            need_thumb=need_thumb,
-                            need_poster=need_poster,
-                            need_storyboard=need_storyboard,
-                        )
-                        try:
-                            rendered = await self.render_when_runnable(source)
-                            await source.authorize()
-                            if rendered:
-                                (
-                                    thumbs,
-                                    posters,
-                                    storyboards,
-                                    asset_failures,
-                                ) = await self._store_assets(source, data, rendered)
-                                asset_count = thumbs + posters + storyboards
-                                self.state["thumbnails_generated"] += thumbs
-                                self.state["posters_generated"] += posters
-                                self.state["storyboards_generated"] += storyboards
-                                settled = isinstance(rendered, dict) and rendered.get(
-                                    "settled"
-                                )
-                                if asset_count > 0:
-                                    self.state["generated"] += 1
-                                    if asset_failures:
-                                        summary = ", ".join(
-                                            f"{k}: {v}"
-                                            for k, v in sorted(asset_failures.items())
-                                        )
-                                        self.issue(
-                                            data["name"],
-                                            f"Partial preview failure ({summary})",
-                                        )
-                                elif asset_failures:
-                                    summary = ", ".join(
-                                        f"{k}: {v}"
-                                        for k, v in sorted(asset_failures.items())
-                                    )
-                                    self.state["failed"] += 1
-                                    self.issue(
-                                        data["name"],
-                                        f"Preview failure ({summary})",
-                                    )
-                                elif settled:
-                                    self.state["skipped"] += 1
-                                else:
-                                    self.state["skipped"] += 1
-                                    self.issue(
-                                        data["name"],
-                                        "No thumbnail within the rendering/read limits",
-                                    )
-                            else:
-                                self.state["skipped"] += 1
-                                self.issue(
-                                    data["name"],
-                                    "No thumbnail within the rendering/read limits",
-                                )
-                        except SourceLimit as error:
-                            self.state["skipped"] += 1
-                            self.issue(data["name"], str(error))
-                        except Exception:
-                            self.state["failed"] += 1
-                            self.issue(
-                                data["name"],
-                                "File unavailable or preview generation failed",
-                            )
-                self.state["processed"] += 1
-                self.state["cursor"] = item_id
-                await self.persist()
-                await asyncio.sleep(0.1)
+                    if worked:
+                        await self.persist()
+                        await asyncio.sleep(0.1)
+                await self.persist_progress()
             self._refresh_timing()
             self._base_elapsed = float(self.state.get("elapsed_seconds") or 0.0)
             self._run_started_mono = None
@@ -833,6 +863,14 @@ class ThumbnailRebuild:
                     phase="Stopped",
                     finished_at=time.time(),
                 )
+        except DATABASE_ERRORS:
+            self._refresh_timing()
+            self._base_elapsed = float(self.state.get("elapsed_seconds") or 0.0)
+            self._run_started_mono = None
+            self.state.update(
+                status="paused",
+                phase="Paused because the database is unavailable; resume to continue",
+            )
         except Exception:
             self._refresh_timing()
             self._base_elapsed = float(self.state.get("elapsed_seconds") or 0.0)

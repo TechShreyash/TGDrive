@@ -124,6 +124,23 @@ describe("TransferProjection", () => {
         expect(projectTransferMetrics(retryingSource, 10000).retryIn).toBe(20);
     });
 
+    it("shows the next try of a torrent without peers in minutes", () => {
+        const waiting = {
+            id: "t1",
+            status: "queued",
+            phase: "source_retry_wait",
+            kind: "torrent",
+            current: 0,
+            total: 1000,
+            retry_at: Date.now() / 1000 + 890,
+            source_attempt: 1,
+        };
+        expect(fromJob({ ...waiting, source_stalled: true }).phase).toBe(
+            "No peers are sending data · trying again in 15 min",
+        );
+        expect(fromJob(waiting).phase).toContain("Source interrupted");
+    });
+
     it("clears stale structural stage fields when applying a partial job snapshot", () => {
         const previous = transfer({
             jobId: "j1",

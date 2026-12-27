@@ -220,7 +220,7 @@ class LoopbackValidatingProxy:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
-    async def _resolve_and_validate(self, host: str, port: int) -> str:
+    async def _resolve_and_validate(self, host: str, port: int) -> list[str]:
         try:
             answers = await asyncio.wait_for(
                 self._resolver(host, port), timeout=self._connect_timeout_seconds
@@ -239,7 +239,21 @@ class LoopbackValidatingProxy:
             if self._is_forbidden(ip_text):
                 raise _ProxyError(403, "Forbidden")
             validated.append(ip_text)
-        return validated[0]
+        return list(dict.fromkeys(validated))
+
+    async def _connect(
+        self, addresses: list[str], port: int
+    ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        """Try each validated address in turn within one connect timeout."""
+        share = self._connect_timeout_seconds / len(addresses)
+        failure: OSError | None = None
+        for address in addresses:
+            try:
+                async with asyncio.timeout(share):
+                    return await asyncio.open_connection(address, port)
+            except OSError as error:
+                failure = error
+        raise failure or OSError("no address to connect to")
 
     async def _read_request_head(
         self, reader: asyncio.StreamReader
@@ -300,10 +314,8 @@ class LoopbackValidatingProxy:
             method, target, headers = await self._read_request_head(reader)
             if method == "CONNECT":
                 host, port = _parse_connect_target(target)
-                validated_ip = await self._resolve_and_validate(host, port)
-                upstream_reader, upstream_writer = await asyncio.wait_for(
-                    asyncio.open_connection(validated_ip, port),
-                    timeout=self._connect_timeout_seconds,
+                upstream_reader, upstream_writer = await self._connect(
+                    await self._resolve_and_validate(host, port), port
                 )
                 writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
                 await writer.drain()
@@ -319,7 +331,7 @@ class LoopbackValidatingProxy:
             if host == self._padding_host:
                 await self._send_padding(writer, origin_path, headers)
                 return
-            validated_ip = await self._resolve_and_validate(host, port)
+            addresses = await self._resolve_and_validate(host, port)
             content_length: int | None = None
             filtered_headers: list[tuple[str, str]] = []
             for name, value in headers:
@@ -337,10 +349,7 @@ class LoopbackValidatingProxy:
                 filtered_headers.append((name, value))
             body_length = content_length or 0
 
-            upstream_reader, upstream_writer = await asyncio.wait_for(
-                asyncio.open_connection(validated_ip, port),
-                timeout=self._connect_timeout_seconds,
-            )
+            upstream_reader, upstream_writer = await self._connect(addresses, port)
 
             request_lines = [
                 f"{method} {origin_path} HTTP/1.1",

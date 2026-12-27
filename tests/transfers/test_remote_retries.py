@@ -60,7 +60,8 @@ async def test_payload_failure_restarts_cleanly_and_publishes_only_complete_byte
     client, session, wait = client_for_responses([first, second], monkeypatch)
     scheduled = []
 
-    async def on_retry(attempt, delay, error):
+    async def on_retry(attempt, delay, error, kept):
+        assert kept == 0
         assert not list(tmp_path.iterdir())
         assert client.scheduler._tickets == []
         assert first.released
@@ -169,9 +170,7 @@ async def test_total_timeout_includes_backoff_and_does_not_start_a_fresh_budget(
     assert not list(tmp_path.iterdir())
 
 
-async def test_initial_parallel_stream_payload_error_uses_a_fresh_single_response(
-    tmp_path, monkeypatch
-):
+async def test_broken_initial_response_is_completed_by_the_other_ranges(tmp_path):
     source = RangeSource()
     original = source.request
 
@@ -186,14 +185,177 @@ async def test_initial_parallel_stream_payload_error_uses_a_fresh_single_respons
         return response
 
     source.request = request
+    result = await client_for(source).download("https://files.example/a", tmp_path)
+    assert result.path.read_bytes() == source.data
+    assert source.full_requests == 1
+    assert all(response.released for response in source.responses)
+    assert not list(tmp_path.glob("*.part"))
+
+
+class DroppingSource(RangeSource):
+    """Serve ``data`` in one stream, ending every response after ``limit`` bytes."""
+
+    def __init__(self, limit, *, failure=None):
+        super().__init__(failure=failure)
+        self.limit = limit
+
+    async def request(self, method, url, **kwargs):
+        response = await super().request(method, url, **kwargs)
+        chunks = response.content.chunks
+        if chunks:
+            chunks.append(chunks.pop()[: self.limit])
+        return response
+
+
+def ranges_of(source):
+    return [headers.get("Range") for _, headers in source.calls]
+
+
+async def test_interrupted_single_stream_continues_from_the_received_bytes(
+    tmp_path, monkeypatch
+):
+    source = DroppingSource(50)
+    client = client_for(source)
+    monkeypatch.setattr(client, "_wait_for_retry", AsyncMock())
+    kept, progress = [], []
+
+    def on_retry(attempt, delay, error, bytes_kept):
+        assert client.scheduler._tickets == []
+        assert len(list(tmp_path.glob(".*.part"))) == 1
+        kept.append((attempt, delay, bytes_kept))
+
+    result = await client.download(
+        "https://files.example/a",
+        tmp_path,
+        single_threaded=True,
+        retry=on_retry,
+        progress=lambda current, _total: progress.append(current),
+    )
+    assert result.path.read_bytes() == source.data
+    assert ranges_of(source) == [None, "bytes=50-127", "bytes=100-127"]
+    assert kept == [(2, 2, 50), (3, 4, 100)]
+    assert progress == sorted(progress)
+    assert [path.name for path in tmp_path.iterdir()] == ["a"]
+
+
+@pytest.mark.parametrize("reply", ["new_version", "ignored", "other_size"])
+async def test_changed_source_starts_again_instead_of_continuing(
+    tmp_path, monkeypatch, reply
+):
+    def change(response):
+        source.limit = 128
+        source.data = b"n" * 128
+        if reply == "new_version":
+            response.headers["ETag"] = '"version-2"'
+        elif reply == "ignored":
+            response.status = 200
+        else:
+            response.headers["Content-Range"] = "bytes 50-127/129"
+
+    source = DroppingSource(50, failure=change)
+    client = client_for(source)
+    monkeypatch.setattr(client, "_wait_for_retry", AsyncMock())
+    kept = []
+    result = await client.download(
+        "https://files.example/a",
+        tmp_path,
+        single_threaded=True,
+        retry=lambda attempt, _delay, _error, count: kept.append((attempt, count)),
+    )
+    assert result.path.read_bytes() == b"n" * 128
+    assert ranges_of(source) == [None, "bytes=50-127", None]
+    # The restart that ranges caused is not one of the four attempts.
+    assert kept == [(2, 50), (2, 0)]
+
+
+async def test_new_data_starts_a_new_count_of_attempts(tmp_path, monkeypatch):
+    monkeypatch.setattr("tgdrive.transfers.remote.RETRY_PROGRESS_BYTES", 10)
+    source = DroppingSource(10)
     client = client_for(source)
     wait = AsyncMock()
     monkeypatch.setattr(client, "_wait_for_retry", wait)
-    result = await client.download("https://files.example/a", tmp_path)
+    result = await client.download(
+        "https://files.example/a", tmp_path, single_threaded=True
+    )
     assert result.path.read_bytes() == source.data
-    assert source.full_requests == 2
-    assert all(response.released for response in source.responses)
-    assert not list(tmp_path.glob("*.part"))
+    assert len(source.calls) == 13
+    assert {call.args[0] for call in wait.await_args_list} == {2}
+
+
+async def test_attempts_run_out_when_a_kept_file_gets_no_new_data(
+    tmp_path, monkeypatch
+):
+    def unavailable(response):
+        response.status = 503
+
+    source = DroppingSource(50, failure=unavailable)
+    client = client_for(source)
+    wait = AsyncMock()
+    monkeypatch.setattr(client, "_wait_for_retry", wait)
+    with pytest.raises(RemoteRetriesExhausted):
+        await client.download("https://files.example/a", tmp_path, single_threaded=True)
+    assert [call.args[0] for call in wait.await_args_list] == [2, 4, 8]
+    assert len(source.calls) == 4
+    assert not list(tmp_path.iterdir())
+
+
+async def test_long_wait_gives_up_the_received_bytes(tmp_path, monkeypatch):
+    def throttled(response):
+        if len(source.calls) == 2:
+            response.status = 429
+            response.headers["Retry-After"] = "3600"
+            source.limit = 128
+
+    source = DroppingSource(50, failure=throttled)
+    client = client_for(source)
+    monkeypatch.setattr(client, "_wait_for_retry", AsyncMock())
+    kept = []
+
+    def on_retry(_attempt, delay, _error, count):
+        kept.append((delay, count, len(list(tmp_path.iterdir()))))
+
+    result = await client.download(
+        "https://files.example/a", tmp_path, single_threaded=True, retry=on_retry
+    )
+    assert result.path.read_bytes() == source.data
+    assert kept == [(2, 50, 1), (3600, 0, 0)]
+
+
+@pytest.mark.parametrize("same_file", [True, False])
+async def test_expired_link_is_renewed_from_the_owners_url(
+    tmp_path, monkeypatch, same_file
+):
+    source = DroppingSource(50)
+    served = source.request
+    links = iter(["/file?key=1", "/file?key=2" if same_file else "/other?key=2"])
+    requested = []
+
+    async def request(method, url, **kwargs):
+        ranged = "Range" in kwargs["headers"]
+        requested.append((url.removeprefix("https://files.example"), ranged))
+        if url.endswith("/start"):
+            link = next(links, "/other?key=3")
+            return FakeResponse(302, headers={"Location": link})
+        if ranged and url.endswith("key=1"):
+            source.limit = 128
+            return FakeResponse(403)
+        return await served(method, url, **kwargs)
+
+    source.request = request
+    client = client_for(source)
+    monkeypatch.setattr(client, "_wait_for_retry", AsyncMock())
+    result = await client.download(
+        "https://files.example/start", tmp_path, single_threaded=True
+    )
+    assert result.path.read_bytes() == source.data
+    assert requested[:2] == [("/start", False), ("/file?key=1", False)]
+    assert requested[2] == ("/file?key=1", True)
+    if same_file:
+        assert requested[3:] == [("/start", True), ("/file?key=2", True)]
+    else:
+        # Another path may be another file, even with the same version text.
+        assert requested[3:5] == [("/start", True), ("/other?key=2", True)]
+        assert requested[-1] == ("/other?key=3", False)
 
 
 def test_unsafe_destinations_and_tls_failures_are_never_retryable():

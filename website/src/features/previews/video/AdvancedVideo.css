@@ -54,7 +54,7 @@
     margin-top: 10px;
     pointer-events: auto;
 }
-.advanced-state-actions button {
+.advanced-state-actions :is(button, a) {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -67,13 +67,14 @@
     color: #f5f5f5;
     font-size: 14px;
     line-height: 1.4;
+    text-decoration: none;
     cursor: pointer;
 }
-.advanced-state-actions button:hover {
+.advanced-state-actions :is(button, a):hover {
     border-color: #c4c7cc;
     background: #414449;
 }
-.advanced-state-actions button:focus-visible {
+.advanced-state-actions :is(button, a):focus-visible {
     outline: 2px solid #b6c9ff;
     outline-offset: 3px;
 }

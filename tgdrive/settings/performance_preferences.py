@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from tgdrive.core.concurrency import journalled
+from tgdrive.core.workers import write_thread
 from tgdrive.settings.managed_settings import SettingsProblem
 
 
@@ -180,11 +181,23 @@ class PerformanceSettings:
             getattr(manager, "_semaphore", None),
             getattr(manager, "_torrent_slots", None),
             getattr(uploads, "slots", None),
-            chunk_receivers,
         ):
             set_limit = getattr(limiter, "set_limit", None)
             if callable(set_limit):
                 set_limit(value.max_concurrent_transfers)
+        archive_slots = getattr(manager, "_archive_slots", None)
+        if archive_slots is not None:
+            from tgdrive.transfers.manager import ARCHIVE_JOB_LIMIT
+
+            archive_slots.set_limit(
+                min(ARCHIVE_JOB_LIMIT, value.max_concurrent_transfers)
+            )
+        if chunk_receivers is not None:
+            from tgdrive.transfers.uploads import chunk_receiver_limit
+
+            chunk_receivers.set_limit(
+                chunk_receiver_limit(value.max_concurrent_transfers)
+            )
         remote = getattr(manager, "remote", None) or getattr(
             self.runtime, "remote", None
         )
@@ -325,7 +338,7 @@ class PerformanceSettings:
             @journalled
             async def commit_and_apply():
                 try:
-                    await asyncio.to_thread(self._write, value)
+                    await write_thread(self._write, value)
                 except SettingsProblem:
                     raise
                 except ValueError:
@@ -340,7 +353,7 @@ class PerformanceSettings:
                 except Exception:
                     restored = True
                     try:
-                        await asyncio.to_thread(self._write, self.value)
+                        await write_thread(self._write, self.value)
                         await self._apply(self.value)
                     except Exception:
                         restored = False

@@ -12,6 +12,7 @@ from tgdrive.recovery.mongo_backup import COLLECTIONS
 from tgdrive.storage.mongo import (
     DatabaseUnavailable,
     MongoBackend,
+    _compression,
     database_is_empty,
     for_settings,
     initialize_if_empty,
@@ -134,3 +135,19 @@ def test_recovery_shell_session_survives_clean_catalog_initialization(
     assert initialize_if_empty(settings, cast(MongoBackend, backend))
     assert backend.db.catalog.find_one({"_id": "catalog"}) is not None
     assert SessionManager(b"k" * 32, 300, mongo_backend=backend).verify(token)
+
+
+@pytest.mark.parametrize(
+    ("uri", "compressed"),
+    [
+        ("mongodb://user:pw@mongodb:27017/drive?replicaSet=rs0", False),
+        ("mongodb://localhost,127.0.0.1:27018,[::1]:27019", False),
+        ("mongodb://10.0.0.5", False),
+        ("mongodb://db-1,db.example.com", True),
+        ("mongodb://8.8.8.8:27017", True),
+        ("mongodb+srv://user:pw@cluster0.example.net/drive", True),
+        ("mongodb+srv://cluster0.example.net/?compressors=zlib", False),
+    ],
+)
+def test_only_a_distant_database_connection_is_compressed(uri, compressed):
+    assert ("compressors" in _compression(uri)) is compressed

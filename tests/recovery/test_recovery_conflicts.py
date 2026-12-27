@@ -68,7 +68,7 @@ def test_portable_binding_rejects_ambiguous_or_out_of_range_channels(channel):
     store.close()
 
 
-async def test_catalog_deletion_rechecks_lineage_before_removing_refs(
+async def test_catalog_deletion_checks_lineage_before_removing_refs(
     tmp_path,
 ):
     client = FakeTelegramClient()
@@ -85,7 +85,7 @@ async def test_catalog_deletion_rechecks_lineage_before_removing_refs(
     async def guard():
         nonlocal calls
         calls += 1
-        if calls == 2:
+        if calls == 1:
             raise RecoveryConflict("A newer remote catalog appeared")
 
     manager = manager_for(tmp_path, pool, store, guard)

@@ -102,3 +102,11 @@
         padding-bottom: max(12px, env(safe-area-inset-bottom));
     }
 }
+
+/* The stored thumbnail, stretched to the place the original will take. */
+.file-preview .preview-surface-image > img[data-placeholder] {
+    width: 100%;
+    height: 100%;
+    background: center / contain no-repeat;
+    box-shadow: none;
+}

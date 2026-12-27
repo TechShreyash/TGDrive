@@ -135,7 +135,10 @@ async def test_pool_identity_survives_credential_reordering(tmp_path: Path) -> N
         item.options["receive_updates"] is False for item in NativeClient.instances
     )
     assert all(
-        item.options["flood_sleep_threshold"] == 0 for item in NativeClient.instances
+        item.options["flood_sleep_threshold"] == 0
+        and item.options["raise_last_call_error"] is True
+        and item.options["catch_up"] is False
+        for item in NativeClient.instances
     )
     assert all(Path(path).stat().st_mode & 0o777 == 0o600 for path in paths)
     await pool.stop()
@@ -239,6 +242,8 @@ def test_optional_bot_mode_has_separate_update_session(tmp_path: Path) -> None:
     assert client is not None
     native = cast(NativeClient, client.native)
     assert native.options["receive_updates"] is True
+    # Files sent while TGDrive was not running arrive after it starts.
+    assert native.options["catch_up"] is True
     assert client.name == "bot-mode-123456"
     assert Path(native.session.filename).name == "bot-mode-123456.session"
 

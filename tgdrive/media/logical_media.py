@@ -24,6 +24,7 @@ from tgdrive.media.port import (
     classify_media_error,
     extract_media,
     is_retryable_media_error,
+    stored_document,
 )
 from tgdrive.media.ranges import ByteRange, plan_telegram_chunks
 
@@ -140,6 +141,10 @@ class PartLease:
         self._release_task = None
 
     async def open(self) -> PartLease:
+        self.message = stored_document(self.pool, self.channel, self.part)
+        if self.message is not None:
+            # Cached blocks need no account; a missing one leases its own.
+            return self
         await self._acquire(prefer_premium=True)
         try:
             for attempt in range(3):

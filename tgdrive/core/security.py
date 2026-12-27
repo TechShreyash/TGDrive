@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import secrets
 import time
@@ -74,19 +75,26 @@ class SessionManager:
         self._key = key
         self._demo_admin_key = demo_admin_key
         self._ttl_seconds = ttl_seconds
-        from tgdrive.storage.mongo import DatabaseUnavailable
-
         self._mongo_backend = mongo_backend
         self._mongo = mongo_backend.db.sessions if mongo_backend is not None else None
+        # Token digest to expiry. Expired rows stay until the next sign-in.
+        self._mongo_sessions: dict[str, int] = {}
+        self.reload()
+
+    def reload(self) -> None:
+        """Read saved sessions again.
+
+        Another instance can sign people in and out until this one owns the
+        database, so startup calls this once more after taking ownership.
+        """
+        if self._mongo is None:
+            return
+        from tgdrive.storage.mongo import DatabaseUnavailable
+
         try:
-            self._mongo_sessions = (
-                {
-                    row["_id"]: row["expires"]
-                    for row in self._mongo.find({"expires": {"$gt": int(time.time())}})
-                }
-                if self._mongo is not None
-                else {}
-            )
+            self._mongo_sessions = {
+                row["_id"]: row["expires"] for row in self._mongo.find({})
+            }
         except PyMongoError:
             raise DatabaseUnavailable(
                 "MongoDB is unavailable. Restore database access, then restart "
@@ -135,23 +143,39 @@ class SessionManager:
         )
         token = f"{encoded}.{signature}"
         if self._mongo is not None:
-            assert self._mongo_backend is not None
-            self._mongo_backend.write(
-                self._mongo, "delete_many", {"expires": {"$lte": issued_at}}
-            )
-            self._mongo_backend.write(
-                self._mongo,
-                "insert_one",
+            digest = hashlib.sha256(token.encode()).hexdigest()
+            self._save(
                 {
-                    "_id": hashlib.sha256(token.encode()).hexdigest(),
+                    "_id": digest,
                     "expires": payload["exp"],
                     **({"recovery_shell": True} if recovery_shell else {}),
                 },
+                issued_at,
             )
-            self._mongo_sessions[hashlib.sha256(token.encode()).hexdigest()] = payload[
-                "exp"
-            ]
+            self._mongo_sessions[digest] = payload["exp"]
         return token
+
+    def _save(self, row: dict[str, object], now: int) -> None:
+        """Insert one session, clearing expired ones in the same transaction."""
+        collection, backend = self._mongo, self._mongo_backend
+        assert collection is not None and backend is not None
+        expired = [
+            digest
+            for digest, expires in list(self._mongo_sessions.items())
+            if expires <= now
+        ]
+        if not expired:
+            backend.write(collection, "insert_one", row)
+            return
+
+        def replace_expired(session) -> None:
+            backend.fence(session)
+            collection.delete_many({"expires": {"$lte": now}}, session=session)
+            collection.insert_one(row, session=session)
+
+        backend.transaction(replace_expired)
+        for digest in expired:
+            self._mongo_sessions.pop(digest, None)
 
     def verify(self, token: str, *, now: int | None = None) -> dict[str, int | str]:
         try:
@@ -216,6 +240,22 @@ class SessionManager:
 class LoginDecision:
     allowed: bool
     retry_after: int = 0
+
+
+def client_group(address: str) -> str:
+    """The visitor to count attempts for: one IPv4 address or one IPv6 /64.
+
+    An IPv6 customer owns at least a /64 and can use any address in it.
+    """
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return address
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            return str(ip.ipv4_mapped)
+        return str(ipaddress.ip_network((int(ip), 64), strict=False))
+    return str(ip)
 
 
 class LoginLimiter:

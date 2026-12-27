@@ -1,0 +1,72 @@
+"""Backups follow changes after they settle, and at most about once an hour."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+from tgdrive.recovery.schedule import (
+    MINIMUM_INTERVAL_SECONDS,
+    SETTLE_SECONDS,
+    ChangeSchedule,
+    timestamp,
+)
+
+
+class Drive:
+    """One fake clock drives both the monotonic and the wall time."""
+
+    def __init__(self):
+        self.now = 1_000_000.0
+        self.schedule = ChangeSchedule(clock=lambda: self.now)
+        self.last_backup = 0.0
+
+    def due(self, current, saved):
+        return self.schedule.due(current, saved, self.last_backup, self.now)
+
+
+def test_backup_waits_until_changes_settle():
+    drive = Drive()
+    assert not drive.due(1, 1)
+    assert not drive.due(2, 1)
+    drive.now += SETTLE_SECONDS - 1
+    assert not drive.due(3, 1), "A new change starts the wait again"
+    drive.now += SETTLE_SECONDS - 1
+    assert not drive.due(3, 1)
+    drive.now += 1
+    assert drive.due(3, 1)
+    assert not drive.due(3, 3)
+
+
+def test_steady_changes_are_saved_about_once_an_hour():
+    drive = Drive()
+    saved, backups = 0, []
+    for revision in range(1, 3 * 3600 // 30):
+        drive.now += 30
+        if drive.due(revision, saved):
+            saved, drive.last_backup = revision, drive.now
+            backups.append(drive.now)
+    assert len(backups) == 2
+    assert backups[1] - backups[0] >= MINIMUM_INTERVAL_SECONDS
+
+
+def test_recent_backup_delays_the_next_one_but_a_clock_set_back_does_not():
+    drive = Drive()
+    drive.last_backup = drive.now - 60
+    assert not drive.due(2, 1)
+    drive.now += SETTLE_SECONDS
+    assert not drive.due(2, 1)
+    drive.now += MINIMUM_INTERVAL_SECONDS
+    assert drive.due(2, 1)
+
+    drive = Drive()
+    drive.last_backup = drive.now + 7200
+    assert not drive.due(2, 1)
+    drive.now += SETTLE_SECONDS
+    assert drive.due(2, 1)
+
+
+def test_saved_times_are_read_without_trusting_them():
+    moment = datetime(2026, 12, 27, tzinfo=UTC)
+    assert timestamp(moment.isoformat()) == moment.timestamp()
+    assert timestamp(None) == timestamp("") == timestamp("yesterday") == 0
+    assert timestamp(12) == 0

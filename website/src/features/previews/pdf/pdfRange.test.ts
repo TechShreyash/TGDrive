@@ -1,11 +1,62 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
     checkPdfSize,
+    PDF_PARALLEL_READS,
     PDF_RANGE_BUFFER_BUDGET_BYTES,
+    PDF_RANGE_CHUNK_BYTES,
+    PDF_RETRY_DELAYS_MS,
+    PDF_WHOLE_FILE_BYTES,
     MAX_PDF_SOURCE_BYTES,
     PdfRangeReader,
+    type PdfReadError,
 } from "./pdfRange";
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+});
+
+const KIB = 1024;
+const MIB = 1024 ** 2;
+
+function rangeOf(options: RequestInit) {
+    const range = (options.headers as Record<string, string>).Range!;
+    const [, begin, end] = /bytes=(\d+)-(\d+)/.exec(range)!;
+    return [Number(begin), Number(end) + 1] as const;
+}
+
+/** Holds each request until the test answers it. */
+function heldFetch(size: number) {
+    const requests: {
+        begin: number;
+        end: number;
+        answer: (response?: Response) => void;
+        fail: (error: unknown) => void;
+    }[] = [];
+    const fetcher = vi.fn(
+        (_url: string, options: RequestInit) =>
+            new Promise<Response>((resolve, reject) => {
+                const [begin, end] = rangeOf(options);
+                options.signal?.addEventListener("abort", () =>
+                    reject(options.signal!.reason),
+                );
+                requests.push({
+                    begin,
+                    end,
+                    fail: reject,
+                    answer: (
+                        response = new Response(new Uint8Array(end - begin), {
+                            status: 206,
+                            headers: {
+                                "Content-Range": `bytes ${begin}-${end - 1}/${size}`,
+                            },
+                        }),
+                    ) => resolve(response),
+                });
+            }),
+    );
+    vi.stubGlobal("fetch", fetcher);
+    return requests;
+}
 
 function ranged(size = 4096) {
     return vi.fn(async (_url: string, options: RequestInit) => {
@@ -37,55 +88,37 @@ describe("bounded PDF byte ranges", () => {
         ]);
         reader.close();
     });
-    it.each([200, 401, 403, 404, 410, 503])(
+    it.each([200, 401, 403, 404, 410])(
         "rejects status %s and cancels its body",
         async (status) => {
             const cancel = vi.fn();
             vi.stubGlobal(
                 "fetch",
-                vi.fn(
-                    async () =>
-                        new Response(new ReadableStream({ cancel }), {
-                            status,
-                        }),
+                vi.fn(async () =>
+                    status === 404
+                        ? Response.json(
+                              { detail: "File not found" },
+                              { status },
+                          )
+                        : new Response(new ReadableStream({ cancel }), {
+                              status,
+                          }),
                 ),
             );
             const reader = new PdfRangeReader("/file", 4096);
             await expect(reader.read(0, 32)).rejects.toThrow(
-                status === 200 || status === 503
-                    ? "byte-range"
-                    : "access has expired",
+                status === 200 ? "byte-range" : "access has expired",
             );
-            expect(cancel).toHaveBeenCalledOnce();
+            expect(cancel).toHaveBeenCalledTimes(status === 404 ? 0 : 1);
             reader.close();
         },
     );
-    it("rejects changed source identity/size and short bodies", async () => {
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(
-                async () =>
-                    new Response(new Uint8Array(32), {
-                        status: 206,
-                        headers: { "Content-Range": "bytes 0-31/5000" },
-                    }),
-            ),
-        );
+    it("rejects a changed source size", async () => {
+        vi.stubGlobal("fetch", ranged(5000));
         const reader = new PdfRangeReader("/file", 4096);
         await expect(reader.read(0, 32)).rejects.toThrow(
-            "size or byte range changed",
+            "changed while reading",
         );
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(
-                async () =>
-                    new Response(new Uint8Array(4), {
-                        status: 206,
-                        headers: { "Content-Range": "bytes 0-31/4096" },
-                    }),
-            ),
-        );
-        await expect(reader.read(0, 32)).rejects.toThrow("incomplete");
         reader.close();
     });
     it("rejects an equal-sized replacement document using the range ETag", async () => {
@@ -111,8 +144,8 @@ describe("bounded PDF byte ranges", () => {
         );
         reader.close();
     });
-    it("splits large worker requests into at most 1 MiB HTTP ranges", async () => {
-        const size = 3 * 1024 ** 2;
+    it("splits large worker requests into at most 4 MiB HTTP ranges", async () => {
+        const size = 9 * MIB;
         const fetcher = ranged(size);
         vi.stubGlobal("fetch", fetcher);
         const reader = new PdfRangeReader("/file", size);
@@ -140,13 +173,11 @@ describe("bounded PDF byte ranges", () => {
             ),
         );
         const reader = new PdfRangeReader("/file", 4096);
-        const pending = [
-            reader.read(0, 10),
-            reader.read(10, 20),
-            reader.read(20, 30),
-        ];
+        const pending = Array.from({ length: PDF_PARALLEL_READS + 1 }, (_, i) =>
+            reader.read(i * 10, i * 10 + 10),
+        );
         const results = Promise.allSettled(pending);
-        expect(signals).toHaveLength(2);
+        expect(signals).toHaveLength(PDF_PARALLEL_READS);
         reader.close();
         expect(
             (await results).every((result) => result.status === "rejected"),
@@ -202,7 +233,7 @@ describe("bounded PDF byte ranges", () => {
     );
     it("releases active buffer claims after failures so queued requests proceed", async () => {
         const length = 40 * 1024 ** 2;
-        const fetcher = vi.fn(async () => new Response(null, { status: 503 }));
+        const fetcher = vi.fn(async () => new Response(null, { status: 403 }));
         vi.stubGlobal("fetch", fetcher);
         const reader = new PdfRangeReader("/file", MAX_PDF_SOURCE_BYTES);
         const results = await Promise.allSettled([
@@ -215,6 +246,256 @@ describe("bounded PDF byte ranges", () => {
         expect(fetcher).toHaveBeenCalledTimes(2);
         reader.close();
     });
+
+    it("fetches a small file whole while PDF.js starts", async () => {
+        const fetcher = ranged(200 * KIB);
+        vi.stubGlobal("fetch", fetcher);
+        const reader = new PdfRangeReader("/file", 200 * KIB);
+        reader.open();
+        const first = await reader.read(0, 100 * KIB);
+        // PDF.js moves a received buffer away, so each read needs its own.
+        structuredClone(first, { transfer: [first.buffer] });
+        expect(await reader.read(50 * KIB, 200 * KIB)).toEqual(
+            new Uint8Array(150 * KIB).fill(7),
+        );
+        expect(fetcher).toHaveBeenCalledOnce();
+        reader.close();
+    });
+
+    it("fetches the start and the end of a larger file together", async () => {
+        const size = PDF_WHOLE_FILE_BYTES + 100;
+        const requests = heldFetch(size);
+        const reader = new PdfRangeReader("/file", size);
+        reader.open();
+        const tail = PDF_WHOLE_FILE_BYTES - PDF_RANGE_CHUNK_BYTES;
+        expect(requests.map(({ begin, end }) => [begin, end])).toEqual([
+            [0, PDF_RANGE_CHUNK_BYTES],
+            [tail, size],
+        ]);
+        const last = reader.read(PDF_WHOLE_FILE_BYTES, size);
+        requests[1]!.answer();
+        expect((await last).length).toBe(100);
+        expect(requests).toHaveLength(2);
+        reader.close();
+    });
+
+    it("reads the newest waiting part first and never drops the others", async () => {
+        const size = 64 * MIB;
+        const requests = heldFetch(size);
+        const reader = new PdfRangeReader("/file", size);
+        const reads = Array.from({ length: 600 }, (_, index) =>
+            reader.read(index * KIB, (index + 1) * KIB),
+        );
+        requests[0]!.answer();
+        await reads[0];
+        await vi.waitFor(() =>
+            expect(requests).toHaveLength(PDF_PARALLEL_READS + 1),
+        );
+        expect(requests.at(-1)!.begin).toBe(599 * KIB);
+        for (let index = 1; index < 600; index++) {
+            while (!requests[index])
+                await new Promise((resolve) => setTimeout(resolve));
+            requests[index]!.answer();
+        }
+        expect(await Promise.all(reads)).toHaveLength(600);
+        reader.close();
+    });
+
+    it("tells when reading starts and when nothing is left to read", async () => {
+        const requests = heldFetch(4096);
+        const reading = vi.fn();
+        const reader = new PdfRangeReader("/file", 4096, { reading });
+        const reads = [reader.read(0, 10), reader.read(10, 20)];
+        expect(reading.mock.calls).toEqual([[true]]);
+        requests[0]!.answer();
+        await reads[0];
+        expect(reading).toHaveBeenCalledOnce();
+        requests[1]!.answer();
+        await reads[1];
+        await vi.waitFor(() =>
+            expect(reading.mock.calls).toEqual([[true], [false]]),
+        );
+        reader.close();
+    });
+
+    it("goes on from the last received byte after a lost connection", async () => {
+        vi.useFakeTimers();
+        const ranges: (readonly [number, number])[] = [];
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async (_url: string, options: RequestInit) => {
+                const [begin, end] = rangeOf(options);
+                ranges.push([begin, end]);
+                const cut = ranges.length === 1;
+                return new Response(
+                    new ReadableStream({
+                        start(controller) {
+                            controller.enqueue(
+                                new Uint8Array(cut ? 40 : end - begin).fill(
+                                    ranges.length,
+                                ),
+                            );
+                            if (!cut) controller.close();
+                        },
+                        pull(controller) {
+                            controller.error(new TypeError("Failed to fetch"));
+                        },
+                    }),
+                    {
+                        status: 206,
+                        headers: {
+                            "Content-Range": `bytes ${begin}-${end - 1}/4096`,
+                        },
+                    },
+                );
+            }),
+        );
+        const reader = new PdfRangeReader("/file", 4096);
+        const read = reader.read(0, 100);
+        await vi.advanceTimersByTimeAsync(PDF_RETRY_DELAYS_MS[0]!);
+        const bytes = await read;
+        expect(ranges).toEqual([
+            [0, 100],
+            [40, 100],
+        ]);
+        expect([bytes[39], bytes[40], bytes[99]]).toEqual([1, 2, 2]);
+        reader.close();
+    });
+
+    it.each([
+        ["a busy server", () => new Response(null, { status: 503 }), "busy"],
+        [
+            "a proxy page while the server restarts",
+            () => new Response("404 page not found", { status: 404 }),
+            "connection",
+        ],
+        [
+            "a lost connection",
+            () => {
+                throw new TypeError("Failed to fetch");
+            },
+            "connection",
+        ],
+        [
+            "a short answer",
+            () =>
+                new Response(null, {
+                    status: 206,
+                    headers: { "Content-Range": "bytes 0-31/4096" },
+                }),
+            "connection",
+        ],
+    ])(
+        "keeps a read waiting after %s, and repeats it on request",
+        async (_name, answer, failure) => {
+            vi.useFakeTimers();
+            const good = ranged();
+            let broken = true;
+            const fetcher = vi.fn(async (url: string, options: RequestInit) =>
+                broken ? answer() : good(url, options),
+            );
+            vi.stubGlobal("fetch", fetcher);
+            const trouble = vi.fn<(error: PdfReadError | null) => void>();
+            const reader = new PdfRangeReader("/file", 4096, { trouble });
+            const settled = vi.fn();
+            const read = reader.read(0, 32);
+            void read.then(settled, settled);
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(fetcher).toHaveBeenCalledTimes(3);
+            expect(settled).not.toHaveBeenCalled();
+            expect(trouble).toHaveBeenCalledOnce();
+            expect(trouble.mock.lastCall![0]).toMatchObject({ failure });
+            expect(trouble.mock.lastCall![0]!.message).not.toMatch(
+                /byte-range|Failed to fetch/,
+            );
+
+            broken = false;
+            reader.retry();
+            expect(trouble).toHaveBeenLastCalledWith(null);
+            expect((await read).length).toBe(32);
+            reader.close();
+        },
+    );
+
+    it("waits as long as the server asks, but not for minutes", async () => {
+        vi.useFakeTimers();
+        let delay = "9";
+        const fetcher = vi.fn(
+            async () =>
+                new Response(null, {
+                    status: 429,
+                    headers: { "Retry-After": delay },
+                }),
+        );
+        vi.stubGlobal("fetch", fetcher);
+        const trouble = vi.fn();
+        const reader = new PdfRangeReader("/file", 4096, { trouble });
+        reader.read(0, 32).catch(() => {});
+        await vi.advanceTimersByTimeAsync(8_900);
+        expect(fetcher).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(200);
+        expect(fetcher).toHaveBeenCalledTimes(2);
+        delay = "3600";
+        await vi.advanceTimersByTimeAsync(9_000);
+        expect(fetcher).toHaveBeenCalledTimes(3);
+        expect(trouble).toHaveBeenCalledOnce();
+        reader.close();
+    });
+
+    it("rejects held and delayed reads when the preview closes", async () => {
+        vi.useFakeTimers();
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async () => new Response(null, { status: 503 })),
+        );
+        const reader = new PdfRangeReader("/file", 4096);
+        const held = expect(reader.read(0, 32)).rejects.toThrow();
+        await vi.advanceTimersByTimeAsync(60_000);
+        const delayed = expect(reader.read(32, 64)).rejects.toThrow();
+        await vi.advanceTimersByTimeAsync(10);
+        reader.close();
+        await Promise.all([held, delayed]);
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("gives up a silent request, not a slow one", async () => {
+        vi.useFakeTimers();
+        let send: ReadableStreamDefaultController<Uint8Array>;
+        const signals: AbortSignal[] = [];
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async (_url: string, options: RequestInit) => {
+                const signal = options.signal!;
+                signals.push(signal);
+                return new Response(
+                    new ReadableStream<Uint8Array>({
+                        start(controller) {
+                            send = controller;
+                            signal.addEventListener("abort", () =>
+                                controller.error(signal.reason),
+                            );
+                        },
+                    }),
+                    {
+                        status: 206,
+                        headers: { "Content-Range": "bytes 0-99/4096" },
+                    },
+                );
+            }),
+        );
+        const reader = new PdfRangeReader("/file", 4096);
+        reader.read(0, 100).catch(() => {});
+        for (let index = 0; index < 4; index++) {
+            await vi.advanceTimersByTimeAsync(50_000);
+            send!.enqueue(new Uint8Array(10));
+        }
+        await vi.advanceTimersByTimeAsync(50_000);
+        expect(signals[0]!.aborted).toBe(false);
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(signals[0]!.aborted).toBe(true);
+        reader.close();
+    });
+
     it("rejects invalid ranges and unbounded source sizes before fetch", async () => {
         const fetcher = vi.fn();
         vi.stubGlobal("fetch", fetcher);
