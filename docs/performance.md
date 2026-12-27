@@ -168,10 +168,15 @@ do not add them as separate process memory.
   Leave headroom for the OS, uploads and backups.
 - Disk blocks include integrity overhead. RAM and disk may retain the same hot
   bytes, so their budgets cannot be added to decide whole-file capacity.
-- A bounded asynchronous disk-write queue shares the RAM budget. Atomic files
-  and block digests reject partial/corrupt entries; entry count scales with the
-  byte budget. Disk inventory survives clean restart; updates arriving during an
-  index flush trigger another flush.
+- A bounded asynchronous disk-write queue shares the RAM budget. When it is
+  full, a viewer's block stays in RAM only; preparation waits for the disk.
+  Atomic files and block digests reject partial/corrupt entries; entry count
+  scales with the byte budget.
+- The disk inventory is saved at most once a minute, after a manual preparation
+  and at shutdown. A crash can lose the names of recently cached files, never
+  the cached bytes: the next read finds and lists them again.
+- Cache files are read and written on their own threads, so a slow database does
+  not delay cached playback.
 - New blocks enter probation; reuse promotes them into a protected area,
   normally up to 75% of a tier. Protection favors reuse but does not pin bytes.
 - Disk failure falls back to origin where possible. Whole-file preparation fails
@@ -181,6 +186,10 @@ do not add them as separate process memory.
   other readers' speculative blocks, including from suspended consumers, while
   awaited/yielded heads remain protected. Cancelled I/O holds its reservation
   until cleanup finishes.
+- A viewer who stops reading, for example with a paused video, keeps one block.
+  If all stream memory is held this way and another viewer is waiting, TGDrive
+  ends the response that has read nothing for the longest time, at least 60
+  seconds. The player and browsers then ask for the remaining bytes.
 - Transport, ASGI, TLS, kernel and decoder buffers remain outside these payload
   budgets. The pooled reader bypasses the old per-client payload cache to avoid
   duplicating retained-byte budgets.
@@ -284,7 +293,9 @@ A coalesced media metadata lookup has its own eight-second provider deadline.
 Independent blocks can use different healthy clients and shared in-flight
 fetches while responses preserve order. Empty/short origin blocks use bounded
 retry/failover; incomplete blocks are never marked ready. Requests authorize
-before cache access and recheck shared access before later blocks. Sent bytes
+before cache access and recheck access before later blocks. Rechecks reuse the
+last catalog lookup while [nothing changed](architecture.md#media-and-performance),
+so database latency does not limit download speed. Sent bytes
 cannot be recalled, and read-ahead cannot guarantee uninterrupted playback.
 
 Reopening a preview starts a new browser transfer under private, non-storing
@@ -820,8 +831,9 @@ If the focused, visible browser delays animation callbacks, the player can use
 a timer to present frames until normal callbacks recover. This uses the same
 decoded frames and playback clock.
 
-The file grid can revalidate up to four visible thumbnails concurrently.
-The server still limits cold thumbnail generation to two concurrent fills.
+The file grid can request up to six visible thumbnails at once. The server loads
+up to four at a time from Telegram; images already on its disk or in RAM do not
+wait for one of those places.
 An authorized thumbnail or poster with a matching weak or strong ETag returns
 304, so reopening a folder can reuse the browser's copy.
 

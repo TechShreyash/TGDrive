@@ -10,6 +10,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine
 from contextlib import suppress
 from typing import TYPE_CHECKING, Any, cast
 
+from tgdrive.media.media_metadata import get_message
 from tgdrive.media.media_scheduler import (
     MediaAdmissionTurns,
     MediaPriority,
@@ -18,6 +19,7 @@ from tgdrive.media.media_scheduler import (
     current_fair_group,
     effective_priority,
     fair_group_ranks,
+    media_fair_scope,
     media_priority,
     read_alternative,
 )
@@ -25,6 +27,8 @@ from tgdrive.media.port import (
     MEDIA_BLOCK_BYTES,
     BlockKey,
     MediaQueueFull,
+    StoredDocument,
+    TelegramFileNotFound,
     TelegramMediaClient,
     TelegramMediaPort,
     block_identity_for,
@@ -37,6 +41,10 @@ if TYPE_CHECKING:
 
 BLOCK = MEDIA_BLOCK_BYTES
 HEAD_WAIT_SECONDS = 30
+# A viewer who reads nothing for this long may lose its place to one that has
+# waited longer than active viewers normally take to finish a block.
+STALLED_SECONDS = 60
+PATIENCE_SECONDS = 2
 
 
 class _AdaptiveReadAhead:
@@ -140,6 +148,27 @@ class _ScratchBudget:
         self.peak = max(self.peak, self.used)
         return True
 
+    def _end_stalled(self, waiting_since: float) -> float | None:
+        """End the longest-stalled response, or say how soon one may be ended."""
+        stalled = min(
+            (stream for stream in self._streams if stream.stalled_since is not None),
+            key=lambda stream: cast(float, stream.stalled_since),
+            default=None,
+        )
+        if stalled is None or stalled.stalled_since is None:
+            return None
+        remaining = (
+            max(
+                stalled.stalled_since + STALLED_SECONDS,
+                waiting_since + PATIENCE_SECONDS,
+            )
+            - asyncio.get_running_loop().time()
+        )
+        if remaining > 0:
+            return remaining
+        stalled.end()
+        return None
+
     async def acquire(self, *, foreground: bool = True, playback: bool = False) -> None:
         ticket = object()
         self._heads.append(ticket)
@@ -149,9 +178,11 @@ class _ScratchBudget:
         )
         self.waiters += 1
         self.foreground_waiters += int(foreground)
+        waiting_since = asyncio.get_running_loop().time()
         try:
             while True:
                 self.changed.clear()
+                recheck_after = None
                 ranks = fair_group_ranks(
                     (self._head_groups[item][0] for item in self._heads),
                     self._last_group,
@@ -175,13 +206,21 @@ class _ScratchBudget:
                         for stream in streams:
                             if stream.reclaim_one():
                                 break
+                        else:
+                            # Only blocks held by viewers are left. One who
+                            # stopped reading may go: players and browsers
+                            # resume from the missing byte.
+                            if foreground:
+                                recheck_after = self._end_stalled(waiting_since)
                     if self.used < self.limit:
                         self._turns.admitted(self._head_groups[ticket][1])
                         self._last_group = self._head_groups[ticket][0]
                         self.used += 1
                         self.peak = max(self.peak, self.used)
                         return
-                await self.changed.wait()
+                with suppress(TimeoutError):
+                    async with asyncio.timeout(recheck_after):
+                        await self.changed.wait()
         finally:
             self._heads.remove(ticket)
             del self._head_groups[ticket]
@@ -215,7 +254,24 @@ class _StreamFrames:
         self.retiring: set[_StreamFrame] = set()
         self.wanted = 1
         self.origin_limited_by_scratch = False
+        self.consumer = media_fair_scope.get()
+        self._yielded_at: float | None = None
         scratch._streams.add(self)
+
+    def yielded(self, waiting: bool) -> None:
+        self._yielded_at = asyncio.get_running_loop().time() if waiting else None
+
+    @property
+    def stalled_since(self) -> float | None:
+        """When an HTTP viewer last took a block, if one is still being sent."""
+        if self.consumer is None or self.consumer.end_response is None:
+            return None
+        return self._yielded_at
+
+    def end(self) -> None:
+        self._yielded_at = None
+        if self.consumer is not None and self.consumer.end_response is not None:
+            self.consumer.end_response()
 
     @property
     def speculative_count(self) -> int:
@@ -323,7 +379,7 @@ async def _close_iterator(iterator: object) -> None:
 
 async def stream_pooled_media(
     pool: TelegramMediaPort,
-    client: TelegramMediaClient,
+    client: TelegramMediaClient | None,
     message: object,
     *,
     channel: int,
@@ -338,11 +394,13 @@ async def stream_pooled_media(
     _read_ahead_cls: type[_AdaptiveReadAhead] | None = None,
     _cache_resolver: Callable[[TelegramMediaPort], MediaReadCache] | None = None,
 ) -> AsyncGenerator[bytes]:
-    """Authorization and initial message validation precede every cache read.
+    """Authorization precedes every cache read; validation every Telegram read.
 
-    Each worker binds the same document through its own account. Content keys
-    include channel, message, immutable document/rendition, size and block index.
-    Cached payloads are shared across clients; Telegram access hashes are not.
+    ``message`` is a validated message and the client that fetched it, or a
+    ``StoredDocument`` and no client. Each worker binds the same document through
+    its own account. Content keys include channel, message, immutable
+    document/rendition, size and block index. Cached payloads are shared across
+    clients; Telegram access hashes are not.
     """
     if limit <= 0:
         return
@@ -350,6 +408,7 @@ async def stream_pooled_media(
         await authorize()
     identity = pooled_block_identity(pool, message, offset)
     if identity is None:
+        assert client is not None
         iterator = client.stream_media(message, limit=limit, offset=offset)
         try:
             async for data in iterator:
@@ -381,15 +440,21 @@ async def stream_pooled_media(
     source = getattr(message, "native", message)
     message_id = int(cast(Any, source).id)
     quality = getattr(message, "variant_id", None)
-    bindings: dict[int, object] = {id(client): message}
+    stored = message if isinstance(message, StoredDocument) else None
+    bindings: dict[int, object] = {} if stored else {id(client): message}
     locks: dict[int, asyncio.Lock] = {}
 
     async def bind(account: TelegramMediaClient) -> object:
         key = id(account)
         async with locks.setdefault(key, asyncio.Lock()):
             if key not in bindings:
-                from tgdrive.media.media_metadata import get_message
-
+                if stored is not None:
+                    fresh = await active_cache.messages.get(
+                        account, channel, message_id
+                    )
+                    stored.check(pool, fresh)
+                    bindings[key] = fresh
+                    return fresh
                 fresh = await get_message(account, channel, message_id)
                 if fresh is None:
                     raise FileNotFoundError("Stored Telegram message was removed")
@@ -450,6 +515,13 @@ async def stream_pooled_media(
                     previous = account
                     if attempt != 0:
                         raise
+                except TelegramFileNotFound:
+                    # Every bot sees the same channel. Only an optional user
+                    # account may lack the message, so a bot confirms it.
+                    active_cache.messages.forget(account, channel, message_id)
+                    previous = account
+                    if attempt == 2 or pool.kind_of(account) != "user":
+                        raise
                 except Exception as error:
                     info = classify_media_error(pool, error)
                     if info is not None and info.kind == "flood_wait":
@@ -459,6 +531,7 @@ async def stream_pooled_media(
                         if attempt == 2:
                             raise
                         continue
+                    active_cache.messages.forget(account, channel, message_id)
                     if not is_retryable_media_error(pool, error):
                         raise
                     problem = await pool.report_failure(account, error)
@@ -627,7 +700,9 @@ async def stream_pooled_media(
                 controller.idle_seconds, idle, index
             )
             yielded_at = controller.clock()
+            frames.yielded(True)
             yield chunk
+            frames.yielded(False)
             idle_timer.cancel()
             idle_timer = None
             controller.consumed(

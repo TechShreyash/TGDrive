@@ -228,7 +228,8 @@ filter chips. `folder` is the folder's own record with `breadcrumbs`, as from
 in a large folder, and `index` is its position under the current sort and filter.
 Pass `next_cursor` back as `cursor` to page large folders without a deep offset
 scan; counts and other database work still apply. Folders sort first. File rows
-include `part_count` but never message IDs or checksums.
+include `part_count` but never message IDs or checksums. A file with a stored
+thumbnail also has `thumbnail_version`, an opaque value that changes with it.
 
 Search selects matching candidates in stable item-ID order, excluding directly
 trashed items before applying the cap. Descendants of trashed folders can still
@@ -440,6 +441,10 @@ Thumbnails and posters recheck access on every request, including cache hits
 and `304`, and use `Cache-Control: private, no-cache`. They never download an
 original video. Cover and poster rules: [Thumbnails](thumbnails.md).
 
+`GET /api/v1/thumbnail` accepts an optional `version`, the `thumbnail_version`
+of a file row. When it is current and the request uses the owner's session
+instead of `auth`, the response is `private, max-age=31536000, immutable`.
+
 ## Jobs
 
 All routes are **Owner**.
@@ -598,6 +603,8 @@ URL formats:
 - `/file` supports one range per request (`bytes=0-1023`, `bytes=1024-`,
   `bytes=-1024`). Multi-range or malformed headers get the full file with `200`.
 - `If-Range` needs the strong ETag from a `GET`; otherwise the full file is sent.
+- Responses are `private, no-store`. Photos opened with `preview=1` are `private,
+  no-cache`: the browser may keep one, but asks again before showing it.
 - A supplied `auth` must be valid even with an owner cookie. Revocation and expiry
   apply to cached bytes too, but can't recall bytes already sent.
 - Share tokens are HMACs of the share ID under `SESSION_SECRET`; only their hash is

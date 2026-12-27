@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
+from tgdrive.core import encryption
 from tgdrive.core.errors import ValidationError
 from tgdrive.media import generated_thumbnails as covers
 from tgdrive.media.thumbnail_worker import render
@@ -318,3 +320,52 @@ def test_thumbnail_route_verifies_thumb_doc_before_legacy_cache(
         assert res.content == valid
         assert calls == ["range:77"]
     store.close()
+
+
+@pytest.fixture
+def encryption_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(encryption, "_key", b"k" * 32)
+
+
+@pytest.mark.usefixtures("encryption_key")
+async def test_cached_preview_images_are_encrypted_on_disk(tmp_path: Path) -> None:
+    cache_dir = covers.preview_cache_dir(tmp_path)
+    largest = _jpeg(b"private photo" * 5000)[: covers.MAX_BYTES - 2] + b"\xff\xd9"
+    covers.save(cache_dir, -100, 1, largest)
+    path = covers.location(cache_dir, -100, 1)
+    stored = path.read_bytes()
+    assert b"private photo" not in stored and not stored.startswith(b"\xff\xd8")
+    assert covers.read(cache_dir, -100, 1) == largest
+    # A damaged file or another key gives no image, never garbage.
+    path.write_bytes(stored[:10])
+    assert covers.read(cache_dir, -100, 1) is None
+    path.write_bytes(stored)
+    encryption.configure("ab" * 32)
+    assert covers.read(cache_dir, -100, 1) is None
+
+
+async def test_startup_encrypts_images_cached_by_an_earlier_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(encryption, "_key", None)
+    cache_dir = covers.preview_cache_dir(tmp_path)
+    image, moved = _jpeg(b"earlier"), _jpeg(b"moved")
+    covers.save(cache_dir, -100, 1, image)
+    covers.save(tmp_path / "thumbnails", -100, 2, moved)
+    os.utime(covers.location(cache_dir, -100, 1), ns=(5, 5))
+    monkeypatch.setattr(encryption, "_key", b"k" * 32)
+    # A read before the conversion still works.
+    assert covers.read(cache_dir, -100, 1) == image
+    os.utime(covers.location(cache_dir, -100, 1), ns=(5, 5))
+
+    await covers.CachedThumbnailRepair(cache_dir).start()
+
+    files = [covers.location(cache_dir, -100, number) for number in (1, 2)]
+    assert files[0].stat().st_mtime_ns == 5  # Still first in line for eviction.
+    sealed = [path.read_bytes() for path in files]
+    assert not any(data.startswith(b"\xff\xd8\xff") for data in sealed)
+    assert covers.read(cache_dir, -100, 1) == image
+    assert covers.read(cache_dir, -100, 2) == moved
+    # The next start leaves them alone.
+    await covers.CachedThumbnailRepair(cache_dir).start()
+    assert [path.read_bytes() for path in files] == sealed

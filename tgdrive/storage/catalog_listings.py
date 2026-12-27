@@ -359,6 +359,7 @@ class CatalogListingsDomain:
         share_unlock=None,
     ) -> dict[str, Any]:
         share_hash = self._shares.share_hash(share_token)
+        share = None
         with self._session.transaction(snapshot=share_hash is not None):
             node, resolved_path, chain = self._graph.resolve(
                 path, full=True, share_hash=share_hash
@@ -381,7 +382,11 @@ class CatalogListingsDomain:
                 ):
                     raise ShareDenied("Invalid share link")
             ensure_visible(chain, include_trashed)
-            return self._graph.file_record(node, resolved_path)
+            record = self._graph.file_record(node, resolved_path)
+            if share is not None:
+                # Lets the caller notice expiry without another lookup.
+                record["share_expires_at"] = share["expires_at"]
+            return record
 
     def _listed(
         self, node: dict[str, Any], chain: list[dict[str, Any]]
@@ -610,6 +615,17 @@ class CatalogListingsDomain:
                     node.pop("starred", None)
                 self._session.bump()
             return node_record(node, resolved_path)
+
+    def preview_states(self, item_ids: list[str]) -> dict[str, dict[str, Any]]:
+        """Which stored previews these files have, without checking their folders."""
+        fields = "name", "size", "thumbnail", "poster", "storyboard", "preview_failures"
+        with self._session.transaction():
+            rows = self._session.find(
+                "nodes",
+                {"_id": {"$in": item_ids}, "kind": "file"},
+                dict.fromkeys(fields, 1),
+            )
+            return {row["_id"]: row for row in rows}
 
     def mark_opened(self, item_id: str) -> None:
         """Record that the owner opened a file, for Recent."""

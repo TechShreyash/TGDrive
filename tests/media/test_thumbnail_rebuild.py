@@ -7,15 +7,21 @@ import hashlib
 import json
 import os
 import shutil
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import aiohttp
 import pytest
 from fastapi.testclient import TestClient
+from pymongo.errors import AutoReconnect
 
 from tests.support.app_fixtures import FakeRuntime, login, make_settings
-from tests.support.mongo_fixtures import new_store, register_test_backend
+from tests.support.mongo_fixtures import (
+    commit_unseen_change,
+    new_store,
+    register_test_backend,
+)
 from tgdrive.core.errors import TrashedItemError
 from tgdrive.media import rebuild_source as source_module
 from tgdrive.media import thumbnail_rebuild as module
@@ -403,6 +409,7 @@ async def test_poster_budget_and_identity_fail_before_publication(rebuild, monke
         return {**data, "poster": {**data["poster"], "nonce": "a" * 32}}
 
     monkeypatch.setattr(store, "get_file", changed)
+    commit_unseen_change(store)
     with pytest.raises(module.SourceLimit, match="File removed or changed"):
         await source.read_poster()
     assert source.admitted_bytes == source.used == 0
@@ -1143,3 +1150,136 @@ async def test_pause_and_cancel_acquire_start_lock(rebuild):
     paused, cancelled = await asyncio.gather(pause_task, cancel_task)
     assert paused["status"] == "idle"
     assert cancelled["status"] == "idle"
+
+
+async def test_finished_files_need_no_lookup_or_pause_of_their_own(
+    rebuild, monkeypatch
+):
+    manager, store, _ = rebuild
+    cover = dict(message_id=50, size=3, sha256="a" * 64, document_id=500)
+    for index in range(300):
+        store.add_file("/", f"{index}.txt", 1000 + index, 10)
+        store.add_file("/", f"{index}.jpg", 2000 + index, 10, thumbnail=cover)
+    wanted = store.add_file("/", "new.jpg", 5000, 10)
+    lookups, saves = [], []
+    get_file, persist = store.get_file, manager.persist
+
+    def counted(path, **kwargs):
+        lookups.append(path)
+        return get_file(path, **kwargs)
+
+    async def counted_persist():
+        saves.append(manager.state["processed"])
+        await persist()
+
+    monkeypatch.setattr(store, "get_file", counted)
+    monkeypatch.setattr(manager, "persist", counted_persist)
+    monkeypatch.setattr(manager, "render_file", lambda _source: asyncio.sleep(0, COVER))
+    _install_fake_uploader(manager, monkeypatch)
+    began = time.monotonic()
+    await manager.start()
+    assert manager.task is not None
+    await manager.task
+    # The old loop slept 0.1 s per file, so this took over a minute.
+    assert time.monotonic() - began < 5
+    state = manager.snapshot()
+    assert state["status"] == "completed"
+    assert (state["total"], state["processed"]) == (601, 601)
+    assert (state["generated"], state["skipped"]) == (1, 600)
+    assert set(lookups) == {"/" + wanted["id"]}
+    assert len(saves) < 15
+
+
+@pytest.mark.parametrize("operation", ["list_directory", "preview_states", "get_file"])
+async def test_a_short_database_outage_does_not_end_a_rebuild(
+    rebuild, monkeypatch, operation
+):
+    manager, store, _ = rebuild
+    store.add_file("/", "a.jpg", 2, 10)
+    monkeypatch.setattr(module, "DATABASE_RETRY_SECONDS", (0, 0))
+    original, failures = getattr(store, operation), [None, None]
+
+    def flaky(*args, **kwargs):
+        if failures:
+            failures.pop()
+            raise AutoReconnect("synthetic outage")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(store, operation, flaky)
+    monkeypatch.setattr(manager, "render_file", lambda _source: asyncio.sleep(0, COVER))
+    _install_fake_uploader(manager, monkeypatch)
+    await manager.start()
+    assert manager.task is not None
+    await manager.task
+    assert manager.state["status"] == "completed"
+    assert manager.state["generated"] == 1 and not failures
+
+
+async def test_a_long_database_outage_pauses_and_resumes_at_the_same_file(
+    rebuild, monkeypatch
+):
+    manager, store, _ = rebuild
+    files = sorted(store.add_file("/", f"{n}.jpg", n, 10)["id"] for n in (2, 3))
+    monkeypatch.setattr(module, "DATABASE_RETRY_SECONDS", (0,))
+    save, down = store.set_file_previews, [True]
+
+    def failing(path, **kwargs):
+        if path == "/" + files[1] and down:
+            raise AutoReconnect("synthetic outage")
+        return save(path, **kwargs)
+
+    monkeypatch.setattr(store, "set_file_previews", failing)
+    monkeypatch.setattr(manager, "render_file", lambda _source: asyncio.sleep(0, COVER))
+    _install_fake_uploader(manager, monkeypatch)
+    await manager.start()
+    assert manager.task is not None
+    await manager.task
+    state = manager.snapshot()
+    assert state["status"] == "paused" and "database" in state["phase"]
+    assert state["cursor"] == files[0] and state["failed"] == 0
+    down.clear()
+    await manager.resume()
+    await manager.task
+    state = manager.snapshot()
+    assert state["status"] == "completed"
+    assert state["processed"] == state["generated"] == 2
+
+
+async def test_video_reads_check_each_block_once_and_keep_the_documented_pace(
+    rebuild, monkeypatch
+):
+    manager, store, _ = rebuild
+    size = 3 * module.BLOCK
+    item = store.add_file("/", "movie.mov", 9, size)
+    manager.drive_id = store.drive_id
+    lookups, get_file = [], store.get_file
+
+    def counted(path, **kwargs):
+        lookups.append(path)
+        return get_file(path, **kwargs)
+
+    async def fetch(pool, channel, data, start, length, authorize, *, background):
+        await authorize()
+        return bytes([start // module.BLOCK]) * length
+
+    monkeypatch.setattr(store, "get_file", counted)
+    monkeypatch.setattr(source_module, "read_range", fetch)
+    monkeypatch.setattr(source_module, "RATE", 4 * module.BLOCK)
+    source = module.RebuildSource(manager, item)
+    url = await source.open()
+    try:
+        async with aiohttp.ClientSession() as client:
+            began = time.monotonic()
+            async with client.get(url) as response:
+                body = await response.read()
+            elapsed = time.monotonic() - began
+        assert body == b"".join(bytes([n]) * module.BLOCK for n in range(3))
+        # Three blocks at four a second; pacing them twice needs 1.5 s.
+        assert 0.7 < elapsed < 1.4
+        assert len(lookups) == 1
+        # A move to Trash still ends the next block.
+        store.set_trashed(store.resolve_id(item["id"]), True)
+        with pytest.raises(TrashedItemError):
+            await source.read(0, 1)
+    finally:
+        await source.close()

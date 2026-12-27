@@ -11,6 +11,8 @@ export interface DriveItem {
     active_at?: string;
     read_only?: boolean;
     demo_files?: boolean;
+    /** Changes with the stored thumbnail; absent when there is none. */
+    thumbnail_version?: string;
 }
 export interface Breadcrumb {
     id: string;

@@ -77,6 +77,8 @@ media_priority: ContextVar[MediaPriority | MediaPriorityScope] = ContextVar(
 @dataclass(slots=True)
 class MediaFairScope:
     group: str | None = None
+    # Ends this HTTP response. Set only while its body is being sent.
+    end_response: Callable[[], None] | None = None
 
 
 media_fair_scope: ContextVar[MediaFairScope | None] = ContextVar(

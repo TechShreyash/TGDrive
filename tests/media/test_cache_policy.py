@@ -22,6 +22,7 @@ def key(index=0, size=3 * BLOCK, message=77):
 async def test_download_during_inventory_write_is_persisted_before_close(
     tmp_path, monkeypatch
 ):
+    monkeypatch.setattr("tgdrive.media.media_reader.INDEX_SAVE_SECONDS", 0)
     cache = MediaReadCache(
         tmp_path,
         MediaCachePolicy(memory_max_bytes=8 * BLOCK, min_free_bytes=0),

@@ -6,7 +6,7 @@ from fastapi import HTTPException
 import tgdrive.web.app as app_module
 from tests.support.app_fixtures import app_client as client_fixture
 from tests.support.app_fixtures import login
-from tests.support.mongo_fixtures import new_store
+from tests.support.mongo_fixtures import commit_unseen_change, new_store
 from tgdrive.media.media_reader import media_cache_for
 from tgdrive.media.port import TelegramFileNotFound
 from tgdrive.web.media_streaming import stream_telegram_file
@@ -261,6 +261,7 @@ async def test_revoking_a_share_stops_cached_http_body_even_with_owner_cookie(
                     store.db.nodes.update_one(
                         {"_id": identity}, {"$set": {"message_id": 78}}
                     )
+                    commit_unseen_change(store)
                     await let_wire_wait()
 
             with pytest.raises(
@@ -274,6 +275,7 @@ async def test_revoking_a_share_stops_cached_http_body_even_with_owner_cookie(
             )
             assert all(row.active_leases == 0 for row in await pool.status())
             store.db.nodes.update_one({"_id": identity}, {"$set": {"message_id": 77}})
+            commit_unseen_change(store)
             sent.clear()
 
             async def logout_on_first_body(value):

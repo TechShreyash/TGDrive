@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol, cast
@@ -74,6 +74,44 @@ class MediaErrorInfo:
 
     kind: Literal["flood_wait", "rpc"]
     seconds: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class StoredDocument:
+    """A document the catalog already identifies, before Telegram is asked.
+
+    It gives the same block keys as the message it stands for, so cached blocks
+    need no account. The first missing block fetches and compares the message.
+    """
+
+    chat_id: int
+    id: int
+    document_id: int
+    size: int
+
+    def block(self, index: int) -> tuple[BlockKey, int] | None:
+        expected = min(MEDIA_BLOCK_BYTES, self.size - index * MEDIA_BLOCK_BYTES)
+        if expected <= 0:
+            return None
+        key = (
+            self.chat_id,
+            self.id,
+            "document",
+            self.document_id,
+            self.size,
+            index,
+        )
+        return key, expected
+
+    def check(self, pool: object, message: object) -> None:
+        """Reject a message that no longer holds the document in the catalog."""
+        if message is None or getattr(message, "empty", False):
+            raise TelegramFileNotFound("A stored file part is missing from Telegram")
+        found = block_identity_for(pool, message)
+        if found is None or found[0][-2] != self.size:
+            raise TelegramFileNotFound("A stored file part has changed size")
+        if found[0][2:4] != ("document", self.document_id):
+            raise TelegramFileNotFound("A stored file part was replaced in Telegram")
 
 
 class TelegramMediaClient(Protocol):
@@ -149,6 +187,20 @@ def classify_media_error(pool: object, error: BaseException) -> MediaErrorInfo |
     return None
 
 
+def stored_document(
+    pool: object, channel: int, part: Mapping[str, Any]
+) -> StoredDocument | None:
+    """Describe a catalog part whose blocks can be keyed without Telegram."""
+    if part.get("document_id") is None or not (
+        callable(getattr(pool, "download_capacity", None))
+        and callable(getattr(pool, "block_identity", None))
+    ):
+        return None
+    return StoredDocument(
+        channel, part["message_id"], part["document_id"], part["size"]
+    )
+
+
 def is_retryable_media_error(pool: object, error: BaseException) -> bool:
     """True when a media read error may be retried on another account."""
     return isinstance(error, OSError) or classify_media_error(pool, error) is not None
@@ -158,6 +210,8 @@ def block_identity_for(
     pool: object, message: object, index: int = 0
 ) -> tuple[BlockKey, int] | None:
     """Resolve an immutable block identity via the pool's media port."""
+    if isinstance(message, StoredDocument):
+        return message.block(index)
     resolver = getattr(pool, "block_identity", None)
     if callable(resolver):
         return cast(tuple[BlockKey, int] | None, resolver(message, index))
