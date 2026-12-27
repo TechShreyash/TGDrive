@@ -549,7 +549,6 @@ async def test_staged_resume_preserves_acknowledgements_and_publication_identity
         await replica._sync(config)
         copies = [call for call in remote.calls if call[0] == "copy"]
         assert len(copies) == 1
-        assert any(call[0] == "verify" for call in remote.calls)
         publications = [
             call for call in remote.calls if call[:2] == ("publish", BACKUP)
         ]

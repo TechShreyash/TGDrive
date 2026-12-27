@@ -31,7 +31,10 @@ from telethon.sessions import SQLiteSession, StringSession
 from tgdrive.replication.replica_transport import (
     BACKUP_NAME,
     MAX_CAPSULE_BYTES,
-    MAX_VERIFY_BATCH,
+    MAX_COPY_BATCH,
+    MAX_READ_BATCH,
+    CopyOutcome,
+    CopyRequest,
     ReplicaRequestPacer,
     ReplicaTransport,
     ReplicaTransportError,
@@ -185,6 +188,14 @@ class Native:
             yield self.body[5:]
 
         return read()
+
+
+async def copy_one(transport, *, random_id, size=123):
+    """Copy the fixture's document and return the message ID of its checked copy."""
+    outcome = CopyOutcome()
+    await transport.copy_many(MAIN, BACKUP, [CopyRequest(77, size, random_id)], outcome)
+    assert outcome.verified == {77}
+    return outcome.sent[77]
 
 
 class Clock:
@@ -499,7 +510,7 @@ async def test_cancelled_pacer_wait_does_not_issue_a_request_or_hold_the_lock():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", [None, "missing", "size", "peer", "protected"])
-async def test_batched_verification_checks_every_document_without_payload_io(failure):
+async def test_document_check_names_lost_documents_without_payload_io(failure):
     transport, native = await started()
     native.messages[BACKUP, 901] = message(901, BACKUP, document(123))
     native.messages[BACKUP, 902] = message(902, BACKUP, document(456))
@@ -512,19 +523,125 @@ async def test_batched_verification_checks_every_document_without_payload_io(fai
     elif failure == "protected":
         native.messages[BACKUP, 902].noforwards = True
     native.get_messages = AsyncMock(wraps=native.get_messages)
+    documents = [(901, 123), (902, 456)]
     try:
-        if failure:
+        if failure == "peer":
             with pytest.raises(ReplicaTransportError):
-                await transport.verify_many(BACKUP, [(901, 123), (902, 456)])
+                await transport.unusable_documents(BACKUP, documents)
         else:
-            await transport.verify_many(BACKUP, [(901, 123), (902, 456)])
-        native.get_messages.assert_awaited_once_with(BACKUP, ids=[901, 902])
+            # A protected document cannot be copied but is still readable.
+            expected = {"missing": {902: "missing"}, "size": {902: "changed"}}
+            assert await transport.unusable_documents(
+                BACKUP, documents
+            ) == expected.get(failure or "", {})
+        asked = [call.kwargs["ids"] for call in native.get_messages.await_args_list]
+        assert asked[0] == [901, 902]
+        assert asked[1:] in ([], [[902]]), "A lost document is asked for once more"
         assert len(native.requests) == 1
         assert isinstance(native.requests[0], functions.channels.GetFullChannelRequest)
         assert native.uploads == native.downloads == []
         with pytest.raises(ReplicaTransportError) as raised:
-            await transport.verify_many(BACKUP, [(901, 123)] * (MAX_VERIFY_BATCH + 1))
+            await transport.unusable_documents(
+                BACKUP, [(901, 123)] * (MAX_READ_BATCH + 1)
+            )
         assert raised.value.code == "REPLICA_INPUT"
+    finally:
+        await transport.close()
+
+
+@pytest.mark.asyncio
+async def test_passing_empty_reply_is_not_reported_as_a_lost_document():
+    transport, native = await started()
+    native.messages[BACKUP, 901] = message(901, BACKUP, document(123))
+    read = native.get_messages
+    replies = []
+
+    async def first_reply_is_empty(channel_id, *, ids):
+        replies.append(ids)
+        return [None] if len(replies) == 1 else await read(channel_id, ids=ids)
+
+    native.get_messages = AsyncMock(side_effect=first_reply_is_empty)
+    try:
+        assert await transport.unusable_documents(BACKUP, [(901, 123)]) == {}
+        assert replies == [[901], [901]]
+    finally:
+        await transport.close()
+
+
+@pytest.mark.asyncio
+async def test_group_copy_shares_reads_and_lists_what_cannot_be_copied():
+    transport, native = await started()
+    for identity in range(78, 101):
+        native.messages[MAIN, identity] = message(identity, MAIN, document())
+    native.messages.pop((MAIN, 80))
+    native.get_messages = AsyncMock(wraps=native.get_messages)
+    requests = [CopyRequest(77 + index, 123, 500 + index) for index in range(24)]
+    outcome = CopyOutcome()
+    try:
+        await transport.copy_many(MAIN, BACKUP, requests, outcome)
+        assert outcome.unavailable == {80: "missing"}
+        assert outcome.verified == set(outcome.sent) == set(range(77, 101)) - {80}
+        assert len(set(outcome.sent.values())) == 23
+        # One grouped read, one repeat for the missing document, one grouped check.
+        assert native.get_messages.await_count == 3
+        with pytest.raises(ReplicaTransportError) as raised:
+            await transport.copy_many(
+                MAIN,
+                BACKUP,
+                [CopyRequest(77, 123, 1)] * (MAX_COPY_BATCH + 1),
+                CopyOutcome(),
+            )
+        assert raised.value.code == "REPLICA_INPUT"
+    finally:
+        await transport.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("problem", ["response", "stopped", "in-flight"])
+async def test_interrupted_group_copy_keeps_every_known_result(problem):
+    transport, native = await started()
+    for identity in (78, 79):
+        native.messages[MAIN, identity] = message(identity, MAIN, document())
+    requests = [CopyRequest(77 + index, 123, 500 + index) for index in range(3)]
+    outcome = CopyOutcome()
+    send = type(native).__call__
+
+    async def interrupted(self, request):
+        if (
+            isinstance(request, functions.messages.SendMediaRequest)
+            and request.random_id == 501
+        ):
+            if problem == "response":
+                raise TimeoutError
+            if problem == "in-flight":
+                raise RandomIdDuplicateError(request=None)
+        return await send(self, request)
+
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(type(native), "__call__", interrupted)
+            copying = transport.copy_many(
+                MAIN,
+                BACKUP,
+                requests,
+                outcome,
+                stopped=lambda: problem == "stopped" and bool(outcome.sent),
+            )
+            if problem == "stopped":
+                await copying
+            else:
+                with pytest.raises(ReplicaTransportError) as error:
+                    await copying
+                assert error.value.retryable
+        if problem == "in-flight":
+            assert outcome.in_flight == {78}
+            assert outcome.verified == set(outcome.sent) == {77, 79}
+        else:
+            assert set(outcome.sent) == {77}
+            assert outcome.verified == ({77} if problem == "stopped" else set())
+            assert await transport.confirmed_copies(
+                MAIN, BACKUP, [(77, outcome.sent[77], 123), (78, 999, 123)]
+            ) == {77}
     finally:
         await transport.close()
 
@@ -537,8 +654,8 @@ async def test_paced_copies_keep_fresh_channel_checks_and_reference_only_media()
     native.get_input_entity = AsyncMock(wraps=native.get_input_entity)
     try:
         copies = await asyncio.gather(
-            transport.copy(MAIN, 77, BACKUP, random_id=11, expected_size=123),
-            transport.copy(MAIN, 77, BACKUP, random_id=12, expected_size=123),
+            copy_one(transport, random_id=11),
+            copy_one(transport, random_id=12),
         )
         assert copies == [901, 902]
         assert all(delay == 1 for delay in clock.delays)
@@ -546,7 +663,7 @@ async def test_paced_copies_keep_fresh_channel_checks_and_reference_only_media()
         assert native.uploads == native.downloads == []
         native.chats[BACKUP].username = "now_public"
         with pytest.raises(ReplicaTransportError) as raised:
-            await transport.copy(MAIN, 77, BACKUP, random_id=13, expected_size=123)
+            await copy_one(transport, random_id=13)
         assert raised.value.code == "REPLICA_PUBLIC_CHANNEL"
         assert len(native.receipts) == 2
     finally:
@@ -768,13 +885,10 @@ async def test_typed_short_receipts_require_fresh_matching_destination(mode, fai
     native.bad_copy = failure == "document"
     try:
         if failure is None:
-            assert (
-                await transport.copy(MAIN, 77, BACKUP, random_id=321, expected_size=123)
-                == 901
-            )
+            assert await copy_one(transport, random_id=321) == 901
         else:
             with pytest.raises(ReplicaTransportError) as error:
-                await transport.copy(MAIN, 77, BACKUP, random_id=321, expected_size=123)
+                await copy_one(transport, random_id=321)
             assert error.value.code == "REPLICA_VERIFY_FAILED"
     finally:
         await transport.close()
@@ -819,9 +933,7 @@ async def test_private_channel_preflight_rejects_unsafe_states(mode, code):
 async def test_copy_existing_premium_document_uses_reference_not_original_bytes():
     transport, native = await started()
     native.messages[MAIN, 77].document.size = 4 * 1024**3
-    result = await transport.copy(
-        MAIN, 77, BACKUP, random_id=123, expected_size=4 * 1024**3
-    )
+    result = await copy_one(transport, random_id=123, size=4 * 1024**3)
     assert result == 901
     assert native.uploads == native.downloads == []
     sent = [
@@ -842,11 +954,9 @@ async def test_ambiguous_send_reuses_persisted_random_id_without_double_copy():
     transport, native = await started()
     native.response_loss = True
     with pytest.raises(ReplicaTransportError) as error:
-        await transport.copy(MAIN, 77, BACKUP, random_id=-555, expected_size=123)
+        await copy_one(transport, random_id=-555)
     assert error.value.retryable and TOKEN not in str(error.value)
-    assert (
-        await transport.copy(MAIN, 77, BACKUP, random_id=-555, expected_size=123) == 901
-    )
+    assert await copy_one(transport, random_id=-555) == 901
     assert len(native.receipts) == 1
     sent = [
         r for r in native.requests if isinstance(r, functions.messages.SendMediaRequest)
@@ -866,8 +976,18 @@ async def test_copy_never_confirms_wrong_missing_or_changed_documents(failure):
         native.bad_copy = True
     else:
         native.messages[MAIN, 77].peer_id = types.PeerChannel(999)
-    with pytest.raises(ReplicaTransportError):
-        await transport.copy(MAIN, 77, BACKUP, random_id=123, expected_size=123)
+    outcome = CopyOutcome()
+    copying = transport.copy_many(MAIN, BACKUP, [CopyRequest(77, 123, 1)], outcome)
+    if failure in {"missing", "size"}:
+        await copying
+        assert outcome.unavailable == {
+            77: "missing" if failure == "missing" else "changed"
+        }
+        assert not native.receipts
+    else:
+        with pytest.raises(ReplicaTransportError):
+            await copying
+    assert not outcome.sent and not outcome.verified
 
 
 @pytest.mark.asyncio
@@ -876,7 +996,7 @@ async def test_inspection_is_fresh_and_detects_public_change_before_copy():
     assert (await transport.inspect(BACKUP))["private"]
     native.chats[BACKUP].username = "became_public"
     with pytest.raises(ReplicaTransportError) as error:
-        await transport.copy(MAIN, 77, BACKUP, random_id=123, expected_size=123)
+        await copy_one(transport, random_id=123)
     assert error.value.code == "REPLICA_PUBLIC_CHANNEL"
     assert not native.receipts
 
@@ -1355,6 +1475,6 @@ async def test_channel_auto_delete_prevents_backup_copy_before_publishing():
         patch.object(native.__class__, "__call__", with_auto_delete),
         pytest.raises(ReplicaTransportError) as error,
     ):
-        await transport.copy(MAIN, 77, BACKUP, random_id=123, expected_size=123)
+        await copy_one(transport, random_id=123)
     assert error.value.code == "REPLICA_AUTO_DELETE"
     assert not native.receipts

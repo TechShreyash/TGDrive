@@ -10,7 +10,6 @@ import threading
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import AsyncMock
 
 import pytest
 from bson import Binary, Int64
@@ -433,12 +432,13 @@ def test_related_journal_reads_cannot_mix_a_concurrent_commit(tmp_path, monkeypa
     assert journal.get_many(old) == new
 
 
-@pytest.mark.parametrize("operation", ["mutation", "publish"])
 @pytest.mark.parametrize("cancel", [False, True])
 async def test_blocking_replica_work_keeps_loop_responsive_and_drains_cancellation(
-    tmp_path, monkeypatch, operation, cancel
+    tmp_path, monkeypatch, cancel
 ):
     replica = ChannelReplica.__new__(ChannelReplica)
+    replica.settings = cast(Any, SimpleNamespace(storage_channel=-1001))
+    replica.main_pin = asyncio.Lock()
     replica.directory = tmp_path
     replica._operation = asyncio.Lock()
     monkeypatch.setattr(
@@ -466,32 +466,26 @@ async def test_blocking_replica_work_keeps_loop_responsive_and_drains_cancellati
         entered.set()
         assert release.wait(3)
         completed.set()
-        if operation == "mutation":
-            return None
         return "a" * 64, tmp_path / "bundle", 2, "b" * 64, 0, "c" * 64
 
-    if operation == "mutation":
-        replica._mutation_config = blocked
-        task = asyncio.create_task(replica.before_mutation())
-    else:
-        monkeypatch.setattr(replica, "_stage_staged_bundle", blocked)
-        task = asyncio.create_task(
-            replica._publish(
-                None,
-                -1001,
-                -1002,
-                {},
-                "key",
-                staged_value={
-                    "catalog": {
-                        "revision": 1,
-                        "drive_id": "drive-1",
-                        "storage_channel_id": -1001,
-                    }
-                },
-                staged_options={},
-            )
+    monkeypatch.setattr(replica, "_stage_staged_bundle", blocked)
+    task = asyncio.create_task(
+        replica._publish(
+            None,
+            -1001,
+            -1002,
+            {},
+            "key",
+            staged_value={
+                "catalog": {
+                    "revision": 1,
+                    "drive_id": "drive-1",
+                    "storage_channel_id": -1001,
+                }
+            },
+            staged_options={},
         )
+    )
     try:
         assert await asyncio.wait_for(asyncio.to_thread(entered.wait, 2), 3)
         if cancel:
@@ -509,65 +503,6 @@ async def test_blocking_replica_work_keeps_loop_responsive_and_drains_cancellati
     finally:
         release.set()
         await asyncio.gather(task, return_exceptions=True)
-
-
-async def test_copy_progress_coalesces_without_coalescing_durable_receipts(
-    tmp_path, monkeypatch
-):
-    from tests.support.recovery_fixtures import settings as make_settings
-    from tgdrive.replication import replica as replica_module
-    from tgdrive.storage.portable_catalog import PortableCatalog
-
-    replica = ChannelReplica.__new__(ChannelReplica)
-    replica.directory = tmp_path
-    replica.settings = make_settings(tmp_path)
-    replica.runtime = SimpleNamespace(backup=None)
-    updates, receipts = [], []
-    replica.update = lambda **values: updates.append(values)
-    journal = SimpleNamespace(
-        get=lambda *_args: {},
-        metadata=lambda *_args: {
-            "status": {"present": False},
-            "recovery": {"present": False},
-        },
-        intent=lambda identity, size: (size, None),
-        confirm=lambda identity, message: receipts.append((identity, message)),
-    )
-    monkeypatch.setattr(replica, "journal", journal, raising=False)
-    monkeypatch.setattr(replica_module, "time", SimpleNamespace(monotonic=lambda: 0))
-    catalog = payload()["catalog"]
-    mongo_nodes = [
-        row for row in PortableCatalog.mongo_nodes(catalog) if row["kind"] == "file"
-    ]
-    staged = SimpleNamespace(
-        catalog={"storage_channel_id": catalog["storage_channel_id"]},
-        nodes=lambda _branch=None: (row for row in mongo_nodes),
-        node_after=lambda sequence, _branch=None: (
-            (sequence + 1, mongo_nodes[sequence])
-            if sequence < len(mongo_nodes)
-            else None
-        ),
-    )
-    monkeypatch.setattr(replica, "_open_staged", lambda _value: staged)
-    transport = SimpleNamespace(copy=AsyncMock(side_effect=[111, 112]))
-    value = {
-        "catalog": {
-            "drive_id": catalog["drive_id"],
-            "revision": catalog["revision"],
-            "storage_channel_id": catalog["storage_channel_id"],
-        }
-    }
-    mapping = await replica._copy_staged(transport, value, BACKUP)
-    assert mapping is not None
-    try:
-        assert len(updates) == 3
-        assert updates[-1]["done_files"] == 2
-        assert updates[-1]["done_parts"] == 2
-        assert updates[-1]["done_bytes"] == 15
-        assert len(receipts) == transport.copy.await_count == 2
-        assert [mapping.lookup(12), mapping.lookup(11)] == [111, 112]
-    finally:
-        mapping.close()
 
 
 def test_presence_and_status_phase_skip_replica_chunks_for_written_state(

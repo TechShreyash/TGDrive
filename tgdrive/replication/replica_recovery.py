@@ -13,9 +13,11 @@ import time
 from collections.abc import Callable, Iterable
 from contextlib import closing
 from datetime import UTC, datetime
+from itertools import batched
 
 from pydantic import SecretStr
 
+from tgdrive.recovery.missing_files import MissingFiles, lost_documents
 from tgdrive.recovery.recovery_file import LegacyRecoveryFile
 from tgdrive.replication.replica_activation import (
     is_legacy_inline_candidate,
@@ -23,12 +25,36 @@ from tgdrive.replication.replica_activation import (
     prepare_activation,
 )
 from tgdrive.replication.replica_state import parts_in
+from tgdrive.replication.staged_snapshot_store import PROGRESS_SECONDS
 from tgdrive.settings.managed_settings import SettingsProblem
 from tgdrive.storage.capacity import CapacityUnavailable
 
 
 def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+# A restore does not wait for a check of every document of a very large drive.
+# The background check goes through the rest afterwards.
+RESTORE_CHECK_DOCUMENTS = 20_000
+
+
+def _check_summary(missing) -> str:
+    summary = (
+        "Every file was found in Telegram."
+        if missing["complete"]
+        else f"The first {missing['checked']} stored documents were checked. The "
+        "rest is checked in the background after the restore."
+    )
+    if missing["count"]:
+        names = ", ".join(row["name"] for row in missing["files"][:5])
+        more = missing["count"] - min(5, len(missing["files"]))
+        summary = (
+            f"{missing['count']} of the files are missing in Telegram and cannot be "
+            f"opened: {names}" + (f" and {more} more" if more else "") + ". Every "
+            "other checked file is safe."
+        )
+    return summary
 
 
 class ReplicaRecovery:
@@ -203,24 +229,47 @@ class ReplicaRecovery:
         return True
 
     def remember_staged_mapping(self, value, source, destination) -> None:
+        """Reuse the copies a backup lists instead of sending every file again."""
         replica = self._replica
         staged = replica._open_staged(value)
-        with closing(staged.nodes()) as nodes:
-            for node in nodes:
-                if node["kind"] != "file":
-                    continue
-                for part in parts_in(node):
-                    if replica._is_stopped():
-                        return
-                    identity = (
-                        f"{source['drive_id']}:{source['storage_channel_id']}:"
-                        f"{destination['storage_channel_id']}:"
-                        f"{part['message_id']}:{part['size']}"
-                    )
-                    replica.journal.intent(identity, part["size"])
-                    replica.journal.confirm(
-                        identity, staged.mapping(part["message_id"])
-                    )
+        prefix = f"{source['drive_id']}:{source['storage_channel_id']}:{destination}:"
+        with closing(staged.copied_documents(parts_in)) as copies:
+            for batch in batched(copies, 1000, strict=False):
+                if replica._is_stopped():
+                    return
+                replica.journal.import_copies(prefix, batch)
+
+    async def keep_backup_channel(self, candidate, bundle) -> None:
+        """Carry the second channel over, so it protects the restored drive too."""
+        from tgdrive.replication.replica_transport import ReplicaTransportError
+
+        backup, token = bundle.get("replica_catalog"), bundle.get("recovery_token")
+        if (
+            backup is None
+            or not token
+            or backup["storage_channel_id"]
+            == candidate["catalog"]["storage_channel_id"]
+        ):
+            return
+        replica = self._replica
+        channel = backup["storage_channel_id"]
+        transport = self.recovery_transport(token, bundle["credentials"])
+        try:
+            await transport.start()
+            await transport.inspect(channel)
+        except ReplicaTransportError as error:
+            # A passing problem must not switch the second backup off for good.
+            if not error.retryable:
+                await replica._run_worker(
+                    replica.report,
+                    "warning",
+                    "The backup channel in this file cannot be used now. "
+                    "Set up Channel Backup again after the restore.",
+                )
+                return
+        finally:
+            await transport.close()
+        candidate["backup_config"] = {"channel": channel, "token": token}
 
     async def check_restore_target(self, drive_id) -> None:
         """Restore only onto the same drive or a new, unused one."""
@@ -413,24 +462,23 @@ class ReplicaRecovery:
                 code="REPLICA_SOURCE_MISMATCH",
                 status=409,
             )
-        await worker(
-            replica._save_candidate,
-            {
-                "catalog": catalog,
-                "credentials": bundle["credentials"],
-                "token": token,
-                "key": key,
-                "complete": False,
-                **replica._staged_fields(bundle),
-                "source_is_backup": channel != bundle["catalog"]["storage_channel_id"],
-                "discovered": True,
-                "inspection": {
-                    "source_channel": channel,
-                    "revision": catalog["revision"],
-                    "created_at": bundle["created_at"],
-                },
+        candidate = {
+            "catalog": catalog,
+            "credentials": bundle["credentials"],
+            "token": token,
+            "key": key,
+            "complete": False,
+            **replica._staged_fields(bundle),
+            "source_is_backup": channel != bundle["catalog"]["storage_channel_id"],
+            "discovered": True,
+            "inspection": {
+                "source_channel": channel,
+                "revision": catalog["revision"],
+                "created_at": bundle["created_at"],
             },
-        )
+        }
+        await self.keep_backup_channel(candidate, bundle)
+        await worker(replica._save_candidate, candidate)
         await worker(replica.update, phase="paused", error=None)
         await worker(
             replica.report,
@@ -542,27 +590,7 @@ class ReplicaRecovery:
             },
         }
         candidate.update(replica._staged_fields(bundle))
-        backup = bundle.get("replica_catalog")
-        backup_token = bundle.get("recovery_token")
-        if (
-            backup is not None
-            and backup_token
-            and backup["storage_channel_id"] != catalog["storage_channel_id"]
-        ):
-            transport = self.recovery_transport(backup_token, bundle["credentials"])
-            try:
-                await transport.start()
-                await transport.inspect(backup["storage_channel_id"])
-                candidate["backup_config"] = {
-                    "channel": backup["storage_channel_id"],
-                    "token": backup_token,
-                }
-                await worker(self.remember_staged_mapping, bundle, catalog, backup)
-            except ReplicaTransportError as error:
-                if error.retry_after:
-                    raise (await worker(replica._record_failure, error)) from None
-            finally:
-                await transport.close()
+        await self.keep_backup_channel(candidate, bundle)
         await worker(replica._save_candidate, candidate)
         await worker(replica.update, phase="paused", error=None)
         await worker(
@@ -725,17 +753,16 @@ class ReplicaRecovery:
         derived = None
         try:
             if recovery.get("catalog_only"):
-                async for node in replica._staged_files(staged, source):
-                    for part in parts_in(node):
-                        if await replica._stopped(recovery=True):
-                            return
-                        await transport.verify(source, part["message_id"], part["size"])
+                missing = await self.check_documents(transport, candidate, staged)
+                if missing is None:
+                    return
             else:
                 mapping = await replica._copy_staged(
                     transport, candidate, target, recovery=True
                 )
                 if mapping is None:
                     return
+                missing = await worker(replica._missing_copies, mapping)
             if await replica._stopped(recovery=True):
                 return
             if (
@@ -748,9 +775,22 @@ class ReplicaRecovery:
                 await self.verify_staged_pin(
                     transport, target, target_pin, candidate, mapping
                 )
-            credentials = dict(
-                candidate["credentials"], bot_tokens=[recovery["target_token"]]
-            )
+            tokens = [recovery["target_token"]]
+            if recovery.get("catalog_only"):
+                # The channel stays the same, so its other storage bots still work.
+                skip = {
+                    token.split(":")[0]
+                    for token in (
+                        *tokens,
+                        (candidate.get("backup_config") or {}).get("token", ""),
+                    )
+                }
+                tokens += [
+                    token
+                    for token in candidate["credentials"]["bot_tokens"]
+                    if token.split(":")[0] not in skip
+                ]
+            credentials = dict(candidate["credentials"], bot_tokens=tokens)
             options = {
                 "node_channel": source
                 if source != staged.catalog["storage_channel_id"]
@@ -790,12 +830,12 @@ class ReplicaRecovery:
             )
             if await replica._stopped(recovery=True):
                 return
-            if mapping is not None:
+            if candidate.get("backup_config"):
                 await worker(
                     self.remember_staged_mapping,
                     derived,
                     derived["catalog"],
-                    candidate["catalog"],
+                    candidate["backup_config"]["channel"],
                 )
                 if await replica._stopped(recovery=True):
                     return
@@ -811,23 +851,76 @@ class ReplicaRecovery:
                     },
                 )
             completed = (
-                candidate | derived | {"complete": True, "source_is_backup": False}
+                candidate
+                | derived
+                | {
+                    "complete": True,
+                    "source_is_backup": False,
+                    "missing_files": missing | {"checked_at": _now()},
+                }
             )
             if completed.get("backup_config", {}).get("channel") == target:
                 completed.pop("backup_config")
             if not await replica._complete_recovery(completed, recovery):
                 return
+            await worker(replica.journal.set, "restore_check", None)
             await worker(
                 replica.report,
-                "info",
-                "All destination files and recovery metadata confirmed. "
-                "Review and activate to switch TGDrive.",
+                "warning" if missing["count"] else "info",
+                _check_summary(missing) + " Review and activate to switch TGDrive.",
             )
         finally:
             if mapping is not None:
                 await worker(mapping.close)
             if derived is not None:
                 await worker(replica._discard_staged, derived)
+
+    async def check_documents(self, transport, candidate, staged):
+        """List files whose documents are gone; they never stop a restore.
+
+        Progress is saved, so a pause or restart continues where it stopped.
+        Returns ``None`` when the owner paused.
+        """
+        replica = self._replica
+        worker = replica._run_worker
+        source = candidate["catalog"]["storage_channel_id"]
+        identity = {"staged": candidate["staged"]["sha256"], "channel": source}
+        saved = await worker(replica.journal.get, "restore_check") or {}
+        if any(saved.get(name) != value for name, value in identity.items()):
+            saved = {}
+        missing, files = MissingFiles(saved.get("missing")), saved.get("files", 0)
+        total = {"total_files": staged.file_count, "total_bytes": staged.total_bytes}
+        await worker(replica.update, done_files=files, **total)
+        reported = time.monotonic()
+
+        async def check(group):
+            return await transport.unusable_documents(source, group)
+
+        pages = replica._staged_store().documents(
+            staged, source, saved.get("sequence", 0)
+        )
+        async for sequence, found, documents in pages:
+            if await replica._stopped(recovery=True):
+                return None
+            if missing.checked >= RESTORE_CHECK_DOCUMENTS:
+                return missing.value() | {"complete": False}
+            missing.add(documents, await lost_documents(check, documents))
+            files += found
+            if time.monotonic() - reported >= PROGRESS_SECONDS:
+                await worker(replica.update, done_files=files, **total)
+                await worker(
+                    replica.journal.set,
+                    "restore_check",
+                    identity
+                    | {
+                        "sequence": sequence,
+                        "files": files,
+                        "missing": missing.value(),
+                    },
+                )
+                reported = time.monotonic()
+        await worker(replica.update, done_files=files, **total)
+        return missing.value() | {"complete": True}
 
     async def verify_staged_pin(
         self, transport, channel, message, candidate, mapping
@@ -897,13 +990,15 @@ class ReplicaRecovery:
             if not replica.journal.presence(("activation",))["activation"]:
                 return
             saved = replica.journal.get_many({"candidate": None, "status": {}})
-            backup_config = (saved["candidate"] or {}).get("backup_config")
+            candidate = saved["candidate"] or {}
+            backup_config = candidate.get("backup_config")
             replica.journal.set_many(
                 {
                     "activation": None,
                     "recovery": None,
                     "candidate": None,
                     "job": None,
+                    "missing_files": candidate.get("missing_files"),
                     "config": dict(backup_config, enabled=True)
                     if backup_config
                     else {},

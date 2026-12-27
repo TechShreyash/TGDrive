@@ -9,13 +9,13 @@ import secrets
 import stat
 import threading
 from collections.abc import Iterable
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from functools import partial
 from pathlib import Path
 from typing import Any
 
 from bson import json_util
-from pymongo import ReplaceOne
+from pymongo import ReplaceOne, UpdateOne
 
 from tgdrive.storage.capacity import measure_capacity, require_headroom
 from tgdrive.storage.portable_catalog import PortableCatalog
@@ -207,7 +207,8 @@ def _key_metadata(key: str, value: Any) -> dict[str, Any]:
     return entry
 
 
-_ABSENT = object()
+_ABSENT = object()  # Read from MongoDB: the key has no saved value.
+_UNKNOWN: Any = object()  # Not in memory: MongoDB must be asked.
 
 
 class ReplicaJournal:
@@ -271,10 +272,10 @@ class ReplicaJournal:
             self._values.pop(key, None)
 
     def _kept(self, key, default):
-        """Return a private copy of a kept value, or ``_ABSENT`` if it is not kept."""
-        value = self._values.get(key, self)
-        if value is self:
-            return _ABSENT
+        """Return a private copy of a kept value, or ``_UNKNOWN``."""
+        value = self._values.get(key, _UNKNOWN)
+        if value is _UNKNOWN:
+            return _UNKNOWN
         return copy.deepcopy(default if value is _ABSENT else value)
 
     def resource_error(self):
@@ -358,8 +359,10 @@ class ReplicaJournal:
         """Read compact state presence and status phase without streaming chunks."""
         key_list = list(dict.fromkeys(keys))
         if self._keeps_copy():
-            kept = {key: self._metadata.get(key, self) for key in key_list}
-            if self not in kept.values() and not self._resource_errors:
+            kept: dict[str, Any] = {
+                key: self._metadata.get(key, _UNKNOWN) for key in key_list
+            }
+            if _UNKNOWN not in kept.values() and not self._resource_errors:
                 return {
                     key: _key_metadata(key, None) if entry is None else dict(entry)
                     for key, entry in kept.items()
@@ -396,7 +399,7 @@ class ReplicaJournal:
     def get(self, key, default=None) -> Any:
         if self._keeps_copy():
             value = self._kept(key, default)
-            if value is not _ABSENT:
+            if value is not _UNKNOWN:
                 return value
         with self.lock:
             row = (
@@ -406,7 +409,11 @@ class ReplicaJournal:
             )
             return self._read(key, row, default)
 
-    def get_many(self, defaults, *, retain=None, presence=()):
+    def peek(self, key) -> dict[str, Any] | None:
+        """Return the kept presence and phase, or ``None``; never asks MongoDB."""
+        return self._metadata.get(key)
+
+    def get_many(self, defaults, *, retain=None, presence=()) -> dict[str, Any]:
         """Read a journal version, resolving presence-only keys via metadata."""
         presence_set = set(presence)
         with self.lock:
@@ -522,7 +529,7 @@ class ReplicaJournal:
             if row is None:
                 row = {
                     "_id": key,
-                    "random_id": secrets.randbelow(2**63 - 1) + 1,
+                    "random_id": new_send_id(),
                     "message_id": None,
                     "size": size,
                 }
@@ -543,14 +550,101 @@ class ReplicaJournal:
                 {"$set": {"message_id": message_id}},
             )
 
+    def copies(self, prefix):
+        """Stream every saved copy of one channel pair with a single query."""
+        with closing(
+            self.backend.db.replica_copies.find(
+                # ";" is the character after ":", which ends every prefix.
+                {"_id": {"$gte": prefix, "$lt": prefix[:-1] + ";"}}
+            ).batch_size(5000)
+        ) as rows:
+            yield from rows
+
+    def import_copies(self, prefix, copies):
+        """Take over confirmed (source, destination, size) copies from a backup."""
+        self._write_copies(
+            "bulk_write",
+            [
+                ReplaceOne(
+                    {"_id": f"{prefix}{source}:{size}"},
+                    {
+                        "random_id": new_send_id(),
+                        "message_id": destination,
+                        "size": size,
+                    },
+                    upsert=True,
+                )
+                for source, destination, size in copies
+            ],
+        )
+
+    def save_intents(self, intents):
+        """Save (identity, size, send ID) rows before any of them is sent."""
+        self._write_copies(
+            "insert_many",
+            [
+                {"_id": key, "random_id": random_id, "message_id": None, "size": size}
+                for key, size, random_id in intents
+            ],
+        )
+
+    def save_sent(self, sent, *, verified):
+        """Save accepted sends; an unverified one is read back before it is used."""
+        self._write_copies(
+            "bulk_write",
+            [
+                UpdateOne(
+                    {"_id": key},
+                    {"$set": {"message_id": message}, "$unset": {"unverified": ""}}
+                    if key in verified
+                    else {"$set": {"message_id": message, "unverified": True}},
+                )
+                for key, message in sent.items()
+            ],
+        )
+
+    def renew_intents(self, renewed):
+        """Replace the send IDs of copies that are gone or can never be confirmed."""
+        self._write_copies(
+            "bulk_write",
+            [
+                UpdateOne(
+                    {"_id": key},
+                    {
+                        "$set": {"random_id": random_id, "message_id": None},
+                        "$unset": {"unverified": "", "duplicates": ""},
+                    },
+                )
+                for key, random_id in renewed.items()
+            ],
+        )
+
+    def count_duplicates(self, keys):
+        self._write_copies(
+            "bulk_write",
+            [UpdateOne({"_id": key}, {"$inc": {"duplicates": 1}}) for key in keys],
+        )
+
+    def _write_copies(self, method, rows):
+        with self.lock:
+            for start in range(0, len(rows), 1000):
+                self.backend.write(
+                    self.backend.db.replica_copies, method, rows[start : start + 1000]
+                )
+
     def owns_publication(self, channel, message_id):
         return any(
-            row["_id"].startswith((f"bundle:{channel}:", f"primary-catalog:{channel}:"))
-            for row in self.backend.db.replica_copies.find({"message_id": message_id})
+            row["message_id"] == message_id
+            for kind in ("bundle", "primary-catalog")
+            for row in self.copies(f"{kind}:{channel}:")
         )
 
     def close(self):
         self.forget()
+
+
+def new_send_id() -> int:
+    return secrets.randbelow(2**63 - 1) + 1
 
 
 def files_in(catalog):

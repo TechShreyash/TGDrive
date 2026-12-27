@@ -419,8 +419,8 @@ async def test_database_only_restore_checks_existing_parts_without_payload_copie
         await replica._recover_copy(recovery)
         assert journal_record(replica.journal, "candidate")["complete"]
         assert len([call for call in remote.calls if call[0] == "copy"]) == before
-        verified = [call[2] for call in remote.calls if call[0] == "verify"]
-        assert verified == [77, 78]
+        checked = [call[2] for call in remote.calls if call[0] == "check"]
+        assert checked == [[77, 78]], "Both parts share one Telegram request"
     finally:
         await dispose(replica, store)
 
