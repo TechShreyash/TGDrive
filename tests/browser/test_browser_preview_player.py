@@ -298,9 +298,10 @@ def test_video_missing_poster_decodes_representative_frame_without_watching(
     server: Server, desktop: tuple[Any, Any]
 ) -> None:
     _, page = desktop
+    # Chromium can lose requests that start while a first route is being added.
+    page.route("**/api/v1/poster?*", lambda route: route.fulfill(status=204))
     login(page, server.url)
     page.get_by_role("button", name="Preview samples", exact=True).dblclick()
-    page.route("**/api/v1/poster?*", lambda route: route.fulfill(status=204))
     file = page.get_by_role("button", name="movtext-subtitles.mp4", exact=True)
     row = page.locator(".file-row").filter(has=file)
     item_id = row.get_attribute("data-item-id")
