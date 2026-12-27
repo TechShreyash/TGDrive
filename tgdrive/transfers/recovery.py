@@ -547,8 +547,8 @@ class TransferRecovery:
             if intent["state"] == "pending":
                 pending_deletions.append(intent)
                 continue
-            # The catalog can have recorded a backup failure just before the
-            # transfer worker stopped. Keep that result visible until manual retry.
+            # The catalog can have recorded a failure just before the transfer
+            # worker stopped. Keep that result visible until manual retry.
             try:
                 record = self.registry.get(intent["id"])
             except KeyError:
@@ -561,8 +561,7 @@ class TransferRecovery:
                     error=(
                         reason
                         if reason and not reason.isidentifier()
-                        else "Deletion could not finish. "
-                        "Check Channel Backup and retry."
+                        else "Deletion could not finish. Try again."
                     ),
                 )
         restart_jobs = [

@@ -237,15 +237,41 @@ class TransferManager:
             await self.registry.persist(record)
             return path
 
-    def _destination_path(self, record: TransferRecord) -> str:
-        path = record.context.get("destination", "")
-        identity = record.context.get("destination_id")
-        if identity is not None:
-            try:
-                return self.store.resolve_id(identity)
-            except DriveError:
-                pass
-        return path
+    async def _unfinished_under(
+        self, path: str, *, exclude: str
+    ) -> list[TransferRecord]:
+        """Transfers that still write into a folder or anything below it."""
+        records = [
+            record
+            for record in self.registry.list()
+            if record.id != exclude
+            and record.status
+            not in {TransferStatus.COMPLETED, TransferStatus.CANCELLED}
+            and not (
+                record.status is TransferStatus.ERROR
+                and record.ordinary_upload
+                and record.requires_new_upload
+            )
+        ]
+        identities = {
+            identity
+            for record in records
+            if (identity := record.context.get("destination_id")) is not None
+        }
+        paths: dict[str, str] = {}
+        if identities:
+            # Without a current path, the saved one below still applies.
+            with suppress(DriveError):
+                paths = await asyncio.to_thread(self.store.resolve_ids, identities)
+        prefix = path.rstrip("/")
+        result = []
+        for record in records:
+            destination = paths.get(record.context.get("destination_id") or "")
+            if destination is None:
+                destination = record.context.get("destination", "")
+            if destination == prefix or destination.startswith(prefix + "/"):
+                result.append(record)
+        return result
 
     async def receive_browser_upload(
         self,
@@ -1092,17 +1118,6 @@ class TransferManager:
         self, paths: list[str], *, report_partial: bool = True
     ) -> list[TransferRecord]:
         records = []
-        protect = getattr(self, "_ensure_replica", None)
-        protection = None
-
-        async def protect_batch():
-            nonlocal protection
-            if protect is None:
-                return
-            if protection is None:
-                protection = asyncio.create_task(protect())
-            await protection
-
         try:
             for path in paths:
                 intent = await asyncio.to_thread(
@@ -1137,20 +1152,15 @@ class TransferManager:
             # Start accepted work even if accepting a later item failed.
             for record in records:
                 if not record.terminal and (record.task is None or record.task.done()):
-                    self.registry.spawn(
-                        record.id,
-                        lambda item: self._delete_intent(
-                            item, protect=protect_batch if protect else None
-                        ),
-                    )
+                    self.registry.spawn(record.id, self._delete_intent)
         return records
 
-    async def _delete_intent(
-        self,
-        record: TransferRecord,
-        *,
-        protect: Callable[[], Awaitable[None]] | None = None,
-    ) -> None:
+    async def _delete_intent(self, record: TransferRecord) -> None:
+        """Remove a deleted item from the catalog. Its Telegram messages stay.
+
+        The previous restore point still lists the item, so this does not wait for
+        a backup. The next backup cycle records the deletion.
+        """
         intent = None
         try:
             intent = await asyncio.to_thread(
@@ -1159,39 +1169,15 @@ class TransferManager:
             if intent is None:
                 await self.registry.acknowledge_deletion(record.id)
                 return
-            await self._verify_lineage(record)
-            protect = protect or self._ensure_replica
-            if protect is not None:
-                await self.registry.update(record.id, phase="checking_backup")
-                try:
-                    await protect()
-                except Exception as exc:
-                    reason = (
-                        str(exc)
-                        if isinstance(exc, (SettingsProblem, BackupError))
-                        else "Backup protection could not be verified. "
-                        "Check Channel Backup and retry permanent deletion."
-                    )
-                    raise TransferError(reason) from exc
             await self.registry.update(
-                record.id, status=TransferStatus.RUNNING, phase="deleting"
+                record.id,
+                status=TransferStatus.RUNNING,
+                phase="deleting",
+                save=False,
             )
-            prefix = intent["path"].rstrip("/")
-            for other in self.registry.list():
-                destination = self._destination_path(other)
-                if other.id == record.id or not (
-                    destination == prefix or destination.startswith(prefix + "/")
-                ):
-                    continue
-                if other.status in {
-                    TransferStatus.COMPLETED,
-                    TransferStatus.CANCELLED,
-                } or (
-                    other.status is TransferStatus.ERROR
-                    and other.ordinary_upload
-                    and other.requires_new_upload
-                ):
-                    continue
+            for other in await self._unfinished_under(
+                intent["path"], exclude=record.id
+            ):
                 await self.cancel_job(other.id)
                 if other.task is not None:
                     await self.registry.update(record.id, phase="waiting_for_uploads")
@@ -1226,6 +1212,10 @@ class TransferManager:
     async def delete_telegram_messages(self, message_ids: list[int]) -> None:
         if not message_ids:
             return
+        if self._ensure_replica is not None:
+            # A restore point cannot bring deleted messages back, so the newest one
+            # must already stop listing them.
+            await self._ensure_replica()
         async with self.pool.lease() as client:
             for start in range(0, len(message_ids), 100):
                 await self._verify_lineage()

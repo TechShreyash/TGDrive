@@ -581,13 +581,14 @@ from earlier sends in place, including sends awaiting confirmation or cancellati
 A new import receives a fresh job identity and uses normal collision handling.
 
 Permanent deletion journals all accepted intents before starting removal. Pending
-roots are hidden from Trash listings. Before cleanup starts, backup failures
-return the affected items with the reason and wait for an owner retry.
-Interruptions after cleanup starts keep the intent pending and hidden. A bulk
-request shares one
-independent-backup check before any of its newly started jobs remove catalog
-rows. Each subtree is processed independently. Unfinished accepted intents
-resume on restart and perform fresh backup checks. Recovery rebuilds missing
+roots are hidden from Trash listings. It first cancels unfinished uploads into the
+selected folders and checks the storage channel. If that fails, the affected items
+return to Trash with the reason and wait for an owner retry.
+Interruptions after cleanup starts keep the intent pending and hidden. Removal does
+not wait for a backup: the next backup cycle records it. See
+[ADR 0007](adr/0007-permanent-delete-does-not-wait-for-a-backup.md).
+Each subtree is processed independently. Unfinished accepted intents
+resume on restart. Recovery rebuilds missing
 transfer rows from the catalog intents and acknowledges cleanup that already
 committed.
 Completed intents drop their message references. **Original Telegram messages
@@ -629,8 +630,7 @@ canonical contract.
 ### Permanent deletion intents
 
 Permanent deletion forgets the selected Trash subtree and retains its original
-Telegram documents. An independent backup checkpoint is verified before catalog
-cleanup when backup protection is enabled. Small and older intents keep their
+Telegram documents. Small and older intents keep their
 inline message lists. Larger intents use companion rows covering up to 512
 distinct IDs each, including multipart pieces and posters. Preparing those rows
 and publishing the intent are one fenced transaction. A retry resumes the

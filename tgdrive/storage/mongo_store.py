@@ -20,7 +20,7 @@ from tgdrive.storage import catalog_schema
 from tgdrive.storage.catalog_common import (
     LIGHT_NODE_PROJECTION as _LIGHT,
 )
-from tgdrive.storage.catalog_common import CatalogGraph
+from tgdrive.storage.catalog_common import CatalogGraph, chain_path
 from tgdrive.storage.catalog_deletions import CatalogDeletionDomain
 from tgdrive.storage.catalog_listings import (
     CatalogListingsDomain,
@@ -306,6 +306,14 @@ class MongoStore:
         _validate_id(item_id, allow_root=True)
         with self._transaction():
             return self._graph.path(item_id)
+
+    def resolve_ids(self, item_ids):
+        """Current paths of many items in bounded reads; missing items are left out."""
+        with self._transaction():
+            return {
+                identity: chain_path(chain)
+                for identity, chain in self._graph.chains(item_ids).items()
+            }
 
     def ensure_demo_files(self):
         return self._tree.ensure_demo_files()

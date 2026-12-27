@@ -74,7 +74,7 @@ Follow the job in **Transfers**. It can finish with the tab closed while TGDrive
 - **Restore** brings the item back. Create a new share link if you want to share it again.
 - **Delete permanently** removes the item from TGDrive. If the job fails, check **View Failed Items** before retrying.
 
-Accepted deletions can continue after you close the tab or restart TGDrive. [Backup and recovery](../backup-recovery.md)
+Accepted deletions can continue after you close the tab or restart TGDrive. They do not wait for a backup. The next backup records the deletion, and an older backup can still contain the item. [Backup and recovery](../backup-recovery.md)
 
 ### Why permanent deletion keeps the Telegram files
 
