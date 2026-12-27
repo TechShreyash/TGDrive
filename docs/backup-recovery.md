@@ -198,8 +198,8 @@ resource requirements.
 A file whose messages are gone from Telegram stays in the drive, with its name
 and folder, but it cannot be opened. TGDrive shows how many there are and their
 names; **Download report** has up to 1,000 of them. All other files are restored.
-A restore checks the first 20,000 stored messages, and the rest is checked in the
-background after the restart.
+A restore checks up to 20,000 stored messages. If the drive has more, or Telegram
+asks for a pause, the rest is checked in the background after the restart.
 
 The restored drive is written next to the old data and takes its place in one
 short step. If the server stops before that step, nothing has changed. If it stops

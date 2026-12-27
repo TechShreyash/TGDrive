@@ -196,6 +196,85 @@ async def test_very_large_restore_leaves_part_of_the_check_for_later(
 
 
 @pytest.mark.asyncio
+async def test_a_telegram_pause_during_the_file_check_does_not_hold_up_a_restore(
+    tmp_path, monkeypatch
+):
+    _, store, remote, replica, config = setup(tmp_path)
+    await replica._sync(config)
+    found = discovering(replica, remote, monkeypatch)
+
+    async def paused(self, channel, documents):
+        raise ReplicaTransportError(
+            "Telegram requested a pause.",
+            "REPLICA_FLOOD_WAIT",
+            retry_after=30,
+            retryable=True,
+        )
+
+    monkeypatch.setattr(DiscoveryTransport, "unusable_documents", paused)
+    try:
+        assert await found.discover_backup() is True
+        await found.restore_discovered()
+        await found._recover_copy(found.journal.get("recovery"))
+        state = found.status()
+        assert state["phase"] == "restart_required"
+        assert state["recovery_candidate"]["complete"]
+        assert state["missing_files"]["complete"] is False
+        assert any("in the background" in row["message"] for row in state["report"])
+    finally:
+        await found.close()
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_file_check_continues_where_it_stopped(tmp_path, monkeypatch):
+    configured, store, remote, replica, config = setup(tmp_path)
+    channel = configured.storage_channel
+    for index in range(230):
+        store.add_file("/", f"file-{index}.bin", 1000 + index, 1)
+        remote.messages[channel, 1000 + index] = b"x"
+    await replica._sync(config)
+    found = discovering(replica, remote, monkeypatch)
+    pages = staged_snapshot_store.StagedSnapshotStore.documents
+
+    async def small_pages(self, staged, source, sequence=0):
+        async for position, _, documents in pages(self, staged, source, sequence):
+            for start in range(0, len(documents), 100):
+                part = documents[start : start + 100]
+                yield position - len(documents) + start + len(part), len(part), part
+
+    monkeypatch.setattr(
+        staged_snapshot_store.StagedSnapshotStore, "documents", small_pages
+    )
+    original = DiscoveryTransport.unusable_documents
+    calls = []
+
+    async def lose_the_connection_once(self, source, documents):
+        calls.append([message for message, _ in documents])
+        if len(calls) == 2:
+            raise ReplicaTransportError(
+                "Telegram did not answer.", "REPLICA_TIMEOUT", retryable=True
+            )
+        return await original(self, source, documents)
+
+    monkeypatch.setattr(
+        DiscoveryTransport, "unusable_documents", lose_the_connection_once
+    )
+    try:
+        assert await found.discover_backup() is True
+        await found.restore_discovered()
+        with pytest.raises(ReplicaTransportError):
+            await found._recover_copy(found.journal.get("recovery"))
+        await found._recover_copy(found.journal.get("recovery"))
+        assert calls[2] == calls[1], "The finished group is not read again"
+        assert len(calls) == 4
+        assert found.status()["missing_files"]["complete"]
+    finally:
+        await found.close()
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("backup_channel", ["reachable", "busy", "gone"])
 async def test_one_click_restore_keeps_the_backup_channel_and_other_storage_bots(
     tmp_path, monkeypatch, backup_channel
