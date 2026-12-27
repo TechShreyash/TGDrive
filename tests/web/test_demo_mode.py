@@ -255,8 +255,9 @@ def test_demo_guard_survives_redirects_and_encoded_management_paths(demo_owner, 
 
 def test_demo_keeps_settings_status_and_sanitized_reports_readable(demo_owner):
     client, _, runtime, _ = demo_owner
+    disabled = Mock(return_value={"enabled": False, "state": "disabled"})
     runtime.replica = SimpleNamespace(
-        blocked=False, status=Mock(return_value={"enabled": False, "state": "disabled"})
+        blocked=False, status=disabled, report_details=disabled
     )
     login(client)
     for path in (

@@ -771,6 +771,9 @@ class FixtureReplica:
         result["recovery_only"] = self.owner.recovery_only
         return result
 
+    def report_details(self):
+        return self.status()
+
     def key(self):
         return "c" * 64
 
